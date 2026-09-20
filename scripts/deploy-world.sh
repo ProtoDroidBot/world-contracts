@@ -12,11 +12,10 @@ PACKAGES=(core character metadata creation variant power inventory generic_modul
 
 setup
 ENV=$(get_env "${1:-}")
-MODE="${2:-publish}"
-NETWORK=$(get_network "$ENV")
-DEPLOY_DIR="deployments/$ENV"
-ensure_deploy_dir "$ENV"
-start_logging "$ENV" "deploy-world ($MODE)"
+pnpm clean
+rm -rf contracts/*/Pub.*.toml
+mkdir -p "deployments/$ENV"
+start_logging "$ENV" "deploy-world"
 
 # `deploy` (workflow term for a new lineage) is a synonym for `publish`.
 case "$MODE" in
@@ -27,30 +26,20 @@ esac
 
 ensure_client_env "$ENV" "$(get_rpc "$ENV")"
 
-# localnet test-publishes into a shared ephemeral pubfile; named envs use the
-# committed Published.toml maintained by sui.
-PUBFILE=""
-if [[ "$ENV" == "localnet" ]]; then
-    PUBFILE="$REPO_ROOT/$DEPLOY_DIR/Pub.$ENV.toml"
-    rm -f "$PUBFILE" "$REPO_ROOT"/contracts/*/Pub."$ENV".toml
-fi
+echo "--- publish feature packages ---"
+SHARED_LOCALNET_PUBFILE="../world/Pub.localnet.toml"
+publish world_npc "deployments/$ENV/world_npc_package.json" "$ENV" "$SHARED_LOCALNET_PUBFILE"
+publish world_catapult "deployments/$ENV/world_catapult_package.json" "$ENV" "$SHARED_LOCALNET_PUBFILE"
+publish world_smart_industry "deployments/$ENV/world_smart_industry_package.json" "$ENV" "$SHARED_LOCALNET_PUBFILE"
+publish world_transponder "deployments/$ENV/world_transponder_package.json" "$ENV" "$SHARED_LOCALNET_PUBFILE"
+publish world_assembly_access "deployments/$ENV/world_assembly_access_package.json" "$ENV" "$SHARED_LOCALNET_PUBFILE"
 
-echo "Running '$MODE' for [${PACKAGES[*]}] to $ENV (network: $NETWORK) ..."
-for pkg in "${PACKAGES[@]}"; do
-    if [[ "$MODE" == "upgrade" ]]; then
-        upgrade "$pkg" "$ENV" "$DEPLOY_DIR/$pkg.publish.json"
-    else
-        publish "$pkg" "$ENV" "$PUBFILE" "$DEPLOY_DIR/$pkg.publish.json"
-    fi
-done
+echo "--- extract-object-ids ---"
+export SUI_NETWORK="$ENV"
+pnpm exec tsx ts-scripts/utils/extract-object-ids.ts
 
-CHAIN_ID=$(chain_id)
-pnpm exec tsx ts-scripts/build-manifest.ts "$DEPLOY_DIR" "$ENV" "$CHAIN_ID" "${PACKAGES[@]}"
+echo "--- write-npc-deployment ---"
+pnpm exec tsx ts-scripts/utils/write-npc-deployment.ts
 
-# Seed the AdminACL from ADMIN_ADDRESSES / SPONSOR_ADDRESSES in the env
-echo "Configuring admins/sponsors for $ENV ..."
-ENV="$ENV" pnpm --filter @evefrontier/world-sdk configure:admins
-
-echo "Done ('$MODE') world to $ENV."
-echo "  Manifest: $DEPLOY_DIR/world.json"
-echo "  Log:      $DEPLOY_DIR/deploy.log"
+echo "Deployed world to $ENV. Output: deployments/$ENV/"
+echo "Log: deployments/$ENV/deploy.log"

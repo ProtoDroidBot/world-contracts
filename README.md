@@ -89,5 +89,128 @@ On failure, check `deployments/<env>/deploy.log`. Shared environments (`dev`, `t
 
 ## Localnet snapshot image
 
-A pre-baked localnet image (deployed contracts, indexer, object IDs for downstream tests) is
-published to GHCR. See [`docker/README.md`](docker/README.md).
+For a **pre-baked Sui localnet** Docker image (deployed contracts, Postgres-backed indexer, and object IDs for downstream integration tests), see **[`docker/README.md`](docker/README.md)**. It covers how to run the stack with [`docker/docker-compose-snapshot-image.yml`](docker/docker-compose-snapshot-image.yml) and where the image is published on GitHub Container Registry.
+
+## Local Development
+
+### Install Dependencies
+```bash
+npm install
+```
+
+### Build Contracts
+```bash
+npm run build
+```
+
+### Run Tests
+```bash
+npm run test
+```
+
+### Deploy Locally
+```bash
+# Uses SUI_NETWORK from .env (default: localnet)
+pnpm deploy-world
+```
+
+For EveJS client build 3502403, `env.example` configures Mini/Small Gate
+(`88086`) and Slingshot/Smart Catapult (`95627`) to **65 light-years**, and
+Heavy Gate (`84955`) and Heavy Slingshot/Smart Catapult (`95677`) to
+**365 light-years**.
+The `MAX_DISTANCES` entries are exact integer meters: `614947480717752000`
+and `3453166622491992000`, using `9460730472580800` meters per light-year.
+`scripts/configure-world.sh` applies these values from `.env` after deployment;
+an existing `.env` must contain the same updated gate entries. Gate range remains
+configurable through `gate::set_max_distance`.
+
+`world::catapult` adds a deterministic one-way route sidecar to the existing
+Slingshot `Gate` object. The route commits the source gate and solar system,
+one destination solar system, exact distance, revision, and update time. It
+does not require or create a destination Gate. Route creation and changes use
+`AdminACL`, require the source gate offline and unpaired, and enforce the
+configured type range; jump authorization requires the source gate online.
+
+EveJS `FrontierWorld.ps1` uses this build's `3502403/world-contracts` checkout
+by default. The sibling `smart-assembly-control/world-contracts` checkout is a
+separate reference copy. Run `node --test tests/gate-distance-config.test.mjs`
+to check the defaults, including the extracted client component data when present.
+
+## Smart Industry
+
+`world::smart_industry` adds a shared, blockchain-readable snapshot to existing
+Industry assemblies. The EveJS server syncs their current blueprint, recipe limits,
+and input/output inventories through the existing assembly worker. See
+[Smart Industry](docs/smart-industry.md) for the contract API, live sync setup,
+authorization, and read/sync CLI. Run `npm run test:industry` for its TypeScript
+tests and `sui move test --path contracts/world` for Move tests.
+
+## Private transponder commitments
+
+`world::transponder` stores domain-separated BLAKE2b-256 commitments for private
+tribe and NPC-faction transponder codes. Plaintext codes and random salts remain
+off-chain. See [Transponder commitments](docs/transponder-commitments.md) for the
+hash protocol, authorization model, rotation/revocation lifecycle, and deployment
+identity rules.
+
+## Documentation Automation
+
+Whenever changes are **pushed to `main`**, the workflow at
+[`.github/workflows/docs-update.yml`](.github/workflows/docs-update.yml)
+automatically creates a **draft pull request** in
+[`evefrontier/builder-documentation`](https://github.com/evefrontier/builder-documentation)
+with a `@copilot` comment that instructs Copilot to update the relevant docs.
+
+### How it works
+
+1. The workflow triggers on `push` to `main`.
+2. It resolves the merged PR associated with the push’s merge commit via
+   `GET /repos/{owner}/{repo}/commits/{sha}/pulls` (skipping if none is found).
+3. It fetches the list of changed files from the merged PR via the GitHub API.
+4. It consults [`.github/docs-mapping.json`](.github/docs-mapping.json) to map
+   changed source paths to documentation files in `builder-documentation`.
+   - If no mapping matches, the fallback targets `smart-contracts/eve-frontier-world-explainer.md`.
+5. A new branch (`docs/world-contracts-pr-<number>`) is created in
+   `evefrontier/builder-documentation` with a scaffold placeholder commit.
+6. A **draft PR** is opened in `builder-documentation` whose body contains:
+   - A link to the merged `world-contracts` PR
+   - A summary of changed files
+   - Explicit `@copilot` instructions to update the identified docs
+7. A follow-up PR comment is posted to ensure `@copilot` is notified.
+
+### Required secret
+
+Add the following secret to the `evefrontier/world-contracts` repository
+(**Settings → Secrets and variables → Actions**):
+
+| Secret name      | Description |
+|------------------|-------------|
+| `DOCS_REPO_PAT`  | A GitHub Personal Access Token (classic) **or** a fine-grained PAT with the following permissions on `evefrontier/builder-documentation`: `Contents: Read and write`, `Pull requests: Read and write`. |
+
+> **Fine-grained PAT scopes** (recommended): resource owner = `evefrontier`,
+> repository = `builder-documentation`, permissions = `Contents (read/write)` +
+> `Pull requests (read/write)`.
+>
+> **Classic PAT scopes**: `repo` (full repository access).
+
+### Customizing the path → docs mapping
+
+Edit [`.github/docs-mapping.json`](.github/docs-mapping.json) to add or adjust
+mappings. Each entry has:
+
+```jsonc
+{
+  "paths": ["contracts/world/sources/assemblies/storage_unit"],  // path prefixes to match
+  "docs":  ["smart-assemblies/storage-unit/README.md"],          // docs files to update
+  "section": "Smart Assemblies - Storage Unit"                   // human-readable label
+}
+```
+
+A `fallback` entry covers changes that don't match any specific path.
+
+### Avoiding infinite loops
+
+The workflow is scoped to `evefrontier/world-contracts` only and writes to a
+different repository (`evefrontier/builder-documentation`). Changes in
+`builder-documentation` do **not** trigger this workflow, so there is no
+risk of an automation loop.

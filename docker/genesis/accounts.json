@@ -21,15 +21,10 @@
       "address": "0x7d6c4056c17e8415feb89311d8a512aa8401942fc4aa5c86a0c77e37701f22db",
       "privateKey": "suiprivkey1qp5er54gj0892rvhd6ydydh6ez9d8xq9enjkgx0xtecffz87979jxplkquy"
     },
-    "PLAYER_C": {
-      "role": "Genesis-funded test player.",
-      "address": "0x0b04a30158a022c1159efde4ffae99d12505e1653ef98e3a14799ed5c92d0d02",
-      "privateKey": "suiprivkey1qrufcqvrq8a8rr0tn6tuwkh4zuvlwr8p4l3yg97mwfxa5vgg6fx7qu5tjfp"
-    },
-    "EXCHANGE": {
-      "role": "Holds the baked EVE balance (deployer allocation) for exchange / economy integration via the snapshot image.",
-      "address": "0x794505429068fbf553f530fd1dcf69e9556988cc01bb971932c65ddaebaee086",
-      "privateKey": "suiprivkey1qpxrv37q8uwattjvtvfdf45clldyu0se3dlrr2geq54dmku5nq6rj7cst5z"
+    "player_b": {
+      "role": "Player B (PLAYER_B) for second-player integration and builder extension scripts.",
+      "address": "0xaedf8c880a42b8e6dd99e9303c146f45e242acc4c5ddb4c04420669fa9411969",
+      "privateKey": "suiprivkey1qp6htvlvnle9hwzqxp0kwdvdmkelr9lk923fyg79mjaczkssd7wlqwqen2a"
     }
   }
 }
