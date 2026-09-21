@@ -14,9 +14,17 @@ DELAY_SECONDS="${DELAY_SECONDS:-${2:-5}}"
 
 # Package scripts under @evefrontier/world-sdk
 commands=(
-  seed:characters
-  seed:storage-units
-  seed:power-grids
+  "create-character"
+  "create-nwn"
+  "deposit-fuel"
+  "online-nwn"
+  "create-storage-unit"
+  "ssu-online"
+  "game-item-to-chain"
+  "deposit-to-ephemeral-inventory"
+  "create-gates"
+  "link-gates"
+  "online-gates"
 )
 
 echo "Seeding world on $ENV: ${#commands[@]} steps with ${DELAY_SECONDS}s delay..."
