@@ -27,6 +27,36 @@ and pnpm. Node 25+ no longer bundles Corepack, so install pnpm with `npm install
 the repo it switches itself to the version pinned in `packageManager` in
 [`package.json`](package.json).
 
+### Prerequisites
+- Docker (only for containerized deployment)
+- OR Sui CLI + Node.js (for local development)
+
+### Setup
+
+1. **Create environment file and configure:**
+   ```bash
+   cp env.example .env
+   ```
+
+   New-world generation writes LF line endings. The deploy scripts and Docker
+   entrypoint also accept Windows CRLF `.env` files, including read-only mounts,
+   by normalizing line endings while loading them. Each submodule's
+   `.gitattributes` keeps its shell scripts and environment templates in LF format.
+
+2. **Get your private key:**
+   ```bash
+   # If you have an existing Sui wallet:
+   sui keytool export --address YOUR_ADDRESS
+   
+   # Or generate a new one:
+   sui keytool generate ed25519
+   
+   # Copy the private key (without 0x prefix) to .env
+   ```
+
+## Docker Deployment
+
+### Build Image
 ```bash
 pnpm install
 pnpm run build          # build all Move packages
@@ -119,6 +149,20 @@ outputs, publishes the base world plus five first-party feature packages, and
 writes a combined feature manifest. It is not an upgrade command. See
 [Package topology and deployment identity](docs/package-topology.md) before
 operating on an existing deployment.
+
+After publishing, run `pnpm configure-world` to configure access, fuel/energy,
+and gate distances. All TypeScript deployment, seeding, and integration scripts use Sui gRPC at `SUI_RPC_URL`
+(default `http://127.0.0.1:9000` for localnet), matching the current Sui CLI.
+Older versions using JSON-RPC can receive HTTP 404 from that same fullnode even
+when CLI publication succeeds. If configuration failed this way, rerun
+`pnpm configure-world` after updating; the existing deployment can be reused.
+Sponsored transactions use native coin queries and submit both signatures over
+the same transaction bytes. View calls use gRPC simulation, and world events are
+decoded from their Move BCS layouts. Docker readiness checks query the chain
+through the Sui CLI instead of `rpc.discover`.
+Run `node --import tsx --test tests/*.test.ts tests/*.test.mjs`
+for the script regression suite, including transport, sponsorship, event decoding,
+simulation, and object-query response handling.
 
 ## Package topology
 

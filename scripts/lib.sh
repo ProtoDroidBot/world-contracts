@@ -8,9 +8,11 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 
 setup() {
     cd "$REPO_ROOT"
-    if [ -z "${WORLD_IGNORE_DOTENV:-}" ] && [ -f .env ]; then
+    if [ -f .env ]; then
+        # Windows-edited files may be mounted read-only. Normalize the input
+        # stream, preserving the original file and its credentials.
         set -a
-        source .env
+        source <(sed 's/\r$//' .env)
         set +a
     fi
 }
