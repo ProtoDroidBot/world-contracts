@@ -819,7 +819,27 @@ class InvBrokerService extends BaseService {
       return null;
     }
 
-    return this._boundContexts.get(session.currentBoundObjectID) || null;
+    const context = this._boundContexts.get(session.currentBoundObjectID) || null;
+    this._assert369CreationInventoryOwner(session, context && context.inventoryID);
+    return context;
+  }
+
+  _assert369CreationInventoryOwner(session, inventoryID) {
+    const config = require("../../config");
+    if (Number(config.clientBuild) !== 3693609 ||
+        String(config.clientCompatibilityProfile).trim().toLowerCase() !== "frontier") return;
+    const ship = findShipItemById(this._normalizeInventoryId(inventoryID, 0));
+    if (!ship || Number(ship.ownerID) === this._getCharacterId(session) ||
+        Number(getActiveShipRecord(ship.ownerID)?.itemID) !== Number(ship.itemID)) return;
+    const creation = require("../frontier/creationRuntime");
+    const state = creation.readCreationState(ship);
+    const template = require("../frontier/creationStaticData").getCreationTemplate(ship.typeID);
+    if (state && template && Number(state.templateTypeID) === Number(ship.typeID) &&
+        Number(template.typeID ?? template._key) === Number(ship.typeID)) {
+      // A known item ID or another session's bound object cannot authorize
+      // access to a piloted Creation's private inventory.
+      throwWrappedUserError("FakeItemNotFound");
+    }
   }
 
   _extractBoundObjectId(value) {
@@ -2850,6 +2870,8 @@ class InvBrokerService extends BaseService {
   }
 
   _validateShipServiceTransferAccess(session, sourceItem, destination) {
+    this._assert369CreationInventoryOwner(session, sourceItem && sourceItem.locationID);
+    this._assert369CreationInventoryOwner(session, destination && destination.locationID);
     const sourceLocationID = this._normalizeInventoryId(
       sourceItem && sourceItem.locationID,
       0,
@@ -6082,6 +6104,34 @@ class InvBrokerService extends BaseService {
 
       if (numericFlag === ITEM_FLAGS.CARGO_HOLD) {
         capacity = Number(resourceState.cargoCapacity) || 0;
+        const config = require("../../config");
+        const characterID = this._getCharacterId(session);
+        if (Number(config.clientBuild) === 3693609 &&
+            String(config.clientCompatibilityProfile).trim().toLowerCase() === "frontier" &&
+            Number(shipRecord.ownerID) === characterID &&
+            Number(getActiveShipRecord(characterID)?.itemID) === Number(shipRecord.itemID)) {
+          // Modular hulls obtain cargo capacity from their owned Creation
+          // modules, which are not classic fitting-slot items. Use the same
+          // authored dogma calculation as Creation management; the stored
+          // hull capacity and legacy fitting snapshot are both zero.
+          const creation = require("../frontier/creationRuntime");
+          const state = creation.readCreationState(shipRecord);
+          const template = require("../frontier/creationStaticData").getCreationTemplate(shipRecord.typeID);
+          if (state && template && Number(state.templateTypeID) === Number(shipRecord.typeID) &&
+              Number(template.typeID ?? template._key) === Number(shipRecord.typeID)) {
+            const capacityState = { ...state, modules: state.modules.filter(module => {
+              const item = findItemById(module.itemID);
+              return item && Number(item.ownerID) === characterID &&
+                Number(item.locationID) === Number(shipRecord.itemID) &&
+                Number(item.flagID) === creation.CREATION_FITTING_FLAG_ID &&
+                Number(item.typeID) === Number(module.typeID);
+            }) };
+            const derived = creation.getCreationStateCapacities(shipRecord, characterID, capacityState);
+            if (derived && Number.isFinite(derived.cargoCapacity)) {
+              capacity = Math.max(0, derived.cargoCapacity);
+            }
+          }
+        }
       } else if (isFuelBayFlag(numericFlag)) {
         capacity = Number(getFuelBayCapacity(resourceState)) || 0;
       } else if (MINING_SHIP_BAY_FLAGS.includes(numericFlag)) {
@@ -7748,6 +7798,8 @@ class InvBrokerService extends BaseService {
     for (const op of ops) {
       const sourceItem = findItemById(op.sourceItemID);
       const destinationItem = findItemById(op.destinationItemID);
+      this._assert369CreationInventoryOwner(session, sourceItem && sourceItem.locationID);
+      this._assert369CreationInventoryOwner(session, destinationItem && destinationItem.locationID);
       if (
         this._getPendingStructureUnanchorContainerAncestor(sourceItem) ||
         this._getPendingStructureUnanchorContainerAncestor(destinationItem)

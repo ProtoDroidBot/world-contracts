@@ -5,7 +5,8 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { discoverFrontierClients, selectBuild, } from "../frontier-static/lib/frontier-client-discovery.mjs";
-import { buildPythonInvocation, resolveFrontierPython, } from "../frontier-static/lib/frontier-python.mjs";
+import { buildPythonInvocation, } from "../frontier-static/lib/frontier-python.mjs";
+import { resolveContractPython } from "./contract-python.mjs";
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(SCRIPT_DIR, "../..");
 const OUTPUT_FORMAT = "evejs-frontier-contracts-v1";
@@ -93,13 +94,16 @@ function commandResult(command, args, options = {}) {
     }
     return result;
 }
-function prepareDestination(outDir, force) {
+function validateDestination(outDir, force) {
     if (!fs.existsSync(outDir)) {
         return;
     }
+    const stat = fs.lstatSync(outDir);
+    if (stat.isSymbolicLink() || !stat.isDirectory()) {
+        throw new Error(`Refusing to replace a non-directory or symbolic-link output: ${outDir}`);
+    }
     const entries = fs.readdirSync(outDir);
     if (entries.length === 0) {
-        fs.rmSync(outDir, { recursive: true });
         return;
     }
     if (!force) {
@@ -113,7 +117,31 @@ function prepareDestination(outDir, force) {
     if (manifest.format !== OUTPUT_FORMAT) {
         throw new Error(`Refusing to replace an unrecognized snapshot: ${outDir}`);
     }
-    fs.rmSync(outDir, { recursive: true });
+}
+function publishSnapshot(workDir, outDir, force, rename = fs.renameSync) {
+    validateDestination(outDir, force);
+    const backup = `${outDir}.backup-${crypto.randomUUID()}`;
+    let backedUp = false;
+    if (fs.existsSync(outDir)) {
+        rename(outDir, backup);
+        backedUp = true;
+    }
+    try {
+        rename(workDir, outDir);
+    }
+    catch (error) {
+        if (backedUp) {
+            try {
+                rename(backup, outDir);
+            }
+            catch (rollbackError) {
+                throw new AggregateError([error, rollbackError], `Contract publication and rollback failed; previous snapshot is preserved at ${backup}`);
+            }
+        }
+        throw error;
+    }
+    if (backedUp)
+        fs.rmSync(backup, { recursive: true });
 }
 function outputMetadata(outDir, outputNames) {
     return Object.fromEntries([...outputNames].sort().map((fileName) => {
@@ -133,6 +161,9 @@ function outputMetadata(outDir, outputNames) {
 function isPublicProtoMember(memberName) {
     return memberName.startsWith("eveProto/generated/eve_public/") &&
         memberName.endsWith("_pb2.pyc");
+}
+function isProtoMember(memberName) {
+    return memberName.endsWith("_pb2.pyc");
 }
 function isInventoryMember(memberName) {
     return CLIENT_MODULE_PREFIXES.some((prefix) => memberName.startsWith(prefix)) &&
@@ -157,17 +188,13 @@ function main() {
         console.log("[frontier-contracts] Inputs verified; dry run complete.");
         return;
     }
-    prepareDestination(outDir, options.force);
+    const sourceHash = sha256File(codePath);
+    validateDestination(outDir, options.force);
     fs.mkdirSync(path.dirname(outDir), { recursive: true });
-    const workDir = `${outDir}.tmp-${process.pid}`;
-    fs.rmSync(workDir, { recursive: true, force: true });
-    fs.mkdirSync(workDir, { recursive: true });
+    const workDir = fs.mkdtempSync(`${outDir}.tmp-`);
     const toolsRoot = path.join(REPO_ROOT, "_local", "frontier-tools", String(selected.build));
     fs.mkdirSync(toolsRoot, { recursive: true });
-    const runner = resolveFrontierPython(selected.buildRoot, toolsRoot, {
-        requiredImports: ["google.protobuf"],
-        allowPurePython: true,
-    });
+    const runner = resolveContractPython();
     const requestPath = path.join(toolsRoot, "contract-export-request.json");
     fs.writeFileSync(requestPath, `${JSON.stringify({
         build: selected.build,
@@ -180,7 +207,17 @@ function main() {
     });
     const reportLines = result.stdout.trim().split(/\r?\n/).filter(Boolean);
     const report = JSON.parse(reportLines.at(-1));
+    if (report.summary?.failedDescriptors !== 0 || report.summary?.dependencyClosureVerified !== true) {
+        throw new Error("Contract export did not verify every descriptor and its dependency closure.");
+    }
     const outputs = outputMetadata(workDir, report.outputs);
+    for (const name of ["frontier-protos.pb", "frontier-protos.json", "frontier-public-protos.pb",
+        "frontier-public-protos.json", "frontier-contract-index.json", "frontier-client-modules.json"]) {
+        if (!outputs[name])
+            throw new Error(`Contract export is missing required output: ${name}`);
+    }
+    if (sha256File(codePath) !== sourceHash)
+        throw new Error("Client archive changed during contract export.");
     const manifest = {
         format: OUTPUT_FORMAT,
         generatedAt: new Date().toISOString(),
@@ -192,7 +229,7 @@ function main() {
             codename: selected.metadata.codename,
             codeArchive: {
                 bytes: fs.statSync(codePath).size,
-                sha256: sha256File(codePath),
+                sha256: sourceHash,
             },
             nativeBlueName: selected.nativeBlueName,
             region: selected.metadata.region,
@@ -203,7 +240,8 @@ function main() {
         outputs,
     };
     fs.writeFileSync(path.join(workDir, "frontier-contract-manifest.json"), `${JSON.stringify(manifest, null, 2)}\n`, "utf8");
-    fs.renameSync(workDir, outDir);
+    // Only replace an owned previous snapshot after the new export is complete.
+    publishSnapshot(workDir, outDir, options.force);
     console.log(`[frontier-contracts] Exported ${report.summary.descriptorFiles} protobuf files ` +
         `and indexed ${report.summary.clientModules} client modules.`);
     console.log(`[frontier-contracts] Manifest: ${path.join(outDir, "frontier-contract-manifest.json")}`);
@@ -218,5 +256,5 @@ if (process.argv[1] &&
         process.exitCode = 1;
     }
 }
-export { CLIENT_MODULE_PREFIXES, isInventoryMember, isPublicProtoMember, parseArgs, };
+export { CLIENT_MODULE_PREFIXES, isInventoryMember, isProtoMember, isPublicProtoMember, parseArgs, publishSnapshot, };
 //# sourceMappingURL=export-frontier-contracts.mjs.map

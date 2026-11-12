@@ -1,0 +1,161 @@
+{
+  "attempts": {
+    "4": {
+      "client": {
+        "events": [
+          {
+            "event": "Adding ballpark 30000004",
+            "line": 323,
+            "module": "michelle",
+            "timestampMs": 1794496413459
+          },
+          {
+            "event": "Done adding ballpark 30000004",
+            "line": 331,
+            "module": "michelle",
+            "timestampMs": 1794496413602
+          },
+          {
+            "event": "GameUI::DoBallAdd, Ego-wannabe 9988400000001 added to park",
+            "line": 339,
+            "module": "gameui",
+            "timestampMs": 1794496413750
+          }
+        ],
+        "path": "_local/frontier-live-client/3693609/attempt-4/logs/logs-client.jsonl",
+        "prefixBytes": 72743,
+        "prefixSHA256": "f386f10e4e8496088c986e4968ebbafc84414ab2f456674fdfd4d276afe03c11"
+      },
+      "server": {
+        "events": [
+          {
+            "event": "Server sends DoDestinyUpdate",
+            "line": 652,
+            "loggerAggregationQualification": "Deduplicated packet log does not establish exact per-attempt notification count",
+            "utc": "2026-11-12T15:13:33.202Z"
+          },
+          {
+            "event": "IN  beyonce GetFormations() callID=48",
+            "line": 695,
+            "utc": "2026-11-12T15:13:33.495Z"
+          },
+          {
+            "event": "OUT beyonce response callID=48",
+            "line": 706,
+            "utc": "2026-11-12T15:13:33.547Z"
+          },
+          {
+            "event": "IN  objectCaching GetCachableObject() callID=52",
+            "line": 714,
+            "utc": "2026-11-12T15:13:33.557Z"
+          },
+          {
+            "event": "OUT objectCaching response callID=52",
+            "line": 716,
+            "utc": "2026-11-12T15:13:33.561Z"
+          },
+          {
+            "event": "IN  beyonce MachoBindObject() callID=56",
+            "line": 733,
+            "utc": "2026-11-12T15:13:33.656Z"
+          },
+          {
+            "event": "Server sends DoDestinyUpdate",
+            "line": 735,
+            "loggerAggregationQualification": "Deduplicated packet log does not establish exact per-attempt notification count",
+            "utc": "2026-11-12T15:13:33.663Z"
+          },
+          {
+            "event": "OUT beyonce response callID=56",
+            "line": 736,
+            "utc": "2026-11-12T15:13:33.666Z"
+          }
+        ],
+        "path": "_local/frontier-worlds/3551616-for-3693609/runtimes/a255638a8765646e-761473cb9af59430/logs/server.log",
+        "prefixBytes": 67182,
+        "prefixSHA256": "be1ba5594dfd5d3249e4d9b068ef87627ded5da44db341f37d2bf6d2170964bf"
+      }
+    },
+    "5": {
+      "client": {
+        "events": [
+          {
+            "event": "Adding ballpark 30000004",
+            "line": 321,
+            "module": "michelle",
+            "timestampMs": 1794497979947
+          },
+          {
+            "event": "Done adding ballpark 30000004",
+            "line": 328,
+            "module": "michelle",
+            "timestampMs": 1794497980076
+          }
+        ],
+        "path": "_local/frontier-live-client/3693609/attempt-5/logs/logs-client.jsonl",
+        "prefixBytes": 76477,
+        "prefixSHA256": "def8458af1385f072654ce44a9949dfdd2f0640094ac14ad35c6c5a593bb8ee6"
+      },
+      "server": {
+        "events": [
+          {
+            "event": "IN  beyonce GetFormations() callID=49",
+            "line": 5679,
+            "utc": "2026-11-12T15:39:39.954Z"
+          },
+          {
+            "event": "Server sends DoDestinyUpdate",
+            "line": 5684,
+            "loggerAggregationQualification": "Deduplicated packet log does not establish exact per-attempt notification count",
+            "utc": "2026-11-12T15:39:39.993Z"
+          },
+          {
+            "event": "OUT beyonce response callID=49",
+            "line": 5706,
+            "utc": "2026-11-12T15:39:40.016Z"
+          },
+          {
+            "event": "IN  objectCaching GetCachableObject() callID=55",
+            "line": 5714,
+            "utc": "2026-11-12T15:39:40.029Z"
+          },
+          {
+            "event": "OUT objectCaching response callID=55",
+            "line": 5716,
+            "utc": "2026-11-12T15:39:40.030Z"
+          },
+          {
+            "event": "IN  beyonce MachoBindObject() callID=64",
+            "line": 5753,
+            "utc": "2026-11-12T15:39:40.101Z"
+          },
+          {
+            "event": "OUT beyonce response callID=64",
+            "line": 5755,
+            "utc": "2026-11-12T15:39:40.114Z"
+          }
+        ],
+        "path": "_local/frontier-worlds/3551616-for-3693609/runtimes/a255638a8765646e-761473cb9af59430/logs/server.log",
+        "prefixBytes": 588695,
+        "prefixSHA256": "cb4bbd8740aa2a1216e4a5de4d233d938bb83090ac10698ff963f47f9d3fd72f"
+      }
+    }
+  },
+  "format": "evejs-3693609-ballpark-bootstrap-order-evidence-v1",
+  "interpretation": {
+    "causalityQualification": "Source ordering plus correlated timestamps support the dropped-before-park diagnosis; packet payloads and live native memory were not inspected by this collector.",
+    "failedAttempt5": "Destiny packet logged before GetFormations and its cached value return. Native _initialize is still blocked; AddBallpark has not assigned __bp. _ApplyDestinyUpdate drops the update when __bp is None. No Ego-wannabe event occurs in the bounded client prefix.",
+    "reliableNativeMilestone": "Exact369 Beyonce MachoBindObject arguments [current scalar solarSystemID,None] originate from InitializeRemoteBallpark after __bp assignment. bpReady may still be false; native SetState waits for it. Do not treat generic/inline-call binds as this milestone.",
+    "successfulAttempt4": "The later DoDestinyUpdate at the explicit ballpark bind is after GetFormations and client Done adding ballpark. Ego-wannabe is added on the successful path."
+  },
+  "scope": {
+    "authenticationOrChatPayloadsCopied": false,
+    "clientCodeExecuted": false,
+    "readOnlyLogPrefixes": true,
+    "stageOrRuntimeMutated": false
+  },
+  "sourceEvidence": {
+    "path": "docs/client-builds/E6C7mc-Stillness-3693609/ballpark-bootstrap-source-evidence.json",
+    "sha256": "3b4d7e03dbc4bda55205408c86c2afd3433c41e70cd7d28ba1d9f300c2c27f7f"
+  }
+}

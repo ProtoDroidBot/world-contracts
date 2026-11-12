@@ -230,6 +230,11 @@ function prepareDestination(outDir, force) {
 }
 // Read-only source validation, also used before setup installs dependencies.
 function buildRequest(selected, clientRoot) {
+    if (Number(selected.build) === 3551616) {
+        throw new Error("Frontier build 3551616 contains incompatible FSD and SQLite geography snapshots. " +
+            "The combined static extractor cannot safely join them. Use frontier:import-donor " +
+            "with the same --client-root to import validated FSD geography and separately attributed sidecars.");
+    }
     const indexPath = selected.files.resourceIndex;
     const entries = readResourceIndex(indexPath);
     const resFilesRoot = selected.resFilesRoot;
@@ -242,10 +247,15 @@ function buildRequest(selected, clientRoot) {
     const missing = Object.values(requiredResources).filter(logicalPath => !entries.has(logicalPath));
     if (schema.collisionBundle && !selected.files.collisionBundle)
         missing.unshift("bin64/bundle.collision");
+    const mapObjectsPath = selected.files.mapObjects;
+    if (!mapObjectsPath || !fs.existsSync(mapObjectsPath) || !fs.statSync(mapObjectsPath).isFile()) {
+        missing.unshift("bin64/staticdata/mapObjects.db");
+    }
     if (missing.length) {
         throw new Error(`Frontier build ${selected.build} is recognized, but the current static extractor requires ` +
             `inputs absent from this layout: ${missing.join(", ")}. ` +
-            "Older clients can legitimately omit these inputs and need a build-specific data conversion.");
+            "Installed clients can legitimately omit these inputs and need a build-specific data conversion " +
+            "with explicit geography provenance; installation discovery does not establish static extraction compatibility.");
     }
     if (!schema.collisionBundle && selected.files.collisionBundle)
         throw new Error("The audited Phase 4 source layout has no collision bundle.");
@@ -257,10 +267,6 @@ function buildRequest(selected, clientRoot) {
             if (observed !== resource.sourceHash.toLowerCase())
                 throw new Error(`Indexed Frontier resource MD5 mismatch: ${logicalPath}`);
         }
-    }
-    const mapObjectsPath = selected.files.mapObjects;
-    if (!fs.existsSync(mapObjectsPath) || !fs.statSync(mapObjectsPath).isFile()) {
-        throw new Error(`Frontier mapObjects database not found: ${mapObjectsPath}`);
     }
     const collisionBundlePath = selected.files.collisionBundle;
     const collisionBundle = schema.collisionBundle ? inspectCollisionBundle(collisionBundlePath) : null;

@@ -76,6 +76,16 @@ BUILD_PROFILES = {
 # Independently derived from the supplied 3640684 module; only DOCKING_DISABLED changes.
 BUILD_PROFILES[3640684] = {'source_member_sha256': '646bd0470cee781c05c2d33c39d8480e32679f8ef7549668ba7f5466ae8a783e', 'source_code_sha256': '92e465215bf814686ac51194b2fd52328aa875f993f0dfab4a9049a8eb20643d', 'patched_member_sha256': '309580295967af0648ccc9e3c802e531882e2db2c5f2bd4958e19c972f50c74f', 'patched_code_sha256': 'c3128b99284963cf18edb987e439047626cb059d93f735bf6e8f2624b884bf1b'}
 
+# Actual target DOCKING_DISABLED=True is the sole reference to its True
+# constant. Preserve the target predicates/functions and change that one
+# assignment only; no earlier build's member hash or bytecode is reused.
+BUILD_PROFILES[3693609] = {
+    "source_member_sha256": "604f4776e2da3330e5a51e174f5af8ba0c1aba1b4c4b4e5fb4ecd3cb92659109",
+    "source_code_sha256": "6a55768bb219da14e9782825349e088db957e60562b5a4f4c44090294d411960",
+    "patched_member_sha256": "1a55f9a9a935d6b6908a1ea4f8761c8f0b4014a95341a3a30b0d2737e197fd64",
+    "patched_code_sha256": "0805b5927cc13ff3689b3875cfa501990b404f7ab0ca8e49e196ff37a156d48e",
+}
+
 class DockingPatchError(RuntimeError):
     pass
 

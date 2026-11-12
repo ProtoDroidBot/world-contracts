@@ -123,6 +123,25 @@ function Invoke-FrontierDiscovery {
     }
 }
 
+function Get-FrontierTrustedCaCount {
+    param([Parameter(Mandatory)] [string]$Thumbprint)
+    # The certificate provider can retain a pre-import store snapshot. Open a
+    # new native store handle for each read so post-import checks see the CA.
+    $store = [Security.Cryptography.X509Certificates.X509Store]::new(
+        [Security.Cryptography.X509Certificates.StoreName]::Root,
+        [Security.Cryptography.X509Certificates.StoreLocation]::CurrentUser
+    )
+    try {
+        $store.Open([Security.Cryptography.X509Certificates.OpenFlags]::ReadOnly)
+        return $store.Certificates.Find(
+            [Security.Cryptography.X509Certificates.X509FindType]::FindByThumbprint,
+            $Thumbprint,
+            $false
+        ).Count
+    }
+    finally { $store.Dispose() }
+}
+
 function Get-FrontierSha256 {
     param([Parameter(Mandatory)] [string]$Path)
     if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) {
@@ -460,6 +479,7 @@ Export-ModuleMember -Function @(
     'Get-FrontierPython312Path',
     'Invoke-FrontierDiscovery',
     'Get-FrontierSha256',
+    'Get-FrontierTrustedCaCount',
     'Test-FrontierSamePath',
     'Test-FrontierContainedPath',
     'Read-FrontierStageMarker',

@@ -1,11 +1,13 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
 const path = require("path");
+const config = require("../../config");
+const { usesFrontier3693609WireProfile } = require("../../space/destiny/stream/frontier3693609WireProfile");
 const log = require(path.join(__dirname, "../../utils/logger"));
 const { ITEM_FLAGS, SHIP_CATEGORY_ID, findItemById, grantItemsToCharacterLocation, listContainerItems, moveItemToLocation, moveItemsToLocationsAndUpdateItem, removeInventoryItem, updateInventoryItem, updateShipItem, } = require(path.join(__dirname, "../inventory/itemStore"));
 const { buildInventoryDogmaPrimeEntry, syncInventoryItemForSession, } = require(path.join(__dirname, "../character/characterState"));
 const { getCreationModule, getCreationTemplate, } = require(path.join(__dirname, "./creationStaticData"));
-const { validateCreationLayout, } = require(path.join(__dirname, "./creationLayoutValidation"));
+const { isInteriorCreationModule, validateCreationLayout, } = require(path.join(__dirname, "./creationLayoutValidation"));
 const { applyModifierGroups, appendDirectModifierEntries, buildEffectiveItemAttributeMap, buildShipResourceState, getAttributeIDByNames, getPassiveModifierEffectRecords, getModuleChargeGroupIDs, getTypeDogmaEffects, } = require(path.join(__dirname, "../fitting/liveFittingState"));
 const { buildGodmaShipEffectEvent, buildModuleAttributeChangeEvent, sendOnMultiEvent, } = require(path.join(__dirname, "../_shared/godmaMultiEvent"));
 const { currentFileTime, } = require(path.join(__dirname, "../_shared/serviceHelpers"));
@@ -218,8 +220,29 @@ function buildCreationIntrinsicShipAttributeModifierEntries(shipItem, moduleItem
         }
     }
     const baseMaxVelocity = toFiniteNumber(attributes && attributes[ATTRIBUTE_MAX_VELOCITY], 0);
+    const frontier3693609 = usesFrontier3693609WireProfile({
+        compatibilityProfile: config.clientCompatibilityProfile, clientBuild: config.clientBuild,
+    });
+    if (frontier3693609 && !Object.prototype.hasOwnProperty.call(attributes, ATTRIBUTE_THRUST)) {
+        // Native6250 defaults to zero. A missing value must not use the generic
+        // multiplier fallback of one when only an engine (without thrust) is on.
+        attributes[ATTRIBUTE_THRUST] = 0;
+        intrinsicEntries.push({ modifiedAttributeID: ATTRIBUTE_THRUST,
+            operation: DOGMA_OP_PRE_ASSIGNMENT, value: 0, stackingPenalized: false });
+    }
     applyModifiers(attributes, moduleModifierEntries);
     const thrust = Math.max(0, toFiniteNumber(attributes && attributes[ATTRIBUTE_THRUST], 0));
+    if (frontier3693609) {
+        // Executed exact369 CreationDogmaItem._add_derived_cap (source219) adds
+        // effective thrust, then multiplies the velocity cap by2e-7. Agility is
+        // independent. See creation-fuel-flight-oracle.json for the native oracle.
+        return [...intrinsicEntries,
+            { modifiedAttributeID: ATTRIBUTE_MAX_VELOCITY, operation: DOGMA_OP_MOD_ADD,
+                value: thrust, stackingPenalized: false },
+            { modifiedAttributeID: ATTRIBUTE_MAX_VELOCITY, operation: 4,
+                value: 2.0e-7, stackingPenalized: false },
+        ];
+    }
     const agility = Math.max(0, toFiniteNumber(attributes && attributes[ATTRIBUTE_AGILITY], 0));
     const maxVelocity = (baseMaxVelocity + thrust) * CREATION_FRICTION_CONSTANT * agility;
     const additiveVelocity = maxVelocity - baseMaxVelocity;
@@ -262,6 +285,10 @@ function normalizeCreationState(value, options = {}) {
     if (templateTypeID <= 0) {
         return null;
     }
+    const target369 = Number(require("../../config").clientBuild) === 3693609;
+    const normalizePartID = raw => target369
+        ? (raw !== null && raw !== undefined && Number.isSafeInteger(Number(raw)) && Number(raw) >= 0 ? Number(raw) : -1)
+        : toInt(raw, 0);
     const modules = (Array.isArray(value.modules) ? value.modules : [])
         .map((module) => {
         const typeID = toInt(module && module.typeID, 0);
@@ -275,19 +302,19 @@ function normalizeCreationState(value, options = {}) {
     const interiorPlacements = (Array.isArray(value.interiorPlacements) ? value.interiorPlacements : [])
         .map((placement) => ({
         itemID: toInt(placement && placement.itemID, 0),
-        partID: toInt(placement && placement.partID, 0),
+        partID: normalizePartID(placement && placement.partID),
         x: toFiniteNumber(placement && placement.x, 0),
         y: toFiniteNumber(placement && placement.y, 0),
         z: toFiniteNumber(placement && placement.z, 0),
         rotation: normalizeRotation(placement && placement.rotation, 3),
     }))
-        .filter((placement) => placement.itemID > 0 && placement.partID > 0);
+        .filter((placement) => placement.itemID > 0 && placement.partID >= (target369 ? 0 : 1));
     const hardpoints = (Array.isArray(value.hardpoints) ? value.hardpoints : [])
         .map((hardpoint) => ({
         interiorItemID: toInt(hardpoint && hardpoint.interiorItemID, 0),
         hardpointIndex: Math.max(0, toInt(hardpoint && hardpoint.hardpointIndex, 0)),
         creationID: toInt(hardpoint && hardpoint.creationID, 0),
-        partID: toInt(hardpoint && hardpoint.partID, 0),
+        partID: normalizePartID(hardpoint && hardpoint.partID),
         x: toFiniteNumber(hardpoint && hardpoint.x, 0),
         y: toFiniteNumber(hardpoint && hardpoint.y, 0),
         z: toFiniteNumber(hardpoint && hardpoint.z, 0),
@@ -296,7 +323,7 @@ function normalizeCreationState(value, options = {}) {
             ? toInt(hardpoint.attachedItemID, 0) || null
             : null,
     }))
-        .filter((hardpoint) => hardpoint.interiorItemID > 0 && hardpoint.partID > 0);
+        .filter((hardpoint) => hardpoint.interiorItemID > 0 && hardpoint.partID >= (target369 ? 0 : 1));
     return {
         version: CREATION_STATE_VERSION,
         templateTypeID,
@@ -358,6 +385,21 @@ function buildCreationSeedPlan(template) {
         });
     });
     return plan.filter((entry) => entry.typeID > 0);
+}
+/** Pure grant descriptions for the authored template; inventory assigns IDs. */
+function buildCreationSeedGrants(template) {
+    return buildCreationSeedPlan(template).map(entry => ({
+        itemType: entry.typeID,
+        quantity: 1,
+        options: {
+            individualItems: true,
+            singleton: 1,
+            ...(getTypeDogmaEffects(entry.typeID).has(CREATION_ONLINE_EFFECT_ID)
+                ? { moduleState: { online: entry.kind === "exterior" && usesFrontier3693609WireProfile({
+                            compatibilityProfile: config.clientCompatibilityProfile, clientBuild: config.clientBuild,
+                        }) } } : {}),
+        },
+    }));
 }
 function buildSeededCreationState(template, creationID, plan, createdItems) {
     const interiors = Array.isArray(template && template.interior_modules)
@@ -480,6 +522,10 @@ function ensureCreationState(item, characterID) {
         if (!reconciliation.success) {
             return reconciliation;
         }
+        const exteriorRepair = repair3693609AttachedExteriorOnlineState(canonicalItem, characterID, existing);
+        if (!exteriorRepair.success) {
+            return exteriorRepair;
+        }
         return {
             success: true,
             data: {
@@ -494,17 +540,7 @@ function ensureCreationState(item, characterID) {
     const plan = buildCreationSeedPlan(template);
     // Only effect-16 components have a manual online action. Passive parts keep
     // their authored behavior, while power-controlled template parts start off.
-    const grantResult = grantItemsToCharacterLocation(characterID, canonicalItem.itemID, HIDDEN_CREATION_MODULE_FLAG_ID, plan.map((entry) => ({
-        itemType: entry.typeID,
-        quantity: 1,
-        options: {
-            individualItems: true,
-            singleton: 1,
-            ...(getTypeDogmaEffects(entry.typeID).has(CREATION_ONLINE_EFFECT_ID)
-                ? { moduleState: { online: false } }
-                : {}),
-        },
-    })));
+    const grantResult = grantItemsToCharacterLocation(characterID, canonicalItem.itemID, HIDDEN_CREATION_MODULE_FLAG_ID, buildCreationSeedGrants(template));
     if (!grantResult.success) {
         return grantResult;
     }
@@ -536,6 +572,82 @@ function ensureCreationState(item, characterID) {
             createdItems,
         },
     };
+}
+function get3693609AttachedExteriorParents(item, characterID, state) {
+    const parents = new Map();
+    if (!usesFrontier3693609WireProfile({ compatibilityProfile: config.clientCompatibilityProfile,
+        clientBuild: config.clientBuild }))
+        return parents;
+    const shipID = toInt(item?.itemID, 0), ownerID = toInt(characterID, 0);
+    const modules = new Map((state?.modules || []).map(module => [module.itemID, module]));
+    const candidates = new Map();
+    const providerSlots = new Map();
+    const interiorIDs = new Set((state?.interiorPlacements || []).map(row => row.itemID));
+    for (const point of state?.hardpoints || []) {
+        const childID = toInt(point.attachedItemID, 0);
+        if (childID <= 0)
+            continue;
+        const rows = candidates.get(childID) || [];
+        rows.push(point);
+        candidates.set(childID, rows);
+        const slotKey = `${point.interiorItemID}:${point.hardpointIndex}`;
+        providerSlots.set(slotKey, (providerSlots.get(slotKey) || 0) + 1);
+    }
+    const ownedFitted = (id, declaration) => {
+        const row = declaration && findItemById(id);
+        return row && toInt(row.ownerID, 0) === ownerID && toInt(row.locationID, 0) === shipID &&
+            toInt(row.flagID, 0) === CREATION_FITTING_FLAG_ID &&
+            toInt(row.typeID, 0) === toInt(declaration.typeID, 0) ? row : null;
+    };
+    for (const [childID, points] of candidates) {
+        if (points.length !== 1)
+            continue;
+        const point = points[0], parentID = toInt(point.interiorItemID, 0);
+        if (parentID === childID || interiorIDs.has(childID) ||
+            providerSlots.get(`${parentID}:${point.hardpointIndex}`) !== 1 ||
+            toInt(point.creationID, 0) !== shipID ||
+            (state.interiorPlacements || []).filter(row => row.itemID === parentID).length !== 1)
+            continue;
+        const child = ownedFitted(childID, modules.get(childID));
+        const parent = ownedFitted(parentID, modules.get(parentID));
+        if (!child || !parent)
+            continue;
+        const childPlacement = getCreationModule(child.typeID)?.placement;
+        const parentDefinition = getCreationModule(parent.typeID);
+        const parentPlacement = parentDefinition?.placement;
+        const slot = Number.isSafeInteger(point.hardpointIndex) && point.hardpointIndex >= 0
+            ? parentPlacement?.hardpoints?.[point.hardpointIndex] : null;
+        if (!slot || !isInteriorCreationModule(parentDefinition) || Array.isArray(parentPlacement?.compatible_hardpoints) ||
+            !Array.isArray(childPlacement?.compatible_hardpoints) ||
+            !childPlacement.compatible_hardpoints.includes(slot))
+            continue;
+        parents.set(childID, parent);
+    }
+    return parents;
+}
+function repair3693609AttachedExteriorOnlineState(item, characterID, state) {
+    const previous = [];
+    for (const childID of get3693609AttachedExteriorParents(item, characterID, state).keys()) {
+        const child = findItemById(childID);
+        if (!getTypeDogmaEffects(child.typeID).has(CREATION_ONLINE_EFFECT_ID) ||
+            child.moduleState?.online !== false)
+            continue;
+        // Inferred local server policy from exact native contracts: QA fitting
+        // deliberately skips exterior online RPCs and management forbids them.
+        // Repair only valid owned attachments seeded inaccessible by our former
+        // all-off rule. Parent power is separately required in effective context.
+        const result = updateInventoryItem(childID, row => ({ ...row,
+            moduleState: { ...(row.moduleState || {}), online: true } }));
+        if (!result.success) {
+            for (const saved of previous.reverse())
+                updateInventoryItem(saved.itemID, saved);
+            return result;
+        }
+        previous.push(child);
+    }
+    if (previous.length)
+        log.info(`[creation] Repaired dependent exterior enabled state ship=${item.itemID} count=${previous.length}`);
+    return { success: true };
 }
 function buildDiagnostic(code, change = null, params = {}) {
     return {
@@ -683,11 +795,13 @@ function resolveCreationCapacitorCapacity(state, characterID, options = {}) {
 function transitionBlackstartCapacitorCapacity(shipItem, previousCapacityState, nextCapacityState) {
     const previousBlackstartCapacity = Math.max(0, toFiniteNumber(previousCapacityState && previousCapacityState.blackstartCapacity, 0));
     const nextBlackstartCapacity = Math.max(0, toFiniteNumber(nextCapacityState && nextCapacityState.blackstartCapacity, 0));
-    if (previousBlackstartCapacity === nextBlackstartCapacity) {
-        return { item: shipItem, lostEnergy: 0 };
-    }
     const previousCapacity = Math.max(0, toFiniteNumber(previousCapacityState && previousCapacityState.capacitorCapacity, 0));
     const nextCapacity = Math.max(0, toFiniteNumber(nextCapacityState && nextCapacityState.capacitorCapacity, 0));
+    if (previousBlackstartCapacity === nextBlackstartCapacity &&
+        (!usesFrontier3693609WireProfile({ compatibilityProfile: config.clientCompatibilityProfile,
+            clientBuild: config.clientBuild }) || previousCapacity === nextCapacity)) {
+        return { item: shipItem, lostEnergy: 0 };
+    }
     const previousRatio = Math.max(0, Math.min(1, toFiniteNumber(shipItem?.conditionState?.charge, 1)));
     const previousEnergy = previousCapacity * previousRatio;
     // Capacity changes never mint capacitor energy. When a Blackstart Cell is
@@ -782,7 +896,7 @@ function stageCreationChanges(state, template, creationID, characterID, changes,
             const source = validateOwnedSourceItem(itemID, typeID, characterID, change, allowedOwnerIDs);
             if (!definition ||
                 !definition.placement ||
-                !definition.placement.occupancy ||
+                !isInteriorCreationModule(definition) ||
                 !validatePart(template, toInt(change.partID, 0)) ||
                 source.diagnostic) {
                 return {
@@ -1342,6 +1456,9 @@ function setCreationPowerState(item, characterID, poweredOff, session = null) {
     if (!ensured.success) {
         return ensured;
     }
+    const beforeOnline = usesFrontier3693609WireProfile({
+        compatibilityProfile: config.clientCompatibilityProfile, clientBuild: config.clientBuild,
+    }) ? snapshotCreationEffectiveOnline(ensured.data.item, characterID, ensured.data.state) : null;
     const state = { ...ensured.data.state, poweredOff: poweredOff === true };
     const updateResult = updateShipItem(item.itemID, (currentItem) => ({
         ...currentItem,
@@ -1351,6 +1468,13 @@ function setCreationPowerState(item, characterID, poweredOff, session = null) {
         return updateResult;
     }
     if (ensured.data.state.poweredOff !== state.poweredOff) {
+        if (beforeOnline) {
+            const serverTime = session && session._space && typeof session._space.simFileTime === "bigint"
+                ? session._space.simFileTime : currentFileTime();
+            const events = buildCreationEffectiveOnlineEvents(characterID, item.itemID, beforeOnline, snapshotCreationEffectiveOnline(updateResult.data, characterID, state), serverTime);
+            if (events.length > 0)
+                sendOnMultiEvent(session, events, serverTime);
+        }
         notifyCreationStateChanged({
             reason: "power_state",
             session,
@@ -1455,15 +1579,12 @@ function stageFuelBlisterTransition(shipItem, creationState, characterID, module
         },
     };
 }
-function getCreationDogmaContext(item, characterID) {
-    const ensured = ensureCreationState(item, characterID);
-    if (!ensured.success) {
-        return ensured;
-    }
-    const shipID = toInt(ensured.data.item && ensured.data.item.itemID, 0);
+function buildCreationEffectiveModuleItems(item, characterID, state) {
+    const shipID = toInt(item && item.itemID, 0);
     const ownerID = toInt(characterID, 0);
-    const poweredOff = ensured.data.state.poweredOff === true;
-    const moduleItems = ensured.data.state.modules
+    const poweredOff = state.poweredOff === true;
+    const exteriorParents = get3693609AttachedExteriorParents(item, characterID, state);
+    return state.modules
         .map((module) => {
         const source = findItemById(module.itemID);
         if (!source ||
@@ -1478,11 +1599,37 @@ function getCreationDogmaContext(item, characterID) {
                 ...(source.moduleState || {}),
                 online: toInt(source.typeID, 0) === TYPE_BLACKSTART_CELL
                     ? isCreationModuleOnline(source)
-                    : !poweredOff && isCreationModuleOnline(source),
+                    : !poweredOff && isCreationModuleOnline(source) && (!usesFrontier3693609WireProfile({ compatibilityProfile: config.clientCompatibilityProfile,
+                        clientBuild: config.clientBuild }) ||
+                        !Array.isArray(getCreationModule(source.typeID)?.placement?.compatible_hardpoints) ||
+                        (exteriorParents.has(source.itemID) && isCreationModuleOnline(exteriorParents.get(source.itemID)))),
             },
         };
     })
         .filter(Boolean);
+}
+function snapshotCreationEffectiveOnline(item, characterID, state) {
+    return new Map(buildCreationEffectiveModuleItems(item, characterID, state)
+        .filter(module => getTypeDogmaEffects(module.typeID).has(CREATION_ONLINE_EFFECT_ID))
+        .map(module => [module.itemID, module.moduleState.online === true]));
+}
+function buildCreationEffectiveOnlineEvents(characterID, creationID, before, after, serverTime) {
+    const events = [];
+    for (const [moduleID, online] of after) {
+        const previous = before.get(moduleID);
+        if (typeof previous !== "boolean" || online === previous)
+            continue;
+        events.push(buildModuleAttributeChangeEvent(characterID, moduleID, ATTRIBUTE_IS_ONLINE, online ? 1 : 0, previous ? 1 : 0, serverTime));
+        events.push(buildGodmaShipEffectEvent(moduleID, characterID, creationID, CREATION_ONLINE_EFFECT_ID, serverTime, { isStart: online ? 1 : 0, shouldStart: online ? 1 : 0 }));
+    }
+    return events;
+}
+function getCreationDogmaContext(item, characterID) {
+    const ensured = ensureCreationState(item, characterID);
+    if (!ensured.success) {
+        return ensured;
+    }
+    const moduleItems = buildCreationEffectiveModuleItems(ensured.data.item, characterID, ensured.data.state);
     const moduleModifierEntries = buildCreationShipAttributeModifierEntries(moduleItems);
     return {
         success: true,
@@ -1559,6 +1706,15 @@ function setCreationModuleOnlineState(item, characterID, moduleItemID, online, s
         return { success: false, errorMsg: "CREATION_MODULE_ABILITY_NOT_FOUND" };
     }
     const previousOnline = isCreationModuleOnline(moduleItem);
+    if (get3693609AttachedExteriorParents(ensured.data.item, characterID, ensured.data.state).has(numericModuleItemID)) {
+        // Exact native management forbids toggling an attached exterior directly;
+        // its provider is the control point. Reject rather than acknowledge an
+        // offline command which the dependent-child repair would immediately undo.
+        return { success: false, errorMsg: "CREATION_MODULE_ABILITY_NOT_FOUND" };
+    }
+    const beforeEffectiveOnline = usesFrontier3693609WireProfile({
+        compatibilityProfile: config.clientCompatibilityProfile, clientBuild: config.clientBuild,
+    }) ? snapshotCreationEffectiveOnline(ensured.data.item, characterID, ensured.data.state) : null;
     const nextOnline = online === true;
     const previousCapacitorCapacity = resolveCreationCapacitorCapacity(ensured.data.state, characterID, { onlineOverrides: new Map([[numericModuleItemID, previousOnline]]) });
     const nextCapacitorCapacity = resolveCreationCapacitorCapacity(ensured.data.state, characterID, { onlineOverrides: new Map([[numericModuleItemID, nextOnline]]) });
@@ -1595,17 +1751,21 @@ function setCreationModuleOnlineState(item, characterID, moduleItemID, online, s
         session._space &&
         typeof session._space.simFileTime === "bigint") ? session._space.simFileTime : currentFileTime();
     if (previousOnline !== nextOnline) {
-        const subEvents = [];
-        subEvents.push(buildModuleAttributeChangeEvent(characterID, numericModuleItemID, ATTRIBUTE_IS_ONLINE, nextOnline ? 1 : 0, previousOnline ? 1 : 0, serverTime));
-        subEvents.push(buildGodmaShipEffectEvent(numericModuleItemID, characterID, item.itemID, CREATION_ONLINE_EFFECT_ID, serverTime, {
-            isStart: nextOnline ? 1 : 0,
-            shouldStart: nextOnline ? 1 : 0,
-        }));
+        // Native Creation dogma aggregates every active effect16 directly. Keep
+        // cached child effects synchronized with effective provider/global power,
+        // rather than exposing their internally enabled but unpowered state.
+        const subEvents = beforeEffectiveOnline
+            ? buildCreationEffectiveOnlineEvents(characterID, item.itemID, beforeEffectiveOnline, snapshotCreationEffectiveOnline(ensured.data.item, characterID, ensured.data.state), serverTime)
+            : [buildModuleAttributeChangeEvent(characterID, numericModuleItemID, ATTRIBUTE_IS_ONLINE, nextOnline ? 1 : 0, previousOnline ? 1 : 0, serverTime), buildGodmaShipEffectEvent(numericModuleItemID, characterID, item.itemID, CREATION_ONLINE_EFFECT_ID, serverTime, {
+                    isStart: nextOnline ? 1 : 0,
+                    shouldStart: nextOnline ? 1 : 0,
+                })];
         if (toInt(moduleItem.typeID, 0) === TYPE_FUEL_BLISTER) {
             subEvents.push(buildModuleAttributeChangeEvent(characterID, numericModuleItemID, ATTRIBUTE_RESERVE_FUEL_CHARGE, toFiniteNumber(fuelTransition.moduleStatePatch &&
                 fuelTransition.moduleStatePatch.reserveFuelCharge, toFiniteNumber(moduleItem.moduleState && moduleItem.moduleState.reserveFuelCharge, 0)), toFiniteNumber(moduleItem.moduleState && moduleItem.moduleState.reserveFuelCharge, 0), serverTime));
         }
-        sendOnMultiEvent(session, subEvents, serverTime);
+        if (subEvents.length > 0)
+            sendOnMultiEvent(session, subEvents, serverTime);
         notifyCreationStateChanged({
             reason: "module_online_state",
             session,
@@ -1637,7 +1797,9 @@ module.exports = {
     CREATION_STATE_VERSION,
     HIDDEN_CREATION_MODULE_FLAG_ID,
     buildCreationSeedPlan,
+    buildCreationSeedGrants,
     buildSeededCreationState,
+    customInfoWithCreationState,
     buildCreationIntrinsicShipAttributeModifierEntries,
     buildCreationShipAttributeModifierEntries,
     commitCreationDraft,

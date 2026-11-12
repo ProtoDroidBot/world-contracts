@@ -1,0 +1,157 @@
+{
+  "archive": {
+    "changed": [
+      {
+        "member": "frontier/beta.pyc",
+        "ordinal": 5119,
+        "sourceSha256": "8d8a8b19f3eb3317cb9c90a75e852aa26771d9d44a2058971528062fc2aaa54f",
+        "targetSha256": "2a14b5de8ad749b14336e276a859338cf3d43ae7c923c660c140be04b1dcef00"
+      },
+      {
+        "member": "frontier/shell/common/const.pyc",
+        "ordinal": 6727,
+        "sourceSha256": "eaf6b58ea53af66851527e775ecfaeba06fef5ede4b52d7f40cce8dac79ff738",
+        "targetSha256": "4c14687cc93afeaf333909efd24859a075e4111e3aa8b76b949ac268a6108785"
+      },
+      {
+        "member": "menucheckers/celestialCheckers.pyc",
+        "ordinal": 7523,
+        "sourceSha256": "604f4776e2da3330e5a51e174f5af8ba0c1aba1b4c4b4e5fb4ecd3cb92659109",
+        "targetSha256": "1a55f9a9a935d6b6908a1ea4f8761c8f0b4014a95341a3a30b0d2737e197fd64"
+      }
+    ],
+    "duplicateOccurrencesPreserved": true,
+    "occurrences": 12340,
+    "unchangedOccurrences": 12337
+  },
+  "build": 3693609,
+  "cache": {
+    "aggregateSha256": "7474fcf0e80dba3455e4c0dc9af852f483ddb07a9d3252715f0b29645eb67292",
+    "allBytesCompared": true,
+    "allFileIdentitiesDistinct": true,
+    "bytes": 21526684058,
+    "files": 56945,
+    "indexedMd5AndSizeVerified": 49514,
+    "mode": "copy"
+  },
+  "disposableCopyProbe": {
+    "alteredNativeRejected": true,
+    "idempotent": true,
+    "restoredOriginalBytes": true,
+    "scope": "Disposable native/archive copies only; completed stage read-only",
+    "unsupportedBuildRejected": true
+  },
+  "exefileAuthenticode": {
+    "signerSubject": "CN=Fenris Creations hf., OU=Fenris Creations, O=Fenris Creations hf., L=Reykjavik, C=IS, SERIALNUMBER=4506973469, OID.2.5.4.15=Private Organization, OID.1.3.6.1.4.1.311.60.2.1.3=IS",
+    "signerThumbprint": "EE68BC5FFD34515CDAC625A8AF4413A1D0A0AAB8",
+    "status": "Valid"
+  },
+  "format": "evejs-frontier-stage-verification-v1",
+  "gameplayValidated": false,
+  "independentTls": {
+    "caSha256": "0e4e690579febc29604f4342ff672c49a7b8b751607db8bd72747dd0ec53b56d",
+    "gatewaySha256": "ca2a854c2c021756298acbef035e87e1a73e39c64dfe615da881becb13dc59b5",
+    "hostnames": {
+      "gateway": [
+        "app.launchdarkly.com",
+        "clientstream.launchdarkly.com",
+        "clientsdk.launchdarkly.com",
+        "dev-public-gateway.evetech.net",
+        "events.launchdarkly.com",
+        "public-gateway.evetech.net",
+        "stream.launchdarkly.com",
+        "localhost"
+      ],
+      "xmpp": [
+        "localhost"
+      ]
+    },
+    "ipAddresses": {
+      "gateway": [
+        "127.0.0.1"
+      ],
+      "xmpp": [
+        "127.0.0.1"
+      ]
+    },
+    "liveTlsConnectionValidated": false,
+    "method": "Node native X509 issuer checks, signatures, dates, serverAuth, required DNS names and IP addresses; Python OpenSSL bundle loading",
+    "valid": true,
+    "xmppSha256": "8828d88be4b27adf9efebeec7980b7df9d7d2910e12129021415bc58a1d8700d"
+  },
+  "installedBytes": 1361771770,
+  "installedFileIdentitiesDistinct": true,
+  "installedFiles": 437,
+  "installedIndexedMd5AndSizeVerified": 437,
+  "manifest": {
+    "onlyTargetDigestSpansChanged": true,
+    "targets": [
+      "root:/bin64/packages/certifi\\cacert.pem",
+      "root:/bin64\\blue.pyd",
+      "root:/bin64\\cacert.pem",
+      "root:/bin64\\exefile.exe",
+      "root:\\code.ccp"
+    ],
+    "trailerSha256": "a3f36fb0b495b5b578350b7a84368030b7c05b88179fac69c3a4a777f0c8d35e"
+  },
+  "nativeBlue": {
+    "certificateOverlayStripped": true,
+    "independentPeChecksumVerified": true,
+    "onlyApprovedSpansChanged": true,
+    "sourceSha256": "d07af4826292d545ebc3d51a96d386eab29e78ed7d78f4e46bd5b6bbd7127797",
+    "targetSha256": "8d17dba6c0f7317e0a241eb89cb90032fda5ea847452a7b18dafd79b5f45823c"
+  },
+  "nativeLaunchValidated": false,
+  "platformScope": "Windows stage files and TLS offline; no client launch",
+  "retailUnchanged": true,
+  "retailUnchangedScope": "All source-manifest file receipts verified before/after; every installed source file and indexed cache payload matches the pinned launcher/resource indexes.",
+  "source": "D:\\carbonengine-stuff_EF\\EveJS-Frontier\\clientbuilds\\E6C7mc-Stillness-3693609\\stillness",
+  "sourceFilesPinned": 16,
+  "sourceManifestSha256": "375b10e76ccceb91dd479589c0bbd03fb37ce3d3cfbb5504d994e143990c9aac",
+  "stage": "D:\\carbonengine-stuff_EF\\EveJS-Frontier\\_local\\frontier-client-stage\\3693609",
+  "valid": true,
+  "recorded": "2026-11-12",
+  "actualVerifierOutput": {
+    "path": "_local/frontier-evidence/3693609/staging-receipt.json",
+    "sha256": "5879458ea0131c5fdee2ef1ac6fa301cb5408d50d08d6eb1aaec1b8ff4a55bbc"
+  },
+  "windowsPlatform": {
+    "exefileAuthenticode": "Valid",
+    "caTrustedCurrentUser": true,
+    "windowsRootTrustRequiredBeforeLaunch": false,
+    "trustScope": "staged-bundles-and-windows-root",
+    "trustStoreChange": {
+      "beforeCount": 49,
+      "afterCount": 50,
+      "added": [
+        "6B21BFCC42657EB7EF3B3238B522751AE9AACD66"
+      ],
+      "removed": [],
+      "userAuthorizedThumbprint": "6B21BFCC42657EB7EF3B3238B522751AE9AACD66",
+      "explicitlyAuthorizedByUser": true
+    }
+  },
+  "repeatVerification": {
+    "patchThenHostRepeatThenNormalTrustedCheckPassed": true,
+    "unchangedFields": [
+      "blueSha256",
+      "codeCcpSha256",
+      "manifestSha256",
+      "manifestTrailerSha256",
+      "exefileSha256",
+      "backup",
+      "caFingerprintSha256"
+    ],
+    "hashes": {
+      "blueSha256": "8d17dba6c0f7317e0a241eb89cb90032fda5ea847452a7b18dafd79b5f45823c",
+      "codeCcpSha256": "4829066e02fd2c9e74f26bc2d5f5c5656ef25b3eae39ae2d9269d68271e5e8ea",
+      "manifestSha256": "56963488a001a23fa28cfad5ca53749ad207a48216de354c852dd7b291c92584",
+      "manifestTrailerSha256": "a3f36fb0b495b5b578350b7a84368030b7c05b88179fac69c3a4a777f0c8d35e",
+      "exefileSha256": "24312d61a3cc8d06dcae8a9d13e48f3a63fc844f81f0ffafc8112501fb93df02",
+      "backup": "D:\\carbonengine-stuff_EF\\EveJS-Frontier\\_local\\frontier-client-stage\\3693609\\.evejs-backups\\frontier-client-20261112-071515",
+      "caFingerprintSha256": "0e4e690579febc29604f4342ff672c49a7b8b751607db8bd72747dd0ec53b56d"
+    },
+    "initialFileOnlyPreparationPreservedWindowsTrust": true
+  },
+  "acceptance": "Windows file staging, source/cache isolation, local certificate chains and current-user CA trust verified. Native client execution, live TLS, login, rendering and gameplay remain unvalidated."
+}

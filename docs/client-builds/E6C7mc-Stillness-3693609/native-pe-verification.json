@@ -1,0 +1,24 @@
+{
+  "format": "evejs-frontier-native-profile-verification-v1",
+  "build": 3693609,
+  "sourceSha256": "d07af4826292d545ebc3d51a96d386eab29e78ed7d78f4e46bd5b6bbd7127797",
+  "targetSha256": "8d17dba6c0f7317e0a241eb89cb90032fda5ea847452a7b18dafd79b5f45823c",
+  "controlFlow": {
+    "instructionReferencesVerified": 19,
+    "functionBoundsAndHashesVerified": 2,
+    "negativeErrorPathPreserved": true,
+    "errorStringAndResultByteConsumerVerified": true
+  },
+  "copiedPairPatchCheckRestore": true,
+  "idempotent": true,
+  "tamperedSourceAndTargetRejected": true,
+  "partialPatchRejected": true,
+  "onlyDeclaredPeChanges": true,
+  "sourceInputsUnchanged": true,
+  "sourceManifestTargetsMatch": true,
+  "sourceFilesVerified": 8,
+  "sourceAuthenticodeTrustValidated": false,
+  "fullClientStageValidated": false,
+  "nativeLaunchValidated": false,
+  "scope": "Offline exact-build PE/native-cache copies only; stage, TLS and gameplay acceptance remain separate."
+}

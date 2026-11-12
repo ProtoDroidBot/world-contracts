@@ -102,6 +102,31 @@ test("discovers historical clients without collision bundles and omits unavailab
     assert.deepEqual(record.metadata, selected.metadata);
     assert.equal(Object.hasOwn(record.files, "collisionBundle"), false);
 });
+test("discovers 3693609 without packaged geography and keeps its nearest cache", (t) => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "frontier-server-fed-geography-"));
+    t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+    // The surrounding client collection may have a different, incomplete cache.
+    fs.mkdirSync(path.join(root, "ResFiles"), { recursive: true });
+    const clientRoot = path.join(root, "E6C7mc-Stillness-3693609");
+    const buildRoot = makeWindowsFixture(clientRoot, "stillness", 3693609, {
+        codename: "cycle-7",
+        branch: "//frontier/cycle-7",
+    });
+    fs.rmSync(path.join(buildRoot, "bin64", "staticdata", "mapObjects.db"));
+    for (const explicitRoot of [clientRoot, buildRoot]) {
+        const selected = selectBuild(discoverFrontierClients({ clientRoot: explicitRoot }), 3693609);
+        assert.equal(selected.metadata.build, 3693609);
+        assert.equal(selected.metadata.branch, "//frontier/cycle-7");
+        assert.equal(Object.hasOwn(selected.files, "mapObjects"), false);
+        assert.equal(selected.resFilesRoot, fs.realpathSync.native(path.join(clientRoot, "ResFiles")));
+    }
+    const result = spawnSync(process.execPath, [DISCOVERY_CLI, "--client-root", clientRoot, "--build", "3693609", "--json"], { encoding: "utf8" });
+    assert.equal(result.status, 0, result.stderr);
+    const record = JSON.parse(result.stdout);
+    assert.equal(record.metadata.build, 3693609);
+    assert.equal(Object.hasOwn(record.files, "mapObjects"), false);
+    assert.equal(record.files.collisionBundle, fs.realpathSync.native(path.join(buildRoot, "bin64", "bundle.collision")));
+});
 test("preserves discovery of the existing macOS SharedCache app layout", (t) => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "frontier-macos-"));
     t.after(() => fs.rmSync(root, { recursive: true, force: true }));

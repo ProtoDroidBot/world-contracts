@@ -9,6 +9,7 @@ param(
     [switch]$CopyResFiles,
     [switch]$Clean,
     [switch]$NoPatch,
+    [switch]$SkipRootTrust,
     [switch]$Status,
     [switch]$DryRun
 )
@@ -263,6 +264,16 @@ function Remove-OwnedStage {
 Assert-NoReparsePathChain -Path $StagingBase
 $client = Invoke-FrontierDiscovery -RepoRoot $RepoRoot -SourceRoot $SourceRoot -Build $Build
 $Build = [int]$client.metadata.build
+if ($Build -eq 3693609) {
+    if (-not $PSBoundParameters.ContainsKey('StagingBase')) {
+        $StagingBase = [IO.Path]::GetFullPath((Join-Path $RepoRoot '_local\frontier-client-stage'))
+        Assert-NoReparsePathChain -Path $StagingBase
+    }
+    if ($PSBoundParameters.ContainsKey('CopyResFiles') -and -not $CopyResFiles) {
+        throw 'Build 3693609 staging requires a copied ResFiles cache for source isolation.'
+    }
+    $CopyResFiles = $true
+}
 $SourceBuild = [IO.Path]::GetFullPath([string]$client.buildRoot)
 $SourceResFiles = [IO.Path]::GetFullPath([string]$client.resFilesRoot)
 $NativeBlue = [string]$client.nativeBlueName
@@ -324,7 +335,7 @@ if ($existingMarker -and -not $stageMatchesSelectedSource -and -not $Clean) {
 }
 
 if ($Clean -and $existingMarker) {
-    if ($existingMarker.sourceSync) {
+    if ($existingMarker.PSObject.Properties['sourceSync'] -and $existingMarker.sourceSync) {
         throw 'Cannot clean a stage whose source client was intentionally synced. Restore the original source from its recorded base-sync backup first.'
     }
     Assert-StagedClientNotRunning -StageRoot $StageRoot -ExpectedBuild $Build
@@ -342,7 +353,7 @@ if ($existingMarker) {
     $before = $marker.retailHashesBefore
     foreach ($property in $before.PSObject.Properties) {
         $expected = [string]$property.Value
-        if ($marker.sourceSync -and $marker.sourceSync.targetHashes) {
+        if ($marker.PSObject.Properties['sourceSync'] -and $marker.sourceSync -and $marker.sourceSync.targetHashes) {
             $synced = $marker.sourceSync.targetHashes.PSObject.Properties[$property.Name]
             if ($synced) { $expected = [string]$synced.Value }
         }
@@ -354,7 +365,7 @@ if ($existingMarker) {
     if ($marker.patchState -eq 'complete') {
         $null = Get-ValidatedStageMarker -StageRoot $StageRoot `
             -ExpectedBuild $Build -ExpectedResFilesTarget $SourceResFiles
-        & (Join-Path $RepoRoot 'PatchFrontierClientTrust.ps1') -StagedRoot $StageRoot -Check
+        & (Join-Path $RepoRoot 'PatchFrontierClientTrust.ps1') -StagedRoot $StageRoot -Check -SkipRootTrust:$SkipRootTrust
         return
     }
 } else {
@@ -372,14 +383,14 @@ if ($existingMarker) {
         Write-Host "[evejs-frontier] Copying the immutable build tree into $StageRoot ..."
         & robocopy.exe $SourceBuild $initializing /E /COPY:DAT /DCOPY:DAT /R:2 /W:1 /XJ /NFL /NDL /NP /NJH /NJS
         $copyExit = $LASTEXITCODE
-        if ($copyExit -gt 7) { throw "robocopy failed with exit code $copyExit" }
+        if ($copyExit -lt 0 -or $copyExit -gt 7) { throw "robocopy failed with exit code $copyExit" }
 
         $resFilesPath = Join-Path $initializing 'ResFiles'
         if ($CopyResFiles) {
             New-Item -ItemType Directory -Path $resFilesPath | Out-Null
             Write-Host '[evejs-frontier] Copying the complete ResFiles cache (this can take a while) ...'
-            & robocopy.exe $SourceResFiles $resFilesPath /E /COPY:DAT /DCOPY:DAT /R:2 /W:1 /XJ /NFL /NDL /NP /NJH /NJS
-            if ($LASTEXITCODE -gt 7) { throw "ResFiles robocopy failed with exit code $LASTEXITCODE" }
+            & robocopy.exe $SourceResFiles $resFilesPath /E /COPY:DAT /DCOPY:DAT /MT:16 /R:2 /W:1 /XJ /NFL /NDL /NP /NJH /NJS
+            if ($LASTEXITCODE -lt 0 -or $LASTEXITCODE -gt 7) { throw "ResFiles robocopy failed with exit code $LASTEXITCODE" }
             $resFiles = [ordered]@{
                 mode = 'copy'
                 path = (Join-Path $StageRoot 'ResFiles')
@@ -449,6 +460,7 @@ if ($existingMarker) {
             )
             caFingerprintSha256 = $null
             clientPatchBackup = $null
+            sourceSync = $null
             resFiles = $resFiles
             bootCryptoPack = 'Placebo'
             patchState = 'unpatched'
@@ -491,7 +503,7 @@ if ($existingMarker) {
 if (-not $NoPatch) {
     $null = Get-ValidatedStageMarker -StageRoot $StageRoot `
         -ExpectedBuild $Build -ExpectedResFilesTarget $SourceResFiles
-    & (Join-Path $RepoRoot 'PatchFrontierClientTrust.ps1') -StagedRoot $StageRoot
+    & (Join-Path $RepoRoot 'PatchFrontierClientTrust.ps1') -StagedRoot $StageRoot -SkipRootTrust:$SkipRootTrust
 } else {
     Write-Output "[evejs-frontier] Unpatched isolated stage: $StageRoot"
 }

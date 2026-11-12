@@ -1,3 +1,5 @@
+"use strict";
+Object.defineProperty(exports, "__esModule", { value: true });
 const path = require("path");
 const { isDeepStrictEqual } = require("util");
 const { performance } = require("perf_hooks");
@@ -3853,6 +3855,7 @@ function consumeInventoryItemsAndUpdateItem(consumptionRequests, itemId, updater
         return { success: false, errorMsg: "INVALID_CONSUME_REQUEST" };
     }
     const previousItems = readItems();
+    const expectedMutationVersion = itemMutationVersion;
     const items = cloneValue(previousItems);
     const target = normalizeInventoryItem(items[String(targetItemID)]);
     if (!target)
@@ -3893,7 +3896,9 @@ function consumeInventoryItemsAndUpdateItem(consumptionRequests, itemId, updater
         const previousData = cloneValue(source);
         if (source.singleton === 1 || quantity === available) {
             delete items[String(sourceItemID)];
-            repo.setTransientPath(ITEMS_TABLE, `/${String(sourceItemID)}`, false);
+            if (options.initializeCreationForOwner === undefined) {
+                repo.setTransientPath(ITEMS_TABLE, `/${String(sourceItemID)}`, false);
+            }
             changes.push({ removed: true, previousData, item: null });
         }
         else {
@@ -3927,9 +3932,119 @@ function consumeInventoryItemsAndUpdateItem(consumptionRequests, itemId, updater
             errorMsg: String(error && error.code || error && error.message || "ITEM_UPDATE_FAILED"),
         };
     }
-    const updatedTarget = normalizeInventoryItem(updatedValue, target);
+    let updatedTarget = normalizeInventoryItem(updatedValue, target);
     if (!updatedTarget || Number(updatedTarget.itemID) !== targetItemID) {
         return { success: false, errorMsg: "INVALID_ITEM_STATE" };
+    }
+    if (options.initializeCreationForOwner !== undefined) {
+        // Narrow owner API: the caller supplies no module rows or IDs. Resolve the
+        // exact369 recipe/template here and stage all children on this private map.
+        const ownerID = Number(options.initializeCreationForOwner);
+        const definition = require("../frontier/creationShipBuildRecipes3693609")
+            .getCreationShipBuildDefinition(updatedTarget.typeID);
+        let construction;
+        try {
+            construction = JSON.parse(String(target.customInfo || "{}"))?.evejsFrontierConstruction;
+        }
+        catch (_) { /* Invalid construction provenance is rejected below. */ }
+        if (!Number.isSafeInteger(ownerID) || ownerID <= 0 || Number(target.ownerID) !== ownerID ||
+            Number(updatedTarget.ownerID) !== ownerID || !definition ||
+            Number(target.typeID) !== definition.constructionSiteTypeID ||
+            Number(target.flagID) !== 0 || Number(updatedTarget.flagID) !== 0 ||
+            Number(updatedTarget.locationID) !== Number(target.locationID) ||
+            construction?.constructionKind !== "creation-ship" ||
+            Number(construction?.assemblyTypeID) !== Number(updatedTarget.typeID) ||
+            Number(construction?.ownerID) !== ownerID || Number(construction?.assemblyStatus) !== 5) {
+            return { success: false, errorMsg: "INVALID_CREATION_CONSTRUCTION" };
+        }
+        const totals = {};
+        for (const entry of consumed) {
+            if (Number(entry.ownerID) !== ownerID || Number(entry.locationID) !== targetItemID || Number(entry.flagID) !== 0) {
+                return { success: false, errorMsg: "SOURCE_ITEM_NOT_ACCESSIBLE" };
+            }
+            totals[entry.typeID] = (totals[entry.typeID] || 0) + entry.quantity;
+        }
+        if (!isDeepStrictEqual(totals, definition.constructionCost)) {
+            return { success: false, errorMsg: "INVALID_CREATION_CONSTRUCTION_COST" };
+        }
+        const character = readCharacters()[String(ownerID)];
+        if (!character)
+            return { success: false, errorMsg: "CHARACTER_NOT_FOUND" };
+        const children = [];
+        try {
+            const creation = require("../frontier/creationRuntime");
+            const template = require("../frontier/creationStaticData").getCreationTemplate(updatedTarget.typeID);
+            const plan = creation.buildCreationSeedPlan(template);
+            const grants = creation.buildCreationSeedGrants(template);
+            if (!plan.length || grants.length !== plan.length)
+                throw new Error("CREATION_MODULE_SEED_INCOMPLETE");
+            for (const entry of grants) {
+                const metadata = resolveItemTypeReference(entry.itemType);
+                if (!metadata || Number(metadata.typeID) <= 0 || Number(metadata.groupID) <= 0 ||
+                    Number(metadata.categoryID) <= 0 || entry.quantity !== 1)
+                    throw new Error("CREATION_MODULE_TYPE_NOT_FOUND");
+                const child = buildInventoryItem({ ...entry.options, itemID: nextItemID(ownerID, items, character),
+                    typeID: metadata.typeID, ownerID, locationID: targetItemID, flagID: creation.CREATION_FITTING_FLAG_ID,
+                    itemName: metadata.name, singleton: 1 });
+                items[String(child.itemID)] = child;
+                children.push(child);
+                changes.push({ created: true, item: cloneValue(child), previousState: { locationID: 0, flagID: 0 } });
+            }
+            const state = creation.buildSeededCreationState(template, targetItemID, plan, children);
+            if (!state || state.modules.length !== children.length || state.interiorPlacements.length !== template.interior_modules.length) {
+                throw new Error("CREATION_MODULE_SEED_INCOMPLETE");
+            }
+            updatedTarget = normalizeInventoryItem({ ...updatedTarget,
+                customInfo: creation.customInfoWithCreationState(updatedTarget, state) }, updatedTarget);
+            items[String(targetItemID)] = updatedTarget;
+            changes.push({ removed: false, previousData: cloneValue(target), item: cloneValue(updatedTarget) });
+        }
+        catch (error) {
+            return { success: false, errorMsg: String(error?.code || error?.message || "CREATION_INITIALIZATION_FAILED") };
+        }
+        if (itemMutationVersion !== expectedMutationVersion)
+            return { success: false, errorMsg: "INVENTORY_STATE_CHANGED" };
+        const ids = [...new Set(changes.map(change => String(change.item?.itemID ?? change.previousData?.itemID)))];
+        const cloneRow = value => value === undefined ? undefined : cloneValue(value);
+        const before = new Map(ids.map(id => [id, cloneRow(previousItems[id])]));
+        const after = new Map(ids.map(id => [id, cloneRow(items[id])]));
+        // commitAtomicRowWrites synchronously flushes older table work, commits the
+        // SQLite row batch, then publishes its cache. No later flush is needed.
+        const commit = repo.commitAtomicRowWrites(ids.map(id => repo.prepareAtomicRowWrite(ITEMS_TABLE, id, items[id])));
+        if (!commit?.success)
+            return { success: false, errorMsg: commit?.errorMsg || "ATOMIC_WRITE_ERROR" };
+        useLogisticsRollbackSnapshot(items);
+        let rolledBack = false;
+        const rollback = () => {
+            if (rolledBack)
+                return { success: true, alreadyRolledBack: true };
+            const current = readItems();
+            if (ids.some(id => !isDeepStrictEqual(cloneRow(current[id]), after.get(id)))) {
+                return { success: false, errorMsg: "INVENTORY_STATE_CHANGED" };
+            }
+            const restored = repo.commitAtomicRowWrites(ids.map(id => repo.prepareAtomicRowWrite(ITEMS_TABLE, id, before.get(id))));
+            if (!restored?.success)
+                return { success: false, errorMsg: restored?.errorMsg || "ATOMIC_WRITE_ERROR" };
+            const reverted = { ...current };
+            for (const id of ids) {
+                const value = before.get(id);
+                if (value === undefined)
+                    delete reverted[id];
+                else
+                    reverted[id] = cloneValue(value);
+            }
+            useLogisticsRollbackSnapshot(reverted);
+            rolledBack = true;
+            return { success: true };
+        };
+        try {
+            notifyInsuranceInventoryMutationChanges(changes, "completeCreationConstruction");
+        }
+        catch (error) {
+            log.warn(`[Inventory] Creation construction committed; insurance observer failed: ${error?.message || error}`);
+        }
+        return { success: true, previousData: cloneValue(target), rollback,
+            data: { item: cloneValue(updatedTarget), consumed, changes, createdItems: children.map(cloneValue) } };
     }
     items[String(targetItemID)] = updatedTarget;
     changes.push({ removed: false, previousData: cloneValue(target), item: cloneValue(updatedTarget) });

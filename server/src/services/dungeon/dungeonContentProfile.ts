@@ -6,7 +6,7 @@ const META_KEY = "temporaryLandscapeReconcileMetaByRevision";
 function getContentProfileRevision() {
   const profile = require("../frontier/temporaryLandscapeProfile").getTemporaryLandscapeProfile();
   if (profile) return profile.revision;
-  if (process.env.EVEJS_EXPLORATION_WORLD_PATH && Number(require("../../config").clientBuild) === 3640684) {
+  if (process.env.EVEJS_EXPLORATION_WORLD_PATH && [3640684, 3693609].includes(Number(require("../../config").clientBuild))) {
     const world = require("../frontier/explorationWorld").getConfiguredExplorationWorld();
     if (world.canonicalSource === true) return world.revision;
   }

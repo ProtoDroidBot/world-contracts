@@ -96,10 +96,17 @@ test("3502403 handshake metadata is scoped to Frontier environment overrides", (
 function runScript(script, args) {
     return spawnSync(POWERSHELL, ["-NoLogo", "-NoProfile", "-NonInteractive", "-File", script, ...args], { encoding: "utf8" });
 }
+function copyBuildCatalogFixture(fixtureRoot) {
+    const relative = path.join("server", "src", "config", "clientBuildCatalog.json");
+    const destination = path.join(fixtureRoot, relative);
+    fs.mkdirSync(path.dirname(destination), { recursive: true });
+    fs.copyFileSync(path.join(REPO_ROOT, relative), destination);
+}
 test("Windows runtime initialization carries generated collision assets", { skip: !canRunPowerShell }, (t) => {
     const fixtureRoot = fs.mkdtempSync(path.join(os.tmpdir(), "evejs frontier collision runtime "));
     t.after(() => fs.rmSync(fixtureRoot, { force: true, recursive: true }));
     const startScript = path.join(fixtureRoot, "StartFrontierServer.ps1");
+    copyBuildCatalogFixture(fixtureRoot);
     fs.copyFileSync(path.join(REPO_ROOT, "StartFrontierServer.ps1"), startScript);
     const build = "9994412";
     const generatedRoot = path.join(fixtureRoot, "_local", "frontier-gameStore", build);
@@ -124,6 +131,7 @@ test("Frontier server dry-run rejects a stale synchronized Sui deployment", { sk
     const fixtureRoot = fs.mkdtempSync(path.join(os.tmpdir(), "evejs frontier stale world "));
     t.after(() => fs.rmSync(fixtureRoot, { force: true, recursive: true }));
     const startScript = path.join(fixtureRoot, "StartFrontierServer.ps1");
+    copyBuildCatalogFixture(fixtureRoot);
     fs.copyFileSync(path.join(REPO_ROOT, "StartFrontierServer.ps1"), startScript);
     const build = "9994411";
     const generatedRoot = path.join(fixtureRoot, "_local", "frontier-gameStore", build);
@@ -174,6 +182,7 @@ test("Windows runtime initialization and reset require an exact owned marker", {
     const fixtureRoot = fs.mkdtempSync(path.join(os.tmpdir(), "evejs frontier runtime "));
     t.after(() => fs.rmSync(fixtureRoot, { force: true, recursive: true }));
     const startScript = path.join(fixtureRoot, "StartFrontierServer.ps1");
+    copyBuildCatalogFixture(fixtureRoot);
     const stopScript = path.join(fixtureRoot, "StopFrontier.ps1");
     const portReservation = net.createServer();
     await listen(portReservation);
@@ -346,6 +355,7 @@ test("Windows runtime initialization rejects a reparse-point ancestor", { skip: 
     t.after(() => fs.rmSync(fixtureRoot, { force: true, recursive: true }));
     t.after(() => fs.rmSync(externalRoot, { force: true, recursive: true }));
     const startScript = path.join(fixtureRoot, "StartFrontierServer.ps1");
+    copyBuildCatalogFixture(fixtureRoot);
     fs.copyFileSync(path.join(REPO_ROOT, "StartFrontierServer.ps1"), startScript);
     const build = "9994409";
     const generatedRoot = path.join(fixtureRoot, "_local", "frontier-gameStore", build);
@@ -371,6 +381,7 @@ test("Windows startup rolls back failed background launch and stops a foreground
     const testPort = portReservation.address().port;
     await close(portReservation);
     const startScript = path.join(fixtureRoot, "StartFrontierServer.ps1");
+    copyBuildCatalogFixture(fixtureRoot);
     const source = fs.readFileSync(path.join(REPO_ROOT, "StartFrontierServer.ps1"), "utf8");
     const defaultPorts = "@(443, 26000, 26101, 26102, 26103, 5222, 26401)";
     const markerWrite = "        Write-JsonAtomic -Path $PidMarker -Value $pidMarkerValue";
@@ -481,7 +492,12 @@ test("Windows startup rolls back failed background launch and stops a foreground
             foreground.kill();
     });
     const deadline = Date.now() + 15_000;
-    while (!fs.existsSync(serverMarkerPath) && Date.now() < deadline &&
+    // Marker publication can precede the child script's first write. The PID
+    // file still contains the previous failed-background child's PID then.
+    const foregroundChildReady = () => fs.existsSync(serverMarkerPath) && fs.existsSync(childPidPath) &&
+        JSON.parse(fs.readFileSync(serverMarkerPath, "utf8")).pid ===
+            Number.parseInt(fs.readFileSync(childPidPath, "utf8"), 10);
+    while (!foregroundChildReady() && Date.now() < deadline &&
         foreground.exitCode === null) {
         await new Promise(resolve => setTimeout(resolve, 100));
     }

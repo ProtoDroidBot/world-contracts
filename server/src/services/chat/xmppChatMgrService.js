@@ -2,10 +2,11 @@
 Object.defineProperty(exports, "__esModule", { value: true });
 const BaseService = require("../baseService");
 const log = require("../../utils/logger");
+const config = require("../../config");
 const { getLocalChannelForSession } = require("./chatHub");
 const chatRuntime = require("../../_secondary/chat/chatRuntime");
 const { getHelpChannelContract, getRookieHelpChannelContract, normalizeLanguageCode, } = require("../../_secondary/chat/staticChannelContracts");
-const { getXmppConnectHost, } = require("./xmppConfig");
+const { getXmppConnectHost, getXmppDomain, } = require("./xmppConfig");
 const { normalizeRoleValue, } = require("../account/accountRoleProfiles");
 const ROLE_CHTADMINISTRATOR = 2097152n;
 const ROLE_GML = 18014398509481984n;
@@ -88,10 +89,17 @@ class XmppChatMgrService extends BaseService {
     }
     Handle_Hostname(args, session) {
         log.debug("[XmppChatMgr] Hostname called");
+        // Exact369 ChatService uses this value for user/conference JIDs, while
+        // get_ejabberd_address uses the transport endpoint (including its TLS SNI).
+        if (Number(config.clientBuild) === 3693609) {
+            return getXmppDomain();
+        }
         return getXmppConnectHost();
     }
     Handle_GetDeprecatedPrefsFallback(args, session) {
         log.debug("[XmppChatMgr] GetDeprecatedPrefsFallback called");
+        // ChatService.get_ejabberd_address calls this only when the MachoNet
+        // ejabberd_client_address is absent, so it remains a TCP/TLS address.
         return getXmppConnectHost();
     }
     Handle_ResyncSystemChannelAccess(args, session) {

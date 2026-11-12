@@ -29,6 +29,11 @@ registerCreationActiveModuleAbilityHandlers();
 const CREATION_ERROR_CLASS = "frontier.creation.common.errors.CreationError";
 const CREATION_ERROR_GENERIC = "CreationError_Generic";
 const CREATION_ERROR_UNKNOWN = "CreationError_UnknownCreation";
+const CREATION_BOARDING_DENIALS = new Set([
+    "NOT_IN_SPACE", "SHIP_NOT_FOUND", "SHIP_NOT_OWNED", "SHIP_NOT_IN_SYSTEM",
+    "SHIP_ALREADY_OCCUPIED", "TARGET_SHIP_NOT_ON_GRID", "TOO_FAR_AWAY",
+    "WARP_LANDING_PENDING", "BOARD_IN_PROGRESS", "STRATEGIC_CRUISER_FIT_INCOMPLETE",
+]);
 function mapAbilityFailureToCreationError(errorMsg) {
     switch (String(errorMsg || "")) {
         case "MODULE_NOT_IN_CREATION":
@@ -391,6 +396,40 @@ class CreationService extends BaseService {
     Handle_take_command(args, session) {
         const [requestedItemID] = unpackArgs(args);
         const owned = resolveOwnedCreationItem(requestedItemID, session);
+        const config = require("../../config");
+        if (Number(config.clientBuild) === 3693609 &&
+            String(config.clientCompatibilityProfile).trim().toLowerCase() === "frontier") {
+            // Exact369 menuFunctions.Board uses take_command as its session-change
+            // callback. An ownership acknowledgement never changes the native ego.
+            // Keep all boarding authority (grid, range, occupancy and handoff) in
+            // the same transition used by ship.Board.
+            const template = owned && require("./creationStaticData")
+                .getCreationTemplate(owned.item.typeID);
+            if (!owned || !template ||
+                normalizePositiveInteger(template.typeID ?? template._key) !== Number(owned.item.typeID)) {
+                throwCreationError(CREATION_ERROR_UNKNOWN);
+            }
+            let result;
+            try {
+                result = require("../../space/transitions").boardSpaceShip(session, owned.item.itemID);
+            }
+            catch (error) {
+                if (error && error.machoErrorResponse)
+                    throw error;
+                log.warn(`[creation] take_command failed ship=${owned.item.itemID} reason=BOARD_EXCEPTION`);
+                throwCreationError(CREATION_ERROR_GENERIC);
+            }
+            if (!result || result.success !== true) {
+                log.warn(`[creation] take_command rejected ship=${owned.item.itemID} ` +
+                    `reason=${result && result.errorMsg || "BOARD_FAILED"}`);
+                // Native PerformSessionChange restores its cooldown only on an
+                // exception. Returning false would silently leave the old ego active.
+                throwCreationError(CREATION_BOARDING_DENIALS.has(String(result && result.errorMsg))
+                    ? "CreationError_AccessDenied" : CREATION_ERROR_GENERIC);
+            }
+            log.info(`[creation] take_command boarded ship=${owned.item.itemID}`);
+            return true;
+        }
         log.info(`[creation] take_command ship=${normalizePositiveInteger(requestedItemID)} ` +
             `accepted=${Boolean(owned)}`);
         return Boolean(owned);

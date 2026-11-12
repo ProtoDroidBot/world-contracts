@@ -1,0 +1,125 @@
+{
+  "archive": {
+    "changed": [
+      {
+        "member": "frontier/beta.pyc",
+        "ordinal": 5119,
+        "sourceSha256": "8d8a8b19f3eb3317cb9c90a75e852aa26771d9d44a2058971528062fc2aaa54f",
+        "targetSha256": "2a14b5de8ad749b14336e276a859338cf3d43ae7c923c660c140be04b1dcef00"
+      },
+      {
+        "member": "frontier/shell/common/const.pyc",
+        "ordinal": 6727,
+        "sourceSha256": "eaf6b58ea53af66851527e775ecfaeba06fef5ede4b52d7f40cce8dac79ff738",
+        "targetSha256": "4c14687cc93afeaf333909efd24859a075e4111e3aa8b76b949ac268a6108785"
+      },
+      {
+        "member": "menucheckers/celestialCheckers.pyc",
+        "ordinal": 7523,
+        "sourceSha256": "604f4776e2da3330e5a51e174f5af8ba0c1aba1b4c4b4e5fb4ecd3cb92659109",
+        "targetSha256": "1a55f9a9a935d6b6908a1ea4f8761c8f0b4014a95341a3a30b0d2737e197fd64"
+      },
+      {
+        "member": "xmpp/xmppConnection.pyc",
+        "ordinal": 9017,
+        "sourceSha256": "43f906a815b896c54421f2908a9a6167f49a3ca31ccc70cacbfe3913b1f61562",
+        "targetSha256": "0e9c82d38345986709504f3cbca203a5d56980fb7def690648d9574f51b976dc"
+      }
+    ],
+    "duplicateOccurrencesPreserved": true,
+    "occurrences": 12340,
+    "unchangedOccurrences": 12336
+  },
+  "backupsVerified": [
+    {
+      "directoryRelativeToStage": ".evejs-backups/frontier-client-20261112-071515",
+      "files": {
+        ".evejs-frontier-stage.json": "1267fda24b49b517085e928588c9819ca1e90dca046575057b070d0b1ba0da5c",
+        "bin64/blue.pyd": "d07af4826292d545ebc3d51a96d386eab29e78ed7d78f4e46bd5b6bbd7127797",
+        "bin64/cacert.pem": "54abc073292ab1b3ea95361d7e9fbc0fdf3c2b74777f0a4e2b6ec26670f0a453",
+        "bin64/packages/certifi/cacert.pem": "54abc073292ab1b3ea95361d7e9fbc0fdf3c2b74777f0a4e2b6ec26670f0a453",
+        "code.ccp": "8f2120a476a6b7c4b146d31a732d0eea4b604b4e39ae6705ec03325d3297f512",
+        "manifest.dat": "4dec977370fcdfa436644d3e365d5d6c211a501dcf777e53e17c2dac08f758b8"
+      },
+      "transaction": "base-patch"
+    },
+    {
+      "directoryRelativeToStage": ".evejs-backups/frontier-client-20261112-101040",
+      "files": {
+        ".evejs-frontier-stage.json": "c1bca7b5aeaf2970c36f6b50d19d4934c70d6de1fd641460ea747550d9cc9cd8",
+        "code.ccp": "4829066e02fd2c9e74f26bc2d5f5c5656ef25b3eae39ae2d9269d68271e5e8ea",
+        "manifest.dat": "56963488a001a23fa28cfad5ca53749ad207a48216de354c852dd7b291c92584"
+      },
+      "transaction": "xmpp-port"
+    }
+  ],
+  "build": 3693609,
+  "currentHashesVerified": {
+    "bin64/blue.pyd": "8d17dba6c0f7317e0a241eb89cb90032fda5ea847452a7b18dafd79b5f45823c",
+    "bin64/cacert.pem": "f8524de0078c80e67d43136a487abbf3d69c5917e6c5a017d292b8a9e67d32d1",
+    "bin64/exefile.exe": "24312d61a3cc8d06dcae8a9d13e48f3a63fc844f81f0ffafc8112501fb93df02",
+    "bin64/packages/certifi/cacert.pem": "f8524de0078c80e67d43136a487abbf3d69c5917e6c5a017d292b8a9e67d32d1",
+    "code.ccp": "c5914dde3eddb991edc4c647ed4a644f7db6219189a6d2632b71ad2ee63a1d09",
+    "common.ini": "2b544ff0d1d345b482d519b9c7c5f502be5684f76bd1768da36f0fb383b4a5e4",
+    "manifest.dat": "3ae1cd2030556faa7d969f5a1548c983950c883577eb9d9bedb5ab26009ee62f",
+    "start.ini": "c1a2a5dc4a3985ebe61032d6ee8457827804119ce07b8d0fef73befd707231d4"
+  },
+  "format": "evejs-frontier-chat-stage-delta-verification-v1",
+  "liveChatAcceptance": "Separate native runtime/client evidence; this delta receipt validates staged bytes only.",
+  "manifest": {
+    "onlyTargetDigestSpansChanged": true,
+    "targets": [
+      "root:/bin64/packages/certifi\\cacert.pem",
+      "root:/bin64\\blue.pyd",
+      "root:/bin64\\cacert.pem",
+      "root:/bin64\\exefile.exe",
+      "root:\\code.ccp"
+    ],
+    "trailerSha256": "a3f36fb0b495b5b578350b7a84368030b7c05b88179fac69c3a4a777f0c8d35e"
+  },
+  "markerSha256": "6ed562013c8b261c0af23056f20cb2a55e96a7e7fb4373c2e8ea196ffee4d97a",
+  "priorFullStagingReceipt": {
+    "cacheAsPreviouslyRecorded": {
+      "aggregateSha256": "7474fcf0e80dba3455e4c0dc9af852f483ddb07a9d3252715f0b29645eb67292",
+      "allBytesCompared": true,
+      "allFileIdentitiesDistinct": true,
+      "bytes": 21526684058,
+      "files": 56945,
+      "indexedMd5AndSizeVerified": 49514,
+      "mode": "copy"
+    },
+    "cacheRecheckedThisAudit": false,
+    "path": "docs/client-builds/E6C7mc-Stillness-3693609/staging-receipt.json",
+    "qualification": "The earlier full staging receipt records all56945 copied cache files and21,526,684,058 bytes. Its saved aggregate hash is unchanged in that receipt; cache contents are not re-attested here. The later full recheck was stopped and produced no final full-cache receipt.",
+    "sha256": "c1c28e608d15271d21e08c3ec210ca2d160b99dd987470f09942512550bcc3bf"
+  },
+  "retailPinnedFilesVerifiedBeforeAfter": {
+    "../index_stillness.txt": "1ce1601c931e7767e639c7c39154e330d39db4da419f8d7be4b7db80260689a6",
+    "bin64/_destiny.pyd": "5367befd73c9bcaddb7c2471fee2a3e87d8d87d58a5ac95df70c84fc0b87f780",
+    "bin64/_pyfsd.pyd": "ce6512f18407833b77a7b79440f2577b8e5644d0a90703891d20903448261574",
+    "bin64/blue.pyd": "d07af4826292d545ebc3d51a96d386eab29e78ed7d78f4e46bd5b6bbd7127797",
+    "bin64/bundle.collision": "46efc59bf7c39206e00547413f6e5d6c78846e009b437eb87379b02df4190c20",
+    "bin64/cacert.pem": "54abc073292ab1b3ea95361d7e9fbc0fdf3c2b74777f0a4e2b6ec26670f0a453",
+    "bin64/exefile.exe": "24312d61a3cc8d06dcae8a9d13e48f3a63fc844f81f0ffafc8112501fb93df02",
+    "bin64/packages/certifi/cacert.pem": "54abc073292ab1b3ea95361d7e9fbc0fdf3c2b74777f0a4e2b6ec26670f0a453",
+    "bin64/python312.dll": "499959cc181626d6ca5412e1cefdd9fa7f5a3bb50f29110c43c8af3146ac6732",
+    "carbon.json": "3a2f7f3b91dde2384559f606b83f43054f6b96bf77cb653e500f9a5c3c43f17b",
+    "code.ccp": "8f2120a476a6b7c4b146d31a732d0eea4b604b4e39ae6705ec03325d3297f512",
+    "manifest.dat": "4dec977370fcdfa436644d3e365d5d6c211a501dcf777e53e17c2dac08f758b8",
+    "resfileindex.txt": "fd4a7510072cb403358f388d830c96f41404c764e15cf0577a5198786a4a4cc4",
+    "resfileindex_Windows.txt": "cdf3022d4f64c63b0b809298e2c40b77192f906020ea555eb800d24761655903",
+    "resfileindex_prefetch.txt": "4b3524e36853021fecb76d773a773c4cc7767a5d3c7e9da45bbe8e60093b2a65",
+    "start.ini": "c1a2a5dc4a3985ebe61032d6ee8457827804119ce07b8d0fef73befd707231d4"
+  },
+  "scope": "Changed-file delta only; no client/process changes and no full resource-cache byte comparison in this audit.",
+  "sourceManifestSha256": "375b10e76ccceb91dd479589c0bbd03fb37ce3d3cfbb5504d994e143990c9aac",
+  "stageRelativeToRepository": "_local/frontier-client-stage/3693609",
+  "valid": true,
+  "xmppPortAdapter": {
+    "backupFilesVerified": 3,
+    "member": "xmpp/xmppConnection.pyc",
+    "port": 28605,
+    "sha256": "0e9c82d38345986709504f3cbca203a5d56980fb7def690648d9574f51b976dc",
+    "singleConstantRewriteVerified": true
+  }
+}

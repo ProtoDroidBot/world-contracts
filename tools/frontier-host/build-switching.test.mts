@@ -16,7 +16,7 @@ const { createIsolatedGameStore } = require("../../server/tests/helpers/isolated
 // exact-build static-data acceptance.
 test("newer/older restarts retain exact wire identity and separate saved state", async t => {
   const stores = new Map<string, any>();
-  for (const build of ["3640684", "3502403", "2703993"]) {
+  for (const build of ["3693609", "3640684", "3502403", "2703993"]) {
     const store = await createIsolatedGameStore({ baselineRoot: path.join(repoRoot, "server/src/gameStore") });
     stores.set(build, store);
     t.after(() => store.cleanup());
@@ -47,7 +47,7 @@ test("newer/older restarts retain exact wire identity and separate saved state",
         assert.equal(version[4], Number(build));
         assert.equal(version[5], ${JSON.stringify(`${profile.clientCodename}@ccp`)});
         assert.equal(profiles.getClientBlockchainProtocol(config),
-          build === "2703993" ? "evm" : build === "3640684" ? "sui" : "unknown");
+          build === "2703993" ? "evm" : ["3640684", "3693609"].includes(build) ? "sui" : "unknown");
         // 3502403 retains its manual launcher identity rather than inheriting
         // the preceding process's catalog profile or wallet protocol.
         if (build === "3502403") assert.equal(profiles.resolveClientBuildProfile(config), null);
@@ -68,10 +68,12 @@ test("newer/older restarts retain exact wire identity and separate saved state",
     assert.equal(child.status, 0, `${build} round trip failed:\n${child.stderr}\n${child.stdout}`);
   };
 
+  run("3693609", 0);
   run("3640684", 0);
   run("2703993", 0);
   run("3502403", 0);
   run("2703993", 1);
   run("3640684", 1);
   run("3502403", 1);
+  run("3693609", 1);
 });

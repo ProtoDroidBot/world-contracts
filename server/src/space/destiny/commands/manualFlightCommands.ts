@@ -1,6 +1,7 @@
 "use strict";
 
 const destiny = require("../index.js");
+const { isCustomStrafingDisabled } = require("../../../services/ship/strafeCompatibility");
 
 function createMovementManualFlightCommands(deps: Record<string, any> = {}) {
   const {
@@ -76,6 +77,8 @@ function createMovementManualFlightCommands(deps: Record<string, any> = {}) {
   }
 
   function applyStrafingThrust(runtime, session, requestedThrust) {
+    const runtimeConfig = typeof deps.getRuntimeConfig === "function" ? deps.getRuntimeConfig() : {};
+    if (isCustomStrafingDisabled(runtimeConfig)) return false;
     const entity = runtime.getShipEntityForSession(session);
     if (!entity || entity.mode === "WARP" || entity.pendingDock) {
       return false;

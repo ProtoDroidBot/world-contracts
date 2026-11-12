@@ -1,0 +1,246 @@
+{
+  "format": "evejs-frontier-3693609-attempt8-native-boarding-observation-v1",
+  "observedAtUTC": "2026-11-12T16:57:57.406429+00:00",
+  "build": 3693609,
+  "attempt": 8,
+  "userReport": {
+    "text": "All three visible; boarding works",
+    "source": "User manual validation relayed by parent agent",
+    "agentPerformedUiActions": false,
+    "agentVisualVerification": false
+  },
+  "sources": {
+    "client": {
+      "path": "_local/frontier-live-client/3693609/attempt-8/logs/logs-client.jsonl",
+      "completeLinesOnly": true,
+      "capturedPrefixBytes": 101975,
+      "capturedPrefixSHA256": "73b7e77276fae0fd6fc1e7dab7eee9011303a56a2f36d92d88e01e21c3f7437a",
+      "firstRecordUTC": "2026-11-12T16:16:46.233000+00:00",
+      "lastRecordUTC": "2026-11-12T16:57:48.548000+00:00",
+      "records": 528
+    },
+    "server": {
+      "path": "_local/frontier-worlds/3551616-for-3693609/runtimes/a255638a8765646e-761473cb9af59430/logs/server.log",
+      "completeLinesOnly": true,
+      "capturedPrefixBytes": 769675,
+      "capturedPrefixSHA256": "95b7336979642875d7881d28e696887b055678ff22171192a067bbe35d5aa57b"
+    },
+    "preBoardingBackup": {
+      "path": "_local/frontier-worlds/3551616-for-3693609/runtimes/a255638a8765646e-761473cb9af59430/evidence/pre-boarding-restoration-3693609.sqlite",
+      "bytes": 1974272,
+      "sha256": "b3c6512ba04eeb975f94822919daca383ee19a15f5c85c52b00477868d8ef074",
+      "unchangedDuringReadOnlyComparison": true
+    },
+    "currentStore": {
+      "path": "_local/frontier-worlds/3551616-for-3693609/runtimes/a255638a8765646e-761473cb9af59430/gameStore/gamestore.sqlite",
+      "access": "sqlite URI mode=ro; PRAGMA query_only=ON; explicit read transaction"
+    }
+  },
+  "serverEvents": [
+    {
+      "timestampUTC": "2026-11-12T16:56:23.097Z",
+      "kind": "shipid-session-delta-emitted",
+      "changedFieldCount": 17,
+      "shipIDValuePresentInThisLogLine": false
+    },
+    {
+      "timestampUTC": "2026-11-12T16:56:35.319Z",
+      "kind": "creation-take-command-request",
+      "callID": 96
+    },
+    {
+      "timestampUTC": "2026-11-12T16:56:35.348Z",
+      "kind": "shipid-session-delta-emitted",
+      "changedFieldCount": 1,
+      "shipIDValuePresentInThisLogLine": false
+    },
+    {
+      "timestampUTC": "2026-11-12T16:56:35.358Z",
+      "kind": "authoritative-boarded",
+      "shipID": 9988400000616,
+      "previousShipID": 9988400000001,
+      "systemID": 30000004
+    },
+    {
+      "timestampUTC": "2026-11-12T16:56:35.359Z",
+      "kind": "creation-take-command-success",
+      "shipID": 9988400000616
+    }
+  ],
+  "lastSuccessfulBoarding": {
+    "timestampUTC": "2026-11-12T16:56:35.358Z",
+    "kind": "authoritative-boarded",
+    "shipID": 9988400000616,
+    "previousShipID": 9988400000001,
+    "systemID": 30000004
+  },
+  "nativeErrorRecords": {
+    "wholeCurrentAttempt": {
+      "nativeBallParserErrors": 0,
+      "boardingSessionGuardErrors": 0,
+      "creationUnknownErrors": 0,
+      "egoCameraErrors": 0,
+      "nativeConstructionSiteNotFoundErrors": 0
+    },
+    "afterLastSuccessfulBoarding": {
+      "nativeBallParserErrors": 0,
+      "boardingSessionGuardErrors": 0,
+      "creationUnknownErrors": 0,
+      "egoCameraErrors": 0,
+      "nativeConstructionSiteNotFoundErrors": 0
+    },
+    "windowEndsUTC": "2026-11-12T16:57:48.548000+00:00"
+  },
+  "nativePostBoardingSessionReferences": [],
+  "canonicalCharacter": {
+    "characterID": 140000001,
+    "beforeShipID": 9988400000001,
+    "afterShipID": 9988400000616,
+    "afterShipTypeID": 97520,
+    "solarSystemID": 30000004,
+    "stationID": null,
+    "structureID": null
+  },
+  "capsuleAndCargoPreservation": {
+    "capsuleID": 9988400000001,
+    "presentBefore": true,
+    "presentAfter": true,
+    "ownerIDAfter": 140000001,
+    "systemIDAfter": 30000004,
+    "cargoRowsBefore": 4,
+    "cargoRowsAfter": 4,
+    "cargoRowsExactlyPreserved": true,
+    "cargoBefore": [
+      {
+        "itemID": 9988400000492,
+        "typeID": 98211,
+        "ownerID": 140000001,
+        "locationID": 9988400000001,
+        "flagID": 5,
+        "stacksize": 93,
+        "quantity": 93
+      },
+      {
+        "itemID": 9988400000493,
+        "typeID": 98376,
+        "ownerID": 140000001,
+        "locationID": 9988400000001,
+        "flagID": 5,
+        "stacksize": 86,
+        "quantity": 86
+      },
+      {
+        "itemID": 9988400000494,
+        "typeID": 98210,
+        "ownerID": 140000001,
+        "locationID": 9988400000001,
+        "flagID": 5,
+        "stacksize": 15,
+        "quantity": 15
+      },
+      {
+        "itemID": 9988400000651,
+        "typeID": 98214,
+        "ownerID": 140000001,
+        "locationID": 9988400000001,
+        "flagID": 5,
+        "stacksize": 1070,
+        "quantity": 1070
+      }
+    ],
+    "cargoAfter": [
+      {
+        "itemID": 9988400000492,
+        "typeID": 98211,
+        "ownerID": 140000001,
+        "locationID": 9988400000001,
+        "flagID": 5,
+        "stacksize": 93,
+        "quantity": 93
+      },
+      {
+        "itemID": 9988400000493,
+        "typeID": 98376,
+        "ownerID": 140000001,
+        "locationID": 9988400000001,
+        "flagID": 5,
+        "stacksize": 86,
+        "quantity": 86
+      },
+      {
+        "itemID": 9988400000494,
+        "typeID": 98210,
+        "ownerID": 140000001,
+        "locationID": 9988400000001,
+        "flagID": 5,
+        "stacksize": 15,
+        "quantity": 15
+      },
+      {
+        "itemID": 9988400000651,
+        "typeID": 98214,
+        "ownerID": 140000001,
+        "locationID": 9988400000001,
+        "flagID": 5,
+        "stacksize": 1070,
+        "quantity": 1070
+      }
+    ]
+  },
+  "preExistingReivers": [
+    {
+      "itemID": 9988400000616,
+      "typeID": 97520,
+      "present": true,
+      "ownerID": 140000001,
+      "locationID": 30000004,
+      "selectedAfterBoarding": true,
+      "moduleItemsBefore": 23,
+      "moduleItemsAfter": 23,
+      "moduleItemIDsPreserved": true,
+      "moduleOwnershipPreserved": true,
+      "creationModuleIDsPreserved": true,
+      "interiorPlacementsAfter": 17,
+      "hardpointsAfter": 7
+    },
+    {
+      "itemID": 9988400000648,
+      "typeID": 97520,
+      "present": true,
+      "ownerID": 140000001,
+      "locationID": 30000004,
+      "selectedAfterBoarding": false,
+      "moduleItemsBefore": 23,
+      "moduleItemsAfter": 23,
+      "moduleItemIDsPreserved": true,
+      "moduleOwnershipPreserved": true,
+      "creationModuleIDsPreserved": true,
+      "interiorPlacementsAfter": 17,
+      "hardpointsAfter": 7
+    },
+    {
+      "itemID": 9988400000744,
+      "typeID": 97520,
+      "present": true,
+      "ownerID": 140000001,
+      "locationID": 30000004,
+      "selectedAfterBoarding": false,
+      "moduleItemsBefore": 23,
+      "moduleItemsAfter": 23,
+      "moduleItemIDsPreserved": true,
+      "moduleOwnershipPreserved": true,
+      "creationModuleIDsPreserved": true,
+      "interiorPlacementsAfter": 17,
+      "hardpointsAfter": 7
+    }
+  ],
+  "limits": {
+    "liveStateMutatedByCollector": false,
+    "credentialsOrMessageBodiesCaptured": false,
+    "privateRuntimeSessionObjectRead": false,
+    "sessionShipIDValueEvidence": "Server boarded log and read-only canonical character; packet log confirms a shipid delta but omits its value. Native post-boarding references are listed only if present.",
+    "allThreeVisibleEvidence": "User visual report; persisted hull/module checks are separate log/store evidence.",
+    "absenceOfMatchingErrorsOnlyCoversCapturedCompleteLinePrefix": true,
+    "unrelatedPhysicsAndThermalStateCanAdvanceNormally": true
+  }
+}

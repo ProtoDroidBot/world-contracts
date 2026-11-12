@@ -11,6 +11,10 @@ import {
   selectBuild,
 } from "../extract-frontier-static.mjs";
 
+test("3551616 rejects mixed FSD and SQLite extraction before inspecting or writing inputs", () => {
+  assert.throws(() => buildRequest({ build: 3551616 }, "unused"), /incompatible FSD and SQLite.*frontier:import-donor/);
+});
+
 function sourceFixture(t: { after: (fn: () => void) => void }, omitted: string[] = []) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "frontier-extraction-source-"));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -35,8 +39,24 @@ test("extraction reports historical layout requirements together without writing
   assert.throws(() => buildRequest(selected, root), error => {
     assert.ok(error instanceof Error);
     assert.match(error.message, /build 2702949 is recognized/);
-    assert.match(error.message, /Older clients can legitimately omit/);
+    assert.match(error.message, /Installed clients can legitimately omit/);
     for (const input of ["bin64/bundle.collision", ...missing]) assert.ok(error.message.includes(input));
+    return true;
+  });
+  assert.deepEqual(fs.readdirSync(root, { recursive: true }), before);
+});
+
+test("missing packaged geography is rejected explicitly before resolving static payloads", t => {
+  const { root, selected } = sourceFixture(t, ["res:/staticdata/regions.static"]);
+  selected.build = 3693609;
+  delete selected.files.mapObjects;
+  const before = fs.readdirSync(root, { recursive: true });
+  assert.throws(() => buildRequest(selected, root), error => {
+    assert.ok(error instanceof Error);
+    assert.match(error.message, /build 3693609 is recognized/);
+    assert.match(error.message, /bin64\/staticdata\/mapObjects\.db/);
+    assert.match(error.message, /res:\/staticdata\/regions\.static/);
+    assert.match(error.message, /explicit geography provenance/);
     return true;
   });
   assert.deepEqual(fs.readdirSync(root, { recursive: true }), before);

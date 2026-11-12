@@ -9,6 +9,8 @@ export const EXPLORATION_REVISION_ALGORITHM = "sha256-typed-f64-v1";
 export const CANONICAL_SOURCE_PROFILE = "3572727-canonical-fsd-v1";
 export const CANONICAL_SOURCE_LABEL = "3572727-CANONICAL-FSD";
 export const CANONICAL_CONVERSION_POLICY = "3572727-canonical-fsd-to-3640684-v1";
+export const DONOR_3693609_SOURCE_PROFILE = "3551616-fsd-for-3693609-v1";
+const donor3693609Profile = freezeTree(require("./explorationWorld3693609Profile.json"));
 // Raw inputs are pinned independently of the generated artifact's revision.
 // A renamed legacy artifact or another build cannot opt into this adapter.
 export const CANONICAL_SOURCE_DIGESTS: Readonly<Record<string, Readonly<{ sha256: string; md5: string; size: number }>>> = freezeTree({
@@ -161,14 +163,37 @@ function validateSource(raw: Row, source: Row): boolean {
   return true;
 }
 
+function validateDonor3693609Source(raw: Row, source: Row): boolean {
+  const profile = donor3693609Profile;
+  if (source.build !== 3551616 || source.profile !== DONOR_3693609_SOURCE_PROFILE ||
+      source.label !== profile.label || source.kind !== profile.source.kind || source.branch !== profile.source.branch ||
+      raw.conversionPolicyRevision !== profile.conversionPolicyRevision ||
+      source.importManifestSHA256 !== profile.source.importManifestSHA256) {
+    throw new TypeError("3693609 world requires its exact 3551616 FSD source/conversion profile");
+  }
+  for (const [actual, expected, label] of [
+    [source.digests, profile.source.digests, "source fingerprints"],
+    [source.targetCatalogProof, profile.targetCatalogProof, "target catalog proof"],
+    [source.typeCrosswalk, profile.typeCrosswalk, "target type crosswalk"],
+    [raw.conversionPolicy, profile.conversionPolicy, "geometry conversion policy"],
+  ]) {
+    if (calculateExplorationWorldRevision(object(actual, label)) !== calculateExplorationWorldRevision(expected)) {
+      throw new TypeError(`3693609 world ${label} differs from the registered exact profile`);
+    }
+  }
+  if (raw.temporaryLandscape) throw new TypeError("3693609 donor world does not accept an unverified landscape overlay");
+  return true;
+}
+
 /** Validate one explicitly selected artifact; does not select or invent a world. */
 export function createExplorationWorld(raw: Row) {
   object(raw, "world");
-  if (raw.format !== EXPLORATION_WORLD_FORMAT || raw.targetBuild !== 3640684) {
-    throw new TypeError("Exploration world format/target build must be v1/3640684");
+  if (raw.format !== EXPLORATION_WORLD_FORMAT || ![3640684, 3693609].includes(raw.targetBuild)) {
+    throw new TypeError("Exploration world format/target build must be v1/3640684 or the exact 3693609 donor profile");
   }
   const source = object(raw.source, "source");
-  const canonicalSource = validateSource(raw, source);
+  const donor3693609 = raw.targetBuild === 3693609;
+  const canonicalSource = donor3693609 ? validateDonor3693609Source(raw, source) : validateSource(raw, source);
   if (raw.contentRevisionAlgorithm !== EXPLORATION_REVISION_ALGORITHM) {
     throw new TypeError("Unsupported exploration content revision algorithm");
   }
@@ -185,13 +210,14 @@ export function createExplorationWorld(raw: Row) {
     universeIDs.add(key);
   }
   const revision = raw.contentRevision as string;
-  const version = { major: 1, minor: 0, patch: 0, build_tags: [canonicalSource ? "canonical-3572727-for-3640684" : "legacy-3502403-mod4-stuff1",
+  const version = { major: 1, minor: 0, patch: 0, build_tags: [donor3693609 ? "canonical-3551616-for-3693609" : canonicalSource ? "canonical-3572727-for-3640684" : "legacy-3502403-mod4-stuff1",
     ...(raw.temporaryLandscape ? [raw.temporaryLandscape.temporary === false ? "compatible-3640684-content" : "temporary-3640684-landscape"] : []), revision] };
   // Matches resolved_system_svc._format_bundle_version in build 3640684.
   const versionString = `1.0.0+${version.build_tags.join(".")}`;
   const localIDs = new Set<number>();
   const gates = new Map<number, { systemId: number; row: Row }>();
   const planetsById = new Map<number, { systemId: number; row: Row }>();
+  const stationHosts = new Map<number, { systemId: number; row: Row }>();
   const pointsById = new Map<number, { systemId: number; planetId: number; row: Row }>();
   const stations = new Map<number, Row>();
 
@@ -210,8 +236,13 @@ export function createExplorationWorld(raw: Row) {
   function optionalRows(row: Row, field: string): Row[] {
     return row[field] === undefined ? [] : array(row[field], `${row.id}.${field}`);
   }
-  function compatibleType(row: Row, label: string, allowed: readonly number[]) {
-    if (canonicalSource && !allowed.includes(row.typeId)) throw new TypeError(`Canonical ${label} uses an incompatible 3640684 type`);
+  function compatibleType(row: Row, label: string, allowed: readonly number[], group: number) {
+    if (donor3693609) {
+      const type = donor3693609Profile.typeCrosswalk[String(row.typeId)];
+      if (!type || type.sourceGroupID !== group || type.targetGroupID !== group) {
+        throw new TypeError(`3693609 ${label} uses a type absent from its exact catalog crosswalk`);
+      }
+    } else if (canonicalSource && !allowed.includes(row.typeId)) throw new TypeError(`Canonical ${label} uses an incompatible 3640684 type`);
   }
   for (const row of regions.values()) {
     vector(row.center, `region ${row.id}.center`);
@@ -238,17 +269,18 @@ export function createExplorationWorld(raw: Row) {
     const stellarIDs = new Set<number>();
     for (const name of ["sun", "secondarySun"]) if (row[name] !== undefined) {
       celestialIDs.add(local(row[name], `system ${row.id}.${name}`).id);
-      stellarIDs.add(row[name].id); compatibleType(row[name], "sun", [45031]);
+      stellarIDs.add(row[name].id); compatibleType(row[name], "sun", [45031], 6);
     }
     for (const sun of optionalRows(row, "companionSuns")) {
       celestialIDs.add(local(sun, `system ${row.id}.companionSun`).id);
-      stellarIDs.add(sun.id); compatibleType(sun, "companion sun", [45031]);
+      stellarIDs.add(sun.id); compatibleType(sun, "companion sun", [45031], 6);
     }
     const planets = optionalRows(row, "planets");
     for (const planet of planets) {
       celestialIDs.add(local(planet, `system ${row.id}.planet`).id);
       planetsById.set(planet.id, { systemId: row.id, row: planet });
-      compatibleType(planet, "planet", [11, 12, 13, 2014, 2015, 2016, 2063]);
+      stationHosts.set(planet.id, { systemId: row.id, row: planet });
+      compatibleType(planet, "planet", [11, 12, 13, 2014, 2015, 2016, 2063], 7);
     }
     const planetIDs = new Set(planets.map(planet => planet.id));
     const lagrangeIDs = new Set<number>();
@@ -261,7 +293,8 @@ export function createExplorationWorld(raw: Row) {
       }
       const moonIndices = new Set<number>();
       for (const moon of optionalRows(planet, "moons")) {
-        local(moon, `planet ${planet.id}.moon`); compatibleType(moon, "moon", [14]);
+        local(moon, `planet ${planet.id}.moon`); compatibleType(moon, "moon", [14], 8);
+        if (donor3693609) stationHosts.set(moon.id, { systemId: row.id, row: moon });
         if (canonicalSource && (!Number.isInteger(moon.orbitIndex) || moon.orbitIndex < 1 || moon.orbitIndex > 255 || moonIndices.has(moon.orbitIndex))) {
           throw new TypeError(`Canonical moon ${moon.id} has an invalid/duplicate display orbit index`);
         }
@@ -271,6 +304,7 @@ export function createExplorationWorld(raw: Row) {
       for (const point of optionalRows(planet, "lagrangePoints")) {
         lagrangeIDs.add(local(point, `planet ${planet.id}.lagrangePoint`).id);
         pointsById.set(point.id, { systemId: row.id, planetId: planet.id, row: point });
+        if (donor3693609) compatibleType(point, "Lagrange point", [88163, 88164, 88165, 88166, 88167], 4870);
         if (canonicalSource && (!Number.isInteger(point.pointIndex) || point.pointIndex < 1 || point.pointIndex > 5 ||
             point.typeId !== 88162 + point.pointIndex || point.id !== planet.id + 360000000 + point.pointIndex * 10000000 || pointIndices.has(point.pointIndex))) {
           throw new TypeError(`Canonical Lagrange point ${point.id} has inconsistent index/type/host identity`);
@@ -301,7 +335,7 @@ export function createExplorationWorld(raw: Row) {
     }
     for (const gate of optionalRows(row, "stargates")) {
       local(gate, `system ${row.id}.stargate`);
-      compatibleType(gate, "gate", [79787, 79880, 79881]);
+      compatibleType(gate, "gate", [79787, 79880, 79881], 10);
       if ((gate.planetId && !planetIDs.has(id(gate.planetId, `gate ${gate.id}.planetId`))) ||
           (gate.lagrangePointId && !lagrangeIDs.has(id(gate.lagrangePointId, `gate ${gate.id}.lagrangePointId`)))) {
         throw new TypeError(`Gate ${gate.id} has a dangling local parent`);
@@ -320,13 +354,18 @@ export function createExplorationWorld(raw: Row) {
     if (stations.has(stationID) || localIDs.has(stationID) || universeIDs.has(stationID)) throw new TypeError(`Duplicate station/local object ID ${stationID}`);
     if (row.stationID !== stationID || !systems.has(id(row.solarSystemID, "station.solarSystemID"))) throw new TypeError(`Station ${stationID} has an inconsistent identity/system`);
     vector(row.position, `station ${stationID}.position`);
-    const parent = planetsById.get(id(row.orbitID, "station.orbitID"));
+    const parent = (donor3693609 ? stationHosts : planetsById).get(id(row.orbitID, "station.orbitID"));
     if (!parent || parent.systemId !== row.solarSystemID) throw new TypeError(`Station ${stationID} has a dangling/misowned planet`);
     if (row.lagrangePointID) {
       const point = pointsById.get(id(row.lagrangePointID, "station.lagrangePointID"));
       if (!point || point.systemId !== row.solarSystemID || point.planetId !== row.orbitID) throw new TypeError(`Station ${stationID} has a dangling/misowned Lagrange point`);
     }
-    if (canonicalSource && (row.typeID !== 85226 || row.groupID !== 15)) throw new TypeError(`Station ${stationID} uses an incompatible 3640684 type/group`);
+    if (donor3693609) {
+      compatibleType({ typeId: row.typeID }, "station", [85226], 15);
+      if (row.groupID !== 15 || row.radius !== donor3693609Profile.typeCrosswalk[String(row.typeID)].targetRadius) {
+        throw new TypeError(`Station ${stationID} differs from its exact 3693609 type/radius crosswalk`);
+      }
+    } else if (canonicalSource && (row.typeID !== 85226 || row.groupID !== 15)) throw new TypeError(`Station ${stationID} uses an incompatible 3640684 type/group`);
     id(row.ownerID, "station.ownerID"); id(row.operationID, "station.operationID");
     stations.set(stationID, row);
   }
@@ -371,7 +410,7 @@ export function createExplorationWorld(raw: Row) {
     };
   }
   return { revision, baseRevision: raw.temporaryLandscape?.worldRevision || revision,
-    source, sourceProfile: canonicalSource ? CANONICAL_SOURCE_PROFILE : "3502403-MOD4-STUFF1", canonicalSource, stations,
+    targetBuild: raw.targetBuild, source, sourceProfile: donor3693609 ? DONOR_3693609_SOURCE_PROFILE : canonicalSource ? CANONICAL_SOURCE_PROFILE : "3502403-MOD4-STUFF1", canonicalSource, stations,
     contentProfile: raw.temporaryLandscape || null,
     temporaryLandscape: raw.temporaryLandscape || null,
     version, versionString, regions, constellations, systems, starterSystemIds, makeDelta };
@@ -379,6 +418,7 @@ export function createExplorationWorld(raw: Row) {
 
 /** Overlay only authored content patches; never replace galaxy identity/geometry. */
 export function createTemporaryExplorationWorld(raw: Row, profile: any) {
+  if (raw.targetBuild === 3693609) throw new TypeError("3693609 donor world does not accept an unverified landscape overlay");
   profile = profile?.raw || profile;
   const canonicalContent = profile?.format === "evejs-frontier-landscape-content-v1" && profile.temporary === false &&
     profile.profile === "3572727-geography-3640684-content-v1";
@@ -441,10 +481,12 @@ export function getConfiguredExplorationWorld() {
   const filename = process.env.EVEJS_EXPLORATION_WORLD_PATH;
   if (!filename) throw new Error("EXPLORATION_WORLD_NOT_CONFIGURED");
   const profile = require("./temporaryLandscapeProfile").getTemporaryLandscapeProfile();
-  const selection = `${filename}:${profile?.revision || ""}`;
+  const expectedBuild = Number(require("../../config").clientBuild);
+  const selection = `${filename}:${profile?.revision || ""}:${expectedBuild}`;
   if (!configuredWorld || configuredFilename !== selection) {
     configuredWorld = loadExplorationWorld(filename, profile);
     configuredFilename = selection;
   }
+  if (configuredWorld.targetBuild !== expectedBuild) throw new Error("EXPLORATION_WORLD_TARGET_BUILD_MISMATCH");
   return configuredWorld;
 }

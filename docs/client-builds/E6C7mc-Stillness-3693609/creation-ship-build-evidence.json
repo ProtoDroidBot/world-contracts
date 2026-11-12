@@ -1,0 +1,591 @@
+{
+  "authority": "Receipt records client source contracts only; server must validate ownership, material quantities, placement and atomic completion. No live inventory or client stage changed.",
+  "build": 3693609,
+  "clientModulesExecuted": false,
+  "declarationInstructions": [
+    {
+      "offset": 124,
+      "opcode": "LOAD_CONST",
+      "value": 96050
+    },
+    {
+      "offset": 126,
+      "opcode": "STORE_NAME",
+      "value": "REIVER_CONSTRUCTION_SITE_TYPE_ID"
+    },
+    {
+      "offset": 128,
+      "opcode": "LOAD_CONST",
+      "value": 97511
+    },
+    {
+      "offset": 130,
+      "opcode": "STORE_NAME",
+      "value": "CREATION_CONSTRUCTION_SITE_TYPE_ID"
+    },
+    {
+      "offset": 132,
+      "opcode": "LOAD_CONST",
+      "value": 98460
+    },
+    {
+      "offset": 134,
+      "opcode": "STORE_NAME",
+      "value": "EXPLORER_CONSTRUCTION_SITE_TYPE_ID"
+    },
+    {
+      "offset": 136,
+      "opcode": "LOAD_CONST",
+      "value": 98461
+    },
+    {
+      "offset": 138,
+      "opcode": "STORE_NAME",
+      "value": "UTILITY_CONSTRUCTION_SITE_TYPE_ID"
+    },
+    {
+      "offset": 140,
+      "opcode": "LOAD_NAME",
+      "value": "inv_const"
+    },
+    {
+      "offset": 142,
+      "opcode": "LOAD_ATTR",
+      "value": "typeCreationReiverBuilt"
+    },
+    {
+      "offset": 162,
+      "opcode": "LOAD_NAME",
+      "value": "REIVER_CONSTRUCTION_SITE_TYPE_ID"
+    },
+    {
+      "offset": 164,
+      "opcode": "LOAD_NAME",
+      "value": "inv_const"
+    },
+    {
+      "offset": 166,
+      "opcode": "LOAD_ATTR",
+      "value": "typeCreation"
+    },
+    {
+      "offset": 186,
+      "opcode": "LOAD_NAME",
+      "value": "CREATION_CONSTRUCTION_SITE_TYPE_ID"
+    },
+    {
+      "offset": 188,
+      "opcode": "LOAD_NAME",
+      "value": "inv_const"
+    },
+    {
+      "offset": 190,
+      "opcode": "LOAD_ATTR",
+      "value": "typeCreationExplorer"
+    },
+    {
+      "offset": 210,
+      "opcode": "LOAD_NAME",
+      "value": "EXPLORER_CONSTRUCTION_SITE_TYPE_ID"
+    },
+    {
+      "offset": 212,
+      "opcode": "LOAD_NAME",
+      "value": "inv_const"
+    },
+    {
+      "offset": 214,
+      "opcode": "LOAD_ATTR",
+      "value": "typeCreationUtility"
+    },
+    {
+      "offset": 234,
+      "opcode": "LOAD_NAME",
+      "value": "UTILITY_CONSTRUCTION_SITE_TYPE_ID"
+    },
+    {
+      "offset": 236,
+      "opcode": "BUILD_MAP",
+      "value": 4
+    },
+    {
+      "offset": 238,
+      "opcode": "STORE_NAME",
+      "value": "_CREATION_SHIP_CONSTRUCTION_SITE_TYPES"
+    },
+    {
+      "offset": 260,
+      "opcode": "LOAD_CONST",
+      "value": 98214
+    },
+    {
+      "offset": 262,
+      "opcode": "STORE_NAME",
+      "value": "STRUCTURAL_PLATE_TYPE_ID"
+    },
+    {
+      "offset": 264,
+      "opcode": "LOAD_CONST",
+      "value": 98376
+    },
+    {
+      "offset": 266,
+      "opcode": "STORE_NAME",
+      "value": "CONTROL_BOARD_TYPE_ID"
+    },
+    {
+      "offset": 268,
+      "opcode": "LOAD_CONST",
+      "value": 98210
+    },
+    {
+      "offset": 270,
+      "opcode": "STORE_NAME",
+      "value": "SIGNAL_WIRING_TYPE_ID"
+    },
+    {
+      "offset": 272,
+      "opcode": "LOAD_CONST",
+      "value": 98381
+    },
+    {
+      "offset": 274,
+      "opcode": "STORE_NAME",
+      "value": "CHAMBER_THRUSTER_GRADE_TYPE_ID"
+    },
+    {
+      "offset": 276,
+      "opcode": "LOAD_CONST",
+      "value": 98176
+    },
+    {
+      "offset": 278,
+      "opcode": "STORE_NAME",
+      "value": "HEAT_FRAME_TYPE_ID"
+    },
+    {
+      "offset": 280,
+      "opcode": "LOAD_CONST",
+      "value": 98185
+    },
+    {
+      "offset": 282,
+      "opcode": "STORE_NAME",
+      "value": "TANK_WALL_BAY_GRADE_TYPE_ID"
+    },
+    {
+      "offset": 284,
+      "opcode": "LOAD_NAME",
+      "value": "inv_const"
+    },
+    {
+      "offset": 286,
+      "opcode": "LOAD_ATTR",
+      "value": "typeCreationReiverBuilt"
+    },
+    {
+      "offset": 306,
+      "opcode": "LOAD_NAME",
+      "value": "STRUCTURAL_PLATE_TYPE_ID"
+    },
+    {
+      "offset": 308,
+      "opcode": "LOAD_CONST",
+      "value": 30
+    },
+    {
+      "offset": 310,
+      "opcode": "LOAD_NAME",
+      "value": "CONTROL_BOARD_TYPE_ID"
+    },
+    {
+      "offset": 312,
+      "opcode": "LOAD_CONST",
+      "value": 3
+    },
+    {
+      "offset": 314,
+      "opcode": "LOAD_NAME",
+      "value": "SIGNAL_WIRING_TYPE_ID"
+    },
+    {
+      "offset": 316,
+      "opcode": "LOAD_CONST",
+      "value": 18
+    },
+    {
+      "offset": 318,
+      "opcode": "LOAD_NAME",
+      "value": "CHAMBER_THRUSTER_GRADE_TYPE_ID"
+    },
+    {
+      "offset": 320,
+      "opcode": "LOAD_CONST",
+      "value": 1
+    },
+    {
+      "offset": 322,
+      "opcode": "BUILD_MAP",
+      "value": 4
+    },
+    {
+      "offset": 324,
+      "opcode": "LOAD_NAME",
+      "value": "inv_const"
+    },
+    {
+      "offset": 326,
+      "opcode": "LOAD_ATTR",
+      "value": "typeCreation"
+    },
+    {
+      "offset": 346,
+      "opcode": "LOAD_NAME",
+      "value": "STRUCTURAL_PLATE_TYPE_ID"
+    },
+    {
+      "offset": 348,
+      "opcode": "LOAD_CONST",
+      "value": 300
+    },
+    {
+      "offset": 350,
+      "opcode": "LOAD_NAME",
+      "value": "CONTROL_BOARD_TYPE_ID"
+    },
+    {
+      "offset": 352,
+      "opcode": "LOAD_CONST",
+      "value": 10
+    },
+    {
+      "offset": 354,
+      "opcode": "LOAD_NAME",
+      "value": "SIGNAL_WIRING_TYPE_ID"
+    },
+    {
+      "offset": 356,
+      "opcode": "LOAD_CONST",
+      "value": 60
+    },
+    {
+      "offset": 358,
+      "opcode": "LOAD_NAME",
+      "value": "CHAMBER_THRUSTER_GRADE_TYPE_ID"
+    },
+    {
+      "offset": 360,
+      "opcode": "LOAD_CONST",
+      "value": 2
+    },
+    {
+      "offset": 362,
+      "opcode": "LOAD_NAME",
+      "value": "HEAT_FRAME_TYPE_ID"
+    },
+    {
+      "offset": 364,
+      "opcode": "LOAD_CONST",
+      "value": 4
+    },
+    {
+      "offset": 366,
+      "opcode": "BUILD_MAP",
+      "value": 5
+    },
+    {
+      "offset": 368,
+      "opcode": "LOAD_NAME",
+      "value": "inv_const"
+    },
+    {
+      "offset": 370,
+      "opcode": "LOAD_ATTR",
+      "value": "typeCreationExplorer"
+    },
+    {
+      "offset": 390,
+      "opcode": "LOAD_NAME",
+      "value": "STRUCTURAL_PLATE_TYPE_ID"
+    },
+    {
+      "offset": 392,
+      "opcode": "LOAD_CONST",
+      "value": 1200
+    },
+    {
+      "offset": 394,
+      "opcode": "LOAD_NAME",
+      "value": "CONTROL_BOARD_TYPE_ID"
+    },
+    {
+      "offset": 396,
+      "opcode": "LOAD_CONST",
+      "value": 40
+    },
+    {
+      "offset": 398,
+      "opcode": "LOAD_NAME",
+      "value": "SIGNAL_WIRING_TYPE_ID"
+    },
+    {
+      "offset": 400,
+      "opcode": "LOAD_CONST",
+      "value": 240
+    },
+    {
+      "offset": 402,
+      "opcode": "LOAD_NAME",
+      "value": "CHAMBER_THRUSTER_GRADE_TYPE_ID"
+    },
+    {
+      "offset": 404,
+      "opcode": "LOAD_CONST",
+      "value": 4
+    },
+    {
+      "offset": 406,
+      "opcode": "LOAD_NAME",
+      "value": "HEAT_FRAME_TYPE_ID"
+    },
+    {
+      "offset": 408,
+      "opcode": "LOAD_CONST",
+      "value": 12
+    },
+    {
+      "offset": 410,
+      "opcode": "BUILD_MAP",
+      "value": 5
+    },
+    {
+      "offset": 412,
+      "opcode": "LOAD_NAME",
+      "value": "inv_const"
+    },
+    {
+      "offset": 414,
+      "opcode": "LOAD_ATTR",
+      "value": "typeCreationUtility"
+    },
+    {
+      "offset": 434,
+      "opcode": "LOAD_NAME",
+      "value": "STRUCTURAL_PLATE_TYPE_ID"
+    },
+    {
+      "offset": 436,
+      "opcode": "LOAD_CONST",
+      "value": 1500
+    },
+    {
+      "offset": 438,
+      "opcode": "LOAD_NAME",
+      "value": "CONTROL_BOARD_TYPE_ID"
+    },
+    {
+      "offset": 440,
+      "opcode": "LOAD_CONST",
+      "value": 50
+    },
+    {
+      "offset": 442,
+      "opcode": "LOAD_NAME",
+      "value": "SIGNAL_WIRING_TYPE_ID"
+    },
+    {
+      "offset": 444,
+      "opcode": "LOAD_CONST",
+      "value": 300
+    },
+    {
+      "offset": 446,
+      "opcode": "LOAD_NAME",
+      "value": "CHAMBER_THRUSTER_GRADE_TYPE_ID"
+    },
+    {
+      "offset": 448,
+      "opcode": "LOAD_CONST",
+      "value": 4
+    },
+    {
+      "offset": 450,
+      "opcode": "LOAD_NAME",
+      "value": "HEAT_FRAME_TYPE_ID"
+    },
+    {
+      "offset": 452,
+      "opcode": "LOAD_CONST",
+      "value": 16
+    },
+    {
+      "offset": 454,
+      "opcode": "LOAD_NAME",
+      "value": "TANK_WALL_BAY_GRADE_TYPE_ID"
+    },
+    {
+      "offset": 456,
+      "opcode": "LOAD_CONST",
+      "value": 20
+    },
+    {
+      "offset": 458,
+      "opcode": "BUILD_MAP",
+      "value": 6
+    },
+    {
+      "offset": 460,
+      "opcode": "BUILD_MAP",
+      "value": 4
+    },
+    {
+      "offset": 462,
+      "opcode": "STORE_NAME",
+      "value": "_CREATION_SHIP_BUILD_RECIPES"
+    }
+  ],
+  "format": "evejs-3693609-creation-ship-build-evidence-v1",
+  "materialConstants": {
+    "CHAMBER_THRUSTER_GRADE_TYPE_ID": 98381,
+    "CONTROL_BOARD_TYPE_ID": 98376,
+    "CREATION_CONSTRUCTION_SITE_TYPE_ID": 97511,
+    "EXPLORER_CONSTRUCTION_SITE_TYPE_ID": 98460,
+    "HEAT_FRAME_TYPE_ID": 98176,
+    "REIVER_CONSTRUCTION_SITE_TYPE_ID": 96050,
+    "SIGNAL_WIRING_TYPE_ID": 98210,
+    "STRUCTURAL_PLATE_TYPE_ID": 98214,
+    "TANK_WALL_BAY_GRADE_TYPE_ID": 98185,
+    "UTILITY_CONSTRUCTION_SITE_TYPE_ID": 98461
+  },
+  "members": {
+    "frontier/base_building/client/build/util.pyc": "44fe0ac48be8baf83ac6906827e8be9029d096d72b995f416a28a6e8c8d74e3c",
+    "frontier/base_building/client/construction_site/controllers.pyc": "f12d4703edf41813a035f9784cb202a74aba53b16ea70d7cf25ed682323f543c",
+    "frontier/base_building/common/build/util.pyc": "7d2b7f1d14fcff19488430f5df1941130ae9e6a6fa3021d43da3525c0f08e1b6",
+    "frontier/smart_assemblies/client/assembly_deposit_controller.pyc": "011d5e96edb58e05dc66af90b49c952960ed1fc190181db696cf12eec3a30b7d",
+    "inventorycommon/const.pyc": "9a614ae4b2c0ed0fb0c73c8a584930d605b87ee326b5d6acdcf2e45c54b9131b"
+  },
+  "recipes": [
+    {
+      "constructionSiteTypeID": 97511,
+      "groupID": 5128,
+      "materialCost": {
+        "98176": 4,
+        "98210": 60,
+        "98214": 300,
+        "98376": 10,
+        "98381": 2
+      },
+      "name": "LAI",
+      "shipComponents": {
+        "_key": 95276,
+        "baseSignature": {
+          "baseSignature": 1.0
+        }
+      },
+      "siteComponents": {
+        "_key": 97511,
+        "assemblyConstruction": {},
+        "baseSignature": {
+          "baseSignature": 20.0
+        }
+      },
+      "typeID": 95276
+    },
+    {
+      "constructionSiteTypeID": 96050,
+      "groupID": 5128,
+      "materialCost": {
+        "98210": 18,
+        "98214": 30,
+        "98376": 3,
+        "98381": 1
+      },
+      "name": "Reiver",
+      "shipComponents": {
+        "_key": 97520,
+        "baseSignature": {
+          "baseSignature": 1.0
+        }
+      },
+      "siteComponents": {
+        "_key": 96050,
+        "assemblyConstruction": {},
+        "baseSignature": {
+          "baseSignature": 20.0
+        }
+      },
+      "typeID": 97520
+    },
+    {
+      "constructionSiteTypeID": 98460,
+      "groupID": 5128,
+      "materialCost": {
+        "98176": 12,
+        "98210": 240,
+        "98214": 1200,
+        "98376": 40,
+        "98381": 4
+      },
+      "name": "EREV",
+      "shipComponents": {
+        "_key": 98269,
+        "baseSignature": {
+          "baseSignature": 1.0
+        }
+      },
+      "siteComponents": {
+        "_key": 98460,
+        "assemblyConstruction": {},
+        "baseSignature": {
+          "baseSignature": 20.0
+        }
+      },
+      "typeID": 98269
+    },
+    {
+      "constructionSiteTypeID": 98461,
+      "groupID": 5128,
+      "materialCost": {
+        "98176": 16,
+        "98185": 20,
+        "98210": 300,
+        "98214": 1500,
+        "98376": 50,
+        "98381": 4
+      },
+      "name": "VATRA",
+      "shipComponents": {
+        "_key": 98324,
+        "baseSignature": {
+          "baseSignature": 1.0
+        }
+      },
+      "siteComponents": {
+        "_key": 98461,
+        "assemblyConstruction": {},
+        "baseSignature": {
+          "baseSignature": 20.0
+        }
+      },
+      "typeID": 98324
+    }
+  ],
+  "reproduce": "_local/frontier-contract-python312/Scripts/python.exe -I -B tools/frontier-client/inspect_3693609_creation_build.py --archive clientbuilds/E6C7mc-Stillness-3693609/stillness/code.ccp --catalog _local/frontier-catalogs/3693609 --out docs/client-builds/E6C7mc-Stillness-3693609/creation-ship-build-evidence.json",
+  "shipConstants": {
+    "typeCreation": 95276,
+    "typeCreationExplorer": 98269,
+    "typeCreationReiverBuilt": 97520,
+    "typeCreationUtility": 98324
+  },
+  "sourceArchiveSha256": "8f2120a476a6b7c4b146d31a732d0eea4b604b4e39ae6705ec03325d3297f512",
+  "targetCatalogManifestSha256": "6c420e19e271c685fb67892aac59906bf62f88f9c6768ad27a17614810f3a867",
+  "workflow": {
+    "deposit": "AssemblyDepositController.deposit calls assemblyConstruction.deposit_items(inventory_id, qty_by_type_id, preferred_item_ids)",
+    "depotDescriptionLiteral": "Deposit the required items to begin construction.",
+    "duration": "get_build_time_for_type_id reads activate.durationSeconds, default1; supplied ship/site components have no activate component, so UI fallback1second is not an authored server production duration",
+    "placementRPC": "deploymentMgr.build_deployable(type_id, position, rotation)",
+    "progress": "assemblyConstruction.get_deposited_items_by_type()",
+    "qa": "Separate roleQA menu creates materials through SlashCmd /create; it is not a free-final-ship production rule",
+    "sitePlacementMaterialGate": "BuildEntryController._get_error requires materials only when site_type_id is None; these ships have explicit construction-site types"
+  }
+}

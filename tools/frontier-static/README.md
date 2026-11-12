@@ -31,6 +31,13 @@ The extractor:
 
 ## Extract
 
+For the selected **3551616 universe donor used by the 3693609 port**, use
+`npm run frontier:import-donor -- --client-root '<3551616 Stillness directory>'`.
+See the [donor import record](../../docs/FRONTIER_3551616_DONOR_IMPORT.md).
+That build contains incompatible FSD and SQLite geography; the combined
+extractor rejects it. The donor importer preserves the validated FSD tables
+and separately attributed SQLite, landscape and legacy binary source data.
+
 Inspect discovery first:
 
 ```powershell

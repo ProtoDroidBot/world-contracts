@@ -9,7 +9,7 @@ const {
 test("blockchain protocol follows exact packaged wallets rather than release folders", () => {
   const evmBuilds = [2455427, 2615573, 2702949, 2703993, 2726651, 2730628, 2742057,
     2763641, 2814770, 2884873, 2898485, 2973163, 2997426, 3122254];
-  const suiBuilds = [3366068, 3388875, 3551616, 3572727, 3640684];
+  const suiBuilds = [3366068, 3388875, 3551616, 3572727, 3640684, 3693609];
   assert.equal(evmBuilds.length + suiBuilds.length, listClientBuildProfiles().length);
   for (const build of evmBuilds) assert.equal(getClientBlockchainProtocol(build), "evm");
   for (const build of suiBuilds) assert.equal(getClientBlockchainProtocol(build), "sui");

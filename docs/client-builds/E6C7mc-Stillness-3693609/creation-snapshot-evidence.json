@@ -1,0 +1,51 @@
+{
+  "allAuthoredLayoutTypesGeometryAndMirrorFlagsCompared": true,
+  "archiveSha256": "8f2120a476a6b7c4b146d31a732d0eea4b604b4e39ae6705ec03325d3297f512",
+  "build": 3693609,
+  "engineServicesInitialized": false,
+  "fixtureQualification": "All authored template layout parts and interior module types/placements supplied; module item IDs and one hardpoint vector per hull are synthetic schema fixtures, not live inventory/ownership evidence",
+  "fixtureSha256": "60a8a1b6d76051d702b71468c7630c4079dee69b800d9149b14bd9be202d0daf",
+  "format": "evejs-3693609-creation-snapshot-model-verification-v1",
+  "modelMemberSha256": {
+    "frontier.creation.common.access_control": "38502da79fdf4ed23283eec2d995d55ffaedebb047116c90d51327a61ca34535",
+    "frontier.creation.common.model": "ded66c9eecd8779d363571592e460f326ee3e758b82e88c734943ed899602f52"
+  },
+  "nativeClientLaunched": false,
+  "scope": "Server marshal encode/decode roundtrip followed by exact target Creation.from_dict/to_dict; native client marshal engine and gameplay are not exercised",
+  "snapshots": [
+    {
+      "hardpoints": 1,
+      "interiors": 19,
+      "modules": 19,
+      "parts": 11,
+      "rootPartZeroPreserved": true,
+      "typeID": 95276
+    },
+    {
+      "hardpoints": 1,
+      "interiors": 17,
+      "modules": 17,
+      "parts": 4,
+      "rootPartZeroPreserved": true,
+      "typeID": 97520
+    },
+    {
+      "hardpoints": 1,
+      "interiors": 20,
+      "modules": 20,
+      "parts": 53,
+      "rootPartZeroPreserved": true,
+      "typeID": 98269
+    },
+    {
+      "hardpoints": 1,
+      "interiors": 23,
+      "modules": 23,
+      "parts": 30,
+      "rootPartZeroPreserved": true,
+      "typeID": 98324
+    }
+  ],
+  "status": "pass",
+  "templateDataSha256": "50fa6a63ed11dc1646bc1a6168e4de3292b6ebcc906cd86a5d7482b670f63b8b"
+}

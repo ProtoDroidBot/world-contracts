@@ -57,6 +57,7 @@ function writeCopyStageMarker({ build, officialResFiles, sourceRoot, stageRoot, 
         stagePath: stageRoot,
         stagingBase,
         sourceRoot,
+        sourceSync: null,
         patchState: "unpatched",
         retailHashesBefore: {},
         resFiles: {
@@ -180,6 +181,22 @@ test("patch check rejects unsigned exefile before the Python transaction", {
 }, (t) => {
     const fixtureBase = fs.mkdtempSync(path.join(os.tmpdir(), "evejs frontier trust preflight "));
     t.after(() => fs.rmSync(fixtureBase, { force: true, recursive: true }));
+    // Isolate the preflight's required certificate files from the operator's
+    // actual TLS setup. The unsigned executable must reject before parsing them.
+    const patchScript = path.join(fixtureBase, "PatchFrontierClientTrust.ps1");
+    fs.copyFileSync(path.join(REPO_ROOT, "PatchFrontierClientTrust.ps1"), patchScript);
+    const commonRelative = path.join("tools", "frontier-client", "FrontierWindows.Common.psm1");
+    fs.mkdirSync(path.dirname(path.join(fixtureBase, commonRelative)), { recursive: true });
+    fs.copyFileSync(path.join(REPO_ROOT, commonRelative), path.join(fixtureBase, commonRelative));
+    for (const relative of [
+        path.join("server", "certs", "xmpp-ca-cert.pem"),
+        path.join("server", "certs", "xmpp-dev-cert.pem"),
+        path.join("server", "src", "_secondary", "express", "certs", "gateway-dev-cert.pem"),
+    ]) {
+        const destination = path.join(fixtureBase, relative);
+        fs.mkdirSync(path.dirname(destination), { recursive: true });
+        fs.writeFileSync(destination, "fixture: never parsed before unsigned executable rejection");
+    }
     const build = 9994411;
     const stageRoot = path.join(fixtureBase, String(build));
     const exefile = path.join(stageRoot, "bin64", "exefile.exe");
@@ -199,7 +216,7 @@ test("patch check rejects unsigned exefile before the Python transaction", {
         "-NoProfile",
         "-NonInteractive",
         "-File",
-        path.join(REPO_ROOT, "PatchFrontierClientTrust.ps1"),
+        patchScript,
         "-StagedRoot",
         stageRoot,
         "-Check",

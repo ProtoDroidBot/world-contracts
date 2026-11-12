@@ -1,0 +1,139 @@
+{
+  "format": "evejs-frontier-runtime-validation-v1",
+  "recordedDate": "2026-11-12",
+  "platform": "win32",
+  "node": "v24.20.0",
+  "sourceBuild": 3551616,
+  "targetBuild": 3693609,
+  "sourceProfile": "3551616-fsd-for-3693609-v1",
+  "runtimeRoot": "D:\\carbonengine-stuff_EF\\EveJS-Frontier\\_local\\frontier-worlds\\3551616-for-3693609\\runtimes\\a255638a8765646e-761473cb9af59430",
+  "inputs": {
+    "worldRevision": "a255638a8765646e40d011fc037b5edc38aa62f189a7564d34b0d6aff4de0156",
+    "worldSHA256": "701e3405b86c5e797974c44ee0ba40e572e08aded4a2b713a9aa4d892cf81544",
+    "generatedManifestSHA256": "761473cb9af59430f0bb076bbdbbc4409383d1547e9381ecbc774325c6238937",
+    "catalogManifestSHA256": "6c420e19e271c685fb67892aac59906bf62f88f9c6768ad27a17614810f3a867"
+  },
+  "validation": {
+    "status": "pass",
+    "clientBuild": 3693609,
+    "sourceBuild": 3551616,
+    "worldRevision": "a255638a8765646e40d011fc037b5edc38aa62f189a7564d34b0d6aff4de0156",
+    "baseRevision": "a255638a8765646e40d011fc037b5edc38aa62f189a7564d34b0d6aff4de0156",
+    "runtimeRoot": "D:\\carbonengine-stuff_EF\\EveJS-Frontier\\_local\\frontier-worlds\\3551616-for-3693609\\runtimes\\a255638a8765646e-761473cb9af59430",
+    "counts": {
+      "systems": 24026,
+      "celestials": 670973,
+      "stargates": 7072,
+      "stations": 103,
+      "landscapeSites": 0,
+      "asteroidBelts": 0
+    },
+    "geometryChecks": 702174,
+    "paginationPages": 47,
+    "wirePages": 47,
+    "validationIdentity": {
+      "userID": 991369,
+      "characterID": 1900369609,
+      "currentSystemID": 30000001
+    },
+    "visitedSystemID": 30024026,
+    "persistedReceipt": true,
+    "gameplayFeatures": {
+      "publicGatewayContracts": false,
+      "economy": false,
+      "voxelMining": false,
+      "progression": false
+    },
+    "nativeClientLaunched": false,
+    "gameplayValidated": false,
+    "elapsedMs": 22906
+  },
+  "restart": {
+    "status": "pass",
+    "clientBuild": 3693609,
+    "worldRevision": "a255638a8765646e40d011fc037b5edc38aa62f189a7564d34b0d6aff4de0156",
+    "independentProcess": true,
+    "persistedSqliteReceipt": true,
+    "persistedExplorationKnowledge": true,
+    "duplicateVisitNotices": 0,
+    "elapsedMs": 9488
+  },
+  "smoke": {
+    "status": "pass",
+    "clientBuild": 3693609,
+    "sourceBuild": 3551616,
+    "worldRevision": "a255638a8765646e40d011fc037b5edc38aa62f189a7564d34b0d6aff4de0156",
+    "runtimeRoot": "D:\\carbonengine-stuff_EF\\EveJS-Frontier\\_local\\frontier-worlds\\3551616-for-3693609\\runtimes\\a255638a8765646e-761473cb9af59430",
+    "listeners": [
+      {
+        "host": "127.0.0.1",
+        "port": 28600
+      },
+      {
+        "host": "127.0.0.1",
+        "port": 28601
+      },
+      {
+        "host": "127.0.0.1",
+        "port": 28602
+      },
+      {
+        "host": "127.0.0.1",
+        "port": 28603
+      },
+      {
+        "host": "127.0.0.1",
+        "port": 28604
+      },
+      {
+        "host": "127.0.0.1",
+        "port": 28605
+      }
+    ],
+    "handshakeBytes": 48,
+    "gatewayTLS": {
+      "authorized": true,
+      "protocol": "h2"
+    },
+    "xmppTLS": {
+      "authorized": true,
+      "protocol": ""
+    },
+    "redshift": {
+      "statusCode": 200,
+      "bytes": 757
+    },
+    "elapsedMs": 13743,
+    "scope": "3693609 isolated production startup, loopback listeners, TLS and game handshake; native client login and gameplay remain unvalidated.",
+    "shutdown": {
+      "code": 0,
+      "signal": null
+    },
+    "listenersClosed": true
+  },
+  "wire": {
+    "clientArchiveSHA256": "8f2120a476a6b7c4b146d31a732d0eea4b604b4e39ae6705ec03325d3297f512",
+    "clientBuild": 3693609,
+    "donorSystemInventorySHA256": "edeebb17847b33d5e78181ff8c914002d1ba9cd866f90082bfc1bfee6ecd8332",
+    "fields": 11024196,
+    "gameplayValidated": false,
+    "method": "Every supplied wire field compared through the unmodified target generated readers; security uses its declared Float32 representation",
+    "nativeClientLaunched": false,
+    "pages": 47,
+    "sourceBuild": 3551616,
+    "status": "pass",
+    "systems": 24026,
+    "uniqueSystemCoverage": true,
+    "wireManifestSHA256": "21f50e69292757c67ca24ac46fd7e72f9e4fc248f07b83d5e701e99332adfd1c",
+    "worldRevision": "a255638a8765646e40d011fc037b5edc38aa62f189a7564d34b0d6aff4de0156"
+  },
+  "leaseReleased": true,
+  "runtimeStopped": true,
+  "checks": {
+    "nodeTests": 36,
+    "pythonTests": 16,
+    "typecheck": "pass",
+    "build": "pass"
+  },
+  "scope": "Catalog export, explicit donor-world conversion, fresh seed, isolated runtime geometry/persistence and native Windows production startup. Target reader checks cover supplied wire fields. Native client login, rendering, gameplay and chain/dApp acceptance remain pending."
+}

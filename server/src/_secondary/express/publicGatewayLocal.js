@@ -3,8 +3,12 @@ Object.defineProperty(exports, "__esModule", { value: true });
 const crypto = require("crypto");
 const path = require("path");
 const protobuf = require("protobufjs");
-const { applyFrontier3640684ContractProfile, validateFrontierNoticeTarget, shouldDeliverFrontierNotice } = require("./gatewayServices/frontierContractProfile");
+const { applyFrontierSharedContractProfile, validateFrontierNoticeTarget, shouldDeliverFrontierNotice } = require("./gatewayServices/frontierContractProfile");
+const { hasServerBuildFeature } = require("../../config/clientBuildProfiles");
 const config = require(path.join(__dirname, "../../config"));
+function usesAuditedSharedGatewayContracts() {
+    return hasServerBuildFeature(config.clientBuild, "publicGatewayContracts");
+}
 const log = require(path.join(__dirname, "../../utils/logger"));
 const { findShipItemById } = require(path.join(__dirname, "../../services/inventory/itemStore"));
 const { getAppliedSkinRecord, getAppliedSkinRecordsForOwner, } = require(path.join(__dirname, "../../services/ship/shipCosmeticsState"));
@@ -1034,7 +1038,7 @@ const PROTO_ROOT = protobuf.Root.fromJSON({
         },
     },
 });
-applyFrontier3640684ContractProfile(PROTO_ROOT);
+applyFrontierSharedContractProfile(PROTO_ROOT);
 const RequestEnvelope = PROTO_ROOT.lookupType("eve_public.Request");
 const ResponseEnvelope = PROTO_ROOT.lookupType("eve_public.Response");
 const NoticeEnvelope = PROTO_ROOT.lookupType("eve_public.Notice");
@@ -1164,7 +1168,7 @@ function updateNoticeStreamState(stream, requestEnvelope) {
     if (explorationIdentity && !state.explorationUserID) {
         state.explorationUserID = explorationIdentity.userID;
     }
-    if (Number(config.clientBuild) === 3640684) {
+    if (usesAuditedSharedGatewayContracts()) {
         const trusted = resolveExplorationNoticeIdentity(state, sessionRegistry.getSessions());
         state.activeCharacterID = trusted && trusted.characterID || 0;
     }
@@ -1184,7 +1188,7 @@ function resolveNoticeRoutingState(streamState) {
         allianceID: 0,
         solarSystemID: 0,
     };
-    if (Number(config.clientBuild) === 3640684) {
+    if (usesAuditedSharedGatewayContracts()) {
         const trusted = resolveExplorationNoticeIdentity(state, sessionRegistry.getSessions());
         routingState.authenticated = Boolean(trusted);
         routingState.activeCharacterID = trusted && trusted.characterID || 0;
@@ -1198,13 +1202,13 @@ function resolveNoticeRoutingState(streamState) {
         routingState.userID = Number(session.userid || 0) || 0;
         routingState.corporationID = Number(session.corporationID || session.corpid || 0) || 0;
         routingState.allianceID = Number(session.allianceID || session.allianceid || 0) || 0;
-        if (Number(config.clientBuild) !== 3640684)
+        if (!usesAuditedSharedGatewayContracts())
             routingState.solarSystemID = Number(session.solarsystemid2 || 0) || 0;
     }
     return routingState;
 }
 function shouldDeliverNoticeToState(routingState, noticeEnvelope) {
-    if (Number(config.clientBuild) === 3640684)
+    if (usesAuditedSharedGatewayContracts())
         return shouldDeliverFrontierNotice(routingState, noticeEnvelope);
     const targetGroup = noticeEnvelope && noticeEnvelope.target_group
         ? noticeEnvelope.target_group
@@ -1546,8 +1550,8 @@ function publishPlexBalanceChangedNotice(activeCharacterID, resultingBalance, am
     return true;
 }
 function encodeNoticeEnvelope(noticeTypeName, noticePayloadBuffer, targetGroup) {
-    if (Number(config.clientBuild) === 3640684 && !validateFrontierNoticeTarget(targetGroup)) {
-        throw new Error("3640684 notices require exactly one supported, bounded target");
+    if (usesAuditedSharedGatewayContracts() && !validateFrontierNoticeTarget(targetGroup)) {
+        throw new Error(`${config.clientBuild} notices require exactly one supported, bounded target`);
     }
     const noticeEnvelope = NoticeEnvelope.create({
         dispatched: timestampNow(),
@@ -1804,7 +1808,7 @@ function buildGatewayResponseForRequest(frameBuffer, transportContext = {}) {
         requestEnvelope.payload.type_url
         ? requestEnvelope.payload.type_url
         : ""));
-    if (Number(config.clientBuild) === 3640684 || requestTypeName.startsWith("eve_public.exploration.") ||
+    if (usesAuditedSharedGatewayContracts() || requestTypeName.startsWith("eve_public.exploration.") ||
         LEGACY_EVM_GATEWAY_REQUESTS.includes(requestTypeName)) {
         const sessions = sessionRegistry.getSessions();
         let identity = resolveExplorationIdentity(requestEnvelope, transportContext, sessions);
@@ -1826,7 +1830,7 @@ function buildGatewayResponseForRequest(frameBuffer, transportContext = {}) {
             identity.session = identity.characterID ? sessionRegistry.findSessionByCharacterID(identity.characterID) : null;
             EXPLORATION_REQUEST_IDENTITIES.set(requestEnvelope, identity);
         }
-        if (Number(config.clientBuild) === 3640684 && !identity) {
+        if (usesAuditedSharedGatewayContracts() && !identity) {
             return encodeResponseEnvelope(requestEnvelope, 401, "A matching authenticated local game session is required", null, null);
         }
     }
@@ -1880,7 +1884,7 @@ function buildGatewayResponseForRequest(frameBuffer, transportContext = {}) {
     }
     function recoverFailedRequest(error) {
         const emptySuccessResponseType = getEmptySuccessResponseType(requestTypeName);
-        if (emptySuccessResponseType && Number(config.clientBuild) !== 3640684) {
+        if (emptySuccessResponseType && !usesAuditedSharedGatewayContracts()) {
             log.warn(`[PublicGatewayLocal] Degraded failed gateway request type=${requestTypeName || "<unknown>"} ` +
                 `to empty success responseType=${emptySuccessResponseType} ` +
                 `correlation=${context.correlation}: ${error.message}`);
@@ -2018,7 +2022,7 @@ function handleEventsPublishStream(stream) {
         pending = pending.then(async () => {
             if (stream.destroyed || stream.closed)
                 return;
-            if (Number(config.clientBuild) !== 3640684) {
+            if (!usesAuditedSharedGatewayContracts()) {
                 stream.write(createGrpcFrame(EMPTY_PAYLOAD));
                 return;
             }
@@ -2033,6 +2037,10 @@ function handleEventsPublishStream(stream) {
             if (!identity)
                 throw Object.assign(new Error("AUTHENTICATION_REQUIRED"), { grpcStatus: "16" });
             identity.session = identity.characterID ? sessionRegistry.findSessionByCharacterID(identity.characterID) : null;
+            // A verified shared envelope does not enable a build-specific domain mutation.
+            if (!hasServerBuildFeature(config.clientBuild, "economy")) {
+                throw Object.assign(new Error("EVENT_NOT_SUPPORTED"), { grpcStatus: "12" });
+            }
             const result = await require("./gatewayServices/frontierEconomyGatewayService").routeGatewayEvent(envelope, identity);
             if (!result)
                 throw Object.assign(new Error("EVENT_NOT_SUPPORTED"), { grpcStatus: "12" });

@@ -59,12 +59,13 @@ test("attested authored JSON manifests are copied alongside table data", t => {
   assert.equal(fs.readFileSync(path.join(selected.dataDir, relative), "utf8"), '{"props":[]}');
 });
 test("symlinks and paths overlapping the selected artifacts/generated source are refused", t => {
-  const f = fixture(t), link = path.join(f.root, "link"); fs.symlinkSync(f.generated, link, "dir");
+  const f = fixture(t), link = path.join(f.root, "link"); fs.symlinkSync(f.generated, link, process.platform === "win32" ? "junction" : "dir");
   assert.throws(() => prepareRuntime(f.selection, f.generated, path.join(link, "runtime")), /symlink/);
   assert.throws(() => prepareRuntime(f.selection, f.generated, path.join(f.generated, "runtime")), /overlaps/);
   assert.throws(() => prepareRuntime(f.selection, f.generated, f.root), /overlaps/);
   const binding = prepareRuntime(f.selection, f.generated, f.runtime);
-  fs.symlinkSync(f.table, path.join(binding.configDir, "unsafe.json"));
+  if (process.platform === "win32") fs.symlinkSync(f.generated, path.join(binding.configDir, "unsafe-dir"), "junction");
+  else fs.symlinkSync(f.table, path.join(binding.configDir, "unsafe.json"));
   assert.throws(() => prepareRuntime(f.selection, f.generated, f.runtime), /symlink/);
 });
 test("canonical mining/dungeon identities bind the new world even without a content sidecar", t => {

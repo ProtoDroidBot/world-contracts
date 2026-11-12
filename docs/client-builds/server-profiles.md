@@ -1,6 +1,6 @@
 # Server build profiles
 
-The server has an exact-build profile catalog with 19 audited Frontier builds
+The server has an exact-build profile catalog with 20 registered Frontier builds
 and 22 observed client features. The catalog is a scaffold for adding version
 support. Historical profiles still need their own protocol, runtime and static
 data validation before they can be considered compatible.
@@ -32,13 +32,16 @@ export EVEJS_CLIENT_BUILD_PROFILE=frontier-3640684
 
 An explicit profile owns `clientCompatibilityProfile`, `clientBuild`,
 `clientVersion`, `machoVersion`, `projectCodename` and `projectVersion`, even
-when those individual fields have environment overrides. The version string
+when those individual fields have environment overrides. Profiles that explicitly
+attest `eveBirthday` also own that field; the initial 3693609 profile recovers
+`170472` from its client handshake bytecode. Historical entries retain their
+operator-configured birthdays. The version string
 uses the selected version and configured region. The selector follows the
 usual environment > local JSON > shared JSON > default precedence. Setting
 `EVEJS_CLIENT_BUILD_PROFILE=auto` restores the underlying manual settings.
 Unknown selectors fail configuration loading and validation.
 
-Restart after changing profiles. Birthday and region, static/runtime data
+Restart after changing profiles. Unattested birthdays, region, static/runtime data
 paths, chain deployment and operational feature switches remain separately
 configured. A profile does not select or convert data, generate a new world,
 or turn on every observed client feature. Use the existing build-specific
@@ -65,6 +68,15 @@ reports or local client archives. Feature meanings are scoped in the catalog:
 These states do not establish runtime activation or server support. Branch
 differences are retained: heat/occupancy is packaged in 2884873 and absent in
 2898485; race-track tooling is packaged in 3572727 and absent in 3640684.
+
+The initial `frontier-3693609` entry registers the recovered Stillness cycle-7
+identity and Sui wallet protocol. Its 22 domain feature observations remain `U`
+until the scoped feature audit is complete. The subsequent
+[native validation](../FRONTIER_3693609_NATIVE_VALIDATION.md) enables the exact
+target shared gateway and establishes human login and the imported UR7-5FN
+space scene. Economy, voxel mining and progression remain disabled. See its
+[implementation record](../FRONTIER_3693609_IMPLEMENTATION.md) and
+[source receipts](E6C7mc-Stillness-3693609/source-manifest.json).
 
 `server/src/config/clientBuildProfiles.ts` provides immutable profile lookup,
 selection, client-feature queries and a separate server-capability registry:

@@ -1,9 +1,14 @@
 const protobuf = require("protobufjs");
-const contracts = require("./frontierContracts3640684.json");
+const contractsByBuild = new Map([
+  [3640684, require("./frontierContracts3640684.json")],
+  [3693609, require("./frontierContracts3693609.json")],
+]);
 const { hasServerBuildFeature } = require("../../../config/clientBuildProfiles");
 
-function applyFrontier3640684ContractProfile(root, build = require("../../../config").clientBuild) {
+function applyFrontierSharedContractProfile(root, build = require("../../../config").clientBuild) {
   if (!hasServerBuildFeature(build, "publicGatewayContracts")) return root;
+  const contracts = contractsByBuild.get(Number(build));
+  if (!contracts || contracts.sourceBuild !== Number(build)) throw new Error("Missing exact shared gateway contract profile");
   // Replace complete shared messages before compiling encoders. Scalar varints
   // are wire-compatible but not value-compatible (notably sint32 user IDs).
   for (const [name, descriptor] of Object.entries(contracts.types) as Array<[string, any]>) {
@@ -42,4 +47,6 @@ function shouldDeliverFrontierNotice(state, envelope) {
   return Number(state[fields[key]]) > 0 && Number(state[fields[key]]) === Number(target[key]);
 }
 
-module.exports = { applyFrontier3640684ContractProfile, validateFrontierNoticeTarget, shouldDeliverFrontierNotice };
+// Keep the historical entry point for callers that explicitly pass a build.
+const applyFrontier3640684ContractProfile = applyFrontierSharedContractProfile;
+module.exports = { applyFrontierSharedContractProfile, applyFrontier3640684ContractProfile, validateFrontierNoticeTarget, shouldDeliverFrontierNotice };

@@ -20,6 +20,7 @@ export interface ClientBuildProfile {
   readonly clientBranch: string;
   readonly clientCodename: string;
   readonly machoVersion: number;
+  readonly eveBirthday?: number;
   readonly installationProfile: string;
   readonly evidence: string;
   readonly report: string;
@@ -66,7 +67,7 @@ const byBuild = new Map(profiles.map(profile => [profile.clientBuild, profile]))
 // These are implementation boundaries, not assertions of complete support.
 // Add builds only after checking the specific descriptors/runtime/catalogs.
 const SERVER_BUILD_FEATURES: Readonly<Record<ServerBuildFeature, ServerBuildFeatureDefinition>> = deepFreeze({
-  publicGatewayContracts: { builds: [3640684], description: "Exact shared public-gateway descriptors for build 3640684." },
+  publicGatewayContracts: { builds: [3640684, 3693609], description: "Exact shared public-gateway envelopes, identifiers and authenticated routing for builds 3640684 and 3693609; domain services remain separately gated." },
   economy: { builds: [3640684], description: "Build-specific economy gateway implementation." },
   voxelMining: { builds: [3640684], description: "Composite/voxel mining runtime; mining configuration must also enable it." },
   progression: { builds: [3640684], description: "Build-specific progression dogma modifiers." },
@@ -122,8 +123,8 @@ export function applyClientBuildProfile(runtimeConfig: Record<string, any>): Rec
   const selection = getSelection(runtimeConfig);
   if (selection === "auto") return { ...runtimeConfig, clientBuildProfile: "auto" };
   const profile = getClientBuildProfile(selection);
-  // Explicit selection owns audited identity fields. Birthday, region, data
-  // paths and operational feature switches remain operator configuration.
+  // Explicit selection owns audited identity fields, including birthday when
+  // recovered for that exact build. Historical profiles retain manual birthdays.
   return {
     ...runtimeConfig,
     clientBuildProfile: profile.id,
@@ -131,6 +132,7 @@ export function applyClientBuildProfile(runtimeConfig: Record<string, any>): Rec
     clientBuild: profile.clientBuild,
     clientVersion: profile.clientVersion,
     machoVersion: profile.machoVersion,
+    ...(profile.eveBirthday === undefined ? {} : { eveBirthday: profile.eveBirthday }),
     projectCodename: profile.clientCodename,
     projectVersion: `V${profile.clientVersion.toFixed(2)}@${runtimeConfig.projectRegion || "ccp"}`,
   };

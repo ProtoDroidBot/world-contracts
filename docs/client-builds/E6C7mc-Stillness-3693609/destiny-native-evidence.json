@@ -1,0 +1,967 @@
+{
+  "fixtureSHA256": "e5074f1aa72c84b2231e12b84c852b919f4ba5b493f62c25792c6b1727bfcc9f",
+  "format": "evejs-3693609-native-destiny-evidence-v1",
+  "scope": {
+    "exactNativeConstructorDefaultsRead": true,
+    "exactNativeRegistryRead": true,
+    "independentFixtureDecoder": true,
+    "liveClientMutation": false,
+    "nativeClientLaunch": false,
+    "nativeReadFullStateInvoked": false,
+    "remainingAcceptance": "Real3693609 client must consume SetState/AddBalls successfully; standalone Blue stream services are not initialized"
+  },
+  "source": {
+    "archiveSHA256": "8f2120a476a6b7c4b146d31a732d0eea4b604b4e39ae6705ec03325d3297f512",
+    "ballFields": [
+      {
+        "block": "always",
+        "digestBlock": "always",
+        "digestClamp": "none",
+        "foldCount": 0,
+        "foldRank": 255,
+        "inDigest": false,
+        "isAlias": false,
+        "memberType": "ID",
+        "name": "mId",
+        "note": "The ball is looked up by it, so a copy holding a different one would not be this ball.",
+        "receiverClamp": "none",
+        "valueCount": 1,
+        "wireSize": 8,
+        "wireType": "int64"
+      },
+      {
+        "block": "always",
+        "digestBlock": "always",
+        "digestClamp": "none",
+        "foldCount": 1,
+        "foldRank": 2,
+        "inDigest": true,
+        "isAlias": false,
+        "memberType": "DSTBALLMODE",
+        "name": "mMode",
+        "note": "",
+        "receiverClamp": "none",
+        "valueCount": 1,
+        "wireSize": 1,
+        "wireType": "uint8"
+      },
+      {
+        "block": "always",
+        "digestBlock": "always",
+        "digestClamp": "radius",
+        "foldCount": 1,
+        "foldRank": 6,
+        "inDigest": true,
+        "isAlias": false,
+        "memberType": "float",
+        "name": "mRadius",
+        "note": "",
+        "receiverClamp": "radius",
+        "valueCount": 1,
+        "wireSize": 4,
+        "wireType": "float32"
+      },
+      {
+        "block": "always",
+        "digestBlock": "always",
+        "digestClamp": "none",
+        "foldCount": 3,
+        "foldRank": 0,
+        "inDigest": true,
+        "isAlias": false,
+        "memberType": "Vector3d",
+        "name": "mNewPos",
+        "note": "",
+        "receiverClamp": "none",
+        "valueCount": 3,
+        "wireSize": 24,
+        "wireType": "vector3d64"
+      },
+      {
+        "block": "always",
+        "digestBlock": "always",
+        "digestClamp": "none",
+        "foldCount": 2,
+        "foldRank": 10,
+        "inDigest": true,
+        "isAlias": false,
+        "memberType": "bool x5",
+        "name": "flags",
+        "note": "One byte. Four replicated bits, the digest-folded ones first: isFree, isSpaceJunk, then isGlobal and isInteractive, which round-trip but are a chosen scope cut. isMassive rides here too: the codec round-trips it, so it is a scope cut as well, and cloak and warp mutate it locally on each side, so a divergence in it is undetected rather than impossible. The three mini-shape bits are a count, not state.",
+        "receiverClamp": "none",
+        "valueCount": 4,
+        "wireSize": 1,
+        "wireType": "uint8"
+      },
+      {
+        "block": "always",
+        "digestBlock": "always",
+        "digestClamp": "none",
+        "foldCount": 1,
+        "foldRank": 7,
+        "inDigest": true,
+        "isAlias": false,
+        "memberType": "uint32_t",
+        "name": "mSurfaceType",
+        "note": "",
+        "receiverClamp": "none",
+        "valueCount": 1,
+        "wireSize": 4,
+        "wireType": "uint32"
+      },
+      {
+        "block": "dynamicalOrientation",
+        "digestBlock": "dynamicalOrientation",
+        "digestClamp": "none",
+        "foldCount": 1,
+        "foldRank": 3,
+        "inDigest": true,
+        "isAlias": false,
+        "memberType": "double",
+        "name": "mNewRot.w",
+        "note": "",
+        "receiverClamp": "none",
+        "valueCount": 1,
+        "wireSize": 8,
+        "wireType": "float64"
+      },
+      {
+        "block": "dynamicalOrientation",
+        "digestBlock": "dynamicalOrientation",
+        "digestClamp": "none",
+        "foldCount": 3,
+        "foldRank": 4,
+        "inDigest": true,
+        "isAlias": false,
+        "memberType": "Vector3d",
+        "name": "mNewRot.v",
+        "note": "",
+        "receiverClamp": "none",
+        "valueCount": 3,
+        "wireSize": 24,
+        "wireType": "vector3d64"
+      },
+      {
+        "block": "always",
+        "digestBlock": "always",
+        "digestClamp": "none",
+        "foldCount": 1,
+        "foldRank": 8,
+        "inDigest": true,
+        "isAlias": false,
+        "memberType": "int32_t",
+        "name": "mCollisionID",
+        "note": "",
+        "receiverClamp": "none",
+        "valueCount": 1,
+        "wireSize": 4,
+        "wireType": "int32"
+      },
+      {
+        "block": "always",
+        "digestBlock": "always",
+        "digestClamp": "none",
+        "foldCount": 1,
+        "foldRank": 9,
+        "inDigest": true,
+        "isAlias": false,
+        "memberType": "float",
+        "name": "mCollisionScale",
+        "note": "",
+        "receiverClamp": "none",
+        "valueCount": 1,
+        "wireSize": 4,
+        "wireType": "float32"
+      },
+      {
+        "block": "nonRigid",
+        "digestBlock": "nonRigid",
+        "digestClamp": "mass",
+        "foldCount": 1,
+        "foldRank": 12,
+        "inDigest": true,
+        "isAlias": false,
+        "memberType": "double",
+        "name": "mMass",
+        "note": "",
+        "receiverClamp": "mass",
+        "valueCount": 1,
+        "wireSize": 8,
+        "wireType": "float64"
+      },
+      {
+        "block": "nonRigid",
+        "digestBlock": "nonRigid",
+        "digestClamp": "none",
+        "foldCount": 1,
+        "foldRank": 13,
+        "inDigest": true,
+        "isAlias": false,
+        "memberType": "uint8_t",
+        "name": "isCloaked",
+        "note": "",
+        "receiverClamp": "none",
+        "valueCount": 1,
+        "wireSize": 1,
+        "wireType": "int8"
+      },
+      {
+        "block": "nonRigid",
+        "digestBlock": "nonRigid",
+        "digestClamp": "none",
+        "foldCount": 1,
+        "foldRank": 14,
+        "inDigest": true,
+        "isAlias": false,
+        "memberType": "int64_t",
+        "name": "mHarmonic",
+        "note": "",
+        "receiverClamp": "none",
+        "valueCount": 1,
+        "wireSize": 8,
+        "wireType": "int64"
+      },
+      {
+        "block": "nonRigid",
+        "digestBlock": "nonRigid",
+        "digestClamp": "none",
+        "foldCount": 1,
+        "foldRank": 15,
+        "inDigest": true,
+        "isAlias": false,
+        "memberType": "int32_t",
+        "name": "mCorporationID",
+        "note": "",
+        "receiverClamp": "none",
+        "valueCount": 1,
+        "wireSize": 4,
+        "wireType": "int32"
+      },
+      {
+        "block": "nonRigid",
+        "digestBlock": "nonRigid",
+        "digestClamp": "none",
+        "foldCount": 1,
+        "foldRank": 16,
+        "inDigest": true,
+        "isAlias": false,
+        "memberType": "int32_t",
+        "name": "mAllianceID",
+        "note": "",
+        "receiverClamp": "none",
+        "valueCount": 1,
+        "wireSize": 4,
+        "wireType": "int32"
+      },
+      {
+        "block": "always",
+        "digestBlock": "always",
+        "digestClamp": "none",
+        "foldCount": 1,
+        "foldRank": 17,
+        "inDigest": true,
+        "isAlias": false,
+        "memberType": "unsigned int",
+        "name": "mConvexCollisionID",
+        "note": "",
+        "receiverClamp": "none",
+        "valueCount": 1,
+        "wireSize": 4,
+        "wireType": "uint32"
+      },
+      {
+        "block": "withConvexMesh",
+        "digestBlock": "withConvexMesh",
+        "digestClamp": "none",
+        "foldCount": 0,
+        "foldRank": 255,
+        "inDigest": false,
+        "isAlias": true,
+        "memberType": "double",
+        "name": "mesh:mNewRot.w",
+        "note": "A second copy of the rotation, sent for any ball with a mesh whatever the orientation setting says, because a mesh cannot be placed without one and the orientation slot above is gated on that setting. Without it the id reaching a non-rigid receiver would put a correctly identified mesh at the wrong orientation. The digest folds mNewRot once, from the orientation slot above, so with that setting off a mesh ball's replicated rotation is not folded at all: detection is late, which is the safe direction. The reader assigns mNewRot for every rigid ball, not only one with a mesh, so with orientation off it writes back its own identity default from nothing on the wire.",
+        "receiverClamp": "none",
+        "valueCount": 1,
+        "wireSize": 8,
+        "wireType": "float64"
+      },
+      {
+        "block": "withConvexMesh",
+        "digestBlock": "withConvexMesh",
+        "digestClamp": "none",
+        "foldCount": 0,
+        "foldRank": 255,
+        "inDigest": false,
+        "isAlias": true,
+        "memberType": "Vector3d",
+        "name": "mesh:mNewRot.v",
+        "note": "See mesh:mNewRot.w.",
+        "receiverClamp": "none",
+        "valueCount": 3,
+        "wireSize": 24,
+        "wireType": "vector3d64"
+      },
+      {
+        "block": "free",
+        "digestBlock": "free",
+        "digestClamp": "maxVel",
+        "foldCount": 1,
+        "foldRank": 18,
+        "inDigest": true,
+        "isAlias": false,
+        "memberType": "float",
+        "name": "mMaxVel",
+        "note": "",
+        "receiverClamp": "maxVel",
+        "valueCount": 1,
+        "wireSize": 4,
+        "wireType": "float32"
+      },
+      {
+        "block": "free",
+        "digestBlock": "free",
+        "digestClamp": "none",
+        "foldCount": 3,
+        "foldRank": 1,
+        "inDigest": true,
+        "isAlias": false,
+        "memberType": "Vector3d",
+        "name": "mNewVel",
+        "note": "",
+        "receiverClamp": "none",
+        "valueCount": 3,
+        "wireSize": 24,
+        "wireType": "vector3d64"
+      },
+      {
+        "block": "free",
+        "digestBlock": "free",
+        "digestClamp": "agility",
+        "foldCount": 1,
+        "foldRank": 19,
+        "inDigest": true,
+        "isAlias": false,
+        "memberType": "float",
+        "name": "mAgility",
+        "note": "",
+        "receiverClamp": "agility",
+        "valueCount": 1,
+        "wireSize": 4,
+        "wireType": "float32"
+      },
+      {
+        "block": "free",
+        "digestBlock": "free",
+        "digestClamp": "speedFraction",
+        "foldCount": 1,
+        "foldRank": 20,
+        "inDigest": true,
+        "isAlias": false,
+        "memberType": "float",
+        "name": "mSpeedFraction",
+        "note": "",
+        "receiverClamp": "speedFraction",
+        "valueCount": 1,
+        "wireSize": 4,
+        "wireType": "float32"
+      },
+      {
+        "block": "free",
+        "digestBlock": "free",
+        "digestClamp": "none",
+        "foldCount": 3,
+        "foldRank": 21,
+        "inDigest": true,
+        "isAlias": false,
+        "memberType": "Vector3d",
+        "name": "mStrafingThrust",
+        "note": "",
+        "receiverClamp": "none",
+        "valueCount": 3,
+        "wireSize": 24,
+        "wireType": "vector3d64"
+      },
+      {
+        "block": "free",
+        "digestBlock": "free",
+        "digestClamp": "none",
+        "foldCount": 3,
+        "foldRank": 26,
+        "inDigest": true,
+        "isAlias": false,
+        "memberType": "Vector3d",
+        "name": "mAppliedStrafingThrust",
+        "note": "",
+        "receiverClamp": "none",
+        "valueCount": 3,
+        "wireSize": 24,
+        "wireType": "vector3d64"
+      },
+      {
+        "block": "freeAndDynamicalOrientation",
+        "digestBlock": "freeAndDynamicalOrientation",
+        "digestClamp": "maxAngVel",
+        "foldCount": 1,
+        "foldRank": 22,
+        "inDigest": true,
+        "isAlias": false,
+        "memberType": "float",
+        "name": "mMaxAngVel",
+        "note": "",
+        "receiverClamp": "maxAngVel",
+        "valueCount": 1,
+        "wireSize": 4,
+        "wireType": "float32"
+      },
+      {
+        "block": "freeAndDynamicalOrientation",
+        "digestBlock": "freeAndDynamicalOrientation",
+        "digestClamp": "none",
+        "foldCount": 3,
+        "foldRank": 5,
+        "inDigest": true,
+        "isAlias": false,
+        "memberType": "Vector3d",
+        "name": "mNewAngVel",
+        "note": "",
+        "receiverClamp": "none",
+        "valueCount": 3,
+        "wireSize": 24,
+        "wireType": "vector3d64"
+      },
+      {
+        "block": "freeAndDynamicalOrientation",
+        "digestBlock": "freeAndDynamicalOrientation",
+        "digestClamp": "rotAgility",
+        "foldCount": 1,
+        "foldRank": 23,
+        "inDigest": true,
+        "isAlias": false,
+        "memberType": "float",
+        "name": "mRotAgility",
+        "note": "",
+        "receiverClamp": "rotAgility",
+        "valueCount": 1,
+        "wireSize": 4,
+        "wireType": "float32"
+      },
+      {
+        "block": "freeAndIndividualWarpFactors",
+        "digestBlock": "freeAndIndividualWarpFactors",
+        "digestClamp": "none",
+        "foldCount": 1,
+        "foldRank": 24,
+        "inDigest": true,
+        "isAlias": false,
+        "memberType": "double",
+        "name": "mWarpFactorToAcceleration",
+        "note": "",
+        "receiverClamp": "none",
+        "valueCount": 1,
+        "wireSize": 8,
+        "wireType": "float64"
+      },
+      {
+        "block": "freeAndIndividualWarpFactors",
+        "digestBlock": "freeAndIndividualWarpFactors",
+        "digestClamp": "none",
+        "foldCount": 1,
+        "foldRank": 25,
+        "inDigest": true,
+        "isAlias": false,
+        "memberType": "double",
+        "name": "mWarpFactorToDeceleration",
+        "note": "",
+        "receiverClamp": "none",
+        "valueCount": 1,
+        "wireSize": 8,
+        "wireType": "float64"
+      },
+      {
+        "block": "free",
+        "digestBlock": "free",
+        "digestClamp": "none",
+        "foldCount": 1,
+        "foldRank": 27,
+        "inDigest": true,
+        "isAlias": false,
+        "memberType": "float",
+        "name": "mBrakeForce",
+        "note": "",
+        "receiverClamp": "none",
+        "valueCount": 1,
+        "wireSize": 4,
+        "wireType": "float32"
+      },
+      {
+        "block": "always",
+        "digestBlock": "always",
+        "digestClamp": "none",
+        "foldCount": 1,
+        "foldRank": 11,
+        "inDigest": true,
+        "isAlias": false,
+        "memberType": "char",
+        "name": "mFormationID",
+        "note": "",
+        "receiverClamp": "none",
+        "valueCount": 1,
+        "wireSize": 1,
+        "wireType": "int8"
+      }
+    ],
+    "frameReader": {
+      "endRva": "0x3202d4",
+      "headerBytesIncludingPacketType": 141,
+      "parameterTableRva": "0x15d6570",
+      "rva": "0x31fd30",
+      "sha256": "7b0ac4424eba6380795e653685c90b644fe02bfb2afae6da75851544f8a7255b"
+    },
+    "header": {
+      "autoBankEnabled": {
+        "default": 1,
+        "frameOffset": 41,
+        "wireType": "int32"
+      },
+      "parameters": [
+        {
+          "default": 1.5009831567151233,
+          "frameOffset": 45,
+          "instanceOffset": 232,
+          "maximum": 1.5707963267948966,
+          "minimum": 0.0,
+          "name": "maxBankAngle"
+        },
+        {
+          "default": 1.0,
+          "frameOffset": 53,
+          "instanceOffset": 240,
+          "maximum": 8.0,
+          "minimum": 1.0,
+          "name": "bankAgility"
+        },
+        {
+          "default": 1.0,
+          "frameOffset": 61,
+          "instanceOffset": 248,
+          "maximum": 8.0,
+          "minimum": 1.0,
+          "name": "relevelAgility"
+        },
+        {
+          "default": 0.53,
+          "frameOffset": 69,
+          "instanceOffset": 256,
+          "maximum": 5.0,
+          "minimum": 0.0,
+          "name": "manualStopTimescale"
+        },
+        {
+          "default": 1.0,
+          "frameOffset": 77,
+          "instanceOffset": 280,
+          "maximum": 4.0,
+          "minimum": 0.25,
+          "name": "bankGain"
+        },
+        {
+          "default": 0.0,
+          "frameOffset": 85,
+          "instanceOffset": 272,
+          "maximum": 5.0,
+          "minimum": 0.0,
+          "name": "strafeOnsetTimescale"
+        },
+        {
+          "default": 0.4,
+          "frameOffset": 93,
+          "instanceOffset": 288,
+          "maximum": 5.0,
+          "minimum": 0.0,
+          "name": "bankTurnTimescale"
+        },
+        {
+          "default": 0.4,
+          "frameOffset": 101,
+          "instanceOffset": 304,
+          "maximum": 5.0,
+          "minimum": 0.0,
+          "name": "bankReleaseTimescale"
+        },
+        {
+          "default": 0.0,
+          "frameOffset": 109,
+          "instanceOffset": 264,
+          "maximum": 5.0,
+          "minimum": 0.0,
+          "name": "bankLandingTimescale"
+        },
+        {
+          "default": 1.0,
+          "frameOffset": 117,
+          "instanceOffset": 328,
+          "maximum": 10.0,
+          "minimum": 0.0,
+          "name": "brakeForwardScale"
+        },
+        {
+          "default": 1.0,
+          "frameOffset": 125,
+          "instanceOffset": 336,
+          "maximum": 10.0,
+          "minimum": 0.0,
+          "name": "brakeLateralScale"
+        },
+        {
+          "default": 0.0,
+          "frameOffset": 133,
+          "instanceOffset": 344,
+          "maximum": 5.0,
+          "minimum": 0.0,
+          "name": "brakeOnsetTimescale"
+        }
+      ],
+      "physics": [
+        {
+          "default": 1.0,
+          "frameOffset": 17,
+          "name": "collisionRestitution"
+        },
+        {
+          "default": 0.0,
+          "frameOffset": 25,
+          "name": "collisionFriction"
+        },
+        {
+          "default": 1.0,
+          "frameOffset": 33,
+          "name": "sidewaysTimescaleMultiplier"
+        }
+      ]
+    },
+    "modeReader": {
+      "followAndOrbitRva": "0x3226e4",
+      "gotoRva": "0x322829",
+      "jumpTableRva": "0x32328c",
+      "rva": "0x3223c0",
+      "warpRva": "0x32297b"
+    },
+    "modeTrailers": {
+      "0": {
+        "bytes": 28,
+        "fields": [
+          [
+            "followRange",
+            "f"
+          ],
+          [
+            "targetPoint",
+            "ddd"
+          ]
+        ]
+      },
+      "1": {
+        "bytes": 12,
+        "fields": [
+          [
+            "followID",
+            "q"
+          ],
+          [
+            "followRange",
+            "f"
+          ]
+        ]
+      },
+      "10": {
+        "bytes": 0,
+        "fields": []
+      },
+      "11": {
+        "bytes": 0,
+        "fields": []
+      },
+      "2": {
+        "bytes": 0,
+        "fields": []
+      },
+      "3": {
+        "bytes": 56,
+        "fields": [
+          [
+            "targetPoint",
+            "ddd"
+          ],
+          [
+            "effectStamp",
+            "q"
+          ],
+          [
+            "totalDistance",
+            "d"
+          ],
+          [
+            "minimumRange",
+            "d"
+          ],
+          [
+            "ownerID",
+            "q"
+          ]
+        ]
+      },
+      "4": {
+        "bytes": 12,
+        "fields": [
+          [
+            "followID",
+            "q"
+          ],
+          [
+            "followRange",
+            "f"
+          ]
+        ]
+      }
+    },
+    "nativeSHA256": "5367befd73c9bcaddb7c2471fee2a3e87d8d87d58a5ac95df70c84fc0b87f780"
+  },
+  "structuralFixtureChecks": {
+    "addBallsHex": {
+      "balls": [
+        {
+          "bytes": 87,
+          "fields": {
+            "flags": 6,
+            "mCollisionID": -1,
+            "mCollisionScale": 1.0,
+            "mConvexCollisionID": 0,
+            "mFormationID": -1,
+            "mId": 64000001,
+            "mMode": 11,
+            "mNewPos": [
+              442225030434.5094,
+              25474265999.004036,
+              -239758521911.4637
+            ],
+            "mNewRot.v": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "mNewRot.w": 1.0,
+            "mRadius": 33811.0,
+            "mSurfaceType": 2147483648
+          },
+          "modeTrailer": {},
+          "offset": 141
+        },
+        {
+          "bytes": 248,
+          "fields": {
+            "flags": 13,
+            "isCloaked": 0,
+            "mAgility": 20.0,
+            "mAllianceID": 0,
+            "mAppliedStrafingThrust": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "mBrakeForce": 0.0,
+            "mCollisionID": -1,
+            "mCollisionScale": 1.0,
+            "mConvexCollisionID": 0,
+            "mCorporationID": 1000442,
+            "mFormationID": -1,
+            "mHarmonic": -1,
+            "mId": 9988400000001,
+            "mMass": 50000.0,
+            "mMaxAngVel": 0.0,
+            "mMaxVel": 150.0,
+            "mMode": 2,
+            "mNewAngVel": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "mNewPos": [
+              442225060434.5094,
+              25474265999.004036,
+              -239758521911.4637
+            ],
+            "mNewRot.v": [
+              0.0,
+              0.7071067811865475,
+              0.0
+            ],
+            "mNewRot.w": 0.7071067811865476,
+            "mNewVel": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "mRadius": 2.0,
+            "mRotAgility": 1.0,
+            "mSpeedFraction": 0.0,
+            "mStrafingThrust": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "mSurfaceType": 2147483648,
+            "mWarpFactorToAcceleration": -1.0,
+            "mWarpFactorToDeceleration": -1.0
+          },
+          "modeTrailer": {},
+          "offset": 228
+        }
+      ],
+      "bytes": 476,
+      "header": {
+        "autoBankEnabled": 1,
+        "packetType": 1,
+        "parameters": [
+          1.5009831567151233,
+          1.0,
+          1.0,
+          0.53,
+          1.0,
+          0.0,
+          0.4,
+          0.4,
+          0.0,
+          1.0,
+          1.0,
+          0.0
+        ],
+        "physics": [
+          1.0,
+          0.0,
+          1.0
+        ],
+        "simFileTime": 134389651277720000,
+        "stamp": 1794491688,
+        "tickIntervalMs": 1000
+      }
+    },
+    "setStateHex": {
+      "balls": [
+        {
+          "bytes": 87,
+          "fields": {
+            "flags": 6,
+            "mCollisionID": -1,
+            "mCollisionScale": 1.0,
+            "mConvexCollisionID": 0,
+            "mFormationID": -1,
+            "mId": 64000001,
+            "mMode": 11,
+            "mNewPos": [
+              442225030434.5094,
+              25474265999.004036,
+              -239758521911.4637
+            ],
+            "mNewRot.v": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "mNewRot.w": 1.0,
+            "mRadius": 33811.0,
+            "mSurfaceType": 2147483648
+          },
+          "modeTrailer": {},
+          "offset": 141
+        },
+        {
+          "bytes": 248,
+          "fields": {
+            "flags": 13,
+            "isCloaked": 0,
+            "mAgility": 20.0,
+            "mAllianceID": 0,
+            "mAppliedStrafingThrust": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "mBrakeForce": 0.0,
+            "mCollisionID": -1,
+            "mCollisionScale": 1.0,
+            "mConvexCollisionID": 0,
+            "mCorporationID": 1000442,
+            "mFormationID": -1,
+            "mHarmonic": -1,
+            "mId": 9988400000001,
+            "mMass": 50000.0,
+            "mMaxAngVel": 0.0,
+            "mMaxVel": 150.0,
+            "mMode": 2,
+            "mNewAngVel": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "mNewPos": [
+              442225060434.5094,
+              25474265999.004036,
+              -239758521911.4637
+            ],
+            "mNewRot.v": [
+              0.0,
+              0.7071067811865475,
+              0.0
+            ],
+            "mNewRot.w": 0.7071067811865476,
+            "mNewVel": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "mRadius": 2.0,
+            "mRotAgility": 1.0,
+            "mSpeedFraction": 0.0,
+            "mStrafingThrust": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "mSurfaceType": 2147483648,
+            "mWarpFactorToAcceleration": -1.0,
+            "mWarpFactorToDeceleration": -1.0
+          },
+          "modeTrailer": {},
+          "offset": 228
+        }
+      ],
+      "bytes": 476,
+      "header": {
+        "autoBankEnabled": 1,
+        "packetType": 0,
+        "parameters": [
+          1.5009831567151233,
+          1.0,
+          1.0,
+          0.53,
+          1.0,
+          0.0,
+          0.4,
+          0.4,
+          0.0,
+          1.0,
+          1.0,
+          0.0
+        ],
+        "physics": [
+          1.0,
+          0.0,
+          1.0
+        ],
+        "simFileTime": 134389651277720000,
+        "stamp": 1794491688,
+        "tickIntervalMs": 1000
+      }
+    }
+  }
+}

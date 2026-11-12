@@ -24,20 +24,49 @@ function buildRotation(value, includeW = false) {
     }
     return buildDict(entries);
 }
-function buildCreationLayout(template) {
+function uses3693609CreationSnapshot(options = {}) {
+    const config = require("../../config");
+    return Number(options.clientBuild ?? config.clientBuild) === 3693609 &&
+        String(options.compatibilityProfile ?? config.clientCompatibilityProfile).trim().toLowerCase() === "frontier";
+}
+function creationPartID(value) {
+    const id = Number(unwrapMarshalValue(value));
+    if (!Number.isSafeInteger(id) || id < 0)
+        throw new TypeError("3693609 Creation part ID must be a nonnegative integer");
+    return id;
+}
+function targetPosition(value) {
+    const position = Array.isArray(value) ? { x: value[0], y: value[1], z: value[2] } : value;
+    if (!position || ![position.x, position.y, position.z].every(Number.isFinite)) {
+        throw new TypeError("3693609 Creation position requires three finite coordinates");
+    }
+    return buildDict([["x", position.x], ["y", position.y], ["z", position.z]]);
+}
+function buildCreationLayout(template, options = {}) {
     const parts = template && template.parts && typeof template.parts === "object"
         ? template.parts
         : null;
     if (!parts) {
         return buildDict([]);
     }
+    const target3693609 = uses3693609CreationSnapshot(options);
     const entries = Object.entries(parts)
         .map(([rawPartID, part]) => {
-        const partID = normalizePositiveInteger(rawPartID);
+        const partID = target3693609 ? creationPartID(rawPartID) : normalizePositiveInteger(rawPartID);
         const position = Array.isArray(part && part.position) ? part.position : [];
         const rotation = Array.isArray(part && part.rotation) ? part.rotation : [];
-        if (!partID) {
+        if (!partID && !target3693609) {
             return null;
+        }
+        if (target3693609) {
+            const typeID = normalizePositiveInteger(part && part.type_id);
+            if (!typeID)
+                throw new TypeError("3693609 Creation layout requires the authored part type_id");
+            return [partID, buildDict([
+                    ["type_id", typeID], ["position", targetPosition(position)],
+                    ["rotation", buildRotation({ x: rotation[0], y: rotation[1], z: rotation[2], w: rotation[3] }, true)],
+                    ["mirrored", part.mirrored === true],
+                ])];
         }
         return [
             partID,
@@ -84,33 +113,39 @@ function buildCreationModules(state, options = {}) {
         .filter(([itemID]) => itemID > 0)
         .sort((left, right) => left[0] - right[0]));
 }
-function buildInteriorPlacements(state) {
+function buildInteriorPlacements(state, options = {}) {
+    const target3693609 = uses3693609CreationSnapshot(options);
     return buildDict((Array.isArray(state && state.interiorPlacements)
         ? state.interiorPlacements
         : [])
         .map((placement) => [
         normalizePositiveInteger(placement && placement.itemID),
         buildDict([
-            ["part_id", normalizePositiveInteger(placement && placement.partID)],
-            ["x", toFiniteNumber(placement && placement.x, 0)],
-            ["y", toFiniteNumber(placement && placement.y, 0)],
-            ["z", toFiniteNumber(placement && placement.z, 0)],
+            ["part_id", target3693609 ? creationPartID(placement && placement.partID) : normalizePositiveInteger(placement && placement.partID)],
+            ...(target3693609 ? [["position", targetPosition(placement)]] : [
+                ["x", toFiniteNumber(placement && placement.x, 0)],
+                ["y", toFiniteNumber(placement && placement.y, 0)],
+                ["z", toFiniteNumber(placement && placement.z, 0)],
+            ]),
             ["rotation", buildRotation(placement && placement.rotation)],
         ]),
     ])
         .filter(([itemID]) => itemID > 0)
         .sort((left, right) => left[0] - right[0]));
 }
-function buildHardpoints(state) {
+function buildHardpoints(state, options = {}) {
+    const target3693609 = uses3693609CreationSnapshot(options);
     return buildList((Array.isArray(state && state.hardpoints) ? state.hardpoints : [])
         .map((hardpoint) => buildDict([
         ["interior_item_id", normalizePositiveInteger(hardpoint && hardpoint.interiorItemID)],
         ["hardpoint_index", Math.max(0, Number(hardpoint && hardpoint.hardpointIndex) || 0)],
         ["creation_id", normalizePositiveInteger(hardpoint && hardpoint.creationID)],
-        ["part_id", normalizePositiveInteger(hardpoint && hardpoint.partID)],
-        ["x", toFiniteNumber(hardpoint && hardpoint.x, 0)],
-        ["y", toFiniteNumber(hardpoint && hardpoint.y, 0)],
-        ["z", toFiniteNumber(hardpoint && hardpoint.z, 0)],
+        ["part_id", target3693609 ? creationPartID(hardpoint && hardpoint.partID) : normalizePositiveInteger(hardpoint && hardpoint.partID)],
+        ...(target3693609 ? [["position", targetPosition(hardpoint)]] : [
+            ["x", toFiniteNumber(hardpoint && hardpoint.x, 0)],
+            ["y", toFiniteNumber(hardpoint && hardpoint.y, 0)],
+            ["z", toFiniteNumber(hardpoint && hardpoint.z, 0)],
+        ]),
         ["rotation", buildRotation(hardpoint && hardpoint.rotation, true)],
         ["attached_item_id", normalizePositiveInteger(hardpoint && hardpoint.attachedItemID) || null],
     ])));
@@ -121,10 +156,10 @@ function buildCreationSnapshot(item, characterID, state = null, template = null,
         ["type_id", item.typeID],
         ["owner_id", item.ownerID || characterID],
         ["access_control", buildDict([["default", "owner"]])],
-        ["layout", state && template ? buildCreationLayout(template) : buildDict([])],
+        ["layout", state && template ? buildCreationLayout(template, options) : buildDict([])],
         ["modules", state ? buildCreationModules(state, options) : buildDict([])],
-        ["interior_placements", state ? buildInteriorPlacements(state) : buildDict([])],
-        ["hardpoints", state ? buildHardpoints(state) : buildList([])],
+        ["interior_placements", state ? buildInteriorPlacements(state, options) : buildDict([])],
+        ["hardpoints", state ? buildHardpoints(state, options) : buildList([])],
     ]);
 }
 function buildCreationDiagnostic(diagnostic = {}) {

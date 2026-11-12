@@ -1,7 +1,28 @@
 # Frontier build 3693609 port plan
 
-Status: planning complete; implementation and native acceptance have not started.
+Status: implementation started on 2026-11-12; source/discovery/contracts, exact
+identity and isolated Windows file staging are implemented. The target-derived
+native patch, full copy integrity and TLS/Windows trust checks pass. Human
+login, the imported UR7-5FN space scene and Reiver construction, restoration
+and boarding, ordinary Reiver flight/stop, cargo-capacity display and module
+power toggles now pass
+[native validation](FRONTIER_3693609_NATIVE_VALIDATION.md); broader gameplay
+acceptance remains open. See the
+[Windows staging record](FRONTIER_3693609_STAGING.md),
+[implementation record](FRONTIER_3693609_IMPLEMENTATION.md)
+and [gap register](FRONTIER_3693609_GAPS.md) for current evidence and limitations.
+The requested [3551616 universe donor import](FRONTIER_3551616_DONOR_IMPORT.md)
+is complete. The [catalog/world milestone](FRONTIER_3693609_WORLD.md) now supplies
+target catalogs, an explicit FSD composition, an independently verified fresh
+seed and an isolated Windows runtime with startup, TLS, restart and exact-target
+world-reader checks passing. Conflicting donor snapshots remain separate.
 Recorded: 2026-11-11. Worktree: `3693609`, reference `a2ba171`.
+
+The original planning observations below retain their original paths and
+environment. Implementation uses `D:\carbonengine-stuff_EF\EveJS-Frontier`,
+starting at `8494f9e`, with the supplied
+`clientbuilds/E6C7mc-Stillness-3693609` installation. The implementation report
+supersedes the preparation-gap observations for this checkout.
 
 Port the supplied Stillness client into this worktree by extending its existing
 Frontier implementation. Use the implemented 3640684 services as the technical

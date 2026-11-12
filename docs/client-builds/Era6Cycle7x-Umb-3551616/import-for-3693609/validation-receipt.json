@@ -1,0 +1,86 @@
+{
+  "activeRuntime": false,
+  "clientModulesExecuted": false,
+  "format": "evejs-frontier-donor-verification-v1",
+  "geography": {
+    "allCoreReferencesValidated": true,
+    "counts": {
+      "constellations": 2163,
+      "jumps": 3536,
+      "lagrangePoints": 415650,
+      "moons": 148167,
+      "planets": 83130,
+      "primaryStars": 24026,
+      "regions": 274,
+      "stargates": 7072,
+      "stations": 103,
+      "systems": 24026
+    },
+    "fullStellarPopulationAccepted": false,
+    "geometryComplete": false,
+    "independentBinaryJumpRecords": 3536,
+    "missingAuthoredGeometry": {
+      "primaryStars.position": 24026,
+      "stargates.radius": 7072,
+      "stations.radius": 103
+    },
+    "missingParentMetadata": {
+      "moons.solarSystemID": 148167,
+      "planets.hostCelestialID": 83130
+    },
+    "quarantinedLocationCacheDiagnostics": {
+      "conflictingObjectOwners": 55130,
+      "entriesOutsideExportedObjects": 138266,
+      "matchingObjectOwners": 75,
+      "rows": 193471,
+      "unknownSystemReferences": 0
+    },
+    "renderableWorldAccepted": false,
+    "sourcePositiveInfinityMassSystems": [
+      30000001,
+      30000002,
+      30000003
+    ],
+    "sourceTypeReferencesValidated": true,
+    "stellarFieldOccurrences": {
+      "content.star": 24026,
+      "content.star:nonempty": 24026
+    },
+    "stellarFieldShapes": {
+      "content.star": {
+        "keys": [
+          "id",
+          "radius",
+          "statistics",
+          "typeID"
+        ],
+        "valueType": "dict"
+      }
+    }
+  },
+  "legacyRawSidecarsVerified": 7,
+  "manifestSha256": "2626933408d8bbbd76ca3ddce2a0d4e62ca540a98f51529018520a91feb1b8a1",
+  "outputFilesVerified": 39,
+  "outputJsonlRowsVerified": 785841,
+  "outputReceiptsSha256": "d61ca8e7a47e091a32c0e8cc45c2b43cef63328180fb14bd4329224d61ab27ee",
+  "quarantinedNativeRows": {
+    "dungeons": 393,
+    "ecosystem": 35,
+    "landscape": 23846
+  },
+  "scope": "Complete source import receipts and core FSD references; 3693609 catalog crosswalk, runtime world, client decoding and native gameplay remain unaccepted.",
+  "sourceBuild": 3551616,
+  "sourceFilesVerified": 31,
+  "sourcePreserved": true,
+  "sqliteSidecars": {
+    "counts": {
+      "celestials": 448477,
+      "npcStations": 229
+    },
+    "everyColumnAndRowCompared": true,
+    "joinedToFsd": false
+  },
+  "staticPayloadsVerified": 141,
+  "status": "pass",
+  "targetBuild": 3693609
+}

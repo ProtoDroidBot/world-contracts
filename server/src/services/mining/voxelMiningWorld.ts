@@ -3,6 +3,12 @@
 const WORLD_REVISION = "3502403-MOD4-STUFF1/3640684-voxel-v1";
 
 function getVoxelMiningWorldRevision(config = require("../../config")) {
+  if (Number(config.clientBuild) === 3693609) {
+    if (!process.env.EVEJS_EXPLORATION_WORLD_PATH) return "frontier-3693609/unconfigured";
+    const world = require("../frontier/explorationWorld").getConfiguredExplorationWorld();
+    if (world.sourceProfile !== "3551616-fsd-for-3693609-v1") throw new Error("3693609 voxel state requires its selected world profile");
+    return `frontier-3693609/3551616-fsd/world/${world.baseRevision}/policy/3551616-fsd-for-3693609-v1`;
+  }
   const base = config.voxelMiningWorldRevision || WORLD_REVISION;
   if (Number(config.clientBuild) !== 3640684) return base;
   const profile = require("../frontier/temporaryLandscapeProfile").getTemporaryLandscapeProfile();

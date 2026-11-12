@@ -752,6 +752,7 @@ function buildSolItem(system) {
 function buildAddBalls2Payload(stateStamp, entities, simFileTime) {
     return statePayloads.buildAddBalls2Payload(stateStamp, entities, simFileTime, {
         compatibilityProfile: config.clientCompatibilityProfile,
+        clientBuild: config.clientBuild,
         encodeEntityBall,
         buildSlimItemDict,
         buildDamageState,
@@ -761,6 +762,7 @@ function buildAddBalls2Payload(stateStamp, entities, simFileTime) {
 function buildSetStatePayload(stateStamp, system, egoEntityID, entities, simFileTime, dbuffStateEntries = [], effectStateEntries = []) {
     return statePayloads.buildSetStatePayload(stateStamp, system, egoEntityID, entities, simFileTime, dbuffStateEntries, effectStateEntries, {
         compatibilityProfile: config.clientCompatibilityProfile,
+        clientBuild: config.clientBuild,
         encodeEntityBall,
         buildSlimItemDict,
         buildSlimItemObject,

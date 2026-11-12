@@ -1,0 +1,2805 @@
+{
+  "format": "evejs-3693609-creation-take-command-source-evidence-v1",
+  "members": {
+    "carbon/common/script/sys/sessions.pyc": {
+      "bytes": 54689,
+      "sha256": "f0d8f87f2f482c38ab5a5309c6455a9ad679a49cf8b0411bb7869d5546a48b7b"
+    },
+    "eve/client/script/ui/services/menuSvcExtras/menuFunctions.pyc": {
+      "bytes": 19382,
+      "sha256": "87312b5e7b09c4ddc838b6ab91be64fcf528744748c02284e740f5c654a07d14"
+    },
+    "frontier/creation/client/service.pyc": {
+      "bytes": 11889,
+      "sha256": "bd32f94ff6ca144d19010a0128d9d6c4fa91930e51cce29d48761f7f73d41539"
+    },
+    "frontier/creation/client/store/snapshots.pyc": {
+      "bytes": 6064,
+      "sha256": "e373d0e58343df46877c7604a51bda88ff5a375f6dc7303f1eac3cd567d30b66"
+    },
+    "frontier/creation/common/errors.pyc": {
+      "bytes": 7327,
+      "sha256": "d039857f29ccf64f4f2c68329cecaa65a77e783bf9cae8e80153d9c00cfcd96b"
+    }
+  },
+  "methods": [
+    {
+      "codeSHA256": "0def7749000467001066a290dd91d44ea88f9764361ccb3249a405dd7ce180bc",
+      "firstSourceLine": 146,
+      "member": "eve/client/script/ui/services/menuSvcExtras/menuFunctions.pyc",
+      "name": "Board",
+      "selectedInstructions": [
+        {
+          "argument": 0,
+          "offset": 0,
+          "opcode": "RESUME",
+          "sourceLine": 146
+        },
+        {
+          "argument": "sm",
+          "offset": 2,
+          "opcode": "LOAD_GLOBAL",
+          "sourceLine": 149
+        },
+        {
+          "argument": "StartService",
+          "offset": 12,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 149
+        },
+        {
+          "argument": "gameui",
+          "offset": 32,
+          "opcode": "LOAD_CONST",
+          "sourceLine": 149
+        },
+        {
+          "argument": 1,
+          "offset": 34,
+          "opcode": "CALL",
+          "sourceLine": 149
+        },
+        {
+          "argument": "GetShipAccess",
+          "offset": 42,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 149
+        },
+        {
+          "argument": 0,
+          "offset": 62,
+          "opcode": "CALL",
+          "sourceLine": 149
+        },
+        {
+          "argument": "ship",
+          "offset": 70,
+          "opcode": "STORE_FAST",
+          "sourceLine": 149
+        },
+        {
+          "argument": "ship",
+          "offset": 72,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 150
+        },
+        {
+          "argument": 524,
+          "offset": 74,
+          "opcode": "POP_JUMP_IF_FALSE",
+          "sourceLine": 150
+        },
+        {
+          "argument": "log",
+          "offset": 76,
+          "opcode": "LOAD_GLOBAL",
+          "sourceLine": 151
+        },
+        {
+          "argument": "LogNotice",
+          "offset": 86,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 151
+        },
+        {
+          "argument": "Boarding ship",
+          "offset": 106,
+          "opcode": "LOAD_CONST",
+          "sourceLine": 151
+        },
+        {
+          "argument": "itemID",
+          "offset": 108,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 151
+        },
+        {
+          "argument": 2,
+          "offset": 110,
+          "opcode": "CALL",
+          "sourceLine": 151
+        },
+        {
+          "argument": null,
+          "offset": 118,
+          "opcode": "POP_TOP",
+          "sourceLine": 151
+        },
+        {
+          "argument": "sm",
+          "offset": 120,
+          "opcode": "LOAD_GLOBAL",
+          "sourceLine": 152
+        },
+        {
+          "argument": "ScatterEvent",
+          "offset": 130,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 152
+        },
+        {
+          "argument": "OnBeforeActiveShipChanged",
+          "offset": 150,
+          "opcode": "LOAD_CONST",
+          "sourceLine": 152
+        },
+        {
+          "argument": "itemID",
+          "offset": 152,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 152
+        },
+        {
+          "argument": "eveCfg",
+          "offset": 154,
+          "opcode": "LOAD_GLOBAL",
+          "sourceLine": 152
+        },
+        {
+          "argument": "GetActiveShip",
+          "offset": 164,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 152
+        },
+        {
+          "argument": 0,
+          "offset": 184,
+          "opcode": "CALL",
+          "sourceLine": 152
+        },
+        {
+          "argument": 3,
+          "offset": 192,
+          "opcode": "CALL",
+          "sourceLine": 152
+        },
+        {
+          "argument": null,
+          "offset": 200,
+          "opcode": "POP_TOP",
+          "sourceLine": 152
+        },
+        {
+          "argument": "_IsCreationBoardingTarget",
+          "offset": 202,
+          "opcode": "LOAD_GLOBAL",
+          "sourceLine": 153
+        },
+        {
+          "argument": "itemID",
+          "offset": 212,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 153
+        },
+        {
+          "argument": 1,
+          "offset": 214,
+          "opcode": "CALL",
+          "sourceLine": 153
+        },
+        {
+          "argument": 360,
+          "offset": 222,
+          "opcode": "POP_JUMP_IF_FALSE",
+          "sourceLine": 153
+        },
+        {
+          "argument": "sm",
+          "offset": 224,
+          "opcode": "LOAD_GLOBAL",
+          "sourceLine": 154
+        },
+        {
+          "argument": "StartService",
+          "offset": 234,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 154
+        },
+        {
+          "argument": "sessionMgr",
+          "offset": 254,
+          "opcode": "LOAD_CONST",
+          "sourceLine": 154
+        },
+        {
+          "argument": 1,
+          "offset": 256,
+          "opcode": "CALL",
+          "sourceLine": 154
+        },
+        {
+          "argument": "PerformSessionChange",
+          "offset": 264,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 154
+        },
+        {
+          "argument": "board",
+          "offset": 284,
+          "opcode": "LOAD_CONST",
+          "sourceLine": 155
+        },
+        {
+          "argument": "sm",
+          "offset": 286,
+          "opcode": "LOAD_GLOBAL",
+          "sourceLine": 155
+        },
+        {
+          "argument": "GetService",
+          "offset": 296,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 155
+        },
+        {
+          "argument": "creation",
+          "offset": 316,
+          "opcode": "LOAD_CONST",
+          "sourceLine": 155
+        },
+        {
+          "argument": 1,
+          "offset": 318,
+          "opcode": "CALL",
+          "sourceLine": 155
+        },
+        {
+          "argument": "take_command",
+          "offset": 326,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 155
+        },
+        {
+          "argument": "itemID",
+          "offset": 346,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 155
+        },
+        {
+          "argument": 3,
+          "offset": 348,
+          "opcode": "CALL",
+          "sourceLine": 154
+        },
+        {
+          "argument": null,
+          "offset": 356,
+          "opcode": "POP_TOP",
+          "sourceLine": 154
+        },
+        {
+          "argument": null,
+          "offset": 358,
+          "opcode": "RETURN_CONST",
+          "sourceLine": 154
+        },
+        {
+          "argument": null,
+          "offset": 524,
+          "opcode": "RETURN_CONST",
+          "sourceLine": 150
+        }
+      ]
+    },
+    {
+      "codeSHA256": "0a5222f87f4dfb46bb34e4cc1cdb3bb36aa995f84c91284d6841a90779f60ae9",
+      "firstSourceLine": 163,
+      "member": "eve/client/script/ui/services/menuSvcExtras/menuFunctions.pyc",
+      "name": "_IsCreationBoardingTarget",
+      "selectedInstructions": [
+        {
+          "argument": 0,
+          "offset": 0,
+          "opcode": "RESUME",
+          "sourceLine": 163
+        },
+        {
+          "argument": "uix",
+          "offset": 2,
+          "opcode": "LOAD_GLOBAL",
+          "sourceLine": 164
+        },
+        {
+          "argument": "GetBallparkRecord",
+          "offset": 12,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 164
+        },
+        {
+          "argument": "itemID",
+          "offset": 32,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 164
+        },
+        {
+          "argument": 1,
+          "offset": 34,
+          "opcode": "CALL",
+          "sourceLine": 164
+        },
+        {
+          "argument": "crData",
+          "offset": 42,
+          "opcode": "STORE_FAST",
+          "sourceLine": 164
+        },
+        {
+          "argument": "crData",
+          "offset": 44,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 165
+        },
+        {
+          "argument": null,
+          "offset": 46,
+          "opcode": "LOAD_CONST",
+          "sourceLine": 165
+        },
+        {
+          "argument": 1,
+          "offset": 48,
+          "opcode": "IS_OP",
+          "sourceLine": 165
+        },
+        {
+          "argument": 1,
+          "offset": 50,
+          "opcode": "COPY",
+          "sourceLine": 165
+        },
+        {
+          "argument": 116,
+          "offset": 52,
+          "opcode": "POP_JUMP_IF_FALSE",
+          "sourceLine": 165
+        },
+        {
+          "argument": null,
+          "offset": 54,
+          "opcode": "POP_TOP",
+          "sourceLine": 165
+        },
+        {
+          "argument": "idCheckers",
+          "offset": 56,
+          "opcode": "LOAD_GLOBAL",
+          "sourceLine": 165
+        },
+        {
+          "argument": "IsCreation",
+          "offset": 66,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 165
+        },
+        {
+          "argument": "crData",
+          "offset": 86,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 165
+        },
+        {
+          "argument": "typeID",
+          "offset": 88,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 165
+        },
+        {
+          "argument": 1,
+          "offset": 108,
+          "opcode": "CALL",
+          "sourceLine": 165
+        },
+        {
+          "argument": null,
+          "offset": 116,
+          "opcode": "RETURN_VALUE",
+          "sourceLine": 165
+        }
+      ]
+    },
+    {
+      "codeSHA256": "e81994d2ef38474173b08081cec4512918f8a43e3dceba7b9d2f880e194a8d3e",
+      "firstSourceLine": 55,
+      "member": "frontier/creation/client/service.pyc",
+      "name": "CreationService.__init__.<locals>.<lambda>",
+      "selectedInstructions": [
+        {
+          "argument": 0,
+          "offset": 0,
+          "opcode": "RESUME",
+          "sourceLine": 55
+        },
+        {
+          "argument": "session",
+          "offset": 2,
+          "opcode": "LOAD_GLOBAL",
+          "sourceLine": 55
+        },
+        {
+          "argument": "shipid",
+          "offset": 12,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 55
+        },
+        {
+          "argument": null,
+          "offset": 32,
+          "opcode": "RETURN_VALUE",
+          "sourceLine": 55
+        }
+      ]
+    },
+    {
+      "codeSHA256": "17385c15dcbd98c02185236032e35330be2c6dcc08e856d1f8849943547fdbe0",
+      "firstSourceLine": 79,
+      "member": "frontier/creation/client/service.pyc",
+      "name": "CreationService.OnSessionChanged",
+      "selectedInstructions": [
+        {
+          "argument": 0,
+          "offset": 0,
+          "opcode": "RESUME",
+          "sourceLine": 79
+        },
+        {
+          "argument": "shipid",
+          "offset": 2,
+          "opcode": "LOAD_CONST",
+          "sourceLine": 80
+        },
+        {
+          "argument": "change",
+          "offset": 4,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 80
+        },
+        {
+          "argument": 0,
+          "offset": 6,
+          "opcode": "CONTAINS_OP",
+          "sourceLine": 80
+        },
+        {
+          "argument": 64,
+          "offset": 8,
+          "opcode": "POP_JUMP_IF_FALSE",
+          "sourceLine": 80
+        },
+        {
+          "argument": "self",
+          "offset": 10,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 81
+        },
+        {
+          "argument": "_snapshots",
+          "offset": 12,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 81
+        },
+        {
+          "argument": "active_id_changed",
+          "offset": 32,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 81
+        },
+        {
+          "argument": 0,
+          "offset": 52,
+          "opcode": "CALL",
+          "sourceLine": 81
+        },
+        {
+          "argument": null,
+          "offset": 60,
+          "opcode": "POP_TOP",
+          "sourceLine": 81
+        },
+        {
+          "argument": null,
+          "offset": 62,
+          "opcode": "RETURN_CONST",
+          "sourceLine": 81
+        },
+        {
+          "argument": "locationid",
+          "offset": 64,
+          "opcode": "LOAD_CONST",
+          "sourceLine": 82
+        },
+        {
+          "argument": "change",
+          "offset": 66,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 82
+        },
+        {
+          "argument": 0,
+          "offset": 68,
+          "opcode": "CONTAINS_OP",
+          "sourceLine": 82
+        },
+        {
+          "argument": 126,
+          "offset": 70,
+          "opcode": "POP_JUMP_IF_FALSE",
+          "sourceLine": 82
+        },
+        {
+          "argument": "self",
+          "offset": 72,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 83
+        },
+        {
+          "argument": "_snapshots",
+          "offset": 74,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 83
+        },
+        {
+          "argument": "location_changed",
+          "offset": 94,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 83
+        },
+        {
+          "argument": 0,
+          "offset": 114,
+          "opcode": "CALL",
+          "sourceLine": 83
+        },
+        {
+          "argument": null,
+          "offset": 122,
+          "opcode": "POP_TOP",
+          "sourceLine": 83
+        },
+        {
+          "argument": null,
+          "offset": 124,
+          "opcode": "RETURN_CONST",
+          "sourceLine": 83
+        },
+        {
+          "argument": null,
+          "offset": 126,
+          "opcode": "RETURN_CONST",
+          "sourceLine": 82
+        }
+      ]
+    },
+    {
+      "codeSHA256": "59e9521b0b531470aa36a2acaf465c93e626db42c679e9488acd73003cfd87a3",
+      "firstSourceLine": 165,
+      "member": "frontier/creation/client/service.pyc",
+      "name": "CreationService.take_command",
+      "selectedInstructions": [
+        {
+          "argument": 0,
+          "offset": 0,
+          "opcode": "RESUME",
+          "sourceLine": 165
+        },
+        {
+          "argument": "self",
+          "offset": 2,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 166
+        },
+        {
+          "argument": "_remote",
+          "offset": 4,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 166
+        },
+        {
+          "argument": "take_command",
+          "offset": 24,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 166
+        },
+        {
+          "argument": "creation_id",
+          "offset": 44,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 166
+        },
+        {
+          "argument": 1,
+          "offset": 46,
+          "opcode": "CALL",
+          "sourceLine": 166
+        },
+        {
+          "argument": null,
+          "offset": 54,
+          "opcode": "RETURN_VALUE",
+          "sourceLine": 166
+        }
+      ]
+    },
+    {
+      "codeSHA256": "88a6ff6c1dab85694f29c14edde019a4d253bf6dd4126e3a1c14bc3ce8bed4d9",
+      "firstSourceLine": 432,
+      "member": "carbon/common/script/sys/sessions.pyc",
+      "name": "SessionMgr.PerformSessionChange",
+      "selectedInstructions": [
+        {
+          "argument": "self",
+          "offset": 1438,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 483
+        },
+        {
+          "argument": "NotifySessionChangeSubscribers",
+          "offset": 1440,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 483
+        },
+        {
+          "argument": 0,
+          "offset": 1460,
+          "opcode": "CALL",
+          "sourceLine": 483
+        },
+        {
+          "argument": null,
+          "offset": 1468,
+          "opcode": "POP_TOP",
+          "sourceLine": 483
+        },
+        {
+          "argument": null,
+          "offset": 1470,
+          "opcode": "NOP",
+          "sourceLine": 485
+        },
+        {
+          "argument": "hostile",
+          "offset": 1472,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 486
+        },
+        {
+          "argument": [
+            2,
+            4
+          ],
+          "offset": 1474,
+          "opcode": "LOAD_CONST",
+          "sourceLine": 486
+        },
+        {
+          "argument": 1,
+          "offset": 1476,
+          "opcode": "CONTAINS_OP",
+          "sourceLine": 486
+        },
+        {
+          "argument": 1556,
+          "offset": 1478,
+          "opcode": "POP_JUMP_IF_FALSE",
+          "sourceLine": 486
+        },
+        {
+          "argument": "self",
+          "offset": 1480,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 487
+        },
+        {
+          "argument": "LogInfo",
+          "offset": 1482,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 487
+        },
+        {
+          "argument": "Incrementing the session mutation flag",
+          "offset": 1502,
+          "opcode": "LOAD_CONST",
+          "sourceLine": 487
+        },
+        {
+          "argument": 1,
+          "offset": 1504,
+          "opcode": "CALL",
+          "sourceLine": 487
+        },
+        {
+          "argument": null,
+          "offset": 1512,
+          "opcode": "POP_TOP",
+          "sourceLine": 487
+        },
+        {
+          "argument": "sess",
+          "offset": 1514,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 488
+        },
+        {
+          "argument": 1,
+          "offset": 1516,
+          "opcode": "COPY",
+          "sourceLine": 488
+        },
+        {
+          "argument": "mutating",
+          "offset": 1518,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 488
+        },
+        {
+          "argument": 1,
+          "offset": 1538,
+          "opcode": "LOAD_CONST",
+          "sourceLine": 488
+        },
+        {
+          "argument": 13,
+          "offset": 1540,
+          "opcode": "BINARY_OP",
+          "sourceLine": 488
+        },
+        {
+          "argument": 2,
+          "offset": 1544,
+          "opcode": "SWAP",
+          "sourceLine": 488
+        },
+        {
+          "argument": "mutating",
+          "offset": 1546,
+          "opcode": "STORE_ATTR",
+          "sourceLine": 488
+        },
+        {
+          "argument": "sess",
+          "offset": 1556,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 489
+        },
+        {
+          "argument": "mutating",
+          "offset": 1558,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 489
+        },
+        {
+          "argument": 1,
+          "offset": 1578,
+          "opcode": "LOAD_CONST",
+          "sourceLine": 489
+        },
+        {
+          "argument": "==",
+          "offset": 1580,
+          "opcode": "COMPARE_OP",
+          "sourceLine": 489
+        },
+        {
+          "argument": 1682,
+          "offset": 1584,
+          "opcode": "POP_JUMP_IF_FALSE",
+          "sourceLine": 489
+        },
+        {
+          "argument": "self",
+          "offset": 1586,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 490
+        },
+        {
+          "argument": "LogInfo",
+          "offset": 1588,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 490
+        },
+        {
+          "argument": "Chaining ProcessSessionMutating event",
+          "offset": 1608,
+          "opcode": "LOAD_CONST",
+          "sourceLine": 490
+        },
+        {
+          "argument": 1,
+          "offset": 1610,
+          "opcode": "CALL",
+          "sourceLine": 490
+        },
+        {
+          "argument": null,
+          "offset": 1618,
+          "opcode": "POP_TOP",
+          "sourceLine": 490
+        },
+        {
+          "argument": "sm",
+          "offset": 1620,
+          "opcode": "LOAD_GLOBAL",
+          "sourceLine": 491
+        },
+        {
+          "argument": "ChainEvent",
+          "offset": 1630,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 491
+        },
+        {
+          "argument": "ProcessSessionMutating",
+          "offset": 1650,
+          "opcode": "LOAD_CONST",
+          "sourceLine": 491
+        },
+        {
+          "argument": "func",
+          "offset": 1652,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 491
+        },
+        {
+          "argument": "args",
+          "offset": 1654,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 491
+        },
+        {
+          "argument": "kw2",
+          "offset": 1656,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 491
+        },
+        {
+          "argument": 4,
+          "offset": 1658,
+          "opcode": "CALL",
+          "sourceLine": 491
+        },
+        {
+          "argument": null,
+          "offset": 1666,
+          "opcode": "POP_TOP",
+          "sourceLine": 491
+        },
+        {
+          "argument": "sessionChangeReason",
+          "offset": 1668,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 492
+        },
+        {
+          "argument": "sess",
+          "offset": 1670,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 492
+        },
+        {
+          "argument": "sessionChangeReason",
+          "offset": 1672,
+          "opcode": "STORE_ATTR",
+          "sourceLine": 492
+        },
+        {
+          "argument": "hostile",
+          "offset": 1682,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 494
+        },
+        {
+          "argument": 0,
+          "offset": 1684,
+          "opcode": "LOAD_CONST",
+          "sourceLine": 494
+        },
+        {
+          "argument": "==",
+          "offset": 1686,
+          "opcode": "COMPARE_OP",
+          "sourceLine": 494
+        },
+        {
+          "argument": 1,
+          "offset": 1690,
+          "opcode": "EXTENDED_ARG",
+          "sourceLine": 494
+        },
+        {
+          "argument": 2230,
+          "offset": 1692,
+          "opcode": "POP_JUMP_IF_FALSE",
+          "sourceLine": 494
+        },
+        {
+          "argument": "sess",
+          "offset": 1694,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 495
+        },
+        {
+          "argument": "nextSessionChange",
+          "offset": 1696,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 495
+        },
+        {
+          "argument": "prev",
+          "offset": 1716,
+          "opcode": "STORE_FAST",
+          "sourceLine": 495
+        },
+        {
+          "argument": "violateSafetyTimer",
+          "offset": 1718,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 496
+        },
+        {
+          "argument": 1806,
+          "offset": 1720,
+          "opcode": "POP_JUMP_IF_TRUE",
+          "sourceLine": 496
+        },
+        {
+          "argument": "blue",
+          "offset": 1722,
+          "opcode": "LOAD_GLOBAL",
+          "sourceLine": 497
+        },
+        {
+          "argument": "os",
+          "offset": 1732,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 497
+        },
+        {
+          "argument": "GetSimTime",
+          "offset": 1752,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 497
+        },
+        {
+          "argument": 0,
+          "offset": 1772,
+          "opcode": "CALL",
+          "sourceLine": 497
+        },
+        {
+          "argument": "sessionChangeDelay",
+          "offset": 1780,
+          "opcode": "LOAD_GLOBAL",
+          "sourceLine": 497
+        },
+        {
+          "argument": 0,
+          "offset": 1790,
+          "opcode": "BINARY_OP",
+          "sourceLine": 497
+        },
+        {
+          "argument": "sess",
+          "offset": 1794,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 497
+        },
+        {
+          "argument": "nextSessionChange",
+          "offset": 1796,
+          "opcode": "STORE_ATTR",
+          "sourceLine": 497
+        },
+        {
+          "argument": "sess",
+          "offset": 1806,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 498
+        },
+        {
+          "argument": "nextSessionChange",
+          "offset": 1808,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 498
+        },
+        {
+          "argument": "localNextSessionChange",
+          "offset": 1828,
+          "opcode": "STORE_FAST",
+          "sourceLine": 498
+        },
+        {
+          "argument": "self",
+          "offset": 1830,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 499
+        },
+        {
+          "argument": "LogInfo",
+          "offset": 1832,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 499
+        },
+        {
+          "argument": "Pre-op updating next legal session change to ",
+          "offset": 1852,
+          "opcode": "LOAD_CONST",
+          "sourceLine": 499
+        },
+        {
+          "argument": "FmtDateEng",
+          "offset": 1854,
+          "opcode": "LOAD_GLOBAL",
+          "sourceLine": 499
+        },
+        {
+          "argument": "sess",
+          "offset": 1864,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 499
+        },
+        {
+          "argument": "nextSessionChange",
+          "offset": 1866,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 499
+        },
+        {
+          "argument": 1,
+          "offset": 1886,
+          "opcode": "CALL",
+          "sourceLine": 499
+        },
+        {
+          "argument": 2,
+          "offset": 1894,
+          "opcode": "CALL",
+          "sourceLine": 499
+        },
+        {
+          "argument": null,
+          "offset": 1902,
+          "opcode": "POP_TOP",
+          "sourceLine": 499
+        },
+        {
+          "argument": "self",
+          "offset": 1904,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 500
+        },
+        {
+          "argument": "LogInfo",
+          "offset": 1906,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 500
+        },
+        {
+          "argument": "Executing the session modification method",
+          "offset": 1926,
+          "opcode": "LOAD_CONST",
+          "sourceLine": 500
+        },
+        {
+          "argument": 1,
+          "offset": 1928,
+          "opcode": "CALL",
+          "sourceLine": 500
+        },
+        {
+          "argument": null,
+          "offset": 1936,
+          "opcode": "POP_TOP",
+          "sourceLine": 500
+        },
+        {
+          "argument": null,
+          "offset": 1938,
+          "opcode": "NOP",
+          "sourceLine": 501
+        },
+        {
+          "argument": null,
+          "offset": 1940,
+          "opcode": "PUSH_NULL",
+          "sourceLine": 503
+        },
+        {
+          "argument": "func",
+          "offset": 1942,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 503
+        },
+        {
+          "argument": "args",
+          "offset": 1944,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 503
+        },
+        {
+          "argument": 0,
+          "offset": 1946,
+          "opcode": "BUILD_MAP",
+          "sourceLine": 503
+        },
+        {
+          "argument": "kw2",
+          "offset": 1948,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 503
+        },
+        {
+          "argument": 1,
+          "offset": 1950,
+          "opcode": "DICT_MERGE",
+          "sourceLine": 503
+        },
+        {
+          "argument": 1,
+          "offset": 1952,
+          "opcode": "CALL_FUNCTION_EX",
+          "sourceLine": 503
+        },
+        {
+          "argument": "self",
+          "offset": 1954,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 520
+        },
+        {
+          "argument": "LogInfo",
+          "offset": 1956,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 520
+        },
+        {
+          "argument": "Post-op updating next legal session change to ",
+          "offset": 1976,
+          "opcode": "LOAD_CONST",
+          "sourceLine": 520
+        },
+        {
+          "argument": "FmtDateEng",
+          "offset": 1978,
+          "opcode": "LOAD_GLOBAL",
+          "sourceLine": 520
+        },
+        {
+          "argument": "sess",
+          "offset": 1988,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 520
+        },
+        {
+          "argument": "nextSessionChange",
+          "offset": 1990,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 520
+        },
+        {
+          "argument": 1,
+          "offset": 2010,
+          "opcode": "CALL",
+          "sourceLine": 520
+        },
+        {
+          "argument": 2,
+          "offset": 2018,
+          "opcode": "CALL",
+          "sourceLine": 520
+        },
+        {
+          "argument": null,
+          "offset": 2026,
+          "opcode": "POP_TOP",
+          "sourceLine": 520
+        },
+        {
+          "argument": "hostile",
+          "offset": 2028,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 521
+        },
+        {
+          "argument": [
+            1,
+            3
+          ],
+          "offset": 2030,
+          "opcode": "LOAD_CONST",
+          "sourceLine": 521
+        },
+        {
+          "argument": 1,
+          "offset": 2032,
+          "opcode": "CONTAINS_OP",
+          "sourceLine": 521
+        },
+        {
+          "argument": 2228,
+          "offset": 2034,
+          "opcode": "POP_JUMP_IF_FALSE",
+          "sourceLine": 521
+        },
+        {
+          "argument": "self",
+          "offset": 2036,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 522
+        },
+        {
+          "argument": "LogInfo",
+          "offset": 2038,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 522
+        },
+        {
+          "argument": "Decrementing the session mutation flag",
+          "offset": 2058,
+          "opcode": "LOAD_CONST",
+          "sourceLine": 522
+        },
+        {
+          "argument": 1,
+          "offset": 2060,
+          "opcode": "CALL",
+          "sourceLine": 522
+        },
+        {
+          "argument": null,
+          "offset": 2068,
+          "opcode": "POP_TOP",
+          "sourceLine": 522
+        },
+        {
+          "argument": "sess",
+          "offset": 2070,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 523
+        },
+        {
+          "argument": 1,
+          "offset": 2072,
+          "opcode": "COPY",
+          "sourceLine": 523
+        },
+        {
+          "argument": "mutating",
+          "offset": 2074,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 523
+        },
+        {
+          "argument": 1,
+          "offset": 2094,
+          "opcode": "LOAD_CONST",
+          "sourceLine": 523
+        },
+        {
+          "argument": 23,
+          "offset": 2096,
+          "opcode": "BINARY_OP",
+          "sourceLine": 523
+        },
+        {
+          "argument": 2,
+          "offset": 2100,
+          "opcode": "SWAP",
+          "sourceLine": 523
+        },
+        {
+          "argument": "mutating",
+          "offset": 2102,
+          "opcode": "STORE_ATTR",
+          "sourceLine": 523
+        },
+        {
+          "argument": "sess",
+          "offset": 2112,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 524
+        },
+        {
+          "argument": "mutating",
+          "offset": 2114,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 524
+        },
+        {
+          "argument": 0,
+          "offset": 2134,
+          "opcode": "LOAD_CONST",
+          "sourceLine": 524
+        },
+        {
+          "argument": "==",
+          "offset": 2136,
+          "opcode": "COMPARE_OP",
+          "sourceLine": 524
+        },
+        {
+          "argument": 2226,
+          "offset": 2140,
+          "opcode": "POP_JUMP_IF_FALSE",
+          "sourceLine": 524
+        },
+        {
+          "argument": "self",
+          "offset": 2142,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 525
+        },
+        {
+          "argument": "LogInfo",
+          "offset": 2144,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 525
+        },
+        {
+          "argument": "Scattering OnSessionMutated event",
+          "offset": 2164,
+          "opcode": "LOAD_CONST",
+          "sourceLine": 525
+        },
+        {
+          "argument": 1,
+          "offset": 2166,
+          "opcode": "CALL",
+          "sourceLine": 525
+        },
+        {
+          "argument": null,
+          "offset": 2174,
+          "opcode": "POP_TOP",
+          "sourceLine": 525
+        },
+        {
+          "argument": "sm",
+          "offset": 2176,
+          "opcode": "LOAD_GLOBAL",
+          "sourceLine": 526
+        },
+        {
+          "argument": "ScatterEvent",
+          "offset": 2186,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 526
+        },
+        {
+          "argument": "OnSessionMutated",
+          "offset": 2206,
+          "opcode": "LOAD_CONST",
+          "sourceLine": 526
+        },
+        {
+          "argument": "func",
+          "offset": 2208,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 526
+        },
+        {
+          "argument": "args",
+          "offset": 2210,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 526
+        },
+        {
+          "argument": "kw2",
+          "offset": 2212,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 526
+        },
+        {
+          "argument": 4,
+          "offset": 2214,
+          "opcode": "CALL",
+          "sourceLine": 526
+        },
+        {
+          "argument": null,
+          "offset": 2222,
+          "opcode": "POP_TOP",
+          "sourceLine": 526
+        },
+        {
+          "argument": null,
+          "offset": 2224,
+          "opcode": "RETURN_VALUE",
+          "sourceLine": 526
+        },
+        {
+          "argument": null,
+          "offset": 2226,
+          "opcode": "RETURN_VALUE",
+          "sourceLine": 524
+        },
+        {
+          "argument": null,
+          "offset": 2228,
+          "opcode": "RETURN_VALUE",
+          "sourceLine": 521
+        },
+        {
+          "argument": "self",
+          "offset": 2320,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 520
+        },
+        {
+          "argument": "LogInfo",
+          "offset": 2322,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 520
+        },
+        {
+          "argument": "Post-op updating next legal session change to ",
+          "offset": 2342,
+          "opcode": "LOAD_CONST",
+          "sourceLine": 520
+        },
+        {
+          "argument": "FmtDateEng",
+          "offset": 2344,
+          "opcode": "LOAD_GLOBAL",
+          "sourceLine": 520
+        },
+        {
+          "argument": "sess",
+          "offset": 2354,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 520
+        },
+        {
+          "argument": "nextSessionChange",
+          "offset": 2356,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 520
+        },
+        {
+          "argument": 1,
+          "offset": 2376,
+          "opcode": "CALL",
+          "sourceLine": 520
+        },
+        {
+          "argument": 2,
+          "offset": 2384,
+          "opcode": "CALL",
+          "sourceLine": 520
+        },
+        {
+          "argument": null,
+          "offset": 2392,
+          "opcode": "POP_TOP",
+          "sourceLine": 520
+        },
+        {
+          "argument": "hostile",
+          "offset": 2394,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 521
+        },
+        {
+          "argument": [
+            1,
+            3
+          ],
+          "offset": 2396,
+          "opcode": "LOAD_CONST",
+          "sourceLine": 521
+        },
+        {
+          "argument": 1,
+          "offset": 2398,
+          "opcode": "CONTAINS_OP",
+          "sourceLine": 521
+        },
+        {
+          "argument": 2594,
+          "offset": 2400,
+          "opcode": "POP_JUMP_IF_FALSE",
+          "sourceLine": 521
+        },
+        {
+          "argument": "self",
+          "offset": 2402,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 522
+        },
+        {
+          "argument": "LogInfo",
+          "offset": 2404,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 522
+        },
+        {
+          "argument": "Decrementing the session mutation flag",
+          "offset": 2424,
+          "opcode": "LOAD_CONST",
+          "sourceLine": 522
+        },
+        {
+          "argument": 1,
+          "offset": 2426,
+          "opcode": "CALL",
+          "sourceLine": 522
+        },
+        {
+          "argument": null,
+          "offset": 2434,
+          "opcode": "POP_TOP",
+          "sourceLine": 522
+        },
+        {
+          "argument": "sess",
+          "offset": 2436,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 523
+        },
+        {
+          "argument": 1,
+          "offset": 2438,
+          "opcode": "COPY",
+          "sourceLine": 523
+        },
+        {
+          "argument": "mutating",
+          "offset": 2440,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 523
+        },
+        {
+          "argument": 1,
+          "offset": 2460,
+          "opcode": "LOAD_CONST",
+          "sourceLine": 523
+        },
+        {
+          "argument": 23,
+          "offset": 2462,
+          "opcode": "BINARY_OP",
+          "sourceLine": 523
+        },
+        {
+          "argument": 2,
+          "offset": 2466,
+          "opcode": "SWAP",
+          "sourceLine": 523
+        },
+        {
+          "argument": "mutating",
+          "offset": 2468,
+          "opcode": "STORE_ATTR",
+          "sourceLine": 523
+        },
+        {
+          "argument": "sess",
+          "offset": 2478,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 524
+        },
+        {
+          "argument": "mutating",
+          "offset": 2480,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 524
+        },
+        {
+          "argument": 0,
+          "offset": 2500,
+          "opcode": "LOAD_CONST",
+          "sourceLine": 524
+        },
+        {
+          "argument": "==",
+          "offset": 2502,
+          "opcode": "COMPARE_OP",
+          "sourceLine": 524
+        },
+        {
+          "argument": 2592,
+          "offset": 2506,
+          "opcode": "POP_JUMP_IF_FALSE",
+          "sourceLine": 524
+        },
+        {
+          "argument": "self",
+          "offset": 2508,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 525
+        },
+        {
+          "argument": "LogInfo",
+          "offset": 2510,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 525
+        },
+        {
+          "argument": "Scattering OnSessionMutated event",
+          "offset": 2530,
+          "opcode": "LOAD_CONST",
+          "sourceLine": 525
+        },
+        {
+          "argument": 1,
+          "offset": 2532,
+          "opcode": "CALL",
+          "sourceLine": 525
+        },
+        {
+          "argument": null,
+          "offset": 2540,
+          "opcode": "POP_TOP",
+          "sourceLine": 525
+        },
+        {
+          "argument": "sm",
+          "offset": 2542,
+          "opcode": "LOAD_GLOBAL",
+          "sourceLine": 526
+        },
+        {
+          "argument": "ScatterEvent",
+          "offset": 2552,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 526
+        },
+        {
+          "argument": "OnSessionMutated",
+          "offset": 2572,
+          "opcode": "LOAD_CONST",
+          "sourceLine": 526
+        },
+        {
+          "argument": "func",
+          "offset": 2574,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 526
+        },
+        {
+          "argument": "args",
+          "offset": 2576,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 526
+        },
+        {
+          "argument": "kw2",
+          "offset": 2578,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 526
+        },
+        {
+          "argument": 4,
+          "offset": 2580,
+          "opcode": "CALL",
+          "sourceLine": 526
+        },
+        {
+          "argument": null,
+          "offset": 2588,
+          "opcode": "POP_TOP",
+          "sourceLine": 526
+        },
+        {
+          "argument": null,
+          "offset": 2590,
+          "opcode": "RETURN_CONST",
+          "sourceLine": 526
+        },
+        {
+          "argument": null,
+          "offset": 2592,
+          "opcode": "RETURN_CONST",
+          "sourceLine": 524
+        },
+        {
+          "argument": null,
+          "offset": 2594,
+          "opcode": "RETURN_CONST",
+          "sourceLine": 521
+        },
+        {
+          "argument": null,
+          "offset": 2596,
+          "opcode": "PUSH_EXC_INFO",
+          "sourceLine": 521
+        },
+        {
+          "argument": "Exception",
+          "offset": 2598,
+          "opcode": "LOAD_GLOBAL",
+          "sourceLine": 504
+        },
+        {
+          "argument": null,
+          "offset": 2608,
+          "opcode": "CHECK_EXC_MATCH",
+          "sourceLine": 504
+        },
+        {
+          "argument": 2862,
+          "offset": 2610,
+          "opcode": "POP_JUMP_IF_FALSE",
+          "sourceLine": 504
+        },
+        {
+          "argument": "e",
+          "offset": 2612,
+          "opcode": "STORE_FAST",
+          "sourceLine": 504
+        },
+        {
+          "argument": "localNextSessionChange",
+          "offset": 2614,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 508
+        },
+        {
+          "argument": "sess",
+          "offset": 2616,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 508
+        },
+        {
+          "argument": "nextSessionChange",
+          "offset": 2618,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 508
+        },
+        {
+          "argument": ">=",
+          "offset": 2638,
+          "opcode": "COMPARE_OP",
+          "sourceLine": 508
+        },
+        {
+          "argument": 2734,
+          "offset": 2642,
+          "opcode": "POP_JUMP_IF_FALSE",
+          "sourceLine": 508
+        },
+        {
+          "argument": "prev",
+          "offset": 2644,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 509
+        },
+        {
+          "argument": "sess",
+          "offset": 2646,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 509
+        },
+        {
+          "argument": "nextSessionChange",
+          "offset": 2648,
+          "opcode": "STORE_ATTR",
+          "sourceLine": 509
+        },
+        {
+          "argument": "self",
+          "offset": 2658,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 510
+        },
+        {
+          "argument": "LogInfo",
+          "offset": 2660,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 510
+        },
+        {
+          "argument": "post-op exception handler reverting next legal session change to ",
+          "offset": 2680,
+          "opcode": "LOAD_CONST",
+          "sourceLine": 510
+        },
+        {
+          "argument": "FmtDateEng",
+          "offset": 2682,
+          "opcode": "LOAD_GLOBAL",
+          "sourceLine": 510
+        },
+        {
+          "argument": "sess",
+          "offset": 2692,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 510
+        },
+        {
+          "argument": "nextSessionChange",
+          "offset": 2694,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 510
+        },
+        {
+          "argument": 1,
+          "offset": 2714,
+          "opcode": "CALL",
+          "sourceLine": 510
+        },
+        {
+          "argument": 2,
+          "offset": 2722,
+          "opcode": "CALL",
+          "sourceLine": 510
+        },
+        {
+          "argument": null,
+          "offset": 2730,
+          "opcode": "POP_TOP",
+          "sourceLine": 510
+        },
+        {
+          "argument": 2808,
+          "offset": 2732,
+          "opcode": "JUMP_FORWARD",
+          "sourceLine": 510
+        },
+        {
+          "argument": "self",
+          "offset": 2734,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 512
+        },
+        {
+          "argument": "LogInfo",
+          "offset": 2736,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 512
+        },
+        {
+          "argument": "post-op exception handler - Someone else has modified nextSessionChange, so DON'T revert it - modified value is ",
+          "offset": 2756,
+          "opcode": "LOAD_CONST",
+          "sourceLine": 512
+        },
+        {
+          "argument": "FmtDateEng",
+          "offset": 2758,
+          "opcode": "LOAD_GLOBAL",
+          "sourceLine": 512
+        },
+        {
+          "argument": "sess",
+          "offset": 2768,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 512
+        },
+        {
+          "argument": "nextSessionChange",
+          "offset": 2770,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 512
+        },
+        {
+          "argument": 1,
+          "offset": 2790,
+          "opcode": "CALL",
+          "sourceLine": 512
+        },
+        {
+          "argument": 2,
+          "offset": 2798,
+          "opcode": "CALL",
+          "sourceLine": 512
+        },
+        {
+          "argument": null,
+          "offset": 2806,
+          "opcode": "POP_TOP",
+          "sourceLine": 512
+        },
+        {
+          "argument": "isinstance",
+          "offset": 2808,
+          "opcode": "LOAD_GLOBAL",
+          "sourceLine": 513
+        },
+        {
+          "argument": "e",
+          "offset": 2818,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 513
+        },
+        {
+          "argument": "CancelSessionChange",
+          "offset": 2820,
+          "opcode": "LOAD_GLOBAL",
+          "sourceLine": 513
+        },
+        {
+          "argument": 2,
+          "offset": 2830,
+          "opcode": "CALL",
+          "sourceLine": 513
+        },
+        {
+          "argument": 2842,
+          "offset": 2838,
+          "opcode": "POP_JUMP_IF_TRUE",
+          "sourceLine": 513
+        },
+        {
+          "argument": 0,
+          "offset": 2840,
+          "opcode": "RAISE_VARARGS",
+          "sourceLine": 514
+        },
+        {
+          "argument": null,
+          "offset": 2842,
+          "opcode": "POP_EXCEPT",
+          "sourceLine": 513
+        },
+        {
+          "argument": null,
+          "offset": 2844,
+          "opcode": "LOAD_CONST",
+          "sourceLine": 513
+        },
+        {
+          "argument": "e",
+          "offset": 2846,
+          "opcode": "STORE_FAST",
+          "sourceLine": 513
+        },
+        {
+          "argument": "e",
+          "offset": 2848,
+          "opcode": "DELETE_FAST",
+          "sourceLine": 513
+        },
+        {
+          "argument": 1,
+          "offset": 2850,
+          "opcode": "EXTENDED_ARG",
+          "sourceLine": 513
+        },
+        {
+          "argument": 2320,
+          "offset": 2852,
+          "opcode": "JUMP_BACKWARD",
+          "sourceLine": 513
+        },
+        {
+          "argument": null,
+          "offset": 2854,
+          "opcode": "LOAD_CONST",
+          "sourceLine": 513
+        },
+        {
+          "argument": "e",
+          "offset": 2856,
+          "opcode": "STORE_FAST",
+          "sourceLine": 513
+        },
+        {
+          "argument": "e",
+          "offset": 2858,
+          "opcode": "DELETE_FAST",
+          "sourceLine": 513
+        },
+        {
+          "argument": 1,
+          "offset": 2860,
+          "opcode": "RERAISE",
+          "sourceLine": 513
+        },
+        {
+          "argument": 0,
+          "offset": 2862,
+          "opcode": "RERAISE",
+          "sourceLine": 504
+        },
+        {
+          "argument": 3,
+          "offset": 2864,
+          "opcode": "COPY",
+          "sourceLine": 504
+        },
+        {
+          "argument": null,
+          "offset": 2866,
+          "opcode": "POP_EXCEPT",
+          "sourceLine": 504
+        },
+        {
+          "argument": 1,
+          "offset": 2868,
+          "opcode": "RERAISE",
+          "sourceLine": 504
+        },
+        {
+          "argument": null,
+          "offset": 2870,
+          "opcode": "PUSH_EXC_INFO",
+          "sourceLine": 504
+        },
+        {
+          "argument": "self",
+          "offset": 2872,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 520
+        },
+        {
+          "argument": "LogInfo",
+          "offset": 2874,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 520
+        },
+        {
+          "argument": "Post-op updating next legal session change to ",
+          "offset": 2894,
+          "opcode": "LOAD_CONST",
+          "sourceLine": 520
+        },
+        {
+          "argument": "FmtDateEng",
+          "offset": 2896,
+          "opcode": "LOAD_GLOBAL",
+          "sourceLine": 520
+        },
+        {
+          "argument": "sess",
+          "offset": 2906,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 520
+        },
+        {
+          "argument": "nextSessionChange",
+          "offset": 2908,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 520
+        },
+        {
+          "argument": 1,
+          "offset": 2928,
+          "opcode": "CALL",
+          "sourceLine": 520
+        },
+        {
+          "argument": 2,
+          "offset": 2936,
+          "opcode": "CALL",
+          "sourceLine": 520
+        },
+        {
+          "argument": null,
+          "offset": 2944,
+          "opcode": "POP_TOP",
+          "sourceLine": 520
+        },
+        {
+          "argument": "hostile",
+          "offset": 2946,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 521
+        },
+        {
+          "argument": [
+            1,
+            3
+          ],
+          "offset": 2948,
+          "opcode": "LOAD_CONST",
+          "sourceLine": 521
+        },
+        {
+          "argument": 1,
+          "offset": 2950,
+          "opcode": "CONTAINS_OP",
+          "sourceLine": 521
+        },
+        {
+          "argument": 3146,
+          "offset": 2952,
+          "opcode": "POP_JUMP_IF_FALSE",
+          "sourceLine": 521
+        },
+        {
+          "argument": "self",
+          "offset": 2954,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 522
+        },
+        {
+          "argument": "LogInfo",
+          "offset": 2956,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 522
+        },
+        {
+          "argument": "Decrementing the session mutation flag",
+          "offset": 2976,
+          "opcode": "LOAD_CONST",
+          "sourceLine": 522
+        },
+        {
+          "argument": 1,
+          "offset": 2978,
+          "opcode": "CALL",
+          "sourceLine": 522
+        },
+        {
+          "argument": null,
+          "offset": 2986,
+          "opcode": "POP_TOP",
+          "sourceLine": 522
+        },
+        {
+          "argument": "sess",
+          "offset": 2988,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 523
+        },
+        {
+          "argument": 1,
+          "offset": 2990,
+          "opcode": "COPY",
+          "sourceLine": 523
+        },
+        {
+          "argument": "mutating",
+          "offset": 2992,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 523
+        },
+        {
+          "argument": 1,
+          "offset": 3012,
+          "opcode": "LOAD_CONST",
+          "sourceLine": 523
+        },
+        {
+          "argument": 23,
+          "offset": 3014,
+          "opcode": "BINARY_OP",
+          "sourceLine": 523
+        },
+        {
+          "argument": 2,
+          "offset": 3018,
+          "opcode": "SWAP",
+          "sourceLine": 523
+        },
+        {
+          "argument": "mutating",
+          "offset": 3020,
+          "opcode": "STORE_ATTR",
+          "sourceLine": 523
+        },
+        {
+          "argument": "sess",
+          "offset": 3030,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 524
+        },
+        {
+          "argument": "mutating",
+          "offset": 3032,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 524
+        },
+        {
+          "argument": 0,
+          "offset": 3052,
+          "opcode": "LOAD_CONST",
+          "sourceLine": 524
+        },
+        {
+          "argument": "==",
+          "offset": 3054,
+          "opcode": "COMPARE_OP",
+          "sourceLine": 524
+        },
+        {
+          "argument": 3144,
+          "offset": 3058,
+          "opcode": "POP_JUMP_IF_FALSE",
+          "sourceLine": 524
+        },
+        {
+          "argument": "self",
+          "offset": 3060,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 525
+        },
+        {
+          "argument": "LogInfo",
+          "offset": 3062,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 525
+        },
+        {
+          "argument": "Scattering OnSessionMutated event",
+          "offset": 3082,
+          "opcode": "LOAD_CONST",
+          "sourceLine": 525
+        },
+        {
+          "argument": 1,
+          "offset": 3084,
+          "opcode": "CALL",
+          "sourceLine": 525
+        },
+        {
+          "argument": null,
+          "offset": 3092,
+          "opcode": "POP_TOP",
+          "sourceLine": 525
+        },
+        {
+          "argument": "sm",
+          "offset": 3094,
+          "opcode": "LOAD_GLOBAL",
+          "sourceLine": 526
+        },
+        {
+          "argument": "ScatterEvent",
+          "offset": 3104,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 526
+        },
+        {
+          "argument": "OnSessionMutated",
+          "offset": 3124,
+          "opcode": "LOAD_CONST",
+          "sourceLine": 526
+        },
+        {
+          "argument": "func",
+          "offset": 3126,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 526
+        },
+        {
+          "argument": "args",
+          "offset": 3128,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 526
+        },
+        {
+          "argument": "kw2",
+          "offset": 3130,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 526
+        },
+        {
+          "argument": 4,
+          "offset": 3132,
+          "opcode": "CALL",
+          "sourceLine": 526
+        },
+        {
+          "argument": null,
+          "offset": 3140,
+          "opcode": "POP_TOP",
+          "sourceLine": 526
+        },
+        {
+          "argument": 0,
+          "offset": 3142,
+          "opcode": "RERAISE",
+          "sourceLine": 526
+        },
+        {
+          "argument": 0,
+          "offset": 3144,
+          "opcode": "RERAISE",
+          "sourceLine": 524
+        },
+        {
+          "argument": 0,
+          "offset": 3146,
+          "opcode": "RERAISE",
+          "sourceLine": 521
+        },
+        {
+          "argument": 3,
+          "offset": 3148,
+          "opcode": "COPY",
+          "sourceLine": 521
+        },
+        {
+          "argument": null,
+          "offset": 3150,
+          "opcode": "POP_EXCEPT",
+          "sourceLine": 521
+        },
+        {
+          "argument": 1,
+          "offset": 3152,
+          "opcode": "RERAISE",
+          "sourceLine": 521
+        }
+      ]
+    },
+    {
+      "codeSHA256": "7a23b5c5bcd15b5bef57c0aefd7be483a46d4eb4feb2c922d37509510ea66bfe",
+      "firstSourceLine": 61,
+      "member": "frontier/creation/client/store/snapshots.pyc",
+      "name": "CreationSnapshots.active_id_changed",
+      "selectedInstructions": [
+        {
+          "argument": 0,
+          "offset": 0,
+          "opcode": "RESUME",
+          "sourceLine": 61
+        },
+        {
+          "argument": "self",
+          "offset": 2,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 62
+        },
+        {
+          "argument": "_held",
+          "offset": 4,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 62
+        },
+        {
+          "argument": "clear",
+          "offset": 24,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 62
+        },
+        {
+          "argument": 0,
+          "offset": 44,
+          "opcode": "CALL",
+          "sourceLine": 62
+        },
+        {
+          "argument": null,
+          "offset": 52,
+          "opcode": "POP_TOP",
+          "sourceLine": 62
+        },
+        {
+          "argument": "self",
+          "offset": 54,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 63
+        },
+        {
+          "argument": "_ask_if_awaiting",
+          "offset": 56,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 63
+        },
+        {
+          "argument": 0,
+          "offset": 76,
+          "opcode": "CALL",
+          "sourceLine": 63
+        },
+        {
+          "argument": null,
+          "offset": 84,
+          "opcode": "POP_TOP",
+          "sourceLine": 63
+        },
+        {
+          "argument": null,
+          "offset": 86,
+          "opcode": "RETURN_CONST",
+          "sourceLine": 63
+        }
+      ]
+    },
+    {
+      "codeSHA256": "6702dbddcd5a75897d6ac1c403677a84af1a4f2471ea2520c78e650d49b3fa09",
+      "firstSourceLine": 68,
+      "member": "frontier/creation/client/store/snapshots.pyc",
+      "name": "CreationSnapshots._ask_if_awaiting",
+      "selectedInstructions": [
+        {
+          "argument": 0,
+          "offset": 0,
+          "opcode": "RESUME",
+          "sourceLine": 68
+        },
+        {
+          "argument": "self",
+          "offset": 2,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 69
+        },
+        {
+          "argument": "_active_id",
+          "offset": 4,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 69
+        },
+        {
+          "argument": 0,
+          "offset": 24,
+          "opcode": "CALL",
+          "sourceLine": 69
+        },
+        {
+          "argument": "creation_id",
+          "offset": 32,
+          "opcode": "STORE_FAST",
+          "sourceLine": 69
+        },
+        {
+          "argument": "creation_id",
+          "offset": 34,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 70
+        },
+        {
+          "argument": 66,
+          "offset": 36,
+          "opcode": "POP_JUMP_IF_NONE",
+          "sourceLine": 70
+        },
+        {
+          "argument": "creation_id",
+          "offset": 38,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 70
+        },
+        {
+          "argument": "self",
+          "offset": 40,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 70
+        },
+        {
+          "argument": "_asking",
+          "offset": 42,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 70
+        },
+        {
+          "argument": 0,
+          "offset": 62,
+          "opcode": "CONTAINS_OP",
+          "sourceLine": 70
+        },
+        {
+          "argument": 68,
+          "offset": 64,
+          "opcode": "POP_JUMP_IF_FALSE",
+          "sourceLine": 70
+        },
+        {
+          "argument": null,
+          "offset": 66,
+          "opcode": "RETURN_CONST",
+          "sourceLine": 71
+        },
+        {
+          "argument": "self",
+          "offset": 68,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 72
+        },
+        {
+          "argument": "_awaiting_answer",
+          "offset": 70,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 72
+        },
+        {
+          "argument": "creation_id",
+          "offset": 90,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 72
+        },
+        {
+          "argument": 1,
+          "offset": 92,
+          "opcode": "CALL",
+          "sourceLine": 72
+        },
+        {
+          "argument": 104,
+          "offset": 100,
+          "opcode": "POP_JUMP_IF_TRUE",
+          "sourceLine": 72
+        },
+        {
+          "argument": null,
+          "offset": 102,
+          "opcode": "RETURN_CONST",
+          "sourceLine": 73
+        },
+        {
+          "argument": "self",
+          "offset": 104,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 74
+        },
+        {
+          "argument": "_asking",
+          "offset": 106,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 74
+        },
+        {
+          "argument": "add",
+          "offset": 126,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 74
+        },
+        {
+          "argument": "creation_id",
+          "offset": 146,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 74
+        },
+        {
+          "argument": 1,
+          "offset": 148,
+          "opcode": "CALL",
+          "sourceLine": 74
+        },
+        {
+          "argument": null,
+          "offset": 156,
+          "opcode": "POP_TOP",
+          "sourceLine": 74
+        },
+        {
+          "argument": "uthread2",
+          "offset": 158,
+          "opcode": "LOAD_GLOBAL",
+          "sourceLine": 75
+        },
+        {
+          "argument": "start_tasklet",
+          "offset": 168,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 75
+        },
+        {
+          "argument": "self",
+          "offset": 188,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 75
+        },
+        {
+          "argument": "_ask",
+          "offset": 190,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 75
+        },
+        {
+          "argument": "creation_id",
+          "offset": 210,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 75
+        },
+        {
+          "argument": 2,
+          "offset": 212,
+          "opcode": "CALL",
+          "sourceLine": 75
+        },
+        {
+          "argument": null,
+          "offset": 220,
+          "opcode": "POP_TOP",
+          "sourceLine": 75
+        },
+        {
+          "argument": null,
+          "offset": 222,
+          "opcode": "RETURN_CONST",
+          "sourceLine": 75
+        }
+      ]
+    },
+    {
+      "codeSHA256": "98703f4d07868b55484d95a02a778c1cc0cc5411533c87b8c749f1e1cefb168c",
+      "firstSourceLine": 9,
+      "member": "frontier/creation/common/errors.pyc",
+      "name": "CreationError.__init__",
+      "selectedInstructions": [
+        {
+          "argument": 1,
+          "offset": 0,
+          "opcode": "COPY_FREE_VARS",
+          "sourceLine": 9
+        },
+        {
+          "argument": 0,
+          "offset": 2,
+          "opcode": "RESUME",
+          "sourceLine": 9
+        },
+        {
+          "argument": "super",
+          "offset": 4,
+          "opcode": "LOAD_GLOBAL",
+          "sourceLine": 12
+        },
+        {
+          "argument": "__class__",
+          "offset": 14,
+          "opcode": "LOAD_DEREF",
+          "sourceLine": 12
+        },
+        {
+          "argument": "self",
+          "offset": 16,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 12
+        },
+        {
+          "argument": "__init__",
+          "offset": 18,
+          "opcode": "LOAD_SUPER_ATTR",
+          "sourceLine": 12
+        },
+        {
+          "argument": "reason",
+          "offset": 22,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 12
+        },
+        {
+          "argument": 48,
+          "offset": 24,
+          "opcode": "POP_JUMP_IF_NONE",
+          "sourceLine": 12
+        },
+        {
+          "argument": "str",
+          "offset": 26,
+          "opcode": "LOAD_GLOBAL",
+          "sourceLine": 12
+        },
+        {
+          "argument": "reason",
+          "offset": 36,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 12
+        },
+        {
+          "argument": 1,
+          "offset": 38,
+          "opcode": "CALL",
+          "sourceLine": 12
+        },
+        {
+          "argument": 50,
+          "offset": 46,
+          "opcode": "JUMP_FORWARD",
+          "sourceLine": 12
+        },
+        {
+          "argument": null,
+          "offset": 48,
+          "opcode": "LOAD_CONST",
+          "sourceLine": 12
+        },
+        {
+          "argument": 1,
+          "offset": 50,
+          "opcode": "BUILD_LIST",
+          "sourceLine": 12
+        },
+        {
+          "argument": "args",
+          "offset": 52,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 12
+        },
+        {
+          "argument": 1,
+          "offset": 54,
+          "opcode": "LIST_EXTEND",
+          "sourceLine": 12
+        },
+        {
+          "argument": 6,
+          "offset": 56,
+          "opcode": "CALL_INTRINSIC_1",
+          "sourceLine": 12
+        },
+        {
+          "argument": 0,
+          "offset": 58,
+          "opcode": "CALL_FUNCTION_EX",
+          "sourceLine": 12
+        },
+        {
+          "argument": null,
+          "offset": 60,
+          "opcode": "POP_TOP",
+          "sourceLine": 12
+        },
+        {
+          "argument": null,
+          "offset": 62,
+          "opcode": "RETURN_CONST",
+          "sourceLine": 12
+        }
+      ]
+    }
+  ],
+  "nativeContract": {
+    "activeCreationRefresh": "CreationService activeID callback reads session.shipid. OnSessionChanged with shipid calls snapshots.active_id_changed, clears held Creations, and restarts awaited snapshot retrieval.",
+    "authority": "Preserve owner, range, warp/visibility, occupied-hull, inventory/character authority gates. Use real boarding transition; do not synthesize pilot occupancy from inventory ownership.",
+    "errorQualification": "Native defines generic/access-denied/unknown-creation/no-target/etc, with no take_command-specific reason mapping. Exact retail server failure choices and success response value are not inferred.",
+    "failure": "PerformSessionChange reverts its nextSessionChange safety timer on exceptions if no other mutation changed it, then rethrows except CancelSessionChange. False/True without transition completes the RPC and retains cooldown. Throw wrapped supported CreationError for authority/range/state failures.",
+    "request": "Boarding a Creation calls PerformSessionChange(\"board\", CreationService.take_command, targetCreationID). Only the target ID is sent. Derive the old/current hull from authoritative session/character state.",
+    "response": "Client take_command transparently returns remote.take_command(targetID). PerformSessionChange transparently returns the callback result. Menu Board ignores it with POP_TOP. No ACK/result schema or Boolean success check exists in this native path.",
+    "safetyTimer": "PerformSessionChange has a mutation lock and cooldown, with no explicit session.shipid polling loop. The halfway-aboard message after stub success reflects this cooldown, not a partially committed boarding operation.",
+    "successSideEffects": "Actually change active ship/session.shipid and perform same-scene Destiny ego, old/new interactivity, slim and dogma handoff. ReturningTrue or changing only a private inventory marker cannot trigger these client effects."
+  },
+  "nativeErrorReasons": [
+    "CreationError_Generic",
+    "CreationError_UnknownCreation",
+    "CreationError_UnknownModule",
+    "CreationError_InvalidPlacement",
+    "CreationError_DuplicateBehaviorRegistration",
+    "CreationError_NoBehaviorForModule",
+    "CreationError_UnknownAbility",
+    "CreationError_CannotActivate",
+    "CreationError_ModuleOffline",
+    "CreationError_AlreadyOnline",
+    "CreationError_AlreadyOffline",
+    "CreationError_NoTarget",
+    "CreationError_DogmaActivateFailed",
+    "CreationError_NotImplemented",
+    "CreationError_AccessDenied",
+    "CreationError_ModuleBusy",
+    "CreationError_ChargesLoaded",
+    "CreationError_MissingFuel",
+    "CreationError_HardpointOccupied",
+    "CreationError_NoHardpoint",
+    "CreationError_HardpointTypeMismatch",
+    "CreationError_WeaponsReceiverOffline",
+    "CreationError_ReloadFailed",
+    "CreationError_NoAmmo",
+    "CreationError_CargoFull",
+    "CreationError_InsufficientPowerGrid",
+    "CreationError_WrongNode",
+    "CreationError_PoweredOff",
+    "CreationError_AlreadyInPowerState",
+    "CreationError_PowerStateUnavailable",
+    "CreationError_InvalidIffConfig",
+    "CreationError_Cloaked",
+    "CreationError_NotDeployable",
+    "CreationError_HoldTypeMismatch",
+    "CreationError_HoldFull",
+    "CreationError_AlreadyLoading",
+    "CreationError_SwapCargoFull",
+    "CreationError_ShipMoving"
+  ],
+  "scope": {
+    "liveBoardingAcceptanceAfterFix": false,
+    "nativeEngineExecuted": false,
+    "packagedClientCodeExecuted": false,
+    "retailResponseValueInferred": false,
+    "runtimeOrInventoryMutated": false,
+    "sourceArchiveUnchanged": true,
+    "uiOrStageMutated": false
+  },
+  "sourceArchiveSHA256": "8f2120a476a6b7c4b146d31a732d0eea4b604b4e39ae6705ec03325d3297f512"
+}

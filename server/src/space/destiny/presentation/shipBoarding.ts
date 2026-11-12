@@ -1,6 +1,7 @@
 "use strict";
 
 const { deserialize, serialize } = require("node:v8");
+const { usesFrontier3693609WireProfile } = require("../stream/frontier3693609WireProfile");
 
 const {
   advanceDestinyStamp,
@@ -127,8 +128,10 @@ function slimItemChangePayloads(entityID, slimItem) {
 function buildPlan(stamp, payloads, options: Record<string, any> = {}) {
   const includesFollowingRemoval =
     options.followingRemovalEntityID !== undefined;
+  const frontier3693609 = usesFrontier3693609WireProfile(options);
+  const requiresCapability = includesFollowingRemoval || frontier3693609;
   let authoredPayloads = payloads;
-  if (includesFollowingRemoval) {
+  if (requiresCapability) {
     try {
       // Slim projection can retain arrays owned by a live scene entity. Copy
       // the complete wire graph before the delivery capability seals it so
@@ -144,13 +147,17 @@ function buildPlan(stamp, payloads, options: Record<string, any> = {}) {
   let sendOptions = { ...SAME_SCENE_SHIP_HANDOFF_SEND_OPTIONS };
   let followingRemoval = null;
   let followingRemovalProvenance = null;
-  if (includesFollowingRemoval) {
+  if (requiresCapability) {
     sendOptions = buildSameSceneShipHandoffSendOptions(sendOptions, {
       stamp,
-      previousEntityID: options.followingRemovalEntityID,
+      previousEntityID: options.previousEntityID ?? options.followingRemovalEntityID,
       boardedEntityID: options.boardedEntityID,
       updates,
+      compatibilityProfile: options.compatibilityProfile,
+      clientBuild: options.clientBuild,
     });
+  }
+  if (includesFollowingRemoval) {
     followingRemoval = buildFollowingShipBoardingRemovalPlan(
       stamp,
       options.followingRemovalEntityID,
@@ -256,6 +263,9 @@ function buildSameSceneShipBoardingHandoffPlan(options: Record<string, any> = {}
     // dependent menus and the HUD refresh against the final piloted envelope.
     ...slimItemChangePayloads(boardedID, boardedSlim),
   ], {
+    compatibilityProfile: options.compatibilityProfile,
+    clientBuild: options.clientBuild,
+    previousEntityID: previousID,
     boardedEntityID: boardedID,
     followingRemovalEntityID:
       options.includeFollowingRemoval === true

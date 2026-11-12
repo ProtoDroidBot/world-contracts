@@ -1,0 +1,647 @@
+{
+  "finding": {
+    "catalogQualification": "Authored Reiver97520 also has top-level capacity0; its fitted cargo capability must be evaluated separately. No capacity is fabricated here.",
+    "cause": "Current native Capsule670 has authored capacity0 and QA-provided cargo. Native inventory bar assumes positive capacity and divides by0. Parent verified current active Capsule identity and QA cargo; captured exception itself reports used1.4904098103576815/capacity0.",
+    "completionQualification": "Native failure at15:51:32.635 precedes server successful Reiver completion at15:51:33.938; this ratio is not evidence of a failed material transaction.",
+    "constructionMaterialProgressIsSeparate": "ItemSlotController uses current_quantity/max_quantity; remaining_quantity=max(0,max_quantity-current_quantity). This exception is in the inventory-capacity bar, not those material fields.",
+    "expectedFields": [
+      "used",
+      "capacity"
+    ],
+    "inventoryCandidateSource": "get_available_inventories line283 inserts ShipCargo(ship_id) unconditionally. ItemSlotActions includes an entry if it contains relevant material, without checking capacity.",
+    "policy": "Known native UI limitation for zero-capacity source inventories containing relevant cargo. No client adapter or catalog/capacity mutation applied. Stale completed-depot reads are a separate server lifecycle fix.",
+    "ratio": "inventory.GetCapacity().used / inventory.GetCapacity().capacity"
+  },
+  "firstNativeFailure": {
+    "path": "_local/frontier-live-client/3693609/attempt-6/logs/logs-client.jsonl",
+    "prefixBytes": 92669,
+    "prefixSHA256": "716f03b02dd75f9216cf66f815658c8ea8a57be8dcd1b308e9ece15ee0dd1769",
+    "record": {
+      "capacityRow": {
+        "capacity": 0.0,
+        "used": 1.4904098103576815
+      },
+      "error": "ZeroDivisionError: float division by zero",
+      "function": "InventoryActionEntry._update_progress",
+      "line": 463,
+      "module": "general",
+      "sourceLine": 564,
+      "timestampMs": 1794498692635
+    }
+  },
+  "format": "evejs-3693609-construction-zero-capacity-evidence-v1",
+  "members": {
+    "frontier/base_building/client/construction_site/ui/item_slot_actions.pyc": {
+      "bytes": 30011,
+      "sha256": "6cc72fb3318cc959c98d9903ba044b804ecdae68d8958714935dfbfe8bbcbf80"
+    },
+    "frontier/base_building/client/construction_site/ui/item_slot_controller.pyc": {
+      "bytes": 6979,
+      "sha256": "37f793fedbbdda98b299be2df616699827808e8bc9ec77ae8d6c61a03089bbc7"
+    },
+    "frontier/inventory/client/available.pyc": {
+      "bytes": 14499,
+      "sha256": "ffc2a55cb4280250c51963afabb4209cde9260c8b9c50c464838537e54949c11"
+    }
+  },
+  "methods": {
+    "InventoryActionEntry._update_progress": {
+      "codeSHA256": "2cb486d002d5ab94aa3b79f09188612061311f7052d4a10bdd8a00b977bfca2f",
+      "firstSourceLine": 562,
+      "instructions": [
+        {
+          "argument": 0,
+          "offset": 0,
+          "opcode": "RESUME",
+          "sourceLine": 562
+        },
+        {
+          "argument": "self",
+          "offset": 2,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 563
+        },
+        {
+          "argument": "_inventory",
+          "offset": 4,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 563
+        },
+        {
+          "argument": "GetCapacity",
+          "offset": 24,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 563
+        },
+        {
+          "argument": 0,
+          "offset": 44,
+          "opcode": "CALL",
+          "sourceLine": 563
+        },
+        {
+          "argument": "capacity",
+          "offset": 52,
+          "opcode": "STORE_FAST",
+          "sourceLine": 563
+        },
+        {
+          "argument": "capacity",
+          "offset": 54,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 564
+        },
+        {
+          "argument": "used",
+          "offset": 56,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 564
+        },
+        {
+          "argument": "capacity",
+          "offset": 76,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 564
+        },
+        {
+          "argument": "capacity",
+          "offset": 78,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 564
+        },
+        {
+          "argument": 11,
+          "offset": 98,
+          "opcode": "BINARY_OP",
+          "sourceLine": 564
+        },
+        {
+          "argument": "self",
+          "offset": 102,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 564
+        },
+        {
+          "argument": "_progress_bar",
+          "offset": 104,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 564
+        },
+        {
+          "argument": "value",
+          "offset": 124,
+          "opcode": "STORE_ATTR",
+          "sourceLine": 564
+        },
+        {
+          "argument": null,
+          "offset": 134,
+          "opcode": "RETURN_CONST",
+          "sourceLine": 564
+        }
+      ],
+      "member": "frontier/base_building/client/construction_site/ui/item_slot_actions.pyc"
+    },
+    "ItemSlotActions._construct_inventories": {
+      "codeSHA256": "02f235715b0efd8990102352fdf86180499f95644a64bab22043ea25b6f53d12",
+      "firstSourceLine": 184,
+      "instructions": [
+        {
+          "argument": "inventories",
+          "offset": 128,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 194
+        },
+        {
+          "argument": null,
+          "offset": 130,
+          "opcode": "GET_ITER",
+          "sourceLine": 194
+        },
+        {
+          "argument": 462,
+          "offset": 132,
+          "opcode": "FOR_ITER",
+          "sourceLine": 194
+        },
+        {
+          "argument": "inventory",
+          "offset": 136,
+          "opcode": "STORE_FAST",
+          "sourceLine": 194
+        },
+        {
+          "argument": "require_relevant",
+          "offset": 138,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 195
+        },
+        {
+          "argument": 208,
+          "offset": 140,
+          "opcode": "POP_JUMP_IF_FALSE",
+          "sourceLine": 195
+        },
+        {
+          "argument": "has_relevant_items",
+          "offset": 142,
+          "opcode": "LOAD_GLOBAL",
+          "sourceLine": 195
+        },
+        {
+          "argument": "inventory",
+          "offset": 152,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 196
+        },
+        {
+          "argument": "self",
+          "offset": 154,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 196
+        },
+        {
+          "argument": "_controller",
+          "offset": 156,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 196
+        },
+        {
+          "argument": "type_id",
+          "offset": 176,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 196
+        },
+        {
+          "argument": 2,
+          "offset": 196,
+          "opcode": "CALL",
+          "sourceLine": 195
+        },
+        {
+          "argument": 208,
+          "offset": 204,
+          "opcode": "POP_JUMP_IF_TRUE",
+          "sourceLine": 195
+        },
+        {
+          "argument": 132,
+          "offset": 206,
+          "opcode": "JUMP_BACKWARD",
+          "sourceLine": 198
+        },
+        {
+          "argument": "InventoryActionEntry",
+          "offset": 208,
+          "opcode": "LOAD_GLOBAL",
+          "sourceLine": 199
+        },
+        {
+          "argument": "parent",
+          "offset": 218,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 200
+        },
+        {
+          "argument": "Align",
+          "offset": 220,
+          "opcode": "LOAD_GLOBAL",
+          "sourceLine": 201
+        },
+        {
+          "argument": "TOTOP",
+          "offset": 230,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 201
+        },
+        {
+          "argument": "inventory",
+          "offset": 250,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 202
+        },
+        {
+          "argument": "GetName",
+          "offset": 252,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 202
+        },
+        {
+          "argument": 0,
+          "offset": 272,
+          "opcode": "CALL",
+          "sourceLine": 202
+        },
+        {
+          "argument": "inventory",
+          "offset": 280,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 203
+        },
+        {
+          "argument": "self",
+          "offset": 282,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 204
+        },
+        {
+          "argument": "_controller",
+          "offset": 284,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 204
+        },
+        {
+          "argument": "type_id",
+          "offset": 304,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 204
+        },
+        {
+          "argument": "require_relevant",
+          "offset": 324,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 205
+        },
+        {
+          "argument": [
+            "parent",
+            "align",
+            "title",
+            "inventory",
+            "relevant_type_id",
+            "require_relevant",
+            "on_click",
+            "on_focus_max",
+            "on_focus_custom",
+            "on_mouse_enter",
+            "on_mouse_exit"
+          ],
+          "offset": 444,
+          "opcode": "KW_NAMES",
+          "sourceLine": 199
+        },
+        {
+          "argument": 11,
+          "offset": 446,
+          "opcode": "CALL",
+          "sourceLine": 199
+        },
+        {
+          "argument": null,
+          "offset": 454,
+          "opcode": "POP_TOP",
+          "sourceLine": 199
+        },
+        {
+          "argument": null,
+          "offset": 462,
+          "opcode": "END_FOR",
+          "sourceLine": 194
+        }
+      ],
+      "member": "frontier/base_building/client/construction_site/ui/item_slot_actions.pyc"
+    },
+    "ItemSlotController.remaining_quantity": {
+      "codeSHA256": "68ec00573a931dd068f0ebdc8328077447096bb3311e8d540f448079b0e1c62c",
+      "firstSourceLine": 71,
+      "instructions": [
+        {
+          "argument": 0,
+          "offset": 0,
+          "opcode": "RESUME",
+          "sourceLine": 71
+        },
+        {
+          "argument": "max",
+          "offset": 2,
+          "opcode": "LOAD_GLOBAL",
+          "sourceLine": 73
+        },
+        {
+          "argument": 0,
+          "offset": 12,
+          "opcode": "LOAD_CONST",
+          "sourceLine": 73
+        },
+        {
+          "argument": "self",
+          "offset": 14,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 73
+        },
+        {
+          "argument": "max_quantity",
+          "offset": 16,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 73
+        },
+        {
+          "argument": "self",
+          "offset": 36,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 73
+        },
+        {
+          "argument": "current_quantity",
+          "offset": 38,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 73
+        },
+        {
+          "argument": 10,
+          "offset": 58,
+          "opcode": "BINARY_OP",
+          "sourceLine": 73
+        },
+        {
+          "argument": 2,
+          "offset": 62,
+          "opcode": "CALL",
+          "sourceLine": 73
+        },
+        {
+          "argument": null,
+          "offset": 70,
+          "opcode": "RETURN_VALUE",
+          "sourceLine": 73
+        }
+      ],
+      "member": "frontier/base_building/client/construction_site/ui/item_slot_controller.pyc"
+    },
+    "ItemSlotController.usage_percentage": {
+      "codeSHA256": "d2041e930e0aa04662fec5ec8fe3216d9425d0df57a406a3ac001e3ad8440155",
+      "firstSourceLine": 75,
+      "instructions": [
+        {
+          "argument": 0,
+          "offset": 0,
+          "opcode": "RESUME",
+          "sourceLine": 75
+        },
+        {
+          "argument": "self",
+          "offset": 2,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 77
+        },
+        {
+          "argument": "current_quantity",
+          "offset": 4,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 77
+        },
+        {
+          "argument": 28,
+          "offset": 24,
+          "opcode": "POP_JUMP_IF_NOT_NONE",
+          "sourceLine": 77
+        },
+        {
+          "argument": 0,
+          "offset": 26,
+          "opcode": "RETURN_CONST",
+          "sourceLine": 78
+        },
+        {
+          "argument": "self",
+          "offset": 28,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 79
+        },
+        {
+          "argument": "current_quantity",
+          "offset": 30,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 79
+        },
+        {
+          "argument": "self",
+          "offset": 50,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 79
+        },
+        {
+          "argument": "max_quantity",
+          "offset": 52,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 79
+        },
+        {
+          "argument": 11,
+          "offset": 72,
+          "opcode": "BINARY_OP",
+          "sourceLine": 79
+        },
+        {
+          "argument": null,
+          "offset": 76,
+          "opcode": "RETURN_VALUE",
+          "sourceLine": 79
+        }
+      ],
+      "member": "frontier/base_building/client/construction_site/ui/item_slot_controller.pyc"
+    },
+    "get_available_inventories": {
+      "codeSHA256": "5e1fb237f7d4f3c9f260151b5d43031fd26b961395c5d447dd980d01392bebda",
+      "firstSourceLine": 247,
+      "instructions": [
+        {
+          "argument": "result",
+          "offset": 1140,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 282
+        },
+        {
+          "argument": "sort",
+          "offset": 1142,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 282
+        },
+        {
+          "argument": {
+            "code": "get_available_inventories.<locals>.<lambda>"
+          },
+          "offset": 1162,
+          "opcode": "LOAD_CONST",
+          "sourceLine": 282
+        },
+        {
+          "argument": 0,
+          "offset": 1164,
+          "opcode": "MAKE_FUNCTION",
+          "sourceLine": 282
+        },
+        {
+          "argument": [
+            "key"
+          ],
+          "offset": 1166,
+          "opcode": "KW_NAMES",
+          "sourceLine": 282
+        },
+        {
+          "argument": 1,
+          "offset": 1168,
+          "opcode": "CALL",
+          "sourceLine": 282
+        },
+        {
+          "argument": null,
+          "offset": 1176,
+          "opcode": "POP_TOP",
+          "sourceLine": 282
+        },
+        {
+          "argument": "result",
+          "offset": 1178,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 283
+        },
+        {
+          "argument": "insert",
+          "offset": 1180,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 283
+        },
+        {
+          "argument": 0,
+          "offset": 1200,
+          "opcode": "LOAD_CONST",
+          "sourceLine": 283
+        },
+        {
+          "argument": "invControllers",
+          "offset": 1202,
+          "opcode": "LOAD_GLOBAL",
+          "sourceLine": 283
+        },
+        {
+          "argument": "ShipCargo",
+          "offset": 1212,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 283
+        },
+        {
+          "argument": "ship_id",
+          "offset": 1232,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 283
+        },
+        {
+          "argument": 1,
+          "offset": 1234,
+          "opcode": "CALL",
+          "sourceLine": 283
+        },
+        {
+          "argument": 2,
+          "offset": 1242,
+          "opcode": "CALL",
+          "sourceLine": 283
+        },
+        {
+          "argument": null,
+          "offset": 1250,
+          "opcode": "POP_TOP",
+          "sourceLine": 283
+        },
+        {
+          "argument": "result",
+          "offset": 1252,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 284
+        },
+        {
+          "argument": null,
+          "offset": 1254,
+          "opcode": "RETURN_VALUE",
+          "sourceLine": 284
+        },
+        {
+          "argument": null,
+          "offset": 1256,
+          "opcode": "PUSH_EXC_INFO",
+          "sourceLine": 284
+        }
+      ],
+      "member": "frontier/inventory/client/available.pyc"
+    }
+  },
+  "scope": {
+    "clientCodeExecuted": false,
+    "rawAuthenticationOrChatCopied": false,
+    "runtimeOrInventoryMutated": false,
+    "uiOrStageMutated": false
+  },
+  "sourceArchiveSHA256": "8f2120a476a6b7c4b146d31a732d0eea4b604b4e39ae6705ec03325d3297f512",
+  "targetTypeEvidence": {
+    "path": "_local/frontier-catalogs/3693609/types.jsonl",
+    "rows": [
+      {
+        "capacity": 0.0,
+        "groupID": 29,
+        "name": {
+          "en": "Capsule"
+        },
+        "typeID": 670
+      },
+      {
+        "capacity": 1000000.0,
+        "groupID": 5021,
+        "name": {
+          "en": "Reiver"
+        },
+        "typeID": 96050
+      },
+      {
+        "capacity": 0.0,
+        "groupID": 5128,
+        "name": {
+          "en": "Reiver"
+        },
+        "typeID": 97520
+      }
+    ],
+    "sha256": "4e6f674a305d770e2180e2ae17b595c8c4ab57e44454d456f4e20f4451538052"
+  }
+}

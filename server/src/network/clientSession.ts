@@ -32,6 +32,9 @@ const config = require(path.join(__dirname, "../config"));
 const { normalizeDogmaNotificationForProfile } = require(path.join(
   __dirname, "../services/dogma/dogmaInfoCompatibility",
 ));
+const { translateDestinyNotificationForProfile } = require(path.join(
+  __dirname, "../space/destiny/stream/actionWireCompatibility",
+));
 const {
   composeSessionRoleMask,
 } = require(path.join(
@@ -818,7 +821,11 @@ class ClientSession {
 
     // TQ broadcast notifications wrap the object/RPC body in a leading 0
     // before the [1, args] call tuple.
-    const unpickledPayload: any[] = [0, [1, payloadTuple]];
+    const wirePayloadTuple = translateDestinyNotificationForProfile(notifyType, payloadTuple, {
+      compatibilityProfile: this.compatibilityProfile,
+      clientBuild: Number(config.clientBuild),
+    });
+    const unpickledPayload: any[] = [0, [1, wirePayloadTuple]];
 
     const responseTuple: any[] = [
       MACHONETMSG_TYPE.NOTIFICATION,
@@ -872,7 +879,7 @@ class ClientSession {
           lane: "broadcast",
           notifyType: notifyType || "Notification",
           idType: idType || "ownerid",
-          payload: payloadTuple,
+          payload: wirePayloadTuple,
           session: this,
           innerBytes,
           codecMs: encodeElapsedMs,

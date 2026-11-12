@@ -1,0 +1,51 @@
+{
+  "build": 3693609,
+  "nativeSource": "_local/frontier-evidence/3693609-creation-layout-source.txt",
+  "liveStateMutated": false,
+  "layouts": [
+    {
+      "typeID": 97520,
+      "modules": 23,
+      "placements": 17,
+      "hardpoints": 7,
+      "authoredLayoutValid": true,
+      "outsideBoundsRejected": true,
+      "overlapRejected": true,
+      "missingPartRejected": true,
+      "invalidRotationRejected": true
+    },
+    {
+      "typeID": 95276,
+      "modules": 25,
+      "placements": 19,
+      "hardpoints": 7,
+      "authoredLayoutValid": true,
+      "outsideBoundsRejected": true,
+      "overlapRejected": true,
+      "missingPartRejected": true,
+      "invalidRotationRejected": true
+    },
+    {
+      "typeID": 98269,
+      "modules": 28,
+      "placements": 20,
+      "hardpoints": 8,
+      "authoredLayoutValid": true,
+      "outsideBoundsRejected": true,
+      "overlapRejected": true,
+      "missingPartRejected": true,
+      "invalidRotationRejected": true
+    },
+    {
+      "typeID": 98324,
+      "modules": 28,
+      "placements": 23,
+      "hardpoints": 7,
+      "authoredLayoutValid": true,
+      "outsideBoundsRejected": true,
+      "overlapRejected": true,
+      "missingPartRejected": true,
+      "invalidRotationRejected": true
+    }
+  ]
+}
