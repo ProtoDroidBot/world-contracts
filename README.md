@@ -69,6 +69,11 @@ Initial setup and `FrontierWorld.ps1 up`, `restart`, or `sync` prepare the priva
 bridge configuration automatically for the selected build. The manual
 `frontier:convert-evm` command remains available for custom configurations.
 
+The [3693609 port plan](docs/FRONTIER_BUILD_3693609_PORT_PLAN.md) covers the supplied
+Stillness cycle-7 client, exact-build staging and protocol work, target catalogs,
+explicit world-data composition, gameplay carry-forward and Windows acceptance.
+Planning is complete; this target has not been implemented or promoted.
+
 The [3640684 port plan](docs/FRONTIER_BUILD_3640684_PORT_PLAN.md) selects
 `3502403-MOD4-STUFF1` galaxy and solar-system data for delivery to the
 cycle-7 client through the new exploration API. The
