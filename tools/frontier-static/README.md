@@ -31,13 +31,6 @@ The extractor:
 
 ## Extract
 
-For the selected **3551616 universe donor used by the 3693609 port**, use
-`npm run frontier:import-donor -- --client-root '<3551616 Stillness directory>'`.
-See the [donor import record](../../docs/FRONTIER_3551616_DONOR_IMPORT.md).
-That build contains incompatible FSD and SQLite geography; the combined
-extractor rejects it. The donor importer preserves the validated FSD tables
-and separately attributed SQLite, landscape and legacy binary source data.
-
 Inspect discovery first:
 
 ```powershell
@@ -76,6 +69,25 @@ npm run frontier:extract -- --client-root 'C:\CCP\EVE Frontier\stillness' --buil
 
 The tool refuses to replace a non-empty directory unless it contains a
 recognized extractor manifest.
+
+For standalone FSD coverage and per-table export, use the standard-library-only
+reader directly from the repository root:
+
+```powershell
+python tools/cfsd_reader coverage --client 'C:\CCP\EVE Frontier\stillness' --validate
+python tools/cfsd_reader extract --client 'C:\CCP\EVE Frontier\stillness' --table types --table creation_modules --table creation_templates --table recipe --out '_local/pure-fsd'
+```
+
+The combined snapshot's modern cFSD reader can be selected explicitly with `--backend pure`.
+It uses standalone Python 3.11 or newer, without loading the client's generated
+loaders or Python runtime. Set `EVEJS_FSD_PYTHON` to choose an interpreter and
+repeat `--layout-path <directory>` to supply additional verified physical layouts.
+With this backend, `--dry-run` also validates decoding support for every required
+input before any snapshot is replaced. Unknown fingerprints and unsupported
+legacy `.static`/`.schema` resources are reported together; a partial snapshot is
+never installed. The combined snapshot currently still requires legacy geography
+decoding, so the pure backend will report that limitation until it has a separate
+legacy reader. The existing `native` backend remains the default.
 
 ## Validate
 

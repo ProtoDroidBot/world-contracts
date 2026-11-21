@@ -1,5 +1,7 @@
 # Frontier build 3693609 port plan
 
+**Current port target:** [Stillness 3712181 in this worktree](FRONTIER_BUILD_3712181_PORT_PLAN.md). The 3693609 plan and implementation history below supply the comparison baseline.
+
 Status: implementation started on 2026-11-12; source/discovery/contracts, exact
 identity and isolated Windows file staging are implemented. The target-derived
 native patch, full copy integrity and TLS/Windows trust checks pass. Human

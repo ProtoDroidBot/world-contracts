@@ -124,55 +124,6 @@ BUILD_PROFILES = {
 }
 
 
-# Narrow flags independently checked in the 3640684 native modules.
-BUILD_MODULE_PATCHES[3640684] = {'frontier/beta.pyc': ('FRONTIER_BETA_HIDE_SKILLS', 'FRONTIER_BETA_HIDE_MAPVIEW_MARKERS', 'FRONTIER_BETA_DISABLE_SAFE_LOGOFF', 'FRONTIER_BETA_HIDE_HUD_SYSTEM_INFO_PANEL', 'FRONTIER_BETA_HIDE_HUD_ROUTE_PANEL', 'FRONTIER_BETA_HIDE_HUD_SEARCH_PANEL'), 'frontier/shell/common/const.pyc': ('HIDE_SHELL_IMPLANT_SYSTEM',)}
-BUILD_PROFILES[3640684] = {'frontier/beta.pyc': {'source_member_sha256': 'c4dbeb47b26881be5e06ada78cef0b34e2a423f70b6ea6f6b359e974893d2f5f', 'source_code_sha256': '8d6ccfa4f6f15e795fac44e11db399cc9dc6ce7463d92858589dab381055d171', 'patched_member_sha256': '66c0108bfde2eb96bc3fab05d5d7150418ddcb7672b8e7160a3ebe6b577ba365', 'patched_code_sha256': 'a14020750c30758316c406bbdba98df895c6751435235ca85e365a166e9f3b03'}, 'frontier/shell/common/const.pyc': {'source_member_sha256': '1fe75176908d8c60286efc23a17cce6d5c2f19ae66bedb156ff89b7c193e45f0', 'source_code_sha256': '52baee32738aafe7305592af0a412d030a8654a4c441e7122097722642a3e648', 'patched_member_sha256': 'de30e65f74b0e4ed392494d7ad847f2cb9736f4f4a77651034014c4b9746a7d1', 'patched_code_sha256': 'be285e84e2b59c471e66bb6b675ce5755415fd8bcf055b86d69fef3c97575e22'}}
-
-# Derived from the unique supplied Stillness 3693609 members. The beta module
-# changed since 3640684; only these seven independently inspected boolean
-# assignments are admitted. This exposes existing UI surfaces, not unverified
-# server capabilities or the optional 3502403 custom adapters.
-BUILD_MODULE_PATCHES[3693609] = {
-    "frontier/beta.pyc": (
-        "FRONTIER_BETA_HIDE_SKILLS",
-        "FRONTIER_BETA_HIDE_MAPVIEW_MARKERS",
-        "FRONTIER_BETA_DISABLE_SAFE_LOGOFF",
-        "FRONTIER_BETA_HIDE_HUD_SYSTEM_INFO_PANEL",
-        "FRONTIER_BETA_HIDE_HUD_ROUTE_PANEL",
-        "FRONTIER_BETA_HIDE_HUD_SEARCH_PANEL",
-    ),
-    "frontier/shell/common/const.pyc": ("HIDE_SHELL_IMPLANT_SYSTEM",),
-}
-BUILD_PROFILES[3693609] = {
-    "frontier/beta.pyc": {
-        "source_member_sha256": "8d8a8b19f3eb3317cb9c90a75e852aa26771d9d44a2058971528062fc2aaa54f",
-        "source_code_sha256": "db8885b0eb90a020dda5d7932fa271d4731b25b94e3c2aa1174a0afcc275246b",
-        "patched_member_sha256": "2a14b5de8ad749b14336e276a859338cf3d43ae7c923c660c140be04b1dcef00",
-        "patched_code_sha256": "f716bec84c4e4573c76af691e155ad528351c3269fdd5355251f0f2f53bc8f66",
-    },
-    "frontier/shell/common/const.pyc": {
-        "source_member_sha256": "eaf6b58ea53af66851527e775ecfaeba06fef5ede4b52d7f40cce8dac79ff738",
-        "source_code_sha256": "52baee32738aafe7305592af0a412d030a8654a4c441e7122097722642a3e648",
-        "patched_member_sha256": "4c14687cc93afeaf333909efd24859a075e4111e3aa8b76b949ac268a6108785",
-        "patched_code_sha256": "be285e84e2b59c471e66bb6b675ce5755415fd8bcf055b86d69fef3c97575e22",
-    },
-}
-
-# The Phase4 client has the legacy skills surface but no shell feature module
-# or the later map/safe-logoff/HUD switches. Change only its audited skills
-# assignment; the other Phase4 restrictions and service selections stay intact.
-BUILD_MODULE_PATCHES[2703993] = {
-    "frontier/beta.pyc": ("FRONTIER_BETA_HIDE_SKILLS",),
-}
-BUILD_PROFILES[2703993] = {
-    "frontier/beta.pyc": {
-        "source_member_sha256": "32fe75fe9dc31b34e3ac90856c5aa2f375dbae58e6aabd3b25fca978d593df43",
-        "source_code_sha256": "d32a556f2f82c16f7af7a491934da6d7c281be6e0589a2186641d55915f9ed3e",
-        "patched_member_sha256": "13a6a8b92dd20bed31eb1c00df27f1b238ade5eace8aae218ccae902020a8224",
-        "patched_code_sha256": "2e73c01ab4de9e889318139ec1f135f357133aefb6bbc0d85c1b9885a3294be0",
-    },
-}
-
 class FeaturePatchError(RuntimeError):
     pass
 

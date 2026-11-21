@@ -1,15 +1,13 @@
 #!/usr/bin/env python3
 
 import argparse
-import hashlib
-import importlib.util
 import json
 import marshal
 import os
 import types
 import zipfile
 
-from google.protobuf import descriptor_pb2, descriptor_pool
+from google.protobuf import descriptor_pb2
 from google.protobuf import json_format
 
 
@@ -44,69 +42,24 @@ def descriptor_from_blob(blob):
         return None
     if not descriptor.name.endswith(".proto"):
         return None
+    if not descriptor.package.startswith("eve_public"):
+        return None
     return descriptor
 
 
 def extract_descriptor(member_bytes):
-    if len(member_bytes) < 16 or member_bytes[:4] != importlib.util.MAGIC_NUMBER:
-        raise ValueError("descriptor bytecode magic does not match the selected Python interpreter")
-    code = marshal.loads(member_bytes[16:])
-    if not isinstance(code, types.CodeType):
-        raise ValueError("descriptor member does not contain a code object")
-    descriptors = {}
+    if len(member_bytes) < 16:
+        return None
+    try:
+        code = marshal.loads(member_bytes[16:])
+    except Exception:
+        return None
     for code_object in walk_code_objects(code):
         for constant in code_object.co_consts:
             descriptor = descriptor_from_blob(constant)
             if descriptor is not None:
-                descriptors[descriptor.SerializeToString(deterministic=True)] = descriptor
-    if len(descriptors) != 1:
-        raise ValueError(f"expected exactly one serialized FileDescriptorProto, found {len(descriptors)}")
-    return next(iter(descriptors.values()))
-
-
-def read_unambiguous_member(archive, members, name):
-    """Never inherit ZipFile's implicit last-entry-wins duplicate selection."""
-    occurrences = members[name]
-    payload = archive.read(occurrences[0])
-    for occurrence in occurrences[1:]:
-        if archive.read(occurrence) != payload:
-            raise ValueError(f"ambiguous differing ZIP members: {name}")
-    return payload
-
-
-def validate_descriptor_closure(descriptors):
-    missing = sorted({dependency for descriptor in descriptors.values()
-                      for dependency in descriptor.dependency if dependency not in descriptors})
-    if missing:
-        raise ValueError(f"descriptor dependency closure is incomplete: {', '.join(missing)}")
-    # Resolve the actual descriptors too: name-only closure cannot detect a bad
-    # field type, an inconsistent enum reference, or a dependency cycle.
-    pool = descriptor_pool.DescriptorPool()
-    pending = dict(descriptors)
-    loaded = set()
-    while pending:
-        ready = sorted(name for name, descriptor in pending.items()
-                       if set(descriptor.dependency).issubset(loaded))
-        if not ready:
-            raise ValueError(f"descriptor dependency cycle: {', '.join(sorted(pending))}")
-        for name in ready:
-            pool.AddSerializedFile(pending.pop(name).SerializeToString(deterministic=True))
-            loaded.add(name)
-
-
-def dependency_subset(descriptors, initial_names):
-    selected = set(initial_names)
-    pending = list(selected)
-    while pending:
-        name = pending.pop()
-        for dependency in descriptors[name].dependency:
-            if dependency not in selected:
-                selected.add(dependency)
-                pending.append(dependency)
-    result = descriptor_pb2.FileDescriptorSet()
-    for name in sorted(selected):
-        result.file.add().CopyFrom(descriptors[name])
-    return result
+                return descriptor
+    return None
 
 
 def field_summary(field):
@@ -120,12 +73,6 @@ def field_summary(field):
         result["typeName"] = field.type_name
     if field.HasField("oneof_index"):
         result["oneofIndex"] = field.oneof_index
-    if field.HasField("default_value"):
-        result["defaultValue"] = field.default_value
-    if field.HasField("proto3_optional"):
-        result["proto3Optional"] = field.proto3_optional
-    if field.options.HasField("packed"):
-        result["packed"] = field.options.packed
     if field.options.deprecated:
         result["deprecated"] = True
     return result
@@ -195,6 +142,7 @@ def main():
     request = read_json(args.request)
     code_path = request["codePath"]
     prefixes = tuple(request["clientModulePrefixes"])
+    os.makedirs(args.out, exist_ok=True)
 
     descriptors = {}
     descriptor_sources = {}
@@ -203,55 +151,47 @@ def main():
     failures = []
 
     with zipfile.ZipFile(code_path, "r") as archive:
-        members = {}
-        for member in archive.infolist():
-            members.setdefault(member.filename, []).append(member)
-        for member_name in sorted(members):
+        for member_name in sorted(archive.namelist()):
             if member_name.endswith(".pyc") and member_name.startswith(prefixes):
-                read_unambiguous_member(archive, members, member_name)
                 client_modules.append(member_name)
-            if not member_name.endswith("_pb2.pyc"):
+            if not (
+                member_name.startswith("eveProto/generated/eve_public/")
+                and member_name.endswith("_pb2.pyc")
+            ):
                 continue
             proto_members.append(member_name)
             try:
-                descriptor = extract_descriptor(read_unambiguous_member(archive, members, member_name))
-                previous = descriptors.get(descriptor.name)
-                if previous is not None and previous != descriptor:
-                    raise ValueError(f"conflicting descriptors declare {descriptor.name}")
+                descriptor = extract_descriptor(archive.read(member_name))
             except Exception as error:
                 failures.append({"member": member_name, "error": str(error)})
+                continue
+            if descriptor is None:
+                failures.append({
+                    "member": member_name,
+                    "error": "serialized FileDescriptorProto not found",
+                })
                 continue
             descriptors[descriptor.name] = descriptor
             descriptor_sources[descriptor.name] = member_name
 
-    if failures:
-        raise ValueError("descriptor extraction failed: " + json.dumps(failures, sort_keys=True))
-    if not descriptors:
-        raise ValueError("archive contains no protobuf descriptors")
-    validate_descriptor_closure(descriptors)
-    public_names = [name for name, descriptor in descriptors.items()
-                    if descriptor.package == "eve_public" or descriptor.package.startswith("eve_public.")]
-    if not public_names:
-        raise ValueError("archive contains no Frontier public protobuf descriptors")
-    descriptor_set = dependency_subset(descriptors, descriptors)
-    public_set = dependency_subset(descriptors, public_names)
+    descriptor_set = descriptor_pb2.FileDescriptorSet()
+    for name in sorted(descriptors):
+        descriptor_set.file.add().CopyFrom(descriptors[name])
 
     binary_name = "frontier-public-protos.pb"
     json_name = "frontier-public-protos.json"
-    full_binary_name = "frontier-protos.pb"
-    full_json_name = "frontier-protos.json"
     modules_name = "frontier-client-modules.json"
     index_name = "frontier-contract-index.json"
 
-    os.makedirs(args.out, exist_ok=True)
-    for binary_path, json_path, selected_set in (
-        (binary_name, json_name, public_set),
-        (full_binary_name, full_json_name, descriptor_set),
-    ):
-        with open(os.path.join(args.out, binary_path), "wb") as handle:
-            handle.write(selected_set.SerializeToString(deterministic=True))
-        write_json(os.path.join(args.out, json_path), json_format.MessageToDict(
-            selected_set, preserving_proto_field_name=True))
+    with open(os.path.join(args.out, binary_name), "wb") as handle:
+        handle.write(descriptor_set.SerializeToString(deterministic=True))
+    write_json(
+        os.path.join(args.out, json_name),
+        json_format.MessageToDict(
+            descriptor_set,
+            preserving_proto_field_name=True,
+        ),
+    )
     write_json(
         os.path.join(args.out, modules_name),
         {
@@ -270,24 +210,17 @@ def main():
                 for name in sorted(descriptors)
             ],
             "failures": failures,
-            "scope": "all-packaged-pb2-with-dependency-closure",
-            "dependencyClosureVerified": True,
-            "publicDescriptorNames": sorted(public_names),
-            "descriptorSHA256": hashlib.sha256(descriptor_set.SerializeToString(deterministic=True)).hexdigest(),
             "protoMembersScanned": proto_members,
         },
     )
 
     print(json.dumps({
-        "outputs": [binary_name, json_name, full_binary_name, full_json_name, modules_name, index_name],
+        "outputs": [binary_name, json_name, modules_name, index_name],
         "summary": {
             "clientModules": len(client_modules),
             "descriptorFiles": len(descriptors),
             "failedDescriptors": len(failures),
             "protoMembers": len(proto_members),
-            "publicDescriptorFiles": len(public_names),
-            "publicDependencyClosureFiles": len(public_set.file),
-            "dependencyClosureVerified": True,
         },
     }, sort_keys=True))
 

@@ -22,6 +22,41 @@ Confirmed identity and scope:
 | Static payloads 120/120 present and MD5/size verified | Target `resfileindex.txt` and matching sibling cache only |
 | `mapObjects.db` absent; no indexed static geography/landscape family | Source file and resource-index inventory |
 
+[cfsd-coverage.json](cfsd-coverage.json) records the standalone reader's complete
+modern-FSD inventory: all 108 indexed binaries pass size, MD5, header, and
+content-hash checks; 101 decode with named layouts and seven remain unsupported
+in normal mode. Eight readers are fingerprint-scoped; the 93 additions require exact resource SHA256s,
+including five proven empty maps whose future record schemas remain unknown.
+The opt-in [physical coverage report](cfsd-physical-coverage.json) reaches 108/108,
+with seven explicitly offset-labelled projections. Physical views preserve
+unknown field names as byte offsets; the space-component view also retains
+unknown scalar types as raw storage words. These views do not claim complete
+semantic schemas.
+
+[cfsd-layout-findings.json](cfsd-layout-findings.json) records the remaining gaps
+and validation scope. Twenty-one normalized catalogs match previously recorded
+whole-file hashes, as shown in
+[cfsd-normalized-catalog-comparison.json](cfsd-normalized-catalog-comparison.json).
+Both complete dungeon outputs also match their recorded hashes; audio matches
+the independently shipped source JSON. The comparison explicitly qualifies
+`agenttypes`: its older recorded normalizer discarded scalar values, while the
+standalone reader preserves them. No generated `.pyd` loader was read or executed
+for this work. This establishes current-source read coverage; it does not
+establish native compiler/write verification or complete snapshot support.
+Creation parts now reproduce the recorded 47-row, 96,010-byte output exactly:
+optional cells account for the corrected later presence bits and 51 hardpoints.
+The seven physical views have independent whole-resource struct comparisons;
+epoch fields include 24,015 records and 329,195 numeric values.
+The space-component view covers 9,209 records and accounts for every nonzero
+byte of the 13,232,952-byte body, without claiming binary reconstruction from JSON.
+The [unsupported-file parse attempt](cfsd-unsupported-parse-attempt.json) records
+actual exports of all seven normal-mode failures and their hash/JSONL checks.
+Separate stdlib research readers also decoded seven legacy FSD datasets (4,474
+rows) and four SQLite static datasets (125 values), including both empty tables.
+Those exports preserve source/schema receipts and do not change production
+snapshot family support.
+See [standalone reader instructions](../../../tools/cfsd_reader/README.md).
+
 Five names have differing duplicate payloads: `const.pyc`,
 `eveLocalization/__init__.pyc`, and `more_itertools/{__init__,more,recipes}.pyc`.
 The inspector records every occurrence and rejects differing duplicates when

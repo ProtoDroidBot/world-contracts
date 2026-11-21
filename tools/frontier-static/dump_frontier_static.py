@@ -1,29 +1,16 @@
 #!/usr/bin/env python3
 
 import argparse
+import hashlib
 import importlib
 import json
 import math
 import os
+from pathlib import Path
 import pickle
 import sqlite3
 import sys
 import types
-from urllib.parse import quote
-
-
-LEGACY_PHASE4_PROFILE = "frontier-phase4-2703993-v1"
-LEGACY_PHASE4_ABSENT_NATIVE = frozenset((
-    "creationHardpointTypes", "creationModules", "creationParts", "creationTemplates",
-))
-
-
-def is_legacy_phase4(request):
-    if request.get("schemaProfile") != LEGACY_PHASE4_PROFILE:
-        return False
-    if request.get("client", {}).get("build") != 2703993:
-        raise ValueError("The Phase4 schema profile requires exact client build 2703993")
-    return True
 
 
 BOOLEAN_FIELDS = {
@@ -89,6 +76,7 @@ def parse_args():
     )
     parser.add_argument("--request", required=True)
     parser.add_argument("--out", required=True)
+    parser.add_argument("--preflight", action="store_true", help="validate decoding support without writing output")
     return parser.parse_args()
 
 
@@ -136,6 +124,10 @@ def clean_float(value):
 
 
 def object_fields(value):
+    if isinstance(value, dict):
+        return to_plain(value)
+    if value is None or isinstance(value, (str, int, float, bool, list, tuple)):
+        return {"value": to_plain(value)}
     result = {}
     unreadable_fields = []
     for name in dir(value):
@@ -261,104 +253,103 @@ def write_jsonl(out_dir, file_name, rows):
     return count
 
 
+class PlainRecord(dict):
+    """Expose decoded fields to the existing native-object projections."""
+
+    def __getattr__(self, name):
+        try:
+            return self[name]
+        except KeyError as exc:
+            raise AttributeError(name) from exc
+
+
+def plain_record(value):
+    if isinstance(value, dict):
+        return PlainRecord((key, plain_record(item)) for key, item in value.items())
+    if isinstance(value, list):
+        return [plain_record(item) for item in value]
+    return value
+
+
+def pure_reader():
+    # -I runners ignore PYTHONPATH, so locate the source package explicitly.
+    source = str(Path(__file__).resolve().parents[1])
+    if source not in sys.path:
+        sys.path.insert(0, source)
+    from cfsd_reader.layouts import LayoutRegistry
+    from cfsd_reader.reader import read_payload
+    return LayoutRegistry, read_payload
+
+
+def read_pure_resource(resource):
+    """Bind decoded bytes to the exact source selected by resfileindex.txt."""
+    expected_size = resource.get("unpackedSize")
+    expected_md5 = resource.get("sourceHash")
+    if type(expected_size) is not int or expected_size < 0:
+        raise ValueError("missing or invalid indexed resource size")
+    if (not isinstance(expected_md5, str) or len(expected_md5) != 32
+            or any(character not in "0123456789abcdef" for character in expected_md5.lower())):
+        raise ValueError("missing or invalid indexed resource MD5")
+    source = Path(resource["physicalPath"])
+    if source.stat().st_size != expected_size:
+        raise ValueError("resource size differs from the selected index")
+    payload = source.read_bytes()
+    if len(payload) != expected_size:
+        raise ValueError("resource size changed while reading")
+    if hashlib.md5(payload).hexdigest() != expected_md5.lower():
+        raise ValueError("resource MD5 differs from the selected index")
+    return payload
+
+
+def preflight_pure(request, *, registry=None, decoder=None):
+    """Decode every modern input and reject unsupported families before writes."""
+    if decoder is None:
+        registry_type, decoder = pure_reader()
+        registry = registry or registry_type(paths=[Path(value) for value in request.get("layoutPaths", [])])
+        from cfsd_reader.layouts import LAYOUT_VERSION
+        from cfsd_reader.reader import DECODER_VERSION
+        request["_decoderMetadata"] = {
+            "backend": "pure", "decoderVersion": DECODER_VERSION,
+            "layoutVersion": LAYOUT_VERSION, "layoutRegistrySha256": registry.identity,
+        }
+    decoded, issues = {}, []
+    required = {key for key, _module, _file in NATIVE_TABLES} | {"landscapes", "ecosystems", "dungeons"}
+    issues.extend(f"{key}: required FSD resource is missing" for key in sorted(required - request["resources"].keys()))
+    for key, resource in sorted(request["resources"].items()):
+        logical = resource["logicalPath"].lower()
+        if logical.endswith(".fsdbinary"):
+            try:
+                records = decoder(read_pure_resource(resource), registry=registry)
+                if not isinstance(records, dict):
+                    raise ValueError("snapshot export requires a keyed mapping root")
+                decoded[key] = plain_record(records)
+            except (ValueError, OSError) as exc:
+                issues.append(f"{key} ({resource['logicalPath']}): {exc}")
+        elif logical.endswith((".static", ".schema")):
+            issues.append(f"{key} ({resource['logicalPath']}): pure legacy/static decoding is unavailable")
+    if issues:
+        raise ValueError("Pure snapshot preflight failed; no outputs were written:\n" + "\n".join(issues))
+    return decoded
+
+
+def load_fsd(request, resource_key, module_name):
+    if request.get("backend", "native") == "pure":
+        try:
+            return request["_decodedFsd"][resource_key]
+        except KeyError as exc:
+            raise ValueError(f"Pure resource was not preflighted: {resource_key}") from exc
+    loader = importlib.import_module(module_name)
+    return loader.load(resource_path(request, resource_key))
+
+
 def export_native_tables(request, out_dir, messages, report):
-    legacy = is_legacy_phase4(request)
     for resource_key, module_name, file_name in NATIVE_TABLES:
-        if resource_key not in request["resources"]:
-            if legacy and resource_key in LEGACY_PHASE4_ABSENT_NATIVE:
-                report["outputs"][file_name] = write_jsonl(out_dir, file_name, ())
-                continue
-            raise KeyError(f"Required native resource is missing: {resource_key}")
-        loader = importlib.import_module(module_name)
-        table = loader.load(resource_path(request, resource_key))
+        table = load_fsd(request, resource_key, module_name)
         rows = (
             native_row(resource_key, key, table[key], messages)
             for key in sorted_keys(table)
         )
         report["outputs"][file_name] = write_jsonl(out_dir, file_name, rows)
-
-
-def project_legacy_blueprints(source_rows, type_ids):
-    """Retain source rows while excluding only activities with dangling type refs."""
-    projected, diagnostics = [], []
-    for row in sorted(source_rows, key=lambda value: value["_key"]):
-        activities = dict(row["activities"])
-        for activity, definition in sorted(row["activities"].items()):
-            if not isinstance(activity, str) or not isinstance(definition, dict):
-                raise ValueError(f"Invalid Phase4 blueprint activity: {row['_key']}")
-            unresolved = set()
-            for field in ("materials", "products", "skills"):
-                if field not in definition:
-                    continue
-                references = definition[field]
-                if not isinstance(references, list):
-                    raise ValueError(f"Invalid Phase4 blueprint {field}: {row['_key']}")
-                for reference in references:
-                    if (not isinstance(reference, dict) or
-                        type(reference.get("typeID")) is not int or reference["typeID"] <= 0):
-                        raise ValueError(f"Invalid Phase4 blueprint type reference: {row['_key']}")
-                    if reference["typeID"] not in type_ids:
-                        unresolved.add((field, reference["typeID"]))
-            if unresolved:
-                del activities[activity]
-                diagnostics.append({
-                    "_key": f"{row['_key']}:{activity}",
-                    "blueprintTypeID": row["_key"],
-                    "activity": activity,
-                    "reason": "unresolved-type-reference",
-                    "references": [{"field": field, "typeID": type_id}
-                                   for field, type_id in sorted(unresolved)],
-                })
-        projected.append({**row, "activities": activities})
-    return projected, diagnostics
-
-
-def export_legacy_blueprints(request, out_dir, report):
-    """Phase4 blueprints.static is a JSON SQLite cache, not an FSD binary."""
-    if not is_legacy_phase4(request):
-        return
-    source = resource_path(request, "legacyBlueprints")
-    uri = "file:" + quote(os.path.abspath(source).replace("\\", "/"), safe="/:")
-    connection = sqlite3.connect(uri + "?mode=ro&immutable=1", uri=True)
-    try:
-        columns = [row[1] for row in connection.execute("PRAGMA table_info(cache)")]
-        if columns != ["key", "value", "time"]:
-            raise ValueError("Unexpected Phase4 blueprint SQLite cache schema")
-
-        def invalid_constant(value):
-            raise ValueError(f"Nonfinite blueprint JSON number: {value}")
-
-        def rows():
-            seen = set()
-            for key, payload in connection.execute(
-                "SELECT key, value FROM cache ORDER BY CAST(key AS INTEGER), key"
-            ):
-                if not isinstance(key, str) or not key.isascii() or not key.isdecimal() or int(key) <= 0:
-                    raise ValueError("Invalid Phase4 blueprint cache key")
-                blueprint_id = int(key)
-                if blueprint_id in seen:
-                    raise ValueError(f"Duplicate Phase4 blueprint ID: {blueprint_id}")
-                seen.add(blueprint_id)
-                row = json.loads(payload, parse_constant=invalid_constant)
-                if (not isinstance(row, dict) or "_key" in row or
-                    type(row.get("blueprintTypeID")) is not int or
-                    row["blueprintTypeID"] != blueprint_id or
-                    not isinstance(row.get("activities"), dict) or
-                    type(row.get("maxProductionLimit")) is not int or
-                    row["maxProductionLimit"] < 0):
-                    raise ValueError(f"Invalid Phase4 blueprint record: {blueprint_id}")
-                yield {"_key": blueprint_id, **row}
-
-        source_rows = list(rows())
-        with open(os.path.join(out_dir, "types.jsonl"), encoding="utf-8") as handle:
-            type_ids = {json.loads(line)["_key"] for line in handle if line.strip()}
-        projected, diagnostics = project_legacy_blueprints(source_rows, type_ids)
-        for name, values in (("legacyBlueprintsSource.jsonl", source_rows),
-                             ("legacyBlueprintDiagnostics.jsonl", diagnostics),
-                             ("blueprints.jsonl", projected)):
-            report["outputs"][name] = write_jsonl(out_dir, name, values)
-    finally:
-        connection.close()
 
 
 def load_static(resource, schema=None):
@@ -500,23 +491,9 @@ def frontier_dungeon_row(dungeon_id, dungeon, messages):
 
 
 def export_landscape_sites(request, out_dir, messages, report):
-    dungeon_loader = importlib.import_module("dungeonsLoader")
-    dungeons = dungeon_loader.load(resource_path(request, "dungeons"))
-    report["outputs"]["frontierDungeonTemplates.jsonl"] = write_jsonl(
-        out_dir,
-        "frontierDungeonTemplates.jsonl",
-        (frontier_dungeon_row(key, dungeons[key], messages) for key in sorted_keys(dungeons)),
-    )
-    if is_legacy_phase4(request) and not any(
-        key in request["resources"] for key in ("landscapes", "ecosystems")
-    ):
-        for file_name in ("landscapeEcosystems.jsonl", "landscapeDungeonTemplates.jsonl", "landscapeSites.jsonl"):
-            report["outputs"][file_name] = write_jsonl(out_dir, file_name, ())
-        return
-    landscape_loader = importlib.import_module("landscapeLoader")
-    ecosystem_loader = importlib.import_module("ecosystemLoader")
-    landscapes = landscape_loader.load(resource_path(request, "landscapes"))
-    ecosystems = ecosystem_loader.load(resource_path(request, "ecosystems"))
+    landscapes = load_fsd(request, "landscapes", "landscapeLoader")
+    ecosystems = load_fsd(request, "ecosystems", "ecosystemLoader")
+    dungeons = load_fsd(request, "dungeons", "dungeonsLoader")
 
     referenced_dungeon_ids = set()
 
@@ -575,6 +552,15 @@ def export_landscape_sites(request, out_dir, messages, report):
             if dungeon_id in dungeons
         ),
     )
+    report["outputs"]["frontierDungeonTemplates.jsonl"] = write_jsonl(
+        out_dir,
+        "frontierDungeonTemplates.jsonl",
+        (
+            frontier_dungeon_row(dungeon_id, dungeons[dungeon_id], messages)
+            for dungeon_id in sorted_keys(dungeons)
+        ),
+    )
+
     def rows():
         for solar_system_id in sorted_keys(landscapes):
             landscape = landscapes[solar_system_id]
@@ -641,9 +627,7 @@ def static_row(key, value, name_field=None):
     return row
 
 
-def export_universe_tables(request, out_dir, report, messages=None):
-    legacy = is_legacy_phase4(request)
-    messages = messages or {}
+def export_universe_tables(request, out_dir, report):
     systems = load_static(
         resource_path(request, "systems"),
         resource_path(request, "systemsSchema"),
@@ -663,67 +647,27 @@ def export_universe_tables(request, out_dir, report, messages=None):
         resource_path(request, "jumpsSchema"),
     )
 
-    def named_static_row(key, value):
-        row = static_row(key, value, "name")
-        if legacy and "name" not in row:
-            name_id = int(value.nameID)
-            name = localized_text(messages, name_id)
-            if not name:
-                raise ValueError(f"Missing Phase4 geography localization: {name_id}")
-            row["name"] = {"en": name}
-        return row
-
     report["outputs"]["mapRegions.jsonl"] = write_jsonl(
         out_dir,
         "mapRegions.jsonl",
-        (named_static_row(key, regions[key]) for key in sorted_keys(regions)),
+        (static_row(key, regions[key], "name") for key in sorted_keys(regions)),
     )
     report["outputs"]["mapConstellations.jsonl"] = write_jsonl(
         out_dir,
         "mapConstellations.jsonl",
-        (named_static_row(key, constellations[key]) for key in sorted_keys(constellations)),
+        (static_row(key, constellations[key], "name") for key in sorted_keys(constellations)),
     )
-
-    if legacy:
-        empty_system_ids = []
-        for key in sorted_keys(systems):
-            system_content = content[key]
-            if optional(system_content, "star") is None:
-                if (optional(system_content, "planets", {}) or
-                    optional(system_content, "stargates", {}) or
-                    optional(systems[key], "planetItemIDs", []) or
-                    optional(systems[key], "sunTypeID", 0)):
-                    raise ValueError(f"Phase4 system {key} has bodies without a source star")
-                empty_system_ids.append(int(key))
-        report["legacyUniverse"] = {"authoredEmptySystemIDs": empty_system_ids}
 
     def solar_system_rows():
         for key in sorted_keys(systems):
             system = systems[key]
-            if legacy and key not in content:
-                raise ValueError(f"Missing Phase4 solar-system content: {key}")
             system_content = content.get(key, None)
             star = optional(system_content, "star")
             star_statistics = optional(star, "statistics")
-            if legacy:
-                system_name = localized_text(messages, int(system.nameID))
-                if not system_name:
-                    raise ValueError(f"Missing Phase4 geography localization: {system.nameID}")
-            else:
-                system_name = str(system.name)
-            legacy_fields = {}
-            if legacy:
-                legacy_fields["sourceHasStar"] = star is not None
-                for field in ("visualEffect", "disallowedAnchorCategories", "disallowedAnchorGroups"):
-                    try:
-                        legacy_fields[field] = to_plain(getattr(system_content, field))
-                    except (AttributeError, KeyError):
-                        pass
             yield {
                 "_key": key,
-                **legacy_fields,
                 "constellationID": int(system.constellationID),
-                "name": {"en": system_name},
+                "name": {"en": str(system.name)},
                 "nameID": int(system.nameID),
                 "position": vector(system.center),
                 "radius": float(optional(system_content, "radius", 0.0)),
@@ -733,7 +677,7 @@ def export_universe_tables(request, out_dir, report, messages=None):
                 "securityClass": str(optional(system, "securityClass", "")),
                 "securityStatus": float(optional(system, "securityStatus", 0.0)),
                 "starID": int(optional(star, "id", 0) or 0),
-                "starTemperature": clean_float(float(optional(star_statistics, "temperature", 0.0 if legacy else 5778.0) or (0.0 if legacy else 5778.0))),
+                "starTemperature": clean_float(float(optional(star_statistics, "temperature", 5778.0) or 5778.0)),
                 "sunTypeID": int(optional(system, "sunTypeID", 0) or 0),
             }
 
@@ -889,12 +833,25 @@ def export_universe_tables(request, out_dir, report, messages=None):
 def main():
     args = parse_args()
     request = read_request(args.request)
+    backend = request.get("backend", "native")
+    if backend not in {"native", "pure"}:
+        raise ValueError(f"Unsupported FSD backend: {backend}")
+    if args.preflight and backend != "pure":
+        raise ValueError("--preflight requires the pure backend")
+    if backend == "pure":
+        request["_decodedFsd"] = preflight_pure(request)
+    if args.preflight:
+        print(json.dumps({"decoder": request["_decoderMetadata"], "success": True}, sort_keys=True))
+        return
     out_dir = os.path.abspath(args.out)
     os.makedirs(out_dir, exist_ok=True)
 
-    install_blue_stub()
+    if backend == "native":
+        install_blue_stub()
     language, messages = load_localization(resource_path(request, "localization"))
     report = {
+        "backend": backend,
+        "decoder": request.get("_decoderMetadata", {"backend": backend}),
         "build": request["client"]["build"],
         "localizationLanguage": language,
         "localizationMessages": len(messages),
@@ -915,9 +872,8 @@ def main():
     )
 
     export_native_tables(request, out_dir, messages, report)
-    export_legacy_blueprints(request, out_dir, report)
     export_landscape_sites(request, out_dir, messages, report)
-    export_universe_tables(request, out_dir, report, messages)
+    export_universe_tables(request, out_dir, report)
     print(json.dumps(report, sort_keys=True))
 
 

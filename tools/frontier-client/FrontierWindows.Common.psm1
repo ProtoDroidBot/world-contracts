@@ -50,7 +50,7 @@ function Get-FrontierPython312Path {
             Select-Object -First 1
         if (-not $command) { throw "The selected native Python executable was not found: $selected" }
         $facts = & $command.Source -c 'import platform,struct,sys; print(platform.python_implementation(),str(sys.version_info.major)+"."+str(sys.version_info.minor),struct.calcsize("P")*8,sep="|")'
-        if ($LASTEXITCODE -ne 0 -or $facts.Trim() -ne 'CPython|3.12|64') {
+        if ($LASTEXITCODE -ne 0 -or ($facts -join '').Trim() -ne 'CPython|3.12|64') {
             throw "The selected native interpreter is not CPython 3.12 x64: $selected ($facts)"
         }
         return [IO.Path]::GetFullPath($command.Source)
@@ -59,8 +59,8 @@ function Get-FrontierPython312Path {
     if ($RepoRoot) {
         $venv = Join-Path $RepoRoot '_local\frontier-python312\Scripts\python.exe'
         if (Test-Path -LiteralPath $venv -PathType Leaf) {
-            $version = & $venv -c 'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor}")'
-            if ($LASTEXITCODE -eq 0 -and $version.Trim() -eq '3.12') {
+            $facts = & $venv -c 'import platform,struct,sys; print(platform.python_implementation(),str(sys.version_info.major)+"."+str(sys.version_info.minor),struct.calcsize("P")*8,sep="|")'
+            if ($LASTEXITCODE -eq 0 -and ($facts -join '').Trim() -eq 'CPython|3.12|64') {
                 return [IO.Path]::GetFullPath($venv)
             }
         }
@@ -85,8 +85,8 @@ function Get-FrontierPython312Path {
     if (-not $python -or -not (Test-Path -LiteralPath $python -PathType Leaf)) {
         throw 'CPython 3.12 x64 was not found. Install Python.Python.3.12 exactly.'
     }
-    $facts = & $python -c 'import platform,sys; print(f"{sys.version_info.major}.{sys.version_info.minor}|{platform.architecture()[0]}")'
-    if ($LASTEXITCODE -ne 0 -or $facts.Trim() -ne '3.12|64bit') {
+    $facts = & $python -c 'import platform,struct,sys; print(platform.python_implementation(),str(sys.version_info.major)+"."+str(sys.version_info.minor),struct.calcsize("P")*8,sep="|")'
+    if ($LASTEXITCODE -ne 0 -or ($facts -join '').Trim() -ne 'CPython|3.12|64') {
         throw "The resolved interpreter is not CPython 3.12 x64: $python ($facts)"
     }
     return [IO.Path]::GetFullPath($python)
@@ -121,25 +121,6 @@ function Invoke-FrontierDiscovery {
     catch {
         throw "Frontier client discovery returned invalid JSON: $($_.Exception.Message)"
     }
-}
-
-function Get-FrontierTrustedCaCount {
-    param([Parameter(Mandatory)] [string]$Thumbprint)
-    # The certificate provider can retain a pre-import store snapshot. Open a
-    # new native store handle for each read so post-import checks see the CA.
-    $store = [Security.Cryptography.X509Certificates.X509Store]::new(
-        [Security.Cryptography.X509Certificates.StoreName]::Root,
-        [Security.Cryptography.X509Certificates.StoreLocation]::CurrentUser
-    )
-    try {
-        $store.Open([Security.Cryptography.X509Certificates.OpenFlags]::ReadOnly)
-        return $store.Certificates.Find(
-            [Security.Cryptography.X509Certificates.X509FindType]::FindByThumbprint,
-            $Thumbprint,
-            $false
-        ).Count
-    }
-    finally { $store.Dispose() }
 }
 
 function Get-FrontierSha256 {
@@ -479,7 +460,6 @@ Export-ModuleMember -Function @(
     'Get-FrontierPython312Path',
     'Invoke-FrontierDiscovery',
     'Get-FrontierSha256',
-    'Get-FrontierTrustedCaCount',
     'Test-FrontierSamePath',
     'Test-FrontierContainedPath',
     'Read-FrontierStageMarker',

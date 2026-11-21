@@ -1,7 +1,11 @@
-const express = require("express");
 const path = require("path");
 
 const repoRoot = path.resolve(__dirname, "..", "..");
+// Express is declared and installed by the server package.
+const serverRequire = require("node:module").createRequire(
+  path.join(repoRoot, "server/package.json"),
+);
+const express = serverRequire("express");
 const config = require(path.join(repoRoot, "server/src/config"));
 const {
   getEditorSnapshot,

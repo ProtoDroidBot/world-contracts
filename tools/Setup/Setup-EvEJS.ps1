@@ -205,6 +205,14 @@ function Invoke-ToolQuiet {
   return $result.ExitCode
 }
 
+function Test-ServerSqlite {
+  $node = Get-CommandPath -Names @("node.exe", "node")
+  if (-not $node) { return $false }
+  $probe = "const Database = require('better-sqlite3'); const db = new Database(':memory:'); try { if (db.prepare('SELECT 1 AS ok').get().ok !== 1) process.exitCode = 1; } finally { db.close(); }"
+  $exit = Invoke-ToolQuiet -FilePath $node -Arguments @("-e", $probe) -WorkingDirectory (Join-Path $RepoRoot "server")
+  return ($exit -eq 0)
+}
+
 function Read-Choice {
   param(
     [string]$Question,
@@ -559,24 +567,33 @@ function Get-AllPhases {
     if (-not $node) {
       return @{ Ok = $false; Detail = "Node.js is not available yet" }
     }
-    $exit = Invoke-ToolQuiet -FilePath $node -Arguments @("-e", "require('node-forge'); require('typescript')") -WorkingDirectory $RepoRoot
-    if ($exit -eq 0 -and (Test-Path (Join-Path $RepoRoot "server\index.js"))) {
-      return @{ Ok = $true; Detail = "setup packages and compiled server are present" }
+    $npm = Get-CommandPath -Names @("npm.cmd", "npm")
+    if (-not $npm) {
+      return @{ Ok = $false; Detail = "npm is not available yet" }
+    }
+    foreach ($directory in @($RepoRoot, (Join-Path $RepoRoot "server"))) {
+      $exit = Invoke-ToolQuiet -FilePath $npm -Arguments @("ls", "--all", "--include=dev", "--silent") -WorkingDirectory $directory
+      if ($exit -ne 0) {
+        return @{ Ok = $false; Detail = "Node dependencies are missing or incomplete in $directory" }
+      }
+    }
+    if (-not (Test-ServerSqlite)) {
+      return @{ Ok = $false; Detail = "the server SQLite native binding is missing or unusable" }
+    }
+    if (Test-Path (Join-Path $RepoRoot "server\index.js")) {
+      return @{ Ok = $true; Detail = "setup/server packages and compiled server are present" }
     }
     return @{ Ok = $false; Detail = "setup packages or compiled TypeScript output are missing" }
   } -Fix {
-    $npm = Get-CommandPath -Names @("npm.cmd", "npm")
-    if (-not $npm) {
-      Write-Info "npm was not found on PATH."
+    # Root postinstall compiles tools that import server packages. Install both
+    # dependency trees before compiling, using the same path as tool launchers.
+    try {
+      & (Join-Path $RepoRoot "tools\BuildTypeScript.ps1") | Out-Host
+      return $true
+    } catch {
+      Write-Info "Dependency setup or TypeScript build failed: $($_.Exception.Message)"
       return $false
     }
-    $arguments = @("install", "--include=dev", "--no-audit", "--no-fund")
-    if (Test-Path (Join-Path $RepoRoot "package-lock.json")) {
-      $arguments = @("ci", "--include=dev", "--no-audit", "--no-fund")
-    }
-    Write-Info "Running npm $($arguments[0]) in the project root ..."
-    $exit = Invoke-Tool -FilePath $npm -Arguments $arguments -WorkingDirectory $RepoRoot
-    return ($exit -eq 0)
   }
 
   # ── Certificates (server side only -- no EVE client needed) ────────────────
@@ -611,10 +628,12 @@ function Get-AllPhases {
 
   # ── Server packages ────────────────────────────────────────────────────────
   $phases += New-Phase -Id "server-deps" -Title "Server packages" -Modes @("native") -Check {
-    $express = Join-Path $RepoRoot "server\node_modules\express\package.json"
-    $sqlite = Join-Path $RepoRoot "server\node_modules\better-sqlite3\package.json"
-    if ((Test-Path $express) -and (Test-Path $sqlite)) {
-      return @{ Ok = $true; Detail = "installed" }
+    $npm = Get-CommandPath -Names @("npm.cmd", "npm")
+    if ($npm) {
+      $exit = Invoke-ToolQuiet -FilePath $npm -Arguments @("ls", "--all", "--include=dev", "--silent") -WorkingDirectory (Join-Path $RepoRoot "server")
+      if ($exit -eq 0 -and (Test-ServerSqlite)) {
+        return @{ Ok = $true; Detail = "installed; SQLite native binding verified" }
+      }
     }
     return @{ Ok = $false; Detail = "server\node_modules is missing or incomplete" }
   } -Fix {
@@ -625,7 +644,12 @@ function Get-AllPhases {
     }
     Write-Info "Running npm ci in the server directory (this builds native modules and can take a few minutes) ..."
     $exit = Invoke-Tool -FilePath $npm -Arguments @("ci", "--include=dev", "--no-audit", "--no-fund") -WorkingDirectory (Join-Path $RepoRoot "server")
-    return ($exit -eq 0)
+    if ($exit -ne 0) { return $false }
+    if (-not (Test-ServerSqlite)) {
+      $exit = Invoke-Tool -FilePath $npm -Arguments @("rebuild", "better-sqlite3", "--ignore-scripts=false") -WorkingDirectory (Join-Path $RepoRoot "server")
+      if ($exit -ne 0) { return $false }
+    }
+    return (Test-ServerSqlite)
   }
 
   # ── Game database ──────────────────────────────────────────────────────────

@@ -69,6 +69,10 @@ Initial setup and `FrontierWorld.ps1 up`, `restart`, or `sync` prepare the priva
 bridge configuration automatically for the selected build. The manual
 `frontier:convert-evm` command remains available for custom configurations.
 
+The current [Stillness 3712181 port plan](docs/FRONTIER_BUILD_3712181_PORT_PLAN.md)
+uses the implemented 3693609 client as its comparison baseline and carries the
+3551616 FSD geography forward into a separate Windows candidate.
+
 The [3693609 port plan](docs/FRONTIER_BUILD_3693609_PORT_PLAN.md) covers the supplied
 Stillness cycle-7 client, exact-build staging and protocol work, target catalogs,
 explicit world-data composition, gameplay carry-forward and Windows acceptance.

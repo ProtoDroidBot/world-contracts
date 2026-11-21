@@ -5,192 +5,231 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { validateSnapshot } from "../validate-frontier-static.mjs";
-import { auditBuildTypeLists, validateDatabase } from "../build-frontier-database.mjs";
-import { PHASE4_SOURCE_HASHES, resolveStaticSchema } from "../lib/static-schema.mjs";
+import { validateDatabase } from "../build-frontier-database.mjs";
+import { auditTypeListSnapshot } from "../type-list-audit.mjs";
+import { PHASE4_SOURCE_HASHES } from "../lib/static-schema.mjs";
 
+// Historical schema metadata remains available to discovery, but the current
+// snapshot/database validators require complete collision and modern authority.
+// Legacy blueprint conversion is no longer a validator capability; declared
+// JSONL outputs still receive byte, hash and record-count integrity checks.
 function fixture(t: { after: (fn: () => void) => void }) {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "frontier-legacy-profile-"));
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "frontier-profile-validation-"));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
-  const schema = resolveStaticSchema(2703993);
-  const manifest: any = { format: "evejs-frontier-static-v1", schemaProfile: schema.id,
-    source: { client: { build: 2703993 }, ...Object.fromEntries(Object.entries(PHASE4_SOURCE_HASHES)
-      .map(([key, sha256]) => [key, { sha256 }])) }, assets: {}, outputs: {} };
-  const rows: Record<string, any[]> = {
+  // One CollisionData.Items table containing collision ID 1 and no geometry.
+  const collisionBytes = Buffer.alloc(44);
+  for (const [offset, value] of [[4, 6], [6, 8], [8, 4], [28, 6], [30, 8], [32, 4]]) {
+    collisionBytes.writeUInt16LE(value, offset);
+  }
+  for (const [offset, value] of [[0, 12], [12, 8], [16, 4], [20, 1], [24, 12], [36, 8], [40, 1]]) {
+    collisionBytes.writeUInt32LE(value, offset);
+  }
+  const collision = { path: "bundle.collision", schema: "destiny.buffers.CollisionData",
+    bytes: collisionBytes.length, sha256: crypto.createHash("sha256").update(collisionBytes).digest("hex"),
+    items: 1, minCollisionID: 1, maxCollisionID: 1, meshItems: 0, uniformItems: 0 };
+  fs.writeFileSync(path.join(root, collision.path), collisionBytes);
+  const manifest: {
+    format: string; schemaProfile: string;
+    source: { client: { build: number }; collisionBundle: typeof collision };
+    assets: { collisionBundle?: typeof collision };
+    outputs: Record<string, { records: number; bytes: number; sha256: string }>;
+  } = { format: "evejs-frontier-static-v1", schemaProfile: "frontier-phase4-2703993-v1",
+    source: { client: { build: 2703993 }, collisionBundle: { ...collision },
+      ...Object.fromEntries(Object.entries(PHASE4_SOURCE_HASHES).map(([key, sha256]) => [key, { sha256 }])) },
+    assets: { collisionBundle: { ...collision } }, outputs: {} };
+  const requiredListIDs = [36, 142, 231, 336, 492, 601, 612, 861, 923, 985];
+  const rows: Record<string, Record<string, unknown>[]> = {
     "_sde.jsonl": [{ _key: "sde", buildNumber: 2703993 }],
     "categories.jsonl": [{ _key: 1 }], "groups.jsonl": [{ _key: 1, categoryID: 1 }],
-    "types.jsonl": [0, 1].map(_key => ({ _key, groupID: 1, name: { en: `Type ${_key}` } })),
+    "types.jsonl": [0, 1].map(_key => ({ _key, groupID: 1, name: { en: "Type " + _key } })),
     "dogmaAttributes.jsonl": [], "dogmaEffects.jsonl": [], "typeDogma.jsonl": [],
+    "creationHardpointTypes.jsonl": [], "creationModules.jsonl": [],
+    "creationParts.jsonl": [{ _key: 1 }],
+    "creationTemplates.jsonl": [{ _key: 1, parts: { hull: {
+      graphic_id: 1, position: [0, 0, 0], rotation: [0, 0, 0],
+    } }, interior_modules: [] }],
     "frontierDungeonTemplates.jsonl": [{ _key: 20, dungeonID: 20, rooms: [], triggers: [] }],
+    "landscapeDungeonTemplates.jsonl": [{ _key: 30, dungeonID: 30, rooms: [] }],
+    "landscapeEcosystems.jsonl": [{ _key: 40, ecosystemID: 40, entryDungeonID: 30,
+      naturalWorldPatterns: [], brokenWorldPatterns: [] }],
+    "landscapeSites.jsonl": [{ _key: 50, siteID: 50, solarSystemID: 100, typeID: 1,
+      ecosystemID: 40, dungeonID: 30, featureKind: "asteroidBelt", position: { x: 0, y: 0, z: 0 } }],
     "locationCache.jsonl": [], "mapConstellations.jsonl": [], "mapJumps.jsonl": [],
     "mapLagrangePoints.jsonl": [], "mapMoons.jsonl": [], "mapPlanets.jsonl": [], "mapRegions.jsonl": [],
-    "mapSolarSystems.jsonl": [{ _key: 100, starID: 10, sunTypeID: 1, sourceHasStar: true }], "mapStargates.jsonl": [],
+    "mapSolarSystems.jsonl": [{ _key: 100, starID: 10, sunTypeID: 1 }], "mapStargates.jsonl": [],
     "mapStars.jsonl": [{ _key: 10, solarSystemID: 100, typeID: 1 }],
     "npcStations.jsonl": [{ _key: 200, solarSystemID: 100, typeID: 1 }],
-    "spaceComponentsByType.jsonl": [{ _key: 1 }],
-    "typeLists.jsonl": [861, 923, 985].map(_key => ({ _key, includedTypeIDs: [1] })),
-    "blueprints.jsonl": [{ _key: 1, activities: { manufacturing: {
-      time: 5, materials: [{ typeID: 1, quantity: 2 }], products: [{ typeID: 1, quantity: 1 }],
-    } } }],
+    "spaceComponentsByType.jsonl": [{ _key: 90184, smartDeployable: { constructionSite: 91717 } },
+      { _key: 91717, assemblyConstruction: {} }],
+    "typeLists.jsonl": requiredListIDs.map(_key => ({ _key, includedTypeIDs: [1] })),
   };
-  rows["legacyBlueprintsSource.jsonl"] = structuredClone(rows["blueprints.jsonl"]);
-  rows["legacyBlueprintDiagnostics.jsonl"] = [];
-  for (const file of schema.emptyOutputs) rows[file] = [];
-  function write(file: string, value: any[]) {
+  function writeManifest() {
+    fs.writeFileSync(path.join(root, "frontier-extraction-manifest.json"), JSON.stringify(manifest));
+  }
+  function write(file: string, value: Record<string, unknown>[]) {
     rows[file] = value;
     const payload = value.map(row => JSON.stringify(row) + "\n").join("");
     fs.writeFileSync(path.join(root, file), payload);
     manifest.outputs[file] = { records: value.length, bytes: Buffer.byteLength(payload),
       sha256: crypto.createHash("sha256").update(payload).digest("hex") };
-    fs.writeFileSync(path.join(root, "frontier-extraction-manifest.json"), JSON.stringify(manifest));
+    writeManifest();
   }
   for (const [file, value] of Object.entries(rows)) write(file, value);
-  return { root, rows, manifest, write };
+  return { root, rows, manifest, write, writeManifest };
 }
 
-test("exact Phase 4 snapshot retains real dungeon/map authority with explicitly unavailable modern tables", async t => {
-  const { root } = fixture(t);
-  const checked = await validateSnapshot(root);
-  assert.equal(checked.schemaProfile, "frontier-phase4-2703993-v1");
-  assert.equal(checked.collisionItems, null);
+test("complete snapshots retain collision, dungeon, map and landscape authority", async t => {
+  const f = fixture(t);
+  const checked = await validateSnapshot(f.root);
+  assert.equal(checked.build, 2703993);
+  assert.equal(checked.collisionItems, 1);
   assert.equal(checked.frontierDungeons, 1);
   assert.equal(checked.systems, 1);
-  assert.equal(checked.landscapeSites, 0);
+  assert.equal(checked.landscapeSites, 1);
 });
 
-test("legacy capability omissions cannot hide injected newer data or missing blueprint attestations", async t => {
+test("historical schema metadata cannot waive collision validation for any client build", async t => {
   const f = fixture(t);
-  f.write("creationParts.jsonl", [{ _key: 1 }]);
-  await assert.rejects(validateSnapshot(f.root), /requires an empty unavailable output/);
+  delete f.manifest.assets.collisionBundle;
+  for (const build of [2703993, 3502403]) {
+    f.manifest.source.client.build = build;
+    f.writeManifest();
+    await assert.rejects(validateSnapshot(f.root), /missing the collision bundle/);
+  }
+});
+
+test("collision bytes and selected-client source identity remain authoritative", async t => {
+  const f = fixture(t);
+  f.manifest.source.collisionBundle.sha256 = "0".repeat(64);
+  f.writeManifest();
+  await assert.rejects(validateSnapshot(f.root), /does not match the selected client source/);
+  f.manifest.source.collisionBundle.sha256 = f.manifest.assets.collisionBundle.sha256;
+  f.writeManifest();
+  fs.appendFileSync(path.join(f.root, "bundle.collision"), " ");
+  await assert.rejects(validateSnapshot(f.root), /Collision bundle byte size mismatch/);
+});
+
+test("historical metadata cannot conceal missing or empty modern creation and landscape data", async t => {
+  const f = fixture(t);
+  delete f.manifest.outputs["creationParts.jsonl"];
+  f.writeManifest();
+  await assert.rejects(validateSnapshot(f.root), /missing required output: creationParts/);
+  const templates = f.rows["creationTemplates.jsonl"];
+  f.write("creationTemplates.jsonl", []);
   f.write("creationParts.jsonl", []);
-  delete f.manifest.outputs["blueprints.jsonl"];
-  fs.writeFileSync(path.join(f.root, "frontier-extraction-manifest.json"), JSON.stringify(f.manifest));
-  await assert.rejects(validateSnapshot(f.root), /missing required output: blueprints/);
+  await assert.rejects(validateSnapshot(f.root), /no hull parts/);
+  f.write("creationParts.jsonl", [{ _key: 1 }]);
+  f.write("creationTemplates.jsonl", templates);
+  f.write("landscapeSites.jsonl", []);
+  await assert.rejects(validateSnapshot(f.root), /landscape contains no sites/);
 });
 
-test("legacy blueprint schema keeps activity references and quantities authoritative", async t => {
+test("historical metadata cannot waive Relay construction component authority", async t => {
   const f = fixture(t);
-  const row = f.rows["blueprints.jsonl"][0];
-  row.activities.manufacturing.materials[0].typeID = 999;
-  f.write("blueprints.jsonl", [row]);
-  await assert.rejects(validateSnapshot(f.root), /materials references unknown type 999/);
-  row.activities.manufacturing.materials[0] = { typeID: 1, quantity: 0 };
-  f.write("blueprints.jsonl", [row]);
-  await assert.rejects(validateSnapshot(f.root), /materials has invalid quantity/);
-  row.activities.manufacturing.materials = { "1": 2 };
-  f.write("blueprints.jsonl", [row]);
-  await assert.rejects(validateSnapshot(f.root), /unsupported materials shape/);
+  f.write("spaceComponentsByType.jsonl", [{ _key: 90184, smartDeployable: { constructionSite: 91717 } }]);
+  await assert.rejects(validateSnapshot(f.root), /construction site 91717 has no assemblyConstruction/);
 });
 
-test("legacy blueprint omissions must match complete raw source and exact exclusion diagnostics", async t => {
-  const f = fixture(t);
-  const source = structuredClone(f.rows["blueprints.jsonl"][0]);
-  source.activities.copying = { time: 1 };
-  source.activities.manufacturing.materials[0].typeID = 999;
-  f.write("legacyBlueprintsSource.jsonl", [source]);
-  const runtime = { ...source, activities: { copying: source.activities.copying } };
-  f.write("blueprints.jsonl", [runtime]);
-  f.write("legacyBlueprintDiagnostics.jsonl", [{ _key: "1:manufacturing", blueprintTypeID: 1,
-    activity: "manufacturing", reason: "unresolved-type-reference", references: [{ field: "materials", typeID: 999 }] }]);
-  assert.equal((await validateSnapshot(f.root)).excludedBlueprintActivities, 1);
-  f.write("legacyBlueprintDiagnostics.jsonl", []);
-  await assert.rejects(validateSnapshot(f.root), /exclusion diagnostics differ/);
-  f.write("legacyBlueprintDiagnostics.jsonl", [{ _key: "1:manufacturing", blueprintTypeID: 1,
-    activity: "manufacturing", reason: "unresolved-type-reference", references: [{ field: "materials", typeID: 999 }] }]);
-  f.write("blueprints.jsonl", [{ ...runtime, activities: { copying: { time: 2 } } }]);
-  await assert.rejects(validateSnapshot(f.root), /runtime activities differ/);
-});
-
-test("source skill level zero remains valid while fractional or excessive levels fail", async t => {
-  const f = fixture(t);
-  const row = f.rows["blueprints.jsonl"][0];
-  row.activities.manufacturing.skills = [{ typeID: 1, level: 0 }];
-  f.write("blueprints.jsonl", [row]);
-  f.write("legacyBlueprintsSource.jsonl", [row]);
-  await validateSnapshot(f.root);
-  row.activities.manufacturing.skills[0].level = 1.5;
-  f.write("blueprints.jsonl", [row]);
-  await assert.rejects(validateSnapshot(f.root), /skills has invalid level/);
-  row.activities.manufacturing.skills[0].level = 6;
-  f.write("blueprints.jsonl", [row]);
-  await assert.rejects(validateSnapshot(f.root), /skills has invalid level/);
-});
-
-test("legacy validation still rejects broken dungeon references and changed output hashes", async t => {
+test("snapshot validation rejects broken dungeon and Creation references", async t => {
   const f = fixture(t);
   f.write("frontierDungeonTemplates.jsonl", [{ _key: 20, dungeonID: 20, triggers: [],
     rooms: [{ roomID: 1, objects: [{ objectID: 1, typeID: 999 }] }] }]);
   await assert.rejects(validateSnapshot(f.root), /unknown type 999/);
   f.write("frontierDungeonTemplates.jsonl", [{ _key: 20, dungeonID: 20, rooms: [], triggers: [] }]);
-  fs.appendFileSync(path.join(f.root, "blueprints.jsonl"), " ");
-  await assert.rejects(validateSnapshot(f.root), /Byte size mismatch: blueprints/);
+  f.write("creationTemplates.jsonl", [{ _key: 1, parts: { hull: {
+    graphic_id: 999, position: [0, 0, 0], rotation: [0, 0, 0],
+  } } }]);
+  await assert.rejects(validateSnapshot(f.root), /unknown graphic 999/);
 });
 
-test("a modern snapshot cannot opt out of its collision requirement", async t => {
+test("required and optional outputs retain hash and record-count attestation", async t => {
   const f = fixture(t);
-  f.manifest.source.client.build = 3502403;
-  delete f.manifest.schemaProfile;
-  fs.writeFileSync(path.join(f.root, "frontier-extraction-manifest.json"), JSON.stringify(f.manifest));
-  await assert.rejects(validateSnapshot(f.root), /missing the collision bundle/);
+  const typesPath = path.join(f.root, "types.jsonl");
+  const payload = fs.readFileSync(typesPath, "utf8");
+  fs.writeFileSync(typesPath, payload.replace("Type 1", "TypE 1"));
+  await assert.rejects(validateSnapshot(f.root), /SHA-256 mismatch: types/);
+  fs.writeFileSync(typesPath, payload);
+  f.write("blueprints.jsonl", [{ _key: 1, activities: { manufacturing: { time: 5 } } }]);
+  f.manifest.outputs["blueprints.jsonl"].records += 1;
+  f.writeManifest();
+  await assert.rejects(validateSnapshot(f.root), /Record count mismatch: blueprints/);
 });
 
-test("legacy geography preserves authored starless systems without inventing suns", async t => {
+test("historical geography cannot waive the current one-star-per-system requirement", async t => {
   const f = fixture(t);
   f.write("mapSolarSystems.jsonl", [...f.rows["mapSolarSystems.jsonl"],
     { _key: 101, starID: 0, sunTypeID: 0, sourceHasStar: false }]);
-  assert.equal((await validateSnapshot(f.root)).systems, 2);
-  f.rows["mapSolarSystems.jsonl"][1].starID = 99;
-  f.write("mapSolarSystems.jsonl", f.rows["mapSolarSystems.jsonl"]);
-  await assert.rejects(validateSnapshot(f.root), /starless system 101 declares a star/);
+  await assert.rejects(validateSnapshot(f.root), /Every Frontier system must have exactly one star/);
 });
 
-test("only absent audited newer NPC lists become diagnostics; empty lists and structural/trade errors remain fatal", t => {
+test("historical metadata cannot downgrade missing NPC lists or hide empty and invalid references", t => {
   const f = fixture(t);
-  const required = [36, 142, 231, 336, 492, 601, 612].map(_key => ({ _key, includedTypeIDs: [1] }));
+  assert.equal(auditTypeListSnapshot(f.root, f.manifest).errors.length, 0);
+  const required = f.rows["typeLists.jsonl"].filter(row => ![861, 923, 985].includes(Number(row._key)));
   f.write("typeLists.jsonl", required);
-  const report = auditBuildTypeLists(f.root, f.manifest);
-  assert.equal(report.errors.length, 0);
-  assert.deepEqual(report.missingRuntimeBindings.filter(binding => binding.required).map(binding => binding.listID), [861, 923, 985]);
-  assert.equal(report.warnings.filter(issue => issue.policy === f.manifest.schemaProfile).length, 3);
+  const missing = auditTypeListSnapshot(f.root, f.manifest);
+  assert.deepEqual(missing.errors.filter(issue => issue.code === "missing-runtime-list").map(issue => issue.listID), [861, 923, 985]);
   f.write("typeLists.jsonl", [...required, { _key: 861, includedTypeIDs: [] }]);
-  assert.ok(auditBuildTypeLists(f.root, f.manifest).errors.some(issue => issue.code === "empty-runtime-list" && issue.listID === 861));
+  assert.ok(auditTypeListSnapshot(f.root, f.manifest).errors.some(issue => issue.code === "empty-runtime-list" && issue.listID === 861));
   f.write("typeLists.jsonl", required.filter(row => row._key !== 142));
-  assert.ok(auditBuildTypeLists(f.root, f.manifest).errors.some(issue => issue.code === "missing-runtime-list" && issue.listID === 142));
+  assert.ok(auditTypeListSnapshot(f.root, f.manifest).errors.some(issue => issue.code === "missing-runtime-list" && issue.listID === 142));
   f.write("typeLists.jsonl", [...required, { _key: 861, includedTypeIDs: [999] }]);
-  assert.ok(auditBuildTypeLists(f.root, f.manifest).errors.some(issue => issue.code === "unknown-reference"));
+  assert.ok(auditTypeListSnapshot(f.root, f.manifest).errors.some(issue => issue.code === "unknown-reference"));
 });
 
 function databaseFixture(t: { after: (fn: () => void) => void }) {
   const f = fixture(t);
   const data = path.join(f.root, "database");
-  const writeTable = (name: string, value: any) => {
+  const writeTable = (name: string, value: object) => {
     fs.mkdirSync(path.join(data, name), { recursive: true });
     fs.writeFileSync(path.join(data, name, "data.json"), JSON.stringify(value));
   };
-  for (const [name, key] of Object.entries({ solarSystems: "solarSystems", stargates: "stargates", celestials: "celestials",
-    stations: "stations", itemTypes: "types", creationHardpointTypes: "hardpointTypes", creationModules: "modules",
-    creationParts: "parts", creationTemplates: "templates", frontierDungeonTemplates: "dungeons",
-    landscapeDungeonTemplates: "dungeons", landscapeEcosystems: "ecosystems", landscapeSites: "sites",
-    spaceComponentsByType: "types", industryBlueprints: "blueprintDefinitions" })) writeTable(name, { [key]: [] });
+  for (const [name, key, source] of [
+    ["solarSystems", "solarSystems", "mapSolarSystems"], ["stargates", "stargates", "mapStargates"],
+    ["creationHardpointTypes", "hardpointTypes", "creationHardpointTypes"], ["creationModules", "modules", "creationModules"],
+    ["creationParts", "parts", "creationParts"], ["creationTemplates", "templates", "creationTemplates"],
+    ["frontierDungeonTemplates", "dungeons", "frontierDungeonTemplates"],
+    ["landscapeDungeonTemplates", "dungeons", "landscapeDungeonTemplates"],
+    ["landscapeEcosystems", "ecosystems", "landscapeEcosystems"], ["landscapeSites", "sites", "landscapeSites"],
+    ["spaceComponentsByType", "types", "spaceComponentsByType"],
+  ]) writeTable(name, { [key]: f.rows[source + ".jsonl"] });
   writeTable("solarSystems", { solarSystems: [{ solarSystemID: 100 }] });
   writeTable("celestials", { celestials: [{ kind: "sun", itemID: 10 }] });
   writeTable("stations", { stations: [{ stationID: 200 }] });
   writeTable("itemTypes", { types: [{ typeID: 1, tags: [] }] });
-  writeTable("frontierDungeonTemplates", { dungeons: [{ dungeonID: 20 }] });
-  writeTable("industryBlueprints", { blueprintDefinitions: [{ blueprintTypeID: 1 }] });
-  writeTable("clientTypeLists", { schemaVersion: 2, source: {
-    typeListsSha256: f.manifest.outputs["typeLists.jsonl"].sha256, typesSha256: f.manifest.outputs["types.jsonl"].sha256,
-  }, typeLists: f.rows["typeLists.jsonl"].map(row => ({ listID: row._key, includedTypeListIDs: [],
-    excludedTypeListIDs: [], includedTags: [], excludedTags: [], filterByTags: [] })) });
+  function writeTypeLists(replaceListID?: number) {
+    writeTable("clientTypeLists", { schemaVersion: 2, source: {
+      typeListsSha256: f.manifest.outputs["typeLists.jsonl"].sha256, typesSha256: f.manifest.outputs["types.jsonl"].sha256,
+    }, typeLists: f.rows["typeLists.jsonl"].map(row => ({ listID: row._key === replaceListID ? 9999 : row._key,
+      includedTypeListIDs: [], excludedTypeListIDs: [], includedTags: [], excludedTags: [], filterByTags: [] })) });
+  }
+  writeTypeLists();
   writeTable("characters", {});
   const database = { build: 2703993, profile: "frontier", schemaProfile: f.manifest.schemaProfile,
     assets: {}, bootstrap: { stationID: 200, solarSystemID: 100 } };
-  return { ...f, data, database, writeTable };
+  return { ...f, data, database, writeTable, writeTypeLists };
 }
 
-test("generated legacy database keeps exact counts and refuses a different schema declaration", t => {
+test("generated databases retain exact authority counts and selected build identity", t => {
   const f = databaseFixture(t);
-  assert.equal(validateDatabase(f.data, f.manifest, f.database).schemaProfile, f.manifest.schemaProfile);
-  assert.throws(() => validateDatabase(f.data, f.manifest, { ...f.database, schemaProfile: "frontier-modern-v1" }), /schema profile/);
-  f.writeTable("creationParts", { parts: [{ graphicID: 1 }] });
+  const checked = validateDatabase(f.data, f.manifest, f.database);
+  assert.equal(checked.systems, 1);
+  assert.equal(checked.creationParts, 1);
+  assert.equal(checked.landscapeSites, 1);
+  assert.deepEqual(checked.bootstrap, f.database.bootstrap);
+  assert.throws(() => validateDatabase(f.data, f.manifest, { ...f.database, build: 3502403 }), /build does not match/);
+  assert.throws(() => validateDatabase(f.data, f.manifest, { ...f.database, profile: "tranquility" }), /does not declare the Frontier profile/);
+  f.writeTable("creationParts", { parts: [] });
   assert.throws(() => validateDatabase(f.data, f.manifest, f.database), /creationParts count mismatch/);
+});
+
+test("generated historical metadata cannot waive Relay, required NPC lists or bootstrap authority", t => {
+  const f = databaseFixture(t);
+  f.writeTypeLists(861);
+  assert.throws(() => validateDatabase(f.data, f.manifest, f.database), /missing list 861/);
+  f.writeTypeLists();
+  assert.throws(() => validateDatabase(f.data, f.manifest, { ...f.database,
+    bootstrap: { stationID: 999, solarSystemID: 100 } }), /Bootstrap station is absent/);
+  f.writeTable("spaceComponentsByType", { types: [] });
+  assert.throws(() => validateDatabase(f.data, f.manifest, f.database), /Relay component data/);
 });

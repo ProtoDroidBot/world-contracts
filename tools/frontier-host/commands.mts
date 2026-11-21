@@ -7,15 +7,18 @@ import { spawnSync } from "node:child_process";
 export function nativeCommand(program: string, args: string[], env = process.env) {
   if (process.platform !== "win32" || !["npm", "pnpm"].includes(program)) return { command: program, args };
   const candidates: string[] = [];
+  const corepackCandidates: string[] = [];
   if (program === "npm" && env.npm_execpath) candidates.push(env.npm_execpath);
   for (const directory of [path.dirname(process.execPath), ...(env.PATH || env.Path || "").split(path.delimiter)]) {
     if (!directory) continue;
     if (program === "pnpm" && fs.existsSync(path.join(directory, "pnpm.exe"))) return { command: path.join(directory, "pnpm.exe"), args };
+    if (program === "pnpm") candidates.push(path.join(directory, "node_modules/pnpm/bin/pnpm.mjs"));
     candidates.push(path.join(directory, "node_modules", program, "bin", program === "npm" ? "npm-cli.js" : "pnpm.cjs"));
+    if (program === "pnpm") candidates.push(path.join(directory, "pnpm.mjs"));
     if (program === "pnpm") candidates.push(path.join(directory, "pnpm.cjs"));
-    if (program === "pnpm") candidates.push(path.join(directory, "node_modules/corepack/dist/pnpm.js"));
+    if (program === "pnpm") corepackCandidates.push(path.join(directory, "node_modules/corepack/dist/pnpm.js"));
   }
-  const entry = candidates.find(candidate => /\.(?:c?js|mjs)$/i.test(candidate) && fs.existsSync(candidate));
+  const entry = [...candidates, ...corepackCandidates].find(candidate => /\.(?:c?js|mjs)$/i.test(candidate) && fs.existsSync(candidate));
   if (!entry) throw new Error(`Cannot locate ${program}'s JavaScript CLI. Install ${program} alongside Node.js or expose its CLI on PATH.`);
   return { command: process.execPath, args: [entry, ...args] };
 }

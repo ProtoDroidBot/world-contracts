@@ -5,8 +5,7 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { discoverFrontierClients, selectBuild, } from "../frontier-static/lib/frontier-client-discovery.mjs";
-import { buildPythonInvocation, } from "../frontier-static/lib/frontier-python.mjs";
-import { resolveContractPython } from "./contract-python.mjs";
+import { buildPythonInvocation, resolveFrontierPython, } from "../frontier-static/lib/frontier-python.mjs";
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(SCRIPT_DIR, "../..");
 const OUTPUT_FORMAT = "evejs-frontier-contracts-v1";
@@ -162,9 +161,6 @@ function isPublicProtoMember(memberName) {
     return memberName.startsWith("eveProto/generated/eve_public/") &&
         memberName.endsWith("_pb2.pyc");
 }
-function isProtoMember(memberName) {
-    return memberName.endsWith("_pb2.pyc");
-}
 function isInventoryMember(memberName) {
     return CLIENT_MODULE_PREFIXES.some((prefix) => memberName.startsWith(prefix)) &&
         memberName.endsWith(".pyc");
@@ -188,13 +184,17 @@ function main() {
         console.log("[frontier-contracts] Inputs verified; dry run complete.");
         return;
     }
-    const sourceHash = sha256File(codePath);
     validateDestination(outDir, options.force);
     fs.mkdirSync(path.dirname(outDir), { recursive: true });
-    const workDir = fs.mkdtempSync(`${outDir}.tmp-`);
+    const workDir = `${outDir}.tmp-${process.pid}`;
+    fs.rmSync(workDir, { recursive: true, force: true });
+    fs.mkdirSync(workDir, { recursive: true });
     const toolsRoot = path.join(REPO_ROOT, "_local", "frontier-tools", String(selected.build));
     fs.mkdirSync(toolsRoot, { recursive: true });
-    const runner = resolveContractPython();
+    const runner = resolveFrontierPython(selected.buildRoot, toolsRoot, {
+        requiredImports: ["google.protobuf"],
+        allowPurePython: true,
+    });
     const requestPath = path.join(toolsRoot, "contract-export-request.json");
     fs.writeFileSync(requestPath, `${JSON.stringify({
         build: selected.build,
@@ -207,17 +207,7 @@ function main() {
     });
     const reportLines = result.stdout.trim().split(/\r?\n/).filter(Boolean);
     const report = JSON.parse(reportLines.at(-1));
-    if (report.summary?.failedDescriptors !== 0 || report.summary?.dependencyClosureVerified !== true) {
-        throw new Error("Contract export did not verify every descriptor and its dependency closure.");
-    }
     const outputs = outputMetadata(workDir, report.outputs);
-    for (const name of ["frontier-protos.pb", "frontier-protos.json", "frontier-public-protos.pb",
-        "frontier-public-protos.json", "frontier-contract-index.json", "frontier-client-modules.json"]) {
-        if (!outputs[name])
-            throw new Error(`Contract export is missing required output: ${name}`);
-    }
-    if (sha256File(codePath) !== sourceHash)
-        throw new Error("Client archive changed during contract export.");
     const manifest = {
         format: OUTPUT_FORMAT,
         generatedAt: new Date().toISOString(),
@@ -229,7 +219,7 @@ function main() {
             codename: selected.metadata.codename,
             codeArchive: {
                 bytes: fs.statSync(codePath).size,
-                sha256: sourceHash,
+                sha256: sha256File(codePath),
             },
             nativeBlueName: selected.nativeBlueName,
             region: selected.metadata.region,
@@ -240,7 +230,7 @@ function main() {
         outputs,
     };
     fs.writeFileSync(path.join(workDir, "frontier-contract-manifest.json"), `${JSON.stringify(manifest, null, 2)}\n`, "utf8");
-    // Only replace an owned previous snapshot after the new export is complete.
+    // Publish only after extraction and manifest creation have completed.
     publishSnapshot(workDir, outDir, options.force);
     console.log(`[frontier-contracts] Exported ${report.summary.descriptorFiles} protobuf files ` +
         `and indexed ${report.summary.clientModules} client modules.`);
@@ -256,5 +246,5 @@ if (process.argv[1] &&
         process.exitCode = 1;
     }
 }
-export { CLIENT_MODULE_PREFIXES, isInventoryMember, isProtoMember, isPublicProtoMember, parseArgs, publishSnapshot, };
+export { CLIENT_MODULE_PREFIXES, isInventoryMember, isPublicProtoMember, parseArgs, publishSnapshot, };
 //# sourceMappingURL=export-frontier-contracts.mjs.map

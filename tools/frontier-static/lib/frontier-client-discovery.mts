@@ -30,14 +30,9 @@ const REQUIRED_BUILD_FILES = Object.freeze({
   codeArchive: "code.ccp",
   manifest: "manifest.dat",
   resourceIndex: "resfileindex.txt",
+  mapObjects: path.join("bin64", "staticdata", "mapObjects.db"),
   caBundle: path.join("bin64", "cacert.pem"),
   certifiCaBundle: path.join("bin64", "packages", "certifi", "cacert.pem"),
-});
-
-// Installation discovery records packaged assets without requiring a particular
-// geography format. Extraction validates the inputs required by its own schema.
-const OPTIONAL_BUILD_FILES = Object.freeze({
-  mapObjects: path.join("bin64", "staticdata", "mapObjects.db"),
   collisionBundle: path.join("bin64", "bundle.collision"),
 });
 
@@ -160,15 +155,6 @@ function validateClientLayout(layout: ClientLayout) {
       throw new Error(`Frontier ${name} not found: ${filePath}`);
     }
     files[name] = canonicalPath(filePath);
-  }
-
-  // Historical clients can predate collision data, while newer clients can
-  // receive geography from the server instead of packaging mapObjects.db.
-  for (const [name, relativePath] of Object.entries(OPTIONAL_BUILD_FILES)) {
-    const filePath = path.join(buildRoot, relativePath);
-    if (isFile(filePath)) {
-      files[name] = canonicalPath(filePath);
-    }
   }
 
   const windowsExecutable = path.join(buildRoot, "bin64", "exefile.exe");
@@ -426,7 +412,6 @@ function publicClientRecord(candidate: FrontierClient) {
 
 export {
   DISCOVERY_FORMAT,
-  OPTIONAL_BUILD_FILES,
   REQUIRED_BUILD_FILES,
   discoverFrontierClients,
   enumerateLayoutCandidates,
