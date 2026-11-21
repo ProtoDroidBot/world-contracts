@@ -3515,6 +3515,9 @@ function getConfigStateSnapshot() {
     for (const key of ["clientCompatibilityProfile", "clientBuild", "clientVersion", "machoVersion", "projectCodename", "projectVersion"]) {
       sources[key] = "profile";
     }
+    if (resolveClientBuildProfile(resolvedConfig)?.eveBirthday !== undefined) {
+      sources.eveBirthday = "profile";
+    }
   }
 
   return {

@@ -1,6 +1,7 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
 const destiny = require("../index.js");
+const { isCustomStrafingDisabled } = require("../../../services/ship/strafeCompatibility");
 function createMovementManualFlightCommands(deps = {}) {
     const { addVectors, armMovementTrace, clamp, clearTrackingState, cloneVector, normalizeVector, persistShipEntity, roundNumber, scaleVector, summarizeVector, toFiniteNumber, DEFAULT_RIGHT, } = deps;
     function getPitchFractionFromDirection(direction) {
@@ -65,6 +66,9 @@ function createMovementManualFlightCommands(deps = {}) {
         return true;
     }
     function applyStrafingThrust(runtime, session, requestedThrust) {
+        const runtimeConfig = typeof deps.getRuntimeConfig === "function" ? deps.getRuntimeConfig() : {};
+        if (isCustomStrafingDisabled(runtimeConfig))
+            return false;
         const entity = runtime.getShipEntityForSession(session);
         if (!entity || entity.mode === "WARP" || entity.pendingDock) {
             return false;

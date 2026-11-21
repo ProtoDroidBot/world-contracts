@@ -248,7 +248,7 @@ test("integrity-checked legacy world factory feeds the real gateway without coor
 // Evaluate the actual gateway module with unrelated simulation services stubbed.
 // Its protobuf envelopes, stream handlers, identity bridge, exploration service,
 // runtime and encoder are real. No SQLite/store initialization or socket occurs.
-function isolatedPublicGateway(runtime, sessions, eventRouter = null) {
+function isolatedPublicGateway(runtime, sessions, eventRouter = null, clientBuild = 3640684) {
   const root = path.resolve(__dirname, "../src");
   const cache = new Map();
   const registry = { getSessions: () => sessions, findSessionByCharacterID: id => sessions.find(value => value.characterID === id) };
@@ -259,6 +259,7 @@ function isolatedPublicGateway(runtime, sessions, eventRouter = null) {
     const nativeRequire = Module.createRequire(filename);
     const localRequire = request => {
       const resolved = nativeRequire.resolve(request);
+      const portableResolved = resolved.replace(/\\/g, "/");
       if (resolved === path.join(root, "_secondary/express/gatewayServices/index.js")) return {
         createGatewayServiceRegistry(context) {
           const service = createExplorationGatewayService({ ...context, explorationRuntime: runtime });
@@ -266,17 +267,18 @@ function isolatedPublicGateway(runtime, sessions, eventRouter = null) {
         },
       };
       if (resolved === path.join(root, "services/chat/sessionRegistry.js")) return registry;
-      if (resolved === path.join(root, "config/index.js")) return { clientBuild: 3640684 };
+      if (resolved === path.join(root, "config/index.js")) return { clientBuild };
       if (["config/clientBuildProfiles.js", "config/clientBuildCatalog.json"].some(suffix => resolved === path.join(root, suffix))) return nativeRequire(request);
-      if (resolved.endsWith("/frontierContractProfile.js")) return load(resolved);
-      if (resolved.endsWith("/frontierContracts3640684.json")) return nativeRequire(request);
-      if (resolved.endsWith("/progressionGatewayNotices.js")) return { installProgressionNoticePublisher() {} };
-      if (resolved.endsWith("/legacyEvmGatewayService.js")) return { LEGACY_EVM_GATEWAY_REQUESTS: [] };
-      if (resolved.endsWith("/frontierEconomyGatewayService.js") && eventRouter) return { routeGatewayEvent: eventRouter };
-      if (resolved.includes("/utils/logger/")) return new Proxy({}, { get: () => () => {} });
+      if (portableResolved.endsWith("/frontierContractProfile.js")) return load(resolved);
+      if (portableResolved.endsWith("/frontierContracts3640684.json")) return nativeRequire(request);
+      if (portableResolved.endsWith("/frontierContracts3693609.json")) return nativeRequire(request);
+      if (portableResolved.endsWith("/progressionGatewayNotices.js")) return { installProgressionNoticePublisher() {} };
+      if (portableResolved.endsWith("/legacyEvmGatewayService.js")) return { LEGACY_EVM_GATEWAY_REQUESTS: [] };
+      if (portableResolved.endsWith("/frontierEconomyGatewayService.js") && eventRouter) return { routeGatewayEvent: eventRouter };
+      if (portableResolved.includes("/utils/logger/")) return new Proxy({}, { get: () => () => {} });
       if (["config/index.js", "services/inventory/itemStore.js", "services/ship/shipCosmeticsState.js", "services/newEdenStore/storeState.js", "services/structure/structurePaintworkState.js", "services/structure/structureState.js", "space/runtime.js", "_secondary/chat/chatRuntime.js"].some(suffix => resolved === path.join(root, suffix))) return {};
-      if (resolved.endsWith("/structurePaintworkGatewayService.js")) return load(resolved);
-      if (resolved.startsWith(root) && !resolved.endsWith("/explorationIdentity.js") && !resolved.endsWith("/gatewayServiceHelpers.js")) {
+      if (portableResolved.endsWith("/structurePaintworkGatewayService.js")) return load(resolved);
+      if (resolved.startsWith(root) && !portableResolved.endsWith("/explorationIdentity.js") && !portableResolved.endsWith("/gatewayServiceHelpers.js")) {
         throw new Error(`Unexpected stateful gateway dependency in offline test: ${resolved}`);
       }
       return nativeRequire(request);
@@ -299,10 +301,10 @@ class OfflineStream extends EventEmitter {
   end() { this.closed = true; this.emit("finished"); }
 }
 
-test("actual public gateway authenticates transport and keeps exploration notices private", async t => {
+for (const clientBuild of [3640684, 3693609]) test(`actual ${clientBuild} public gateway authenticates transport and keeps exploration notices private`, async t => {
   const { runtime } = fixture(t);
   const sessions: any[] = [{ userid: 42, characterID: 123, solarsystemid2: A, socket: { remoteAddress: "127.0.0.1", destroyed: false } }];
-  const gateway = isolatedPublicGateway(runtime, sessions);
+  const gateway = isolatedPublicGateway(runtime, sessions, null, clientBuild);
   t.after(() => { gateway._testing.resetGatewayState(); gateway._testing.gatewayServiceRegistry.services[0].dispose(); });
   const { RequestEnvelope, ResponseEnvelope } = gateway._testing;
   const NoticeEnvelope = gateway._testing.PROTO_ROOT.lookupType("eve_public.Notice");
@@ -331,6 +333,7 @@ test("actual public gateway authenticates transport and keeps exploration notice
   assert.equal(listeners[0].writes.length, 1);
   listeners[0].writes.pop(); delete sessions[0]._space;
   assert.throws(() => gateway.publishGatewayNotice("test", Buffer.alloc(0), { bubble_instance_uuid: Buffer.alloc(16) }), /bounded target/);
+  assert.throws(() => gateway.publishGatewayNotice("test", Buffer.alloc(0), { tenant_wide: true }), /bounded target/);
   const stream = new OfflineStream("::1");
   gateway.handleGatewayStream(stream, { ":path": "/eve_public.gateway.Requests/Send" });
   const done = once(stream, "finished");
@@ -353,6 +356,33 @@ test("actual public gateway authenticates transport and keeps exploration notice
   sessions.splice(0, 1);
   runtime.getKnownUniverse({ userID: 43, characterID: 456, currentSystemID: B });
   assert.deepEqual(listeners.map(value => value.writes.length), [1, 0, 0, 0], "stale streams cannot receive the next account's knowledge");
+});
+
+test("3693609 event envelopes authenticate but unsupported domains cannot mutate or receive success ACK", async t => {
+  const { runtime } = fixture(t);
+  const sessions = [{ userid: 42, characterID: 123, solarsystemid2: A, socket: { remoteAddress: "127.0.0.1", destroyed: false } }];
+  let domainCalls = 0;
+  const gateway = isolatedPublicGateway(runtime, sessions, () => { domainCalls++; return { success: true }; }, 3693609);
+  t.after(() => { gateway._testing.resetGatewayState(); gateway._testing.gatewayServiceRegistry.services[0].dispose(); });
+  const Event = gateway._testing.PROTO_ROOT.lookupType("eve_public.Event");
+  const event = character => Buffer.from(Event.encode(Event.fromObject({
+    authoritative_context: { identity: { character: { sequential: character } } },
+    payload: { type_url: "type.googleapis.com/eve_public.auth.zklogin.SomeEvent", value: Buffer.alloc(0) },
+  })).finish());
+  const cases: Array<[Buffer, string, string]> = [
+    [event(123), "127.0.0.1", "12"], [event(999), "127.0.0.1", "16"],
+    [event(123), "192.168.1.2", "16"], [Buffer.from([0xff]), "127.0.0.1", "3"],
+  ];
+  for (const [payload, peer, status] of cases) {
+    const stream = new OfflineStream(peer);
+    gateway.handleGatewayStream(stream, { ":path": "/eve_public.gateway.Events/Publish" });
+    const done = once(stream, "finished");
+    stream.emit("data", gateway.createGrpcFrame(payload)); stream.emit("end");
+    await done;
+    assert.equal(stream.writes.length, 0);
+    assert.equal((stream as any)[Symbol.for("evejs.publicGateway.grpcTrailers")]["grpc-status"], status);
+  }
+  assert.equal(domainCalls, 0, "shared contracts must never enable the 3640684 economy event router");
 });
 
 test("actual event stream waits for processing and rejects forged, unsupported and invalid events without ACK", async t => {

@@ -43,11 +43,11 @@ class PatchPlanTests(unittest.TestCase):
         return run
 
     def test_registered_plans_have_exact_docking_and_feature_profiles(self):
-        self.assertEqual(set(core.CODE_PATCH_PLANS), {2703993, 3467658, 3474408, 3488090, 3502403, 3640684})
+        self.assertEqual(set(core.CODE_PATCH_PLANS), {2703993, 3467658, 3474408, 3488090, 3502403, 3640684, 3693609})
         self.assertEqual(set(core.CODE_PATCH_PLANS), set(docking.BUILD_PROFILES) & set(features.BUILD_PROFILES))
 
     def test_registered_modern_base_builds_select_only_their_two_adapters(self):
-        for build in [3467658, 3474408, 3488090, 3640684]:
+        for build in [3467658, 3474408, 3488090, 3640684, 3693609]:
             with self.subTest(build=build):
                 states, writes = {"docking": "source", "features": "source"}, []
                 with mock.patch.object(core, "run_python_patcher", side_effect=self.dispatch(states, writes)) as run:

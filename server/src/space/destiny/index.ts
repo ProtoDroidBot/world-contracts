@@ -897,6 +897,7 @@ function buildAddBalls2Payload(stateStamp, entities, simFileTime) {
     simFileTime,
     {
       compatibilityProfile: config.clientCompatibilityProfile,
+      clientBuild: config.clientBuild,
       encodeEntityBall,
       buildSlimItemDict,
       buildDamageState,
@@ -924,6 +925,7 @@ function buildSetStatePayload(
     effectStateEntries,
     {
       compatibilityProfile: config.clientCompatibilityProfile,
+      clientBuild: config.clientBuild,
       encodeEntityBall,
       buildSlimItemDict,
       buildSlimItemObject,

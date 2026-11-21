@@ -2,6 +2,7 @@
 Object.defineProperty(exports, "__esModule", { value: true });
 const path = require("path");
 const config = require(path.join(__dirname, "../../config"));
+const { isStrafeEnabledForProfile } = require("../ship/strafeCompatibility");
 const { buildClientGlobalConfigEntries, } = require(path.join(__dirname, "../newEdenStore/storeState"));
 const { buildSuiClientGlobalConfigEntries, } = require(path.join(__dirname, "../frontier/suiGrpcClient"));
 const COUNTRY_CODE_PATTERN = /^[A-Z]{2}$/;
@@ -102,7 +103,7 @@ function buildGlobalConfigEntries(runtimeConfig = getRuntimeConfig()) {
             "enable_logoff_to_character_selection",
             runtimeConfig.safeLogoffEnabled !== false ? 1 : 0,
         ],
-        ["strafe_enabled", runtimeConfig.strafeEnabled !== false ? "1" : "0"],
+        ["strafe_enabled", isStrafeEnabledForProfile(runtimeConfig) ? "1" : "0"],
         ...buildSuiClientGlobalConfigEntries(runtimeConfig.clientCompatibilityProfile),
         ...require("../frontier/legacyEvmSuiBridge").buildLegacyEvmGlobalConfigEntries(runtimeConfig),
         ...buildClientGlobalConfigEntries(),

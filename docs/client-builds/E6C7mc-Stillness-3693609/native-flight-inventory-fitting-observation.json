@@ -1,0 +1,381 @@
+{
+  "format": "evejs-frontier-3693609-attempt9-flight-inventory-fitting-observation-v1",
+  "observedAtUTC": "2026-11-12T17:31:26.290832+00:00",
+  "build": 3693609,
+  "attempt": 9,
+  "userManualReports": [
+    "Accelerates and stops normally",
+    "Receiver toggle works; cargo is 216 m\u00b3"
+  ],
+  "userReportsSource": "Exact manual confirmations relayed by parent agent; no agent UI input or visual observation",
+  "sources": {
+    "client": {
+      "path": "D:\\carbonengine-stuff_EF\\EveJS-Frontier\\_local\\frontier-live-client\\3693609\\attempt-9\\logs\\logs-client.jsonl",
+      "capturedPrefixBytes": 166975,
+      "capturedPrefixSHA256": "0105ea7f69a76b8b43f576539d553eba947e683f390a4dd837c961e503e5732b",
+      "completeLinesOnly": true
+    },
+    "server": {
+      "path": "D:\\carbonengine-stuff_EF\\EveJS-Frontier\\_local\\frontier-worlds\\3551616-for-3693609\\runtimes\\a255638a8765646e-761473cb9af59430\\logs\\server.log",
+      "capturedPrefixBytes": 771566,
+      "capturedPrefixSHA256": "d5886cbf7ab43fe55b5ed702329ffa56f1332b41a1859b78a8e92eb0d53c6bd7",
+      "completeLinesOnly": true
+    },
+    "bootstrapRuntimeSummary": {
+      "path": "D:\\carbonengine-stuff_EF\\EveJS-Frontier\\server\\logs\\space-ball-debug.log",
+      "capturedPrefixBytes": 17776,
+      "capturedPrefixSHA256": "5f86fed194ae9c37f49a90a645d99a69a65b962e53fb857d7962c16c7f153049",
+      "completeLinesOnly": true
+    },
+    "healthLogPrefixes": {
+      "client": {
+        "path": "D:\\carbonengine-stuff_EF\\EveJS-Frontier\\_local\\frontier-live-client\\3693609\\attempt-9\\logs\\logs-client.jsonl",
+        "capturedPrefixBytes": 166975,
+        "capturedPrefixSHA256": "0105ea7f69a76b8b43f576539d553eba947e683f390a4dd837c961e503e5732b",
+        "completeLinesOnly": true,
+        "firstRecordUTC": "2026-11-12T17:28:08.330000+00:00",
+        "lastRecordUTC": "2026-11-12T17:30:51.843000+00:00",
+        "records": 784
+      },
+      "server": {
+        "path": "D:\\carbonengine-stuff_EF\\EveJS-Frontier\\_local\\frontier-worlds\\3551616-for-3693609\\runtimes\\a255638a8765646e-761473cb9af59430\\logs\\server.log",
+        "capturedPrefixBytes": 771566,
+        "capturedPrefixSHA256": "d5886cbf7ab43fe55b5ed702329ffa56f1332b41a1859b78a8e92eb0d53c6bd7",
+        "completeLinesOnly": true
+      },
+      "xmpp": {
+        "path": "D:\\carbonengine-stuff_EF\\EveJS-Frontier\\_local\\frontier-worlds\\3551616-for-3693609\\runtimes\\a255638a8765646e-761473cb9af59430\\logs\\xmpp-stub.log",
+        "capturedPrefixBytes": 30212,
+        "capturedPrefixSHA256": "cd7634cbfc25714f7097ef2e3b5c336848132cb53fdd443b249406f787e7553f",
+        "completeLinesOnly": true
+      }
+    },
+    "preFlightBackup": {
+      "path": "_local/frontier-worlds/3551616-for-3693609/runtimes/a255638a8765646e-761473cb9af59430/evidence/pre-flight-fix-flushed-3693609.sqlite",
+      "bytes": 1974272,
+      "sha256": "30515b796b90b5a14870ce04234a3e536ea1d090e3f1f5328eb53230ef3faf52",
+      "unchangedDuringComparison": true
+    }
+  },
+  "nativeWindow": {
+    "firstRecordUTC": "2026-11-12T17:28:08.330000+00:00",
+    "lastRecordUTC": "2026-11-12T17:30:51.843000+00:00",
+    "completeLinesOnly": true
+  },
+  "runtimeBootstrapEgo": [
+    {
+      "timestampUTC": "2026-11-12T17:28:55.621000+00:00",
+      "characterID": 140000001,
+      "shipID": 9988400000616,
+      "systemID": 30000004,
+      "runtimeSummary": {
+        "maxVelocity": 360,
+        "mass": 10200000,
+        "inertia": 0.3,
+        "mode": "STOP",
+        "speedFraction": 0,
+        "position": {
+          "x": 442225030606.59106,
+          "y": 25474264069.40128,
+          "z": -239758526518.0089
+        }
+      },
+      "encodedDiagnosticBytesAreNotNativeWireProof": true
+    }
+  ],
+  "manualThrottleCommands": {
+    "count": 48,
+    "first": {
+      "timestampUTC": "2026-11-12T17:29:00.174Z",
+      "characterID": 140000001,
+      "fraction": 0.007999999999810825
+    },
+    "last": {
+      "timestampUTC": "2026-11-12T17:29:32.334Z",
+      "characterID": 140000001,
+      "fraction": 0.5069999999996071
+    },
+    "fractionRange": [
+      0.007999999999810825,
+      1.0
+    ]
+  },
+  "stopAndReceiverRpcEvents": [
+    {
+      "timestampUTC": "2026-11-12T17:29:33.904Z",
+      "kind": "Stop-command",
+      "characterID": 140000001
+    },
+    {
+      "requestUTC": "2026-11-12T17:29:33.903Z",
+      "method": "CmdStop",
+      "callID": 259,
+      "responseUTC": "2026-11-12T17:29:33.950Z",
+      "rpcResponseObserved": true
+    },
+    {
+      "timestampUTC": "2026-11-12T17:30:01.057Z",
+      "kind": "Receiver-ability",
+      "shipID": 9988400000616,
+      "moduleItemID": 9988400000635,
+      "ability": "offline",
+      "accepted": true,
+      "reason": "OK"
+    },
+    {
+      "requestUTC": "2026-11-12T17:30:01.036Z",
+      "method": "activate_ability",
+      "callID": 286,
+      "responseUTC": "2026-11-12T17:30:01.058Z",
+      "rpcResponseObserved": true
+    },
+    {
+      "timestampUTC": "2026-11-12T17:30:02.400Z",
+      "kind": "Receiver-ability",
+      "shipID": 9988400000616,
+      "moduleItemID": 9988400000635,
+      "ability": "online",
+      "accepted": true,
+      "reason": "OK"
+    },
+    {
+      "requestUTC": "2026-11-12T17:30:02.392Z",
+      "method": "activate_ability",
+      "callID": 287,
+      "responseUTC": "2026-11-12T17:30:02.402Z",
+      "rpcResponseObserved": true
+    }
+  ],
+  "capacity": {
+    "userConfirmedCubicMeters": 216,
+    "serverGetCapacityRequests": [],
+    "numeric216PresentInCapturedServerCapacityLogs": false,
+    "isolatedServerCapacityProof": "_local/frontier-evidence/3693609-inventory-fitting-isolated.json"
+  },
+  "nativeHealthRecords": {
+    "earlySpaceViewWithoutEgoWarningRecords": 1,
+    "chatJoinFailureRecords": 1,
+    "nativeBallParserErrorRecords": 0,
+    "strafeArityErrorRecords": 0,
+    "xmppConnectionFailureRecords": 0,
+    "missingEgoCameraErrorRecords": 0,
+    "constructionCapacityProgressZeroDivisionRecords": 0,
+    "secondaryErrorLoggingRecords": 0
+  },
+  "explorationResponses": [
+    {
+      "request": "eve_public.exploration.api.GetKnownUniverseRequest",
+      "status": 200,
+      "count": 188
+    },
+    {
+      "request": "eve_public.exploration.api.GetSystemDetailRequest",
+      "status": 200,
+      "count": 1
+    },
+    {
+      "request": "eve_public.exploration.api.GetSystemSitesRequest",
+      "status": 404,
+      "count": 1
+    }
+  ],
+  "canonicalReadOnlyInventory": {
+    "characterID": 140000001,
+    "activeShipID": 9988400000616,
+    "systemID": 30000004,
+    "hulls": [
+      {
+        "itemID": 9988400000616,
+        "present": true,
+        "ownerID": 140000001,
+        "typeID": 97520,
+        "moduleIDsBefore": [
+          9988400000620,
+          9988400000621,
+          9988400000622,
+          9988400000623,
+          9988400000624,
+          9988400000625,
+          9988400000626,
+          9988400000627,
+          9988400000628,
+          9988400000629,
+          9988400000630,
+          9988400000631,
+          9988400000632,
+          9988400000633,
+          9988400000634,
+          9988400000635,
+          9988400000636,
+          9988400000637,
+          9988400000638,
+          9988400000639,
+          9988400000640,
+          9988400000641,
+          9988400000642
+        ],
+        "moduleIDsAfter": [
+          9988400000620,
+          9988400000621,
+          9988400000622,
+          9988400000623,
+          9988400000624,
+          9988400000625,
+          9988400000626,
+          9988400000627,
+          9988400000628,
+          9988400000629,
+          9988400000630,
+          9988400000631,
+          9988400000632,
+          9988400000633,
+          9988400000634,
+          9988400000635,
+          9988400000636,
+          9988400000637,
+          9988400000638,
+          9988400000639,
+          9988400000640,
+          9988400000641,
+          9988400000642
+        ],
+        "sameModuleIDs": true,
+        "allModuleOwnersPreserved": true
+      },
+      {
+        "itemID": 9988400000648,
+        "present": true,
+        "ownerID": 140000001,
+        "typeID": 97520,
+        "moduleIDsBefore": [
+          9988400000654,
+          9988400000655,
+          9988400000656,
+          9988400000657,
+          9988400000658,
+          9988400000659,
+          9988400000660,
+          9988400000661,
+          9988400000662,
+          9988400000663,
+          9988400000664,
+          9988400000665,
+          9988400000666,
+          9988400000667,
+          9988400000668,
+          9988400000669,
+          9988400000670,
+          9988400000671,
+          9988400000672,
+          9988400000673,
+          9988400000674,
+          9988400000675,
+          9988400000676
+        ],
+        "moduleIDsAfter": [
+          9988400000654,
+          9988400000655,
+          9988400000656,
+          9988400000657,
+          9988400000658,
+          9988400000659,
+          9988400000660,
+          9988400000661,
+          9988400000662,
+          9988400000663,
+          9988400000664,
+          9988400000665,
+          9988400000666,
+          9988400000667,
+          9988400000668,
+          9988400000669,
+          9988400000670,
+          9988400000671,
+          9988400000672,
+          9988400000673,
+          9988400000674,
+          9988400000675,
+          9988400000676
+        ],
+        "sameModuleIDs": true,
+        "allModuleOwnersPreserved": true
+      },
+      {
+        "itemID": 9988400000744,
+        "present": true,
+        "ownerID": 140000001,
+        "typeID": 97520,
+        "moduleIDsBefore": [
+          9988400000748,
+          9988400000749,
+          9988400000750,
+          9988400000751,
+          9988400000752,
+          9988400000753,
+          9988400000754,
+          9988400000755,
+          9988400000756,
+          9988400000757,
+          9988400000758,
+          9988400000759,
+          9988400000760,
+          9988400000761,
+          9988400000762,
+          9988400000763,
+          9988400000764,
+          9988400000765,
+          9988400000766,
+          9988400000767,
+          9988400000768,
+          9988400000769,
+          9988400000770
+        ],
+        "moduleIDsAfter": [
+          9988400000748,
+          9988400000749,
+          9988400000750,
+          9988400000751,
+          9988400000752,
+          9988400000753,
+          9988400000754,
+          9988400000755,
+          9988400000756,
+          9988400000757,
+          9988400000758,
+          9988400000759,
+          9988400000760,
+          9988400000761,
+          9988400000762,
+          9988400000763,
+          9988400000764,
+          9988400000765,
+          9988400000766,
+          9988400000767,
+          9988400000768,
+          9988400000769,
+          9988400000770
+        ],
+        "sameModuleIDs": true,
+        "allModuleOwnersPreserved": true
+      }
+    ],
+    "capsuleID": 9988400000001,
+    "capsuleStillPresent": true,
+    "capsuleCargoRowsBefore": 4,
+    "capsuleCargoRowsAfter": 4,
+    "capsuleCargoRowsExactlyPreserved": true,
+    "access": "SQLite URI mode=ro; PRAGMA query_only=ON; explicit read transaction; immutable preflight backup"
+  },
+  "limits": {
+    "liveStateMutatedByCollector": false,
+    "clientOrRuntimeControlledByCollector": false,
+    "livePrivateSessionMemoryRead": false,
+    "nativeVisualAcceptanceRestsOnUserReports": true,
+    "flightMeasuredSpeedOrExactTenSecondDurationNotClaimed": true,
+    "serverCallbackAcceptanceDoesNotAloneProveVisualSuccess": true,
+    "cachedSqliteMayLagRuntimeFuelAndModuleOnlineStateUntilFlush": true,
+    "structuralInstallOrTemporaryDraftItemIDSupportAccepted": false,
+    "manualStrafingRemainsDisabled": true,
+    "noCredentialOrChatMessageBodiesIncluded": true
+  }
+}

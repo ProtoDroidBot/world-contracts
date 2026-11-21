@@ -4,6 +4,7 @@
  * Handles dogma (attributes/effects) related calls.
  */
 const path = require("path");
+const config = require("../../config");
 const database = require(path.join(__dirname, "../../gameStore"));
 const BaseService = require(path.join(__dirname, "../baseService"));
 const {
@@ -247,6 +248,8 @@ const {
   loadFuelIntoShipTank,
   resolveShipFuelTank,
 } = require(path.join(__dirname, "../frontier/fuelTankRuntime"));
+const { getShipFuelPropertyAttributeEntries } = require("../frontier/fuelPropertyCompatibility");
+const { usesFrontier3693609WireProfile } = require("../../space/destiny/stream/frontier3693609WireProfile");
 const worldData = require(path.join(__dirname, "../../space/worldData"));
 const spaceRuntime = require(path.join(__dirname, "../../space/runtime"));
 const {
@@ -2750,13 +2753,14 @@ class DogmaService extends BaseService {
         fuelTank.capacity,
       );
       const fuelProperties = getShipFuelProperties(shipData);
-      if (fuelProperties.totalQuantity > 0) {
-        attributes[ATTRIBUTE_FUEL_EFFICIENCY] = fuelProperties.fuelEfficiency;
-        attributes[ATTRIBUTE_FUEL_THERMAL_INEFFICIENCY] =
-          fuelProperties.fuelThermalInefficiency;
-        attributes[ATTRIBUTE_FUEL_CONTAINMENT_BURDEN] =
-          fuelProperties.fuelContainmentBurden;
-        attributes[ATTRIBUTE_FUEL_VOLATILITY] = fuelProperties.fuelVolatility;
+      if (fuelProperties.totalQuantity > 0 || usesFrontier3693609WireProfile({
+        compatibilityProfile: config.clientCompatibilityProfile, clientBuild: config.clientBuild,
+      })) {
+        for (const [attributeID, propertyName] of getShipFuelPropertyAttributeEntries({
+          compatibilityProfile: config.clientCompatibilityProfile, clientBuild: config.clientBuild,
+        })) {
+          attributes[attributeID] = fuelProperties[propertyName];
+        }
       }
     } else {
       // Do not leak the fuel widget onto non-ships or ordinary hulls whose
@@ -9583,14 +9587,25 @@ class DogmaService extends BaseService {
       loadedFuelTypeID,
       fuelQueue,
     );
+    if (session?._space && usesFrontier3693609WireProfile({
+      compatibilityProfile: config.clientCompatibilityProfile, clientBuild: config.clientBuild,
+    })) {
+      try {
+        const refresh = spaceRuntime.refreshShipDerivedState(session, { broadcast: true });
+        if (!refresh || refresh.success !== true) {
+          log.warn(`[DogmaIM] Loaded fuel but ship derived-state refresh failed ship=${shipID}`);
+        }
+      } catch (error) {
+        // The fuel load has committed. Report a refresh failure without
+        // turning it into a retryable inventory mutation or repeating a load.
+        log.warn(`[DogmaIM] Loaded fuel but ship derived-state refresh failed ship=${shipID}: ${error.message}`);
+      }
+    }
     this._syncInventoryChanges(session, changes);
     const when = this._sessionFileTime(session);
-    const propertyAttributeChanges = [
-      [ATTRIBUTE_FUEL_EFFICIENCY, "fuelEfficiency"],
-      [ATTRIBUTE_FUEL_THERMAL_INEFFICIENCY, "fuelThermalInefficiency"],
-      [ATTRIBUTE_FUEL_CONTAINMENT_BURDEN, "fuelContainmentBurden"],
-      [ATTRIBUTE_FUEL_VOLATILITY, "fuelVolatility"],
-    ].filter(([, propertyName]) => (
+    const propertyAttributeChanges = getShipFuelPropertyAttributeEntries({
+      compatibilityProfile: config.clientCompatibilityProfile, clientBuild: config.clientBuild,
+    }).filter(([, propertyName]) => (
       Number(previousFuelProperties[propertyName]) !==
       Number(fuelProperties[propertyName])
     )).map(([attributeID, propertyName]) => [

@@ -1,0 +1,110 @@
+{
+  "format": "evejs-frontier-seed-validation-v1",
+  "sourceBuild": 3551616,
+  "targetBuild": 3693609,
+  "sourceProfile": "3551616-fsd-for-3693609-v1",
+  "worldRevision": "a255638a8765646e40d011fc037b5edc38aa62f189a7564d34b0d6aff4de0156",
+  "world": {
+    "bytes": 244546107,
+    "sha256": "701e3405b86c5e797974c44ee0ba40e572e08aded4a2b713a9aa4d892cf81544"
+  },
+  "catalogManifest": {
+    "bytes": 153613,
+    "sha256": "6c420e19e271c685fb67892aac59906bf62f88f9c6768ad27a17614810f3a867"
+  },
+  "snapshotManifest": {
+    "bytes": 11509,
+    "sha256": "c88d6d6867e3865be622875828e8517d9240d31a38b071ba7f8bddc7101b63ca"
+  },
+  "generatedManifest": {
+    "bytes": 34509,
+    "sha256": "761473cb9af59430f0bb076bbdbbc4409383d1547e9381ecbc774325c6238937"
+  },
+  "verifiedSnapshotFiles": 40,
+  "verifiedDataFiles": 155,
+  "verifiedTargetCatalogTables": 27,
+  "collisionBundle": {
+    "path": "assets/collision/bundle.collision",
+    "bytes": 58289472,
+    "sha256": "46efc59bf7c39206e00547413f6e5d6c78846e009b437eb87379b02df4190c20",
+    "sourceBuild": 3693609
+  },
+  "counts": {
+    "regions": 274,
+    "constellations": 2163,
+    "systems": 24026,
+    "celestials": 670973,
+    "sun": 24026,
+    "planet": 83130,
+    "moon": 148167,
+    "lagrangePoint": 415650,
+    "gates": 7072,
+    "stations": 103,
+    "targetTypes": 33091,
+    "bootstrapCharacters": 4,
+    "bootstrapItems": 6
+  },
+  "validation": {
+    "allDeclaredHashes": true,
+    "allCelestialGeometryNamesParentsAndTargetTypes": true,
+    "allGateTopologyAndPrecision": true,
+    "allStationGeometryNamesParents": true,
+    "freshBootstrapReferences": false,
+    "emptyInheritedWorldAuthorities": true,
+    "exactTargetCollisionBytes": true,
+    "inputBindingsUnchanged": true,
+    "nativeClientLaunch": false,
+    "liveRuntimeActivation": false,
+    "bootstrapSpatialAndTypeReferences": true,
+    "activeShipPointers": false,
+    "localTestCredentialContract": false
+  },
+  "qualification": {
+    "status": "offline-geography-and-catalog-checks-pass-bootstrap-contract-gap-confirmed",
+    "frozenGeneratedManifestSHA256": "761473cb9af59430f0bb076bbdbbc4409383d1547e9381ecbc774325c6238937",
+    "discoveredBy": "Initial native-login preparation; owner APIs exposed DatabaseCreator dangling active-ship IDs and unqualified legacy local credential hash",
+    "activeShipPointerGaps": [
+      {
+        "characterID": 140000001,
+        "shipID": 1000140000001,
+        "ownedCapsules": [
+          9988400000001
+        ]
+      },
+      {
+        "characterID": 140000002,
+        "shipID": 1000140000002,
+        "ownedCapsules": [
+          9988400000002
+        ]
+      },
+      {
+        "characterID": 140000003,
+        "shipID": 1000140000003,
+        "ownedCapsules": []
+      },
+      {
+        "characterID": 140000004,
+        "shipID": 1000140000004,
+        "ownedCapsules": [
+          9988400000003
+        ]
+      }
+    ],
+    "localTestCredentialMatches3693609": false,
+    "stricterVerifierRejectionChecks": [
+      "Local test/test account does not match the exact369 client password contract",
+      "Bootstrap active ship does not reference its existing owned capsule"
+    ],
+    "futureBuilderCorrection": "Bind every character to its existing owned exact-target capsule670; explicitly create the missing local bootstrap capsule; pin local test/test to the verified3693609 PasswordHash contract",
+    "frozenSeedRebuilt": false,
+    "runtimeRepair": {
+      "characterID": 140000001,
+      "existingCapsuleItemID": 9988400000001,
+      "hullCreated": false,
+      "receipt": "_local/frontier-worlds/3551616-for-3693609/runtimes/a255638a8765646e-761473cb9af59430/evidence/render-character-140000001.json",
+      "receiptSHA256": "1a1a885c07c87b00ee8418d0a869a6bf0276d4d3358d4ce1b5e55b7c1e6dd397",
+      "scope": "Owned isolated runtime only; other baseline pointer gaps remain in the frozen seed"
+    }
+  }
+}

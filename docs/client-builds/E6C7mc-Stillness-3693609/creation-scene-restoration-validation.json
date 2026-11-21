@@ -1,0 +1,230 @@
+{
+  "format": "evejs-3693609-creation-catalog-deployment-validation-v1",
+  "observedAtUTC": "2026-11-12T16:07:59.150Z",
+  "isolation": {
+    "storeDataDir": "C:\\Users\\sebor\\AppData\\Local\\Packages\\sandbox.{5a5d61a6-507a-43aa-821c-5554a9e3ce66}\\AC\\Temp\\evejs-test-store-uS7xhI\\data",
+    "baselineRoot": "D:\\carbonengine-stuff_EF\\EveJS-Frontier\\_local\\frontier-test-temp\\creation-deployment-baseline",
+    "liveStoreMutated": false,
+    "nativeClientLaunched": false,
+    "activeCapsuleChanged": false,
+    "spacePresentation": "Real server entity factory and two cold scene restorations; no live scene or native client"
+  },
+  "hulls": [
+    {
+      "typeID": 97520,
+      "constructionSiteTypeID": 96050,
+      "itemID": 1990000001,
+      "moduleItems": 23,
+      "interiorPlacements": 17,
+      "hardpoints": 7,
+      "authoredRootPlacements": 0,
+      "sameItemID": true,
+      "categoryID": 6,
+      "groupID": 5128,
+      "entityKind": "ship",
+      "positiveGetCreation": true,
+      "ownerID": 990369032,
+      "inventoryCharacterID": 990369032,
+      "pilotCharacterID": 0,
+      "characterID": 0,
+      "session": null,
+      "slimModuleCount": 0,
+      "runtimeCreationModuleCount": 23
+    },
+    {
+      "typeID": 95276,
+      "constructionSiteTypeID": 97511,
+      "itemID": 1990000029,
+      "moduleItems": 25,
+      "interiorPlacements": 19,
+      "hardpoints": 7,
+      "authoredRootPlacements": 4,
+      "sameItemID": true,
+      "categoryID": 6,
+      "groupID": 5128,
+      "entityKind": "ship",
+      "positiveGetCreation": true,
+      "ownerID": 990369032,
+      "inventoryCharacterID": 990369032,
+      "pilotCharacterID": 0,
+      "characterID": 0,
+      "session": null,
+      "slimModuleCount": 0,
+      "runtimeCreationModuleCount": 25
+    },
+    {
+      "typeID": 98269,
+      "constructionSiteTypeID": 98460,
+      "itemID": 1990000060,
+      "moduleItems": 28,
+      "interiorPlacements": 20,
+      "hardpoints": 8,
+      "authoredRootPlacements": 0,
+      "sameItemID": true,
+      "categoryID": 6,
+      "groupID": 5128,
+      "entityKind": "ship",
+      "positiveGetCreation": true,
+      "ownerID": 990369032,
+      "inventoryCharacterID": 990369032,
+      "pilotCharacterID": 0,
+      "characterID": 0,
+      "session": null,
+      "slimModuleCount": 0,
+      "runtimeCreationModuleCount": 28
+    },
+    {
+      "typeID": 98324,
+      "constructionSiteTypeID": 98461,
+      "itemID": 1990000094,
+      "moduleItems": 28,
+      "interiorPlacements": 23,
+      "hardpoints": 7,
+      "authoredRootPlacements": 0,
+      "sameItemID": true,
+      "categoryID": 6,
+      "groupID": 5128,
+      "entityKind": "ship",
+      "positiveGetCreation": true,
+      "ownerID": 990369032,
+      "inventoryCharacterID": 990369032,
+      "pilotCharacterID": 0,
+      "characterID": 0,
+      "session": null,
+      "slimModuleCount": 0,
+      "runtimeCreationModuleCount": 28
+    }
+  ],
+  "sceneRestorations": [
+    {
+      "restart": 0,
+      "restored": [
+        {
+          "itemID": 1990000001,
+          "typeID": 97520,
+          "ownerID": 990369032,
+          "pilotCharacterID": 0,
+          "characterID": 0,
+          "session": null,
+          "nativeInteractive": false,
+          "moduleItems": 23,
+          "position": {
+            "x": 100,
+            "y": 0,
+            "z": 0
+          }
+        },
+        {
+          "itemID": 1990000029,
+          "typeID": 95276,
+          "ownerID": 990369032,
+          "pilotCharacterID": 0,
+          "characterID": 0,
+          "session": null,
+          "nativeInteractive": false,
+          "moduleItems": 25,
+          "position": {
+            "x": 700,
+            "y": 0,
+            "z": 0
+          }
+        },
+        {
+          "itemID": 1990000060,
+          "typeID": 98269,
+          "ownerID": 990369032,
+          "pilotCharacterID": 0,
+          "characterID": 0,
+          "session": null,
+          "nativeInteractive": false,
+          "moduleItems": 28,
+          "position": {
+            "x": 1300,
+            "y": 0,
+            "z": 0
+          }
+        },
+        {
+          "itemID": 1990000094,
+          "typeID": 98324,
+          "ownerID": 990369032,
+          "pilotCharacterID": 0,
+          "characterID": 0,
+          "session": null,
+          "nativeInteractive": false,
+          "moduleItems": 28,
+          "position": {
+            "x": 1900,
+            "y": 0,
+            "z": 0
+          }
+        }
+      ]
+    },
+    {
+      "restart": 1,
+      "restored": [
+        {
+          "itemID": 1990000001,
+          "typeID": 97520,
+          "ownerID": 990369032,
+          "pilotCharacterID": 0,
+          "characterID": 0,
+          "session": null,
+          "nativeInteractive": false,
+          "moduleItems": 23,
+          "position": {
+            "x": 100,
+            "y": 0,
+            "z": 0
+          }
+        },
+        {
+          "itemID": 1990000029,
+          "typeID": 95276,
+          "ownerID": 990369032,
+          "pilotCharacterID": 0,
+          "characterID": 0,
+          "session": null,
+          "nativeInteractive": false,
+          "moduleItems": 25,
+          "position": {
+            "x": 700,
+            "y": 0,
+            "z": 0
+          }
+        },
+        {
+          "itemID": 1990000060,
+          "typeID": 98269,
+          "ownerID": 990369032,
+          "pilotCharacterID": 0,
+          "characterID": 0,
+          "session": null,
+          "nativeInteractive": false,
+          "moduleItems": 28,
+          "position": {
+            "x": 1300,
+            "y": 0,
+            "z": 0
+          }
+        },
+        {
+          "itemID": 1990000094,
+          "typeID": 98324,
+          "ownerID": 990369032,
+          "pilotCharacterID": 0,
+          "characterID": 0,
+          "session": null,
+          "nativeInteractive": false,
+          "moduleItems": 28,
+          "position": {
+            "x": 1900,
+            "y": 0,
+            "z": 0
+          }
+        }
+      ]
+    }
+  ]
+}

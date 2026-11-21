@@ -31,11 +31,6 @@ param(
     [switch]$DryRun
 )
 
-# Explicit target-build selection must use its native handshake codename.
-if ($Build -eq '3640684' -and -not $PSBoundParameters.ContainsKey('Codename')) {
-    $Codename = 'cycle-7'
-}
-
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
@@ -97,27 +92,62 @@ else {
 
 $ClientBuildCatalog = Get-Content -LiteralPath (Join-Path $RepoRoot 'server\src\config\clientBuildCatalog.json') -Raw | ConvertFrom-Json
 $CatalogBuildProfile = @($ClientBuildCatalog.profiles | Where-Object { [string]$_.clientBuild -eq $Build })
+if ($CatalogBuildProfile.Count -gt 1) {
+    throw "Client build catalog has ambiguous identities for build $Build."
+}
 $LegacyEvmClientBuild = $CatalogBuildProfile.Count -eq 1 -and
     $null -ne $CatalogBuildProfile[0].PSObject.Properties['blockchain'] -and
     [string]$CatalogBuildProfile[0].blockchain.protocol -eq 'evm'
 $LegacyEvmBridgeConfigPath = ''
 $LaunchClientBuildProfile = [string]$env:EVEJS_CLIENT_BUILD_PROFILE
-if ($LegacyEvmClientBuild) {
+if (-not [string]::IsNullOrWhiteSpace([string]$env:EVEJS_CLIENT_BUILD) -and
+    [string]$env:EVEJS_CLIENT_BUILD -cne $Build) {
+    throw "EVEJS_CLIENT_BUILD does not match requested build $Build."
+}
+if ($CatalogBuildProfile.Count -eq 1) {
     $exactProfile = $CatalogBuildProfile[0]
     if (-not [string]::IsNullOrWhiteSpace($LaunchClientBuildProfile) -and
-        $LaunchClientBuildProfile -ne 'auto' -and $LaunchClientBuildProfile -ne [string]$exactProfile.id) {
-        throw "EVEJS_CLIENT_BUILD_PROFILE does not match requested EVM build $Build."
+        $LaunchClientBuildProfile -cne 'auto' -and $LaunchClientBuildProfile -cne [string]$exactProfile.id) {
+        throw "EVEJS_CLIENT_BUILD_PROFILE does not match requested build $Build."
     }
     $LaunchClientBuildProfile = [string]$exactProfile.id
     $exactVersion = ([double]$exactProfile.clientVersion).ToString('0.00', [Globalization.CultureInfo]::InvariantCulture)
-    if (($PSBoundParameters.ContainsKey('Codename') -and $Codename -ne [string]$exactProfile.clientCodename) -or
-        ($PSBoundParameters.ContainsKey('ClientVersion') -and $ClientVersion -ne $exactVersion) -or
+    if (($PSBoundParameters.ContainsKey('Codename') -and $Codename -cne [string]$exactProfile.clientCodename) -or
+        ($PSBoundParameters.ContainsKey('ClientVersion') -and $ClientVersion -cne $exactVersion) -or
         ($PSBoundParameters.ContainsKey('MachoVersion') -and $MachoVersion -ne [int]$exactProfile.machoVersion)) {
-        throw "Explicit handshake overrides do not match the audited identity for EVM build $Build."
+        throw "Explicit handshake overrides do not match the audited identity for build $Build."
     }
     $Codename = [string]$exactProfile.clientCodename
     $ClientVersion = $exactVersion
     $MachoVersion = [int]$exactProfile.machoVersion
+    # Earlier catalog entries do not attest a birthday. Preserve their existing
+    # launcher setting rather than assigning a newly inferred identity value.
+    if ($null -ne $exactProfile.PSObject.Properties['eveBirthday']) {
+        $exactBirthday = [string]$exactProfile.eveBirthday
+        if ($PSBoundParameters.ContainsKey('Birthday') -and $Birthday -cne $exactBirthday) {
+            throw "Explicit handshake overrides do not match the audited identity for build $Build."
+        }
+        $Birthday = $exactBirthday
+    }
+    $expectedIdentityEnvironment = [ordered]@{
+        EVEJS_CLIENT_COMPATIBILITY_PROFILE = 'frontier'
+        EVEJS_CLIENT_VERSION = $ClientVersion
+        EVEJS_MACHO_VERSION = [string]$MachoVersion
+        EVEJS_PROJECT_CODENAME = $Codename
+        EVEJS_EVE_BIRTHDAY = $Birthday
+        EVEJS_PROJECT_REGION = $Region
+        EVEJS_PROJECT_VERSION = $ProjectVersion
+    }
+    foreach ($name in $expectedIdentityEnvironment.Keys) {
+        $configuredValue = [Environment]::GetEnvironmentVariable($name, 'Process')
+        if (-not [string]::IsNullOrWhiteSpace($configuredValue) -and
+            $configuredValue -cne [string]$expectedIdentityEnvironment[$name]) {
+            throw "$name does not match the selected identity for build $Build."
+        }
+    }
+}
+elseif (-not [string]::IsNullOrWhiteSpace($LaunchClientBuildProfile) -and $LaunchClientBuildProfile -cne 'auto') {
+    throw "EVEJS_CLIENT_BUILD_PROFILE does not match uncatalogued build $Build."
 }
 
 function Test-SamePath {
@@ -977,8 +1007,10 @@ function Get-ServerEnvironment {
         EVEJS_SKIP_NPC_STARTUP = '1'
         EVEJS_LOG_LEVEL = $logLevel
     }
-    if ($LegacyEvmClientBuild) {
+    if ($CatalogBuildProfile.Count -eq 1) {
         $environment.EVEJS_CLIENT_BUILD_PROFILE = $LaunchClientBuildProfile
+    }
+    if ($LegacyEvmClientBuild) {
         $environment.EVEJS_LEGACY_EVM_SUI_BRIDGE_PATH = $LegacyEvmBridgeConfigPath
     }
     return $environment

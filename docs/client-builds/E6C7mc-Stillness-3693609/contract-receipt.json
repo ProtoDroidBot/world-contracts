@@ -1,0 +1,129 @@
+{
+  "acceptance": "Extraction and scoped static comparison only; no native stage, gateway enablement, gameplay or Windows launch acceptance.",
+  "baselineComparison": {
+    "complete3640684DescriptorExportAvailable": false,
+    "economy": {
+      "differences": [],
+      "enumsCompared": 0,
+      "matchingMessageSummaries": 37,
+      "messagesCompared": 37,
+      "qualification": "Summary equality is not complete descriptor/dependency/option or runtime behavior parity.",
+      "source": {
+        "bytes": 15939,
+        "path": "server/src/_secondary/express/gatewayServices/economy3640684.proto.json",
+        "sha256": "a19da481ce2f05af4b9ffe5b1ce7d10cffc550b62161dfda27c795ae38618366"
+      }
+    },
+    "scope": "Only checked-in compact shared type and economy message summaries; no complete baseline schema/module diff.",
+    "shared": {
+      "comparisonFields": [
+        "message field names, numbers, scalar/type names, repeated rules",
+        "enum names and numeric values"
+      ],
+      "differences": [
+        {
+          "change": "target-addition",
+          "field": {
+            "label": "LABEL_OPTIONAL",
+            "name": "tenant_wide",
+            "number": 7,
+            "type": "TYPE_BOOL"
+          },
+          "serverPolicy": "Current strict target validation rejects this unsupported notice target; selection does not enable it.",
+          "type": "eve_public.Notice.TargetGroup"
+        }
+      ],
+      "matchingFieldAndEnumShapes": 20,
+      "source": {
+        "bytes": 8705,
+        "path": "server/src/_secondary/express/gatewayServices/frontierContracts3640684.json",
+        "sha256": "7df2be7a64a2a9e5e8fadec4790a1903a0f03688d907f9475d1e86ae29a96556"
+      },
+      "typesCompared": 21
+    }
+  },
+  "format": "evejs-frontier-contract-receipt-v1",
+  "interpreter": {
+    "architecture": "AMD64",
+    "clientArchiveOnImportPath": false,
+    "environment": "_local/frontier-contract-python312",
+    "flags": [
+      "-I",
+      "-B"
+    ],
+    "nativeClientImports": false,
+    "protobufVersion": "6.33.5",
+    "version": "3.12.10"
+  },
+  "outputDirectory": "_local/frontier-contracts/3693609",
+  "outputs": {
+    "frontier-client-modules.json": {
+      "bytes": 16314,
+      "sha256": "04a90033f52850a19cdc42700ea06de4f99b3f68bd83699ed1e15103389eb7a9"
+    },
+    "frontier-contract-index.json": {
+      "bytes": 3346006,
+      "sha256": "df890ccaf1b53f01ab03a40bae24e79cbe25104f98221aa06a43c7fa072da36d"
+    },
+    "frontier-protos.json": {
+      "bytes": 3103065,
+      "sha256": "a1675ec86ec3ab3ad587b4ac9ff5d0fab06446c538b7ded014668862018b8e3c"
+    },
+    "frontier-protos.pb": {
+      "bytes": 744982,
+      "sha256": "0b431e1b2a2016a19d5239adf48ed3af2eae63b8a13db42ceafcf0c444587c06"
+    },
+    "frontier-public-protos.json": {
+      "bytes": 444589,
+      "sha256": "821a04e124fa60605a1216a8390a9b47b588ea8492114b4b5aa89b9d76ca46ac"
+    },
+    "frontier-public-protos.pb": {
+      "bytes": 118039,
+      "sha256": "b67f83c0e077aa589bf4b40fabe7828bdaade4dcc6774a0b55a5acf88c7702df"
+    }
+  },
+  "recorded": "2026-11-12",
+  "repeatDirectory": "_local/frontier-contracts/3693609-repeat",
+  "repeatVerification": {
+    "allSixOutputHashesEqual": true,
+    "excluded": [
+      "frontier-contract-manifest.json generatedAt"
+    ],
+    "outputHashesUnchangedAfterInterpreterIsolation": true,
+    "sourceEqual": true,
+    "summaryEqual": true
+  },
+  "scope": "all-packaged-pb2-with-dependency-closure",
+  "source": {
+    "appName": "FRONTIER",
+    "branch": "//frontier/cycle-7",
+    "build": 3693609,
+    "channel": "stillness",
+    "codeArchive": {
+      "bytes": 118158400,
+      "sha256": "8f2120a476a6b7c4b146d31a732d0eea4b604b4e39ae6705ec03325d3297f512"
+    },
+    "codename": "cycle-7",
+    "nativeBlueName": "blue.pyd",
+    "region": "ccp",
+    "sync": 3693609,
+    "version": "20.04"
+  },
+  "summary": {
+    "clientModules": 291,
+    "dependencyClosureVerified": true,
+    "descriptorFiles": 949,
+    "failedDescriptors": 0,
+    "protoMembers": 949,
+    "publicDependencyClosureFiles": 194,
+    "publicDescriptorFiles": 190
+  },
+  "validation": {
+    "allDescriptorParseFailuresFatal": true,
+    "ambiguousSelectedZIPMembersRejected": true,
+    "arbitraryClientModulesExecuted": false,
+    "atomicPublishRollbackTestsPassed": 4,
+    "descriptorDependencyNames": true,
+    "descriptorPoolTypeAndEnumResolution": true
+  }
+}

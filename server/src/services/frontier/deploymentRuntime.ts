@@ -347,6 +347,7 @@ function readConstructionState(item) {
     completedAtMs: toInt(state.completedAtMs, 0),
     constructionCost: normalizeQuantityMap(state.constructionCost),
     constructionSiteTypeID: toInt(state.constructionSiteTypeID, 0),
+    ...(state.constructionKind === "creation-ship" ? { constructionKind: "creation-ship" } : {}),
     createdAtMs: toInt(state.createdAtMs, 0),
     destinationGateID: toInt(state.destinationGateID, 0),
     durationSeconds: Math.max(0, toInt(state.durationSeconds, 0)),
@@ -451,7 +452,8 @@ function writeConstructionState(item, state, recordIntent = true) {
     if (fuel.quantity === 0 && state.assemblyStatus === ASSEMBLY_STATUS_ONLINE &&
         !require("./networkNodeFuelRuntime").readSuiNetworkNodeFuel(item)) state = { ...state, assemblyStatus: ASSEMBLY_STATUS_OFFLINE };
   }
-  if (recordIntent && Number(info[CONSTRUCTION_INFO_KEY]?.assemblyStatus) !== Number(state.assemblyStatus)) {
+  if (recordIntent && state.constructionKind !== "creation-ship" &&
+      Number(info[CONSTRUCTION_INFO_KEY]?.assemblyStatus) !== Number(state.assemblyStatus)) {
     require("./suiAssemblyState").recordSuiAssemblyStatusIntent(info, state.assemblyStatus);
   }
   info[CONSTRUCTION_INFO_KEY] = {
@@ -569,7 +571,8 @@ function getBuildDefinition(assemblyTypeID) {
       readStaticRows(TABLE.SPACE_COMPONENTS_BY_TYPE),
     );
   }
-  return buildDefinitionsByTypeID.get(toInt(assemblyTypeID, 0)) || null;
+  return buildDefinitionsByTypeID.get(toInt(assemblyTypeID, 0)) ||
+    require("./creationShipBuildRecipes3693609").getCreationShipBuildDefinition(assemblyTypeID);
 }
 
 function listAssemblyDefinitions() {
@@ -1034,6 +1037,10 @@ function validateOwnedConstructionItem(session, itemID) {
   const characterID = getCharacterID(session);
   const item = itemStore.findItemById(itemID);
   const state = readConstructionState(item);
+  if (item && !state && getCompletedCreationBuildDefinition(item)) {
+    return { success: false as const, errorMsg: characterID > 0 && toInt(item.ownerID) === characterID
+      ? "CONSTRUCTION_ALREADY_COMPLETE" : "CONSTRUCTION_SITE_ACCESS_DENIED" };
+  }
   if (!item || !state) {
     return { success: false as const, errorMsg: "CONSTRUCTION_SITE_NOT_FOUND" };
   }
@@ -2450,6 +2457,7 @@ function buildDeployable(session, assemblyTypeID, rawPosition, rawRotation) {
   const state = {
     assemblyStatus: ASSEMBLY_STATUS_UNDER_CONSTRUCTION,
     assemblyTypeID: definition.assemblyTypeID,
+    ...(definition.kind === "creation-ship" ? { constructionKind: "creation-ship" } : {}),
     completeAtMs: 0,
     completedAtMs: 0,
     constructionCost: definition.constructionCost,
@@ -3623,6 +3631,19 @@ function registerNpcAssemblyForFaction(actor, itemID, input: Record<string, any>
 }
 
 function getDepositedItemsByType(session, itemID) {
+  const item = itemStore.findItemById(itemID);
+  const completedDefinition = getCompletedCreationBuildDefinition(item);
+  if (completedDefinition) {
+    if (getCharacterID(session) <= 0 || toInt(item.ownerID) !== getCharacterID(session)) {
+      return { success: false as const, errorMsg: "CONSTRUCTION_SITE_ACCESS_DENIED" };
+    }
+    if (getSolarSystemID(session) <= 0 || toInt(item.locationID) !== getSolarSystemID(session) || toInt(item.flagID) !== 0) {
+      return { success: false as const, errorMsg: "CONSTRUCTION_SITE_NOT_IN_CURRENT_SYSTEM" };
+    }
+    // A stale depot window asks once more after same-ID replacement. The
+    // completion receipt attests the full funded cost, not current ship cargo.
+    return { success: true as const, completed: true, data: { ...completedDefinition.constructionCost } };
+  }
   const validation = validateOwnedConstructionItem(session, itemID);
   if (validation.success === false) {
     return validation;
@@ -3696,6 +3717,12 @@ function completeConstruction(itemID, options: Record<string, any> = {}) {
   clearCompletionTimer(itemID);
   const item = itemStore.findItemById(itemID);
   const state = readConstructionState(item);
+  if (item && !state && getCompletedCreationBuildDefinition(item)) {
+    if (options.session && getCharacterID(options.session) !== toInt(item.ownerID)) {
+      return { success: false as const, errorMsg: "CONSTRUCTION_SITE_ACCESS_DENIED" };
+    }
+    return { success: true as const, data: { item, alreadyComplete: true } };
+  }
   if (!item || !state) {
     return { success: false as const, errorMsg: "CONSTRUCTION_SITE_NOT_FOUND" };
   }
@@ -3728,6 +3755,10 @@ function completeConstruction(itemID, options: Record<string, any> = {}) {
     state.solarSystemID, definition, position, { ignoredItemID: item.itemID },
   );
   if (!clearance.success) return clearance;
+
+  if (definition.kind === "creation-ship") {
+    return completeCreationShipConstruction(item, state, definition, options);
+  }
 
   const durationSeconds = definition.durationSeconds;
   const completedAtMs = Date.now();
@@ -3798,6 +3829,77 @@ function completeConstruction(itemID, options: Record<string, any> = {}) {
     success: true as const,
     data: { item: updateResult.data.item, presentation: spawnResult },
   };
+}
+
+function getCompletedCreationBuildDefinition(item) {
+  if (!item || readConstructionState(item)) return null;
+  const receipt = parseCustomInfo(item.customInfo).evejsFrontierCreationBuild;
+  if (receipt?.version !== 1 || receipt.build !== 3693609 ||
+      Number(receipt.targetTypeID) !== Number(item.typeID) || !(Number(receipt.completedAtMs) > 0)) return null;
+  const definition = require("./creationShipBuildRecipes3693609").getCreationShipBuildDefinition(item.typeID);
+  if (!definition || Number(receipt.constructionSiteTypeID) !== definition.constructionSiteTypeID ||
+      Number(item.categoryID) !== 6 || Number(item.groupID) !== 5128) return null;
+  const creation = require("./creationRuntime").readCreationState(item);
+  return creation && Number(creation.templateTypeID) === Number(item.typeID) && creation.modules.length > 0 ? definition : null;
+}
+
+function completeCreationShipConstruction(item, state, definition, options) {
+  if (state.constructionKind !== "creation-ship" || toInt(item.typeID) !== definition.constructionSiteTypeID) {
+    return { success: false as const, errorMsg: "INVALID_CREATION_CONSTRUCTION" };
+  }
+  const materialPlan = buildConstructionMaterialConsumption(item.itemID, definition.constructionCost, item.ownerID);
+  if (!materialPlan) return { success: false as const, errorMsg: "CONSTRUCTION_MATERIALS_INCOMPLETE" };
+  const metadata = itemStore.getItemMetadata(definition.assemblyTypeID);
+  const completed = itemStore.consumeInventoryItemsAndUpdateItem(materialPlan, item.itemID, current => {
+    const info = parseCustomInfo(current.customInfo);
+    delete info[CONSTRUCTION_INFO_KEY];
+    info.evejsFrontierCreationBuild = { version: 1, build: 3693609, targetTypeID: definition.assemblyTypeID,
+      constructionSiteTypeID: definition.constructionSiteTypeID, completedAtMs: Date.now() };
+    return { ...current, typeID: definition.assemblyTypeID, itemName: metadata.name,
+      spaceRadius: null, customInfo: JSON.stringify(info) };
+  }, { flush: true, initializeCreationForOwner: item.ownerID });
+  if (!completed.success) return completed;
+  const runtime = getSpaceRuntime();
+  let presentation;
+  try {
+    runtime.removeDynamicEntity(state.solarSystemID, item.itemID, { broadcast: false, persistSpaceState: false });
+    presentation = runtime.spawnDynamicInventoryEntity(state.solarSystemID, item.itemID,
+      { broadcast: true, broadcastOptions: { replaceExisting: true } });
+  } catch (error) { presentation = { success: false, errorMsg: error?.message || "CREATION_SPAWN_FAILED" }; }
+  if (!presentation?.success) {
+    const rollback = completed.rollback();
+    if (!rollback.success) {
+      log.warn(`[FrontierDeployment] Creation completion rollback blocked item=${item.itemID} reason=${rollback.errorMsg}`);
+      return { success: false as const, errorMsg: "CREATION_COMPLETION_ROLLBACK_BLOCKED", data: { presentation, rollback } };
+    }
+    let restoredPresentation;
+    try {
+      runtime.removeDynamicEntity(state.solarSystemID, item.itemID, { broadcast: false, persistSpaceState: false });
+      restoredPresentation = runtime.spawnDynamicInventoryEntity(state.solarSystemID, item.itemID,
+        { broadcast: true, broadcastOptions: { replaceExisting: true } });
+    } catch (error) { restoredPresentation = { success: false, errorMsg: error?.message || "CONSTRUCTION_SITE_SPAWN_FAILED" }; }
+    return { success: false as const, errorMsg: "CREATION_SPAWN_FAILED", data: { presentation, rollback, restoredPresentation } };
+  }
+  // Ships do not reconcile assembly energy/fuel. Inventory notifications are
+  // independent observers after the committed ship was successfully presented.
+  const notificationWarnings = [];
+  let ownerSession;
+  try { ownerSession = findAssemblyOwnerSession(options.session, item.ownerID); }
+  catch (error) { notificationWarnings.push({ kind: "owner-session", message: String(error?.message || error) }); }
+  if (ownerSession) for (const change of completed.data.changes || []) {
+    try {
+      const previous = change.previousData || change.previousState || {};
+      const changedItem = change.removed
+        ? itemStore.buildRemovedItemNotificationState(change.previousData || change.item) : change.item;
+      if (changedItem) getCharacterState().emitItemsChangedForSession(ownerSession, changedItem, previous);
+    } catch (error) {
+      notificationWarnings.push({ kind: "inventory-notification", itemID: change.item?.itemID ?? change.previousData?.itemID,
+        message: String(error?.message || error) });
+    }
+  }
+  if (notificationWarnings.length) log.warn(`[FrontierDeployment] Creation ship committed item=${item.itemID}; ${notificationWarnings.length} inventory observers failed`);
+  log.info(`[FrontierDeployment] Creation ship constructed char=${item.ownerID} item=${item.itemID} type=${definition.assemblyTypeID} system=${state.solarSystemID}`);
+  return { success: true as const, data: { item: completed.data.item, presentation, kind: "creation-ship", notificationWarnings } };
 }
 
 function getDismantleGrantUnitVolume(itemType) {
@@ -4090,6 +4192,11 @@ function dismantleAssembly(session, itemID, options: Record<string, any> = {}) {
 }
 
 function cancelConstruction(session, itemID) {
+  const completed = itemStore.findItemById(itemID);
+  if (getCompletedCreationBuildDefinition(completed)) {
+    return { success: false as const, errorMsg: getCharacterID(session) > 0 && getCharacterID(session) === toInt(completed.ownerID)
+      ? "CONSTRUCTION_ALREADY_COMPLETE" : "CONSTRUCTION_SITE_ACCESS_DENIED" };
+  }
   return dismantleAssembly(session, itemID, { requireUnderConstruction: true });
 }
 

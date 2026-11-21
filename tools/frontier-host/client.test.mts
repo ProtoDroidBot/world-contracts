@@ -77,10 +77,73 @@ test("Windows check and process lifecycle remain restricted to the selected clie
   assert.throws(() => clientPlan(REPO, [...stageArgs, "--node", "/tmp/node"], "win32"), /Unknown/);
 });
 
+test("Windows launch forwards isolated game/gateway ports and log root as distinct arguments", () => {
+  const plan = clientPlan(REPO, ["launch", "--build", "3693609", "--server-port", "28600",
+    "--gateway-port", "28603", "--settings-profile", "EveJSFrontier3693609", "--log-root", "C:\\isolated runtime\\client logs"], "win32");
+  assert.deepEqual(plan.args.slice(4), ["-Build", "3693609", "-ServerPort", "28600", "-GatewayPort", "28603",
+    "-SettingsProfile", "EveJSFrontier3693609", "-LogRoot", "C:\\isolated runtime\\client logs"]);
+  for (const name of ["server-port", "gateway-port"]) {
+    for (const value of ["0", "-1", "65536", "1.5", "abc", "9007199254740993"]) {
+      assert.throws(() => clientPlan(REPO, ["launch", "--build", "3693609", `--${name}`, value], "win32"), /TCP port/);
+    }
+    assert.throws(() => clientPlan(REPO, ["launch", "--build", "3693609", `--${name}`, "28600"], "linux"), /Unknown linux/);
+  }
+  assert.throws(() => clientPlan(REPO, ["launch", "--build", "3693609", "--server-port", "28603", "--gateway-port", "28603"], "win32"), /must be different/);
+  assert.throws(() => clientPlan(REPO, ["stage", "--build", "3693609", "--log-root", "C:\\logs"], "win32"), /Unknown win32/);
+});
+
+test("Windows stage, patch and check can explicitly verify files without importing root trust", () => {
+  for (const [action, script] of [["stage", "StageFrontierClient.ps1"],
+    ["patch", "PatchFrontierClientTrust.ps1"], ["check", "PatchFrontierClientTrust.ps1"]]) {
+    const args = [action, "--build", "3693609",
+      ...(action === "stage" ? ["--source-root", "C:\\retail client\\stillness"]
+        : ["--staged-root", "C:\\isolated stages\\3693609"])];
+    const normal = clientPlan(REPO, args, "win32");
+    assert.equal(normal.args.includes("-SkipRootTrust"), false, `${action} keeps normal trust checks`);
+    const selected = clientPlan(REPO, [...args, "--skip-root-trust"], "win32");
+    assert.deepEqual(selected.args, [...normal.args, "-SkipRootTrust"]);
+    assert.equal(selected.args[3], path.join(REPO, script));
+    assert.equal(selected.args.includes("-Check"), action === "check");
+    assert.equal(selected.args.filter(arg => arg === "-SkipRootTrust").length, 1);
+    assert.throws(() => clientPlan(REPO, [...args, "--skip-root-trust", "--skip-root-trust"], "win32"), /Duplicate option/);
+  }
+  assert.match(clientPlan(REPO, ["stage", "--help"], "win32").help,
+    /Windows stage\/patch\/check option:[\s\S]*--skip-root-trust[\s\S]*Launch still requires/);
+});
+
+test("skip-root-trust rejects Windows launch/lifecycle and every Linux client action", () => {
+  for (const action of ["launch", "trust", "status", "stop"]) {
+    assert.throws(() => clientPlan(REPO, [action, "--build", "3693609", "--skip-root-trust"], "win32"),
+      /Unknown win32 client .* option: --skip-root-trust/);
+  }
+  for (const action of ["stage", "patch", "check", "launch", "trust", "status", "stop"]) {
+    assert.throws(() => clientPlan(REPO, [action, "--build", "3693609", "--skip-root-trust"], "linux"),
+      /Unknown linux client .* option: --skip-root-trust/);
+  }
+});
+
 test("client alias accepts --client-root without changing the stage adapter", () => {
   const alias = stageArgs.map(arg => arg === "--source-root" ? "--client-root" : arg);
   assert.deepEqual(clientPlan(REPO, alias, "linux"), clientPlan(REPO, stageArgs, "linux"));
   assert.ok(clientPlan(REPO, stageArgs.map(arg => arg === "/tmp/retail client 世界" ? "help" : arg), "linux").args.includes("help"));
+});
+
+test("optional XMPP port is exact3693609 Windows patch/check only", () => {
+  for (const action of ["patch", "check"]) {
+    const args = [action, "--build", "3693609", "--staged-root", "C:\\stage\\3693609"];
+    const normal = clientPlan(REPO, args, "win32");
+    assert.equal(normal.args.includes("-XmppPort"), false);
+    assert.deepEqual(clientPlan(REPO, [...args, "--xmpp-port", "28605"], "win32").args,
+      [...normal.args, "-XmppPort", "28605"]);
+    for (const port of ["0", "-1", "65536", "bad", "1.5"]) {
+      assert.throws(() => clientPlan(REPO, [...args, "--xmpp-port", port], "win32"), /TCP port/);
+    }
+    assert.throws(() => clientPlan(REPO, [action, "--build", "3640684", "--xmpp-port", "28605"], "win32"), /exact build/);
+    assert.throws(() => clientPlan(REPO, [...args, "--xmpp-port", "28605"], "linux"), /Unknown linux/);
+  }
+  for (const action of ["stage", "launch", "stop", "status"]) {
+    assert.throws(() => clientPlan(REPO, [action, "--build", "3693609", "--xmpp-port", "28605"], "win32"), /Unknown win32/);
+  }
 });
 
 test("Linux and generic shell launchers share host dispatch and preserve argument boundaries", { skip: process.platform !== "linux" }, t => {

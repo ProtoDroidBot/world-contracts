@@ -28,7 +28,7 @@ function normalizePackagedUpdate(update, fallbackStamp = 0) {
   ];
 }
 
-function decodeSerializedActions(serializedActions) {
+function decodeSerializedActions(serializedActions, options: Record<string, any> = {}) {
   if (!Buffer.isBuffer(serializedActions)) {
     throw new TypeError("serializedActions must be a Buffer");
   }
@@ -38,7 +38,7 @@ function decodeSerializedActions(serializedActions) {
 
   let actions;
   try {
-    actions = marshalDecodeExact(serializedActions);
+    actions = marshalDecodeExact(serializedActions, options);
   } catch (error) {
     throw new TypeError("serializedActions must contain a valid marshal stream", {
       cause: error,

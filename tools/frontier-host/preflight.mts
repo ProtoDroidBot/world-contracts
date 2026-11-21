@@ -17,8 +17,11 @@ export function probe(command: string, args: string[]) {
   return result.stdout.trim();
 }
 
-export function resolvePython312(explicit?: string) {
-  const candidates = explicit ? [explicit] : [process.env.EVEJS_FRONTIER_NATIVE_PYTHON312, "python3.12", "python3", "python"].filter(Boolean);
+export function resolvePython312(explicit?: string, repoRoot?: string) {
+  const localPython = repoRoot && path.join(repoRoot, process.platform === "win32"
+    ? "_local/frontier-python312/Scripts/python.exe" : "_local/frontier-python312-linux/bin/python");
+  const candidates = explicit ? [explicit] : [process.env.EVEJS_FRONTIER_NATIVE_PYTHON312,
+    localPython && fs.existsSync(localPython) ? localPython : undefined, "python3.12", "python3", "python"].filter(Boolean);
   const errors: string[] = [];
   for (const candidate of candidates) {
     try {
@@ -63,12 +66,13 @@ export async function doctor(repoRoot: string, options: DoctorOptions) {
   await check("docker", () => probe(process.platform === "win32" ? "docker.exe" : "docker", ["--version"]));
   await check("efctl", () => probe(process.platform === "win32" ? "efctl.exe" : "efctl", ["version"]));
   await check("pnpm", () => {
-    const expected = JSON.parse(fs.readFileSync(path.join(repoRoot, "smart-assembly-control/package.json"), "utf8")).packageManager?.split("@")[1];
-    const actual = probe("pnpm", ["--version"]);
+    const dappRoot = path.join(repoRoot, "smart-assembly-control");
+    const expected = JSON.parse(fs.readFileSync(path.join(dappRoot, "package.json"), "utf8")).packageManager?.split("@")[1];
+    const actual = probe("pnpm", ["--dir", dappRoot, "--version"]);
     if (actual !== expected) throw new Error(`Expected pnpm ${expected}; found ${actual}`);
     return actual;
   });
-  if (!options.serverOnly) await check("native-python312", () => resolvePython312(options.python));
+  if (!options.serverOnly) await check("native-python312", () => resolvePython312(options.python, repoRoot));
   if (options.clientRoot) await check("installed-client", async () => {
     const { discoverFrontierClients, selectBuild } = await import("../frontier-static/lib/frontier-client-discovery.mjs");
     const selected = selectBuild(discoverFrontierClients({ clientRoot: options.clientRoot }), Number(options.build));

@@ -51,6 +51,9 @@ $WindowsRoot = [IO.Path]::GetFullPath(
     (Join-Path $env:LOCALAPPDATA 'EveJS-Frontier\windows')
 )
 $DefaultStageBase = [IO.Path]::GetFullPath((Join-Path $WindowsRoot 'staged-client'))
+if ($Build -eq '3693609') {
+    $DefaultStageBase = [IO.Path]::GetFullPath((Join-Path $RepoRoot '_local\frontier-client-stage'))
+}
 if (-not $StagedRoot) {
     $StagedRoot = Join-Path $DefaultStageBase $Build
 }
@@ -221,11 +224,35 @@ function Get-ServerProcessLabel {
 }
 
 function Read-DappPidMarker {
-    if (-not (Test-Path -LiteralPath $DappPidMarker -PathType Leaf)) {
-        return $null
+    try {
+        $item = Get-Item -LiteralPath $DappPidMarker -Force -ErrorAction Stop
+        if ($item.Attributes -band [IO.FileAttributes]::Directory) {
+            throw "Smart Assembly dApp PID marker is not a file: $DappPidMarker"
+        }
+        if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+            throw "Refusing a reparse-point Smart Assembly dApp PID marker: $DappPidMarker"
+        }
+        $directory = Split-Path -Parent $DappPidMarker
+        while ($directory) {
+            $parent = Get-Item -LiteralPath $directory -Force -ErrorAction Stop
+            if ($parent.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+                throw "Refusing a reparse-point Smart Assembly dApp PID marker path: $directory"
+            }
+            if (Test-SamePath -Left $directory -Right $RepoRoot) { break }
+            $directory = Split-Path -Parent $directory
+        }
+        $raw = Get-Content -LiteralPath $DappPidMarker -Raw -ErrorAction Stop
+    }
+    catch {
+        if ($_.Exception -is [Management.Automation.ItemNotFoundException] -or
+            $_.Exception -is [IO.FileNotFoundException] -or
+            $_.Exception -is [IO.DirectoryNotFoundException]) {
+            return $null
+        }
+        throw
     }
     try {
-        $marker = Get-Content -LiteralPath $DappPidMarker -Raw | ConvertFrom-Json
+        $marker = $raw | ConvertFrom-Json
     }
     catch {
         throw "Smart Assembly dApp PID marker is malformed: $DappPidMarker"
@@ -250,6 +277,29 @@ function Read-DappPidMarker {
         throw "Smart Assembly dApp PID marker is not an exact build-owned process record: $DappPidMarker"
     }
     return $marker
+}
+
+function Remove-MatchingDappPidMarker {
+    param([Parameter(Mandatory)] [object]$Expected)
+    $current = Read-DappPidMarker
+    if ($null -eq $current) { return }
+    if ([int64]$current.pid -ne [int64]$Expected.pid -or
+        [int64]$current.processStartTimeUtcTicks -ne
+        [int64]$Expected.processStartTimeUtcTicks -or
+        -not (Test-SamePath -Left ([string]$current.nodePath) -Right ([string]$Expected.nodePath))) {
+        throw 'The Smart Assembly dApp PID marker changed while stopping; refusing to remove it.'
+    }
+    try {
+        Remove-Item -LiteralPath $DappPidMarker -Force -ErrorAction Stop
+    }
+    catch {
+        if ($_.Exception -is [Management.Automation.ItemNotFoundException] -or
+            $_.Exception -is [IO.FileNotFoundException] -or
+            $_.Exception -is [IO.DirectoryNotFoundException]) {
+            return
+        }
+        throw
+    }
 }
 
 function Get-OwnedDappProcessState {
@@ -418,7 +468,7 @@ elseif ($dappProcessState.State -eq 'stale') {
         Write-Output "[evejs-frontier] Dry run: would remove stale Smart Assembly dApp PID marker for pid=$($dappProcessState.Marker.pid)"
     }
     else {
-        Remove-Item -LiteralPath $DappPidMarker -Force
+        Remove-MatchingDappPidMarker -Expected $dappProcessState.Marker
         Write-Output "[evejs-frontier] Removed stale Smart Assembly dApp PID marker for pid=$($dappProcessState.Marker.pid)."
     }
 }
@@ -438,6 +488,6 @@ else {
     if ($null -ne (Get-Process -Id ([int]$dappProcessState.Marker.pid) -ErrorAction SilentlyContinue)) {
         throw "Marker-owned Smart Assembly dApp PID $($dappProcessState.Marker.pid) is still running; PID marker was retained."
     }
-    Remove-Item -LiteralPath $DappPidMarker -Force
+    Remove-MatchingDappPidMarker -Expected $dappProcessState.Marker
     Write-Output "[evejs-frontier] Stopped marker-owned Smart Assembly dApp pid=$($dappProcessState.Marker.pid)."
 }

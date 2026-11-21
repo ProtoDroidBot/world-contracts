@@ -1,0 +1,70 @@
+{
+  "format": "evejs-3693609-creation-catalog-deployment-validation-v1",
+  "observedAtUTC": "2026-11-12T15:37:06.352Z",
+  "isolation": {
+    "storeDataDir": "D:\\carbonengine-stuff_EF\\EveJS-Frontier\\_local\\test-temp\\evejs-test-store-jNTQNL\\data",
+    "baselineRoot": "D:\\carbonengine-stuff_EF\\EveJS-Frontier\\_local\\frontier-test-temp\\creation-deployment-baseline",
+    "liveStoreMutated": false,
+    "nativeClientLaunched": false,
+    "activeCapsuleChanged": false,
+    "spacePresentation": "Real server entity factory, mocked scene insertion/broadcast; no live scene"
+  },
+  "hulls": [
+    {
+      "typeID": 97520,
+      "constructionSiteTypeID": 96050,
+      "itemID": 1990000001,
+      "moduleItems": 23,
+      "interiorPlacements": 17,
+      "hardpoints": 7,
+      "authoredRootPlacements": 0,
+      "sameItemID": true,
+      "categoryID": 6,
+      "groupID": 5128,
+      "entityKind": "ship",
+      "positiveGetCreation": true
+    },
+    {
+      "typeID": 95276,
+      "constructionSiteTypeID": 97511,
+      "itemID": 1990000029,
+      "moduleItems": 25,
+      "interiorPlacements": 19,
+      "hardpoints": 7,
+      "authoredRootPlacements": 4,
+      "sameItemID": true,
+      "categoryID": 6,
+      "groupID": 5128,
+      "entityKind": "ship",
+      "positiveGetCreation": true
+    },
+    {
+      "typeID": 98269,
+      "constructionSiteTypeID": 98460,
+      "itemID": 1990000060,
+      "moduleItems": 28,
+      "interiorPlacements": 20,
+      "hardpoints": 8,
+      "authoredRootPlacements": 0,
+      "sameItemID": true,
+      "categoryID": 6,
+      "groupID": 5128,
+      "entityKind": "ship",
+      "positiveGetCreation": true
+    },
+    {
+      "typeID": 98324,
+      "constructionSiteTypeID": 98461,
+      "itemID": 1990000094,
+      "moduleItems": 28,
+      "interiorPlacements": 23,
+      "hardpoints": 7,
+      "authoredRootPlacements": 0,
+      "sameItemID": true,
+      "categoryID": 6,
+      "groupID": 5128,
+      "entityKind": "ship",
+      "positiveGetCreation": true
+    }
+  ]
+}

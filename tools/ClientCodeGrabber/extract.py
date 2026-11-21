@@ -7,6 +7,7 @@ Pipeline:  code.ccp (ZIP) -> .pyj (zlib-compressed) -> .pyc (Python 2.7) -> .py 
 
 import os
 import sys
+import importlib.util
 import zlib
 import time
 import shutil
@@ -240,26 +241,11 @@ def decompile_pyc(output_dir, entries, workers=4, verbose=True):
     fail_list = []
     t0 = time.time()
 
-    # Find uncompyle6 executable
-    uncompyle6_cmd = shutil.which("uncompyle6")
-    if not uncompyle6_cmd:
-        import sysconfig
-        from pathlib import Path as _Path
-        user_scripts = _Path(sysconfig.get_path("scripts", "nt_user"))
-        # Try common locations
-        for candidate in [
-            sys.executable.replace("python.exe", "Scripts\\uncompyle6.exe"),
-            sys.executable.replace("python.exe", "Scripts\\uncompyle6"),
-            str(user_scripts / "uncompyle6.exe"),
-            str(user_scripts / "uncompyle6"),
-        ]:
-            if os.path.exists(candidate):
-                uncompyle6_cmd = candidate
-                break
-
-    if not uncompyle6_cmd:
-        phase_error("uncompyle6 not found! Install with: pip install uncompyle6")
+    # Run the dependency with this interpreter, including in virtual environments.
+    if importlib.util.find_spec("uncompyle6") is None:
+        phase_error(f'uncompyle6 not found! Install with: "{sys.executable}" -m pip install uncompyle6')
         return 0, total
+    uncompyle6_cmd = [sys.executable, "-m", "uncompyle6.bin.uncompile"]
 
     print(f"  {BULLET}  Using: {DIM}{uncompyle6_cmd}{RESET}")
     print(f"  {BULLET}  Workers: {DIM}{workers}{RESET}")
@@ -272,7 +258,7 @@ def decompile_pyc(output_dir, entries, workers=4, verbose=True):
 
         try:
             result = subprocess.run(
-                [uncompyle6_cmd, "-o", str(py_path.parent), str(pyc_path)],
+                [*uncompyle6_cmd, "-o", str(py_path.parent), str(pyc_path)],
                 capture_output=True,
                 text=True,
                 timeout=30,

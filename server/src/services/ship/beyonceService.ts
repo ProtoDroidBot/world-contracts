@@ -4,6 +4,8 @@ const path = require("path");
 const BaseService = require(path.join(__dirname, "../baseService"));
 const log = require(path.join(__dirname, "../../utils/logger"));
 const config = require(path.join(__dirname, "../../config"));
+const { isStrafeEnabledForProfile } = require("./strafeCompatibility");
+const { requiresInitialBallparkBind } = require("./destinyCompatibility");
 const {
   buildBoundObjectResponse,
   buildDict,
@@ -368,11 +370,27 @@ function bootstrapSessionBallpark(session, options: Record<string, any> = {}) {
     return spaceRuntime.bootstrapDockedStructureView(session, options);
   }
 
+  if (
+    requiresInitialBallparkBind(session && session.compatibilityProfile, config.clientBuild) &&
+    session?._space?.beyonceBound !== true
+  ) {
+    return false;
+  }
   spaceRuntime.markBeyonceBound(session);
   return spaceRuntime.ensureInitialBallpark(session, options);
 }
 
 function prepareSessionBallpark(session) {
+  // Native 3693609 Michelle._initialize fetches GetFormations before assigning
+  // __bp (AddBallpark lines 301/305). _ApplyDestinyUpdate drops updates while
+  // __bp is None. Park.__init__ only starts its pure moniker Bind afterwards;
+  // Park.SetState then waits for bpReady if that bind races the remaining init.
+  if (
+    session?._space &&
+    requiresInitialBallparkBind(session.compatibilityProfile, config.clientBuild)
+  ) {
+    return true;
+  }
   if (
     isDockedStructureObserverSession(session)
   ) {
@@ -1918,6 +1936,12 @@ class BeyonceService extends BaseService {
       return null;
     }
 
+    if (
+      requiresInitialBallparkBind(session && session.compatibilityProfile, config.clientBuild) &&
+      session?._space?.beyonceBound !== true
+    ) {
+      return null;
+    }
     spaceRuntime.markBeyonceBound(session);
     const scene = spaceRuntime.getSceneForSession(session);
     const egoEntity = scene && scene.getShipEntityForSession(session);
@@ -2730,10 +2754,11 @@ class BeyonceService extends BaseService {
           0,
         ]
       : [0, 0, 0];
+    const enabled = isStrafeEnabledForProfile(config);
     log.info(
-      `[Beyonce] CmdSetStrafingThrust char=${session && session.characterID} thrust=(${thrust.join(", ")}) enabled=${config.strafeEnabled !== false}`,
+      `[Beyonce] CmdSetStrafingThrust char=${session && session.characterID} thrust=(${thrust.join(", ")}) enabled=${enabled}`,
     );
-    if (config.strafeEnabled !== false) {
+    if (enabled) {
       spaceRuntime.setStrafingThrust(session, thrust);
     }
     return null;
@@ -3569,6 +3594,26 @@ class BeyonceService extends BaseService {
     const response = buildBoundObjectResponse(this, args, session, kwargs);
     const responseBuiltMs = Date.now() - startedAtMs;
     const dockedStructureObserverSession = isDockedStructureObserverSession(session);
+    if (
+      !dockedStructureObserverSession &&
+      requiresInitialBallparkBind(session && session.compatibilityProfile, config.clientBuild) &&
+      session?._space?.beyonceBound !== true
+    ) {
+      // The stock Park.InitializeRemoteBallpark binds Moniker('beyonce',
+      // solarsystemID) with no nested call. A bind carrying GetFormations can
+      // still occur before a local park exists and must remain configuration.
+      const systemID = session?._space?.systemID;
+      if (
+        !Array.isArray(args) ||
+        !Number.isSafeInteger(args[0]) ||
+        args[0] <= 0 ||
+        args[0] !== systemID ||
+        (args.length > 1 && args[1] != null)
+      ) {
+        return response;
+      }
+      spaceRuntime.markBeyonceBound(session);
+    }
     // Space login is race-sensitive: if the bind reply reaches the client
     // before the first AddBalls2/SetState bootstrap, the inflight HUD can open
     // against an empty ego-ball state and only recover later via Michelle's

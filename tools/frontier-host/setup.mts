@@ -102,7 +102,7 @@ export async function setup(repoRoot: string, options: SetupOptions) {
   }
   const steps = setupPlan(repoRoot, options);
   if (options.dryRun) return { build: options.build, dryRun: true, steps: steps.map(({ env, ...step }) => ({ ...step, ...(env ? { environmentOverrides: Object.keys(env).filter(key => ["EVEJS_FRONTIER_WINE", "EVEJS_FRONTIER_PYTHON312", "EVEJS_FRONTIER_NATIVE_PYTHON312", "WINEPREFIX"].includes(key)) } : {}) })) };
-  if (!options.serverOnly) options.python = resolvePython312(options.python);
+  if (!options.serverOnly) options.python = resolvePython312(options.python, repoRoot);
   // Resolve the interpreter before installing anything; reconstruct the plan
   // with its verified executable so PATH changes cannot select Python 3.13.
   for (const step of setupPlan(repoRoot, options)) {

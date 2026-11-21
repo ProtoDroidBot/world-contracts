@@ -1,0 +1,942 @@
+{
+  "format": "evejs-3693609-isolated-flight-diagnostic-v1",
+  "sourceBackupSHA256": "30515b796b90b5a14870ce04234a3e536ea1d090e3f1f5328eb53230ef3faf52",
+  "isolation": {
+    "storeRoot": "C:\\Users\\sebor\\AppData\\Local\\Packages\\sandbox.{0b24b38a-e8b4-4853-b2f0-cec1e81fff3e}\\AC\\Temp\\evejs-test-store-uhOMt0",
+    "liveStoreMutated": false,
+    "nativeClientLaunched": false
+  },
+  "qualification": "Reconstructed from saved backup with exact target catalogs. Not a live actor snapshot. An explicit hypothetical D1 load is used only when the source tank was empty.",
+  "reconstructedFuelLoad": false,
+  "fuelQueueBeforeRepair": [
+    {
+      "fuelTypeID": 88335,
+      "quantity": 1964.6981081126144
+    }
+  ],
+  "fuelQueueAfterRepair": [
+    {
+      "fuelTypeID": 88335,
+      "quantity": 1964.6981081126144
+    }
+  ],
+  "moduleIDsPreserved": true,
+  "saved": {
+    "itemID": 9988400000616,
+    "conditionState": {
+      "damage": 0,
+      "charge": 1,
+      "armorDamage": 0,
+      "shieldCharge": 1,
+      "incapacitated": false,
+      "fuelCharge": 1964.6981081126144,
+      "temperature": 2.701076,
+      "externalTemperature": 2.7,
+      "fuelQueue": [
+        {
+          "fuelTypeID": 88335,
+          "quantity": 1964.6981081126144
+        }
+      ],
+      "fuelTypeID": 88335
+    },
+    "fuelProperties": {
+      "totalQuantity": 1964.6981081126144,
+      "fuelTypeCount": 1,
+      "activeFuelTypeID": 88335,
+      "fuelEfficiency": 17,
+      "fuelThermalInefficiency": 4,
+      "fuelContainmentBurden": 3,
+      "fuelVolatility": 0.6
+    },
+    "motion": {
+      "mass": 10200000,
+      "inertia": 0.3,
+      "maxVelocity": 360,
+      "agilitySeconds": 3.06,
+      "alignTime": 4.2420607450268655,
+      "warpSpeedAU": 3
+    },
+    "capacitor": {
+      "capacity": 200,
+      "rechargeRate": 2.4,
+      "ratio": 1
+    },
+    "creationPowerState": {
+      "powerOutput": 15,
+      "powerLoad": 0.4,
+      "capacitorCapacity": 200,
+      "capacitorRechargeRate": 2.4,
+      "capacitorDischargeRate": 300,
+      "blackstartCapacity": 0,
+      "blackstartSolarChargeRate": 0,
+      "warpFuelRate": -0.55,
+      "onlineModuleIDs": [
+        9988400000626,
+        9988400000627,
+        9988400000628,
+        9988400000629,
+        9988400000630,
+        9988400000631,
+        9988400000632,
+        9988400000633,
+        9988400000634,
+        9988400000635,
+        9988400000636,
+        9988400000637,
+        9988400000642
+      ],
+      "propulsionModuleIDs": [
+        9988400000626
+      ]
+    },
+    "attributes": {
+      "4": 10200000,
+      "11": 15,
+      "15": 0.4,
+      "37": 360,
+      "55": 2.4,
+      "70": 0.3,
+      "482": 200,
+      "5633": 2000,
+      "5634": 0,
+      "5640": -0.55,
+      "6250": 1800000000,
+      "6251": 4600000,
+      "6493": 17,
+      "6494": 4,
+      "6495": 3,
+      "6496": 0.6
+    },
+    "modifiers": [
+      {
+        "modifiedAttributeID": 6250,
+        "operation": 4,
+        "value": 2,
+        "stackingPenalized": false
+      },
+      {
+        "modifiedAttributeID": 6251,
+        "operation": 2,
+        "value": 4600000,
+        "stackingPenalized": false
+      },
+      {
+        "modifiedAttributeID": 6250,
+        "operation": 2,
+        "value": 150000000,
+        "stackingPenalized": false
+      },
+      {
+        "modifiedAttributeID": 6250,
+        "operation": 2,
+        "value": 150000000,
+        "stackingPenalized": false
+      },
+      {
+        "modifiedAttributeID": 6250,
+        "operation": 2,
+        "value": 150000000,
+        "stackingPenalized": false
+      },
+      {
+        "modifiedAttributeID": 6250,
+        "operation": 2,
+        "value": 150000000,
+        "stackingPenalized": false
+      },
+      {
+        "modifiedAttributeID": 6250,
+        "operation": 2,
+        "value": 150000000,
+        "stackingPenalized": false
+      },
+      {
+        "modifiedAttributeID": 6250,
+        "operation": 2,
+        "value": 150000000,
+        "stackingPenalized": false
+      },
+      {
+        "modifiedAttributeID": 482,
+        "operation": 2,
+        "value": 100,
+        "stackingPenalized": false
+      },
+      {
+        "modifiedAttributeID": 482,
+        "operation": 2,
+        "value": 100,
+        "stackingPenalized": false
+      },
+      {
+        "modifiedAttributeID": 6250,
+        "operation": -1,
+        "value": 0,
+        "stackingPenalized": false
+      },
+      {
+        "modifiedAttributeID": 37,
+        "operation": 2,
+        "value": 1800000000,
+        "stackingPenalized": false
+      },
+      {
+        "modifiedAttributeID": 37,
+        "operation": 4,
+        "value": 2e-7,
+        "stackingPenalized": false
+      }
+    ],
+    "modules": [
+      {
+        "itemID": 9988400000620,
+        "typeID": 95315,
+        "online": false,
+        "effects": [
+          3810
+        ],
+        "attrs": {
+          "30": 0
+        }
+      },
+      {
+        "itemID": 9988400000621,
+        "typeID": 95315,
+        "online": false,
+        "effects": [
+          3810
+        ],
+        "attrs": {
+          "30": 0
+        }
+      },
+      {
+        "itemID": 9988400000622,
+        "typeID": 95315,
+        "online": false,
+        "effects": [
+          3810
+        ],
+        "attrs": {
+          "30": 0
+        }
+      },
+      {
+        "itemID": 9988400000623,
+        "typeID": 95315,
+        "online": false,
+        "effects": [
+          3810
+        ],
+        "attrs": {
+          "30": 0
+        }
+      },
+      {
+        "itemID": 9988400000624,
+        "typeID": 95315,
+        "online": false,
+        "effects": [
+          3810
+        ],
+        "attrs": {
+          "30": 0
+        }
+      },
+      {
+        "itemID": 9988400000625,
+        "typeID": 95315,
+        "online": false,
+        "effects": [
+          3810
+        ],
+        "attrs": {
+          "30": 0
+        }
+      },
+      {
+        "itemID": 9988400000626,
+        "typeID": 95320,
+        "online": true,
+        "effects": [
+          16,
+          12912,
+          12914,
+          12917,
+          13038
+        ],
+        "attrs": {
+          "30": 0.1,
+          "5640": -0.55,
+          "6252": 2,
+          "6254": 4600000,
+          "6413": 10,
+          "6414": 4,
+          "6415": 12,
+          "6416": 0
+        }
+      },
+      {
+        "itemID": 9988400000627,
+        "typeID": 95326,
+        "online": true,
+        "effects": [
+          16,
+          12910
+        ],
+        "attrs": {
+          "30": 0,
+          "6253": 150000000
+        }
+      },
+      {
+        "itemID": 9988400000628,
+        "typeID": 95326,
+        "online": true,
+        "effects": [
+          16,
+          12910
+        ],
+        "attrs": {
+          "30": 0,
+          "6253": 150000000
+        }
+      },
+      {
+        "itemID": 9988400000629,
+        "typeID": 95326,
+        "online": true,
+        "effects": [
+          16,
+          12910
+        ],
+        "attrs": {
+          "30": 0,
+          "6253": 150000000
+        }
+      },
+      {
+        "itemID": 9988400000630,
+        "typeID": 95326,
+        "online": true,
+        "effects": [
+          16,
+          12910
+        ],
+        "attrs": {
+          "30": 0,
+          "6253": 150000000
+        }
+      },
+      {
+        "itemID": 9988400000631,
+        "typeID": 95326,
+        "online": true,
+        "effects": [
+          16,
+          12910
+        ],
+        "attrs": {
+          "30": 0,
+          "6253": 150000000
+        }
+      },
+      {
+        "itemID": 9988400000632,
+        "typeID": 95326,
+        "online": true,
+        "effects": [
+          16,
+          12910
+        ],
+        "attrs": {
+          "30": 0,
+          "6253": 150000000
+        }
+      },
+      {
+        "itemID": 9988400000633,
+        "typeID": 95325,
+        "online": true,
+        "effects": [
+          16,
+          12921,
+          12922
+        ],
+        "attrs": {
+          "11": 150,
+          "30": 0,
+          "55": 1.2,
+          "482": 100
+        }
+      },
+      {
+        "itemID": 9988400000634,
+        "typeID": 95325,
+        "online": true,
+        "effects": [
+          16,
+          12921,
+          12922
+        ],
+        "attrs": {
+          "11": 150,
+          "30": 0,
+          "55": 1.2,
+          "482": 100
+        }
+      },
+      {
+        "itemID": 9988400000635,
+        "typeID": 95303,
+        "online": true,
+        "effects": [
+          16
+        ],
+        "attrs": {
+          "30": 0.1
+        }
+      },
+      {
+        "itemID": 9988400000636,
+        "typeID": 95318,
+        "online": true,
+        "effects": [
+          16,
+          3782
+        ],
+        "attrs": {
+          "11": 15,
+          "30": 0
+        }
+      },
+      {
+        "itemID": 9988400000637,
+        "typeID": 95323,
+        "online": true,
+        "effects": [
+          16,
+          12919
+        ],
+        "attrs": {
+          "30": 0.1
+        }
+      },
+      {
+        "itemID": 9988400000638,
+        "typeID": 95324,
+        "online": false,
+        "effects": [
+          12094
+        ],
+        "attrs": {
+          "30": 0
+        }
+      },
+      {
+        "itemID": 9988400000639,
+        "typeID": 95324,
+        "online": false,
+        "effects": [
+          12094
+        ],
+        "attrs": {
+          "30": 0
+        }
+      },
+      {
+        "itemID": 9988400000640,
+        "typeID": 95324,
+        "online": false,
+        "effects": [
+          12094
+        ],
+        "attrs": {
+          "30": 0
+        }
+      },
+      {
+        "itemID": 9988400000641,
+        "typeID": 95324,
+        "online": false,
+        "effects": [
+          12094
+        ],
+        "attrs": {
+          "30": 0
+        }
+      },
+      {
+        "itemID": 9988400000642,
+        "typeID": 96676,
+        "online": true,
+        "effects": [
+          16
+        ],
+        "attrs": {
+          "30": 0.1
+        }
+      }
+    ]
+  },
+  "loaded": {
+    "itemID": 9988400000616,
+    "conditionState": {
+      "damage": 0,
+      "charge": 1,
+      "armorDamage": 0,
+      "shieldCharge": 1,
+      "incapacitated": false,
+      "fuelCharge": 1964.6981081126144,
+      "temperature": 2.701076,
+      "externalTemperature": 2.7,
+      "fuelQueue": [
+        {
+          "fuelTypeID": 88335,
+          "quantity": 1964.6981081126144
+        }
+      ],
+      "fuelTypeID": 88335
+    },
+    "fuelProperties": {
+      "totalQuantity": 1964.6981081126144,
+      "fuelTypeCount": 1,
+      "activeFuelTypeID": 88335,
+      "fuelEfficiency": 17,
+      "fuelThermalInefficiency": 4,
+      "fuelContainmentBurden": 3,
+      "fuelVolatility": 0.6
+    },
+    "motion": {
+      "mass": 10200000,
+      "inertia": 0.3,
+      "maxVelocity": 360,
+      "agilitySeconds": 3.06,
+      "alignTime": 4.2420607450268655,
+      "warpSpeedAU": 3
+    },
+    "capacitor": {
+      "capacity": 200,
+      "rechargeRate": 2.4,
+      "ratio": 1
+    },
+    "creationPowerState": {
+      "powerOutput": 15,
+      "powerLoad": 0.4,
+      "capacitorCapacity": 200,
+      "capacitorRechargeRate": 2.4,
+      "capacitorDischargeRate": 300,
+      "blackstartCapacity": 0,
+      "blackstartSolarChargeRate": 0,
+      "warpFuelRate": -0.55,
+      "onlineModuleIDs": [
+        9988400000626,
+        9988400000627,
+        9988400000628,
+        9988400000629,
+        9988400000630,
+        9988400000631,
+        9988400000632,
+        9988400000633,
+        9988400000634,
+        9988400000635,
+        9988400000636,
+        9988400000637,
+        9988400000642
+      ],
+      "propulsionModuleIDs": [
+        9988400000626
+      ]
+    },
+    "attributes": {
+      "4": 10200000,
+      "11": 15,
+      "15": 0.4,
+      "37": 360,
+      "55": 2.4,
+      "70": 0.3,
+      "482": 200,
+      "5633": 2000,
+      "5634": 0,
+      "5640": -0.55,
+      "6250": 1800000000,
+      "6251": 4600000,
+      "6493": 17,
+      "6494": 4,
+      "6495": 3,
+      "6496": 0.6
+    },
+    "modifiers": [
+      {
+        "modifiedAttributeID": 6250,
+        "operation": 4,
+        "value": 2,
+        "stackingPenalized": false
+      },
+      {
+        "modifiedAttributeID": 6251,
+        "operation": 2,
+        "value": 4600000,
+        "stackingPenalized": false
+      },
+      {
+        "modifiedAttributeID": 6250,
+        "operation": 2,
+        "value": 150000000,
+        "stackingPenalized": false
+      },
+      {
+        "modifiedAttributeID": 6250,
+        "operation": 2,
+        "value": 150000000,
+        "stackingPenalized": false
+      },
+      {
+        "modifiedAttributeID": 6250,
+        "operation": 2,
+        "value": 150000000,
+        "stackingPenalized": false
+      },
+      {
+        "modifiedAttributeID": 6250,
+        "operation": 2,
+        "value": 150000000,
+        "stackingPenalized": false
+      },
+      {
+        "modifiedAttributeID": 6250,
+        "operation": 2,
+        "value": 150000000,
+        "stackingPenalized": false
+      },
+      {
+        "modifiedAttributeID": 6250,
+        "operation": 2,
+        "value": 150000000,
+        "stackingPenalized": false
+      },
+      {
+        "modifiedAttributeID": 482,
+        "operation": 2,
+        "value": 100,
+        "stackingPenalized": false
+      },
+      {
+        "modifiedAttributeID": 482,
+        "operation": 2,
+        "value": 100,
+        "stackingPenalized": false
+      },
+      {
+        "modifiedAttributeID": 6250,
+        "operation": -1,
+        "value": 0,
+        "stackingPenalized": false
+      },
+      {
+        "modifiedAttributeID": 37,
+        "operation": 2,
+        "value": 1800000000,
+        "stackingPenalized": false
+      },
+      {
+        "modifiedAttributeID": 37,
+        "operation": 4,
+        "value": 2e-7,
+        "stackingPenalized": false
+      }
+    ],
+    "modules": [
+      {
+        "itemID": 9988400000620,
+        "typeID": 95315,
+        "online": false,
+        "effects": [
+          3810
+        ],
+        "attrs": {
+          "30": 0
+        }
+      },
+      {
+        "itemID": 9988400000621,
+        "typeID": 95315,
+        "online": false,
+        "effects": [
+          3810
+        ],
+        "attrs": {
+          "30": 0
+        }
+      },
+      {
+        "itemID": 9988400000622,
+        "typeID": 95315,
+        "online": false,
+        "effects": [
+          3810
+        ],
+        "attrs": {
+          "30": 0
+        }
+      },
+      {
+        "itemID": 9988400000623,
+        "typeID": 95315,
+        "online": false,
+        "effects": [
+          3810
+        ],
+        "attrs": {
+          "30": 0
+        }
+      },
+      {
+        "itemID": 9988400000624,
+        "typeID": 95315,
+        "online": false,
+        "effects": [
+          3810
+        ],
+        "attrs": {
+          "30": 0
+        }
+      },
+      {
+        "itemID": 9988400000625,
+        "typeID": 95315,
+        "online": false,
+        "effects": [
+          3810
+        ],
+        "attrs": {
+          "30": 0
+        }
+      },
+      {
+        "itemID": 9988400000626,
+        "typeID": 95320,
+        "online": true,
+        "effects": [
+          16,
+          12912,
+          12914,
+          12917,
+          13038
+        ],
+        "attrs": {
+          "30": 0.1,
+          "5640": -0.55,
+          "6252": 2,
+          "6254": 4600000,
+          "6413": 10,
+          "6414": 4,
+          "6415": 12,
+          "6416": 0
+        }
+      },
+      {
+        "itemID": 9988400000627,
+        "typeID": 95326,
+        "online": true,
+        "effects": [
+          16,
+          12910
+        ],
+        "attrs": {
+          "30": 0,
+          "6253": 150000000
+        }
+      },
+      {
+        "itemID": 9988400000628,
+        "typeID": 95326,
+        "online": true,
+        "effects": [
+          16,
+          12910
+        ],
+        "attrs": {
+          "30": 0,
+          "6253": 150000000
+        }
+      },
+      {
+        "itemID": 9988400000629,
+        "typeID": 95326,
+        "online": true,
+        "effects": [
+          16,
+          12910
+        ],
+        "attrs": {
+          "30": 0,
+          "6253": 150000000
+        }
+      },
+      {
+        "itemID": 9988400000630,
+        "typeID": 95326,
+        "online": true,
+        "effects": [
+          16,
+          12910
+        ],
+        "attrs": {
+          "30": 0,
+          "6253": 150000000
+        }
+      },
+      {
+        "itemID": 9988400000631,
+        "typeID": 95326,
+        "online": true,
+        "effects": [
+          16,
+          12910
+        ],
+        "attrs": {
+          "30": 0,
+          "6253": 150000000
+        }
+      },
+      {
+        "itemID": 9988400000632,
+        "typeID": 95326,
+        "online": true,
+        "effects": [
+          16,
+          12910
+        ],
+        "attrs": {
+          "30": 0,
+          "6253": 150000000
+        }
+      },
+      {
+        "itemID": 9988400000633,
+        "typeID": 95325,
+        "online": true,
+        "effects": [
+          16,
+          12921,
+          12922
+        ],
+        "attrs": {
+          "11": 150,
+          "30": 0,
+          "55": 1.2,
+          "482": 100
+        }
+      },
+      {
+        "itemID": 9988400000634,
+        "typeID": 95325,
+        "online": true,
+        "effects": [
+          16,
+          12921,
+          12922
+        ],
+        "attrs": {
+          "11": 150,
+          "30": 0,
+          "55": 1.2,
+          "482": 100
+        }
+      },
+      {
+        "itemID": 9988400000635,
+        "typeID": 95303,
+        "online": true,
+        "effects": [
+          16
+        ],
+        "attrs": {
+          "30": 0.1
+        }
+      },
+      {
+        "itemID": 9988400000636,
+        "typeID": 95318,
+        "online": true,
+        "effects": [
+          16,
+          3782
+        ],
+        "attrs": {
+          "11": 15,
+          "30": 0
+        }
+      },
+      {
+        "itemID": 9988400000637,
+        "typeID": 95323,
+        "online": true,
+        "effects": [
+          16,
+          12919
+        ],
+        "attrs": {
+          "30": 0.1
+        }
+      },
+      {
+        "itemID": 9988400000638,
+        "typeID": 95324,
+        "online": false,
+        "effects": [
+          12094
+        ],
+        "attrs": {
+          "30": 0
+        }
+      },
+      {
+        "itemID": 9988400000639,
+        "typeID": 95324,
+        "online": false,
+        "effects": [
+          12094
+        ],
+        "attrs": {
+          "30": 0
+        }
+      },
+      {
+        "itemID": 9988400000640,
+        "typeID": 95324,
+        "online": false,
+        "effects": [
+          12094
+        ],
+        "attrs": {
+          "30": 0
+        }
+      },
+      {
+        "itemID": 9988400000641,
+        "typeID": 95324,
+        "online": false,
+        "effects": [
+          12094
+        ],
+        "attrs": {
+          "30": 0
+        }
+      },
+      {
+        "itemID": 9988400000642,
+        "typeID": 96676,
+        "online": true,
+        "effects": [
+          16
+        ],
+        "attrs": {
+          "30": 0.1
+        }
+      }
+    ]
+  }
+}

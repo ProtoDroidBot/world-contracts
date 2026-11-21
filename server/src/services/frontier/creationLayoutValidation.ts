@@ -24,7 +24,15 @@ type CreationStaticResolvers = {
   getModule?: (typeID: number) => any;
   getPart?: (graphicID: number) => any;
   getTemplate?: (typeID: number) => any;
+  clientBuild?: number;
+  compatibilityProfile?: string;
 };
+
+function uses369Layout(options: CreationStaticResolvers = {}) {
+  const config = require("../../config");
+  return Number(options.clientBuild ?? config.clientBuild) === 3693609 &&
+    String(options.compatibilityProfile ?? config.clientCompatibilityProfile).trim().toLowerCase() === "frontier";
+}
 
 function toFiniteNumber(value, fallback = 0) {
   const numeric = Number(value);
@@ -153,7 +161,32 @@ function transformCreationCellOffsets(cells, rotation: Record<string, any> = {})
   ));
 }
 
-function isInteriorModule(definition) {
+function moduleCells369(definition) {
+  const occupancy = definition && definition.occupancy;
+  const dimensions = occupancy && [occupancy.length, occupancy.width, occupancy.height];
+  if (!dimensions || !dimensions.every(value => Number.isSafeInteger(value) && value > 0)) return null;
+  const cells = [];
+  for (let x = 0; x < dimensions[0]; x += 1)
+    for (let y = 0; y < dimensions[1]; y += 1)
+      for (let z = 0; z < dimensions[2]; z += 1) cells.push({ x, y, z });
+  return cells;
+}
+
+function rotate369Cells(cells, rotation) {
+  const turns = [rotation.x, rotation.y, rotation.z].map(normalizeQuarterTurn);
+  if (turns.some(value => value === null)) return null;
+  return cells.map(cell => {
+    let { x, y, z } = cell;
+    for (let n = 0; n < turns[0] / 90; n += 1) [y, z] = [-z, y];
+    for (let n = 0; n < turns[1] / 90; n += 1) [x, z] = [z, -x];
+    for (let n = 0; n < turns[2] / 90; n += 1) [x, y] = [-y, x];
+    return [x, y, z].map(value => Object.is(value, -0) ? 0 : value);
+  });
+}
+
+function isInteriorModule(definition, target369 = false) {
+  if (target369) return Boolean(definition && definition.placement &&
+    !Array.isArray(definition.placement.compatible_hardpoints) && moduleCells369(definition));
   return Boolean(
     definition &&
     definition.placement &&
@@ -174,8 +207,9 @@ function partReference(template, partID) {
   return template && template.parts && template.parts[String(partID)];
 }
 
-function partGraphicID(template, partID) {
+function partGraphicID(template, partID, target369 = false) {
   const reference = partReference(template, partID);
+  if (target369) return toPositiveInteger(reference && reference.type_id);
   return toPositiveInteger(reference && (reference.graphic_id ?? reference.graphicID));
 }
 
@@ -299,6 +333,7 @@ function validateCreationLayout(
   options: CreationStaticResolvers = {},
 ) {
   const diagnostics: CreationLayoutDiagnostic[] = [];
+  const target369 = uses369Layout(options);
   const resolvers = validationResolvers(options);
   if (!state || typeof state !== "object") {
     return [blocker("invalid_post_commit_state", null, {
@@ -380,7 +415,7 @@ function validateCreationLayout(
     if (!definition) {
       continue;
     }
-    const interior = isInteriorModule(definition);
+    const interior = isInteriorModule(definition, target369);
     const exterior = isExteriorModule(definition);
     const placement = placementsByID.get(itemID);
     if (!interior && !exterior) {
@@ -405,8 +440,8 @@ function validateCreationLayout(
       continue;
     }
 
-    const partID = toPositiveInteger(placement.partID);
-    const graphicID = partGraphicID(template, partID);
+    const partID = target369 ? (placement.partID == null ? -1 : toNonNegativeInteger(placement.partID)) : toPositiveInteger(placement.partID);
+    const graphicID = partGraphicID(template, partID, target369);
     const part = graphicID > 0 ? resolvers.getPart(graphicID) : null;
     if (!part) {
       diagnostics.push(blocker("invalid_part", itemID, {
@@ -419,9 +454,10 @@ function validateCreationLayout(
     const rotation = placement.rotation && typeof placement.rotation === "object"
       ? placement.rotation
       : {};
-    const rotationX = normalizeReflection(rotation.x);
-    const rotationY = normalizeReflection(rotation.y);
+    const rotationX = target369 ? normalizeQuarterTurn(rotation.x) : normalizeReflection(rotation.x);
+    const rotationY = target369 ? normalizeQuarterTurn(rotation.y) : normalizeReflection(rotation.y);
     const rotationZ = normalizeQuarterTurn(rotation.z);
+    const moduleCells = target369 ? moduleCells369(definition) : definition.placement.occupancy.cells;
     const coordinatesValid = [placement.x, placement.y, placement.z]
       .every(isIntegerCoordinate);
     if (
@@ -429,7 +465,7 @@ function validateCreationLayout(
       rotationX === null ||
       rotationY === null ||
       rotationZ === null ||
-      !Array.isArray(definition.placement.occupancy.cells)
+      !Array.isArray(moduleCells)
     ) {
       diagnostics.push(blocker("invalid_placement", itemID, {
         reason: "UNSUPPORTED_GRID_TRANSFORM",
@@ -441,12 +477,12 @@ function validateCreationLayout(
     const available = new Set(
       (Array.isArray(part.cells) ? part.cells : [])
         .filter((cell) => isIntegerCoordinate(cell && cell.x) &&
-          isIntegerCoordinate(cell && cell.y))
-        .map((cell) => `${Number(cell.x)}:${Number(cell.y)}:0`),
+          isIntegerCoordinate(cell && cell.y) && (!target369 || isIntegerCoordinate(cell && cell.z)))
+        .map((cell) => `${Number(cell.x)}:${Number(cell.y)}:${target369 ? Number(cell.z) : 0}`),
     );
     const absoluteCells: Array<[number, number, number]> = [];
     let invalidCell = false;
-    for (const cell of definition.placement.occupancy.cells) {
+    for (const cell of moduleCells) {
       if (!isIntegerCoordinate(cell && cell.x) ||
         !isIntegerCoordinate(cell && cell.y)) {
         diagnostics.push(blocker("invalid_post_commit_state", itemID, {
@@ -457,10 +493,9 @@ function validateCreationLayout(
         break;
       }
     }
-    const transformedCells = invalidCell ? null : transformCreationCellOffsets(
-      definition.placement.occupancy.cells,
-      { x: rotationX, y: rotationY, z: rotationZ },
-    );
+    const transformedCells = invalidCell ? null : target369
+      ? rotate369Cells(moduleCells, rotation)
+      : transformCreationCellOffsets(moduleCells, { x: rotationX, y: rotationY, z: rotationZ });
     if (!transformedCells) {
       continue;
     }
@@ -525,7 +560,7 @@ function validateCreationLayout(
       Array.isArray(providerDefinition.placement.hardpoints)
       ? providerDefinition.placement.hardpoints
       : [];
-    if (!provider || !isInteriorModule(providerDefinition) ||
+    if (!provider || !isInteriorModule(providerDefinition, target369) ||
       hardpointIndex < 0 || !declared[hardpointIndex]) {
       diagnostics.push(blocker("no_hardpoint", interiorItemID || null, {
         hardpoint_index: hardpointIndex,
@@ -542,8 +577,8 @@ function validateCreationLayout(
     }
     seenProviderSlots.set(providerSlot, hardpointListIndex);
 
-    const partID = toPositiveInteger(hardpoint && hardpoint.partID);
-    const graphicID = partGraphicID(template, partID);
+    const partID = target369 ? (hardpoint?.partID == null ? -1 : toNonNegativeInteger(hardpoint.partID)) : toPositiveInteger(hardpoint && hardpoint.partID);
+    const graphicID = partGraphicID(template, partID, target369);
     const part = graphicID > 0 ? resolvers.getPart(graphicID) : null;
     if (!part) {
       diagnostics.push(blocker("invalid_part", interiorItemID, {
@@ -635,7 +670,7 @@ function validateCreationLayout(
   }
 
   for (const [itemID, definition] of definitionsByID.entries()) {
-    if (!isInteriorModule(definition)) {
+    if (!isInteriorModule(definition, target369)) {
       continue;
     }
     const declared = definition.placement &&
@@ -747,6 +782,9 @@ function validateCreationTemplateLayout(
 }
 
 module.exports = {
+  isInteriorCreationModule(definition, options = {}) { return isInteriorModule(definition, uses369Layout(options)); },
+  moduleCells369,
+  rotate369Cells,
   HARDPOINT_POSITION_TOLERANCE_SQ,
   buildCreationValidationStateFromTemplate,
   rotateCreationCellOffset,

@@ -2,6 +2,7 @@
 Object.defineProperty(exports, "__esModule", { value: true });
 const { createHash } = require("node:crypto");
 const { serialize } = require("node:v8");
+const { usesFrontier3693609WireProfile } = require("../stream/frontier3693609WireProfile");
 const { DESTINY_CONTRACTS, } = require("../authority/destinyContracts");
 const { entityIDsEqual, normalizeEntityID, requireEntityID, } = require("../identity/entityID");
 const { createDestinyDeliveryTransaction, isDestinyDeliveryTransactionGenerationCurrent, } = require("./deliveryTransaction");
@@ -27,6 +28,11 @@ const SAME_SCENE_SHIP_HANDOFF_PAYLOAD_NAMES = Object.freeze([
     "SetMaxSpeed",
     "SetBallAgility",
     "OnSlimItemChange",
+]);
+const FRONTIER_3693609_HANDOFF_PROFILE = "frontier-3693609-crdata";
+const FRONTIER_3693609_HANDOFF_PAYLOAD_NAMES = Object.freeze([
+    "SetBallInteractive", "Stop", "SetMaxSpeed", "SetBallAgility",
+    "SetBallInteractive", "SetMaxSpeed", "SetBallAgility",
 ]);
 function freezeSameSceneShipHandoffAuthoredValue(value, visiting = new WeakSet(), frozen = new WeakSet()) {
     if (value === null || typeof value !== "object") {
@@ -174,6 +180,9 @@ function buildSameSceneShipHandoffSendOptions(baseOptions = {}, details = {}) {
         authoredStamp: normalizeDestinyStamp(details.stamp),
         previousEntityID: requireEntityID(details.previousEntityID, "sameSceneShipHandoff.previousEntityID"),
         boardedEntityID: requireEntityID(details.boardedEntityID, "sameSceneShipHandoff.boardedEntityID"),
+        wireProfile: usesFrontier3693609WireProfile(details)
+            ? FRONTIER_3693609_HANDOFF_PROFILE
+            : "legacy-slim",
     };
     Object.defineProperties(capability, {
         [SAME_SCENE_SHIP_HANDOFF_CAPABILITY_BRAND]: {
@@ -214,6 +223,9 @@ function buildFollowingTeardownSendOptions(options = {}) {
     const handoffCapability = getSameSceneShipHandoffCapability(options.handoffSendOptions);
     if (!handoffCapability) {
         throw new TypeError("following teardown requires same-scene handoff provenance");
+    }
+    if (handoffCapability.wireProfile === FRONTIER_3693609_HANDOFF_PROFILE) {
+        throw new TypeError("3693609 boarding retains the previous capsule and does not authorize teardown");
     }
     const entityID = requireEntityID(options.entityID, "followingTeardown.entityID");
     if (!entityIDsEqual(entityID, handoffCapability.previousEntityID)) {
@@ -370,12 +382,20 @@ function getPayloadArguments(update) {
         : null;
 }
 function isExactSameSceneShipHandoffGroup(updates, capability) {
+    const frontier3693609 = capability?.wireProfile === FRONTIER_3693609_HANDOFF_PROFILE;
+    const payloadNames = frontier3693609
+        ? FRONTIER_3693609_HANDOFF_PAYLOAD_NAMES
+        : SAME_SCENE_SHIP_HANDOFF_PAYLOAD_NAMES;
     if (!Array.isArray(updates) ||
-        updates.length !== SAME_SCENE_SHIP_HANDOFF_PAYLOAD_NAMES.length ||
+        updates.length !== payloadNames.length ||
         !capability) {
         return false;
     }
-    const expectedEntityIDs = [
+    const expectedEntityIDs = frontier3693609 ? [
+        capability.previousEntityID, capability.previousEntityID,
+        capability.previousEntityID, capability.previousEntityID,
+        capability.boardedEntityID, capability.boardedEntityID, capability.boardedEntityID,
+    ] : [
         capability.previousEntityID,
         capability.previousEntityID,
         capability.previousEntityID,
@@ -398,7 +418,7 @@ function isExactSameSceneShipHandoffGroup(updates, capability) {
         const args = getPayloadArguments(update);
         if (!Array.isArray(payload) ||
             payload !== authoredActionPayloads[index] ||
-            payload[0] !== SAME_SCENE_SHIP_HANDOFF_PAYLOAD_NAMES[index] ||
+            payload[0] !== payloadNames[index] ||
             !args ||
             !entityIDsEqual(args[0], expectedEntityIDs[index]) ||
             !hasDestinyStamp(update.stamp) ||
@@ -407,7 +427,7 @@ function isExactSameSceneShipHandoffGroup(updates, capability) {
         }
     }
     return Number(getPayloadArguments(updates[0])[1]) === 0 &&
-        Number(getPayloadArguments(updates[5])[1]) === 1 &&
+        Number(getPayloadArguments(updates[frontier3693609 ? 4 : 5])[1]) === 1 &&
         buildSameSceneShipHandoffActionFingerprint(updates, capability.authoredStamp) === capability[SAME_SCENE_SHIP_HANDOFF_AUTHORED_ACTION_FINGERPRINT];
 }
 function getPureSingleRemoveBallsEntityID(updates = []) {

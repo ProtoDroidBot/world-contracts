@@ -21,6 +21,7 @@ const { MACHONETMSG_TYPE } = require(path.join(__dirname, "../common/packetTypes
 const { encodeAddress } = require(path.join(__dirname, "../common/machoAddress"));
 const config = require(path.join(__dirname, "../config"));
 const { normalizeDogmaNotificationForProfile } = require(path.join(__dirname, "../services/dogma/dogmaInfoCompatibility"));
+const { translateDestinyNotificationForProfile } = require(path.join(__dirname, "../space/destiny/stream/actionWireCompatibility"));
 const { composeSessionRoleMask, } = require(path.join(__dirname, "../services/account/accountRoleProfiles"));
 const sessionChangeDebugPath = path.join(__dirname, "../../logs/session-change-debug.log");
 const SESSION_CHANGE_ALLOWED_KEYS = new Set([
@@ -639,7 +640,11 @@ class ClientSession {
         });
         // TQ broadcast notifications wrap the object/RPC body in a leading 0
         // before the [1, args] call tuple.
-        const unpickledPayload = [0, [1, payloadTuple]];
+        const wirePayloadTuple = translateDestinyNotificationForProfile(notifyType, payloadTuple, {
+            compatibilityProfile: this.compatibilityProfile,
+            clientBuild: Number(config.clientBuild),
+        });
+        const unpickledPayload = [0, [1, wirePayloadTuple]];
         const responseTuple = [
             MACHONETMSG_TYPE.NOTIFICATION,
             sourceAddr,
@@ -684,7 +689,7 @@ class ClientSession {
                     lane: "broadcast",
                     notifyType: notifyType || "Notification",
                     idType: idType || "ownerid",
-                    payload: payloadTuple,
+                    payload: wirePayloadTuple,
                     session: this,
                     innerBytes,
                     codecMs: encodeElapsedMs,

@@ -1,0 +1,382 @@
+{
+  "format": "evejs-3693609-inventory-fitting-client-contract-evidence-v1",
+  "managementChangeFields": {
+    "AddChange.to_dict": [
+      [
+        "op",
+        "itemID",
+        "typeID",
+        "partID",
+        "position",
+        "sourceLocationID",
+        "sourceFlagID",
+        "rotation"
+      ],
+      "sourceItemID"
+    ],
+    "AttachChange.to_dict": [
+      [
+        "op",
+        "attachedItemID",
+        "typeID",
+        "interiorItemID",
+        "hardpointIndex",
+        "sourceLocationID",
+        "sourceFlagID"
+      ],
+      "sourceItemID"
+    ],
+    "DetachChange.to_dict": [
+      [
+        "op",
+        "attachedItemID",
+        "destLocationID",
+        "destFlagID"
+      ]
+    ],
+    "MoveAttachChange.to_dict": [
+      [
+        "op",
+        "attachedItemID",
+        "interiorItemID",
+        "hardpointIndex"
+      ]
+    ],
+    "MoveChange.to_dict": [
+      [
+        "op",
+        "itemID",
+        "partID",
+        "position",
+        "rotation"
+      ]
+    ],
+    "PlaceHardpointChange.to_dict": [
+      [
+        "op",
+        "interiorItemID",
+        "hardpointIndex",
+        "partID",
+        "position",
+        "rotation"
+      ]
+    ],
+    "RemoveChange.to_dict": [
+      [
+        "op",
+        "itemID",
+        "destLocationID",
+        "destFlagID"
+      ]
+    ]
+  },
+  "members": {
+    "eve/client/script/ui/eveCommands.pyc": {
+      "bytes": 134980,
+      "sha256": "0e40fcb77238bb84e17e6841dcce29548dcb70d37fcad20cb15d0e437ad359e9"
+    },
+    "frontier/creation/client/management/draft.pyc": {
+      "bytes": 46279,
+      "sha256": "7a6bfa4c50e6aa1a14ddfe344e02a3aa7c3ca6c3f3d1ec9359184943f8bb3887"
+    },
+    "frontier/creation/client/module_action_provider.pyc": {
+      "bytes": 31136,
+      "sha256": "c71db24846d5cbfff7e09137a67ebbb014c09a950bad68dabbcef688a6b329d6"
+    },
+    "frontier/creation/client/service.pyc": {
+      "bytes": 11889,
+      "sha256": "bd32f94ff6ca144d19010a0128d9d6c4fa91930e51cce29d48761f7f73d41539"
+    },
+    "frontier/creation/common/cell_rotation.pyc": {
+      "bytes": 4318,
+      "sha256": "b4fed6adf16193fb76dfedfd97383b7459966928a5c0a782d6edfac49976d8ea"
+    },
+    "frontier/creation/common/management_changes.pyc": {
+      "bytes": 18950,
+      "sha256": "fb60504f4679509dd5462713ab8f399f39f306e3e09eb3b2f13168480515794f"
+    },
+    "frontier/creation/common/module_placement.pyc": {
+      "bytes": 3210,
+      "sha256": "354c485824faa7e7f265561b35bd93963624bfddd88014604a62366bc94aaa1d"
+    },
+    "frontier/creation/common/validation.pyc": {
+      "bytes": 37090,
+      "sha256": "a4fec5fc33d3c87333e6f4908ea1c37ebd0f892f616a1f80757e1ae673f1d101"
+    },
+    "neotype/client/variantdetails.pyc": {
+      "bytes": 8122,
+      "sha256": "12d6e143a760534202676e52a854eabaefbeb3c10dcd2e65ef5660f9e42a05a8"
+    }
+  },
+  "methods": [
+    {
+      "codeSHA256": "d6f4813c05b1eff5fcb0e43ffe603d61e2e4e9fa07f89550dd9eb459ec4fd110",
+      "firstSourceLine": 1684,
+      "member": "eve/client/script/ui/eveCommands.pyc",
+      "name": "EveCommandService._toggle_management_view",
+      "referencedNames": [
+        "frontier.creation.client.management.view",
+        "selected_install_side_tab_id_setting",
+        "selected_tab_id_setting",
+        "sm",
+        "GetService",
+        "get",
+        "IsViewActive",
+        "ViewState",
+        "Management",
+        "RequestCloseView",
+        "ActivateView"
+      ]
+    },
+    {
+      "codeSHA256": "7c0b0ce58eb37c8187cfa92eb09ef8684eb48c115eb58188a17d7449a9840dc0",
+      "firstSourceLine": 1706,
+      "member": "eve/client/script/ui/eveCommands.pyc",
+      "name": "EveCommandService.OpenFitting",
+      "referencedNames": [
+        "_toggle_management_view",
+        "TabID",
+        "POWER_FUEL"
+      ]
+    },
+    {
+      "codeSHA256": "a7399e2d3bd2ed5b9ab49e71ea25cf896ef042d8875278c986353a6685778ade",
+      "firstSourceLine": 144,
+      "member": "frontier/creation/client/service.pyc",
+      "name": "CreationService.commit_management_draft",
+      "referencedNames": [
+        "to_dict",
+        "_remote",
+        "commit_management_draft",
+        "Diagnostic",
+        "from_dict"
+      ]
+    },
+    {
+      "codeSHA256": "d8e33bc2dba42b79936cec3f9e50e78cd0b6183a623d4ebcb5bdb7bc1dda4906",
+      "firstSourceLine": 151,
+      "member": "frontier/creation/client/service.pyc",
+      "name": "CreationService.activate_ability",
+      "referencedNames": [
+        "_remote",
+        "activate_ability",
+        "str"
+      ]
+    },
+    {
+      "codeSHA256": "95ba75c223934d76ff8edb096f19bceae8a54bc9ef36c31c3d3e877c3fb1d55c",
+      "firstSourceLine": 959,
+      "member": "frontier/creation/client/management/draft.pyc",
+      "name": "DraftSession._commit",
+      "referencedNames": [
+        "_draft",
+        "commit_payload",
+        "_commit_running",
+        "_announce_change",
+        "_creation_service",
+        "commit_management_draft",
+        "creation_id",
+        "Exception",
+        "logger",
+        "exception",
+        "on_commit_error",
+        "is_blocker",
+        "info",
+        "to_dict",
+        "tuple",
+        "_verdict",
+        "_verdict_for",
+        "on_commit_failed",
+        "clear",
+        "on_commit_succeeded"
+      ]
+    },
+    {
+      "codeSHA256": "73dac0517f920934e4d95276848108ff40cb60a77c776d1d3f0317562a967d65",
+      "firstSourceLine": 716,
+      "member": "frontier/creation/client/module_action_provider.pyc",
+      "name": "ModuleActionProvider.set_online",
+      "referencedNames": [
+        "activate",
+        "AbilityId",
+        "ONLINE"
+      ]
+    },
+    {
+      "codeSHA256": "73dac0517f920934e4d95276848108ff40cb60a77c776d1d3f0317562a967d65",
+      "firstSourceLine": 721,
+      "member": "frontier/creation/client/module_action_provider.pyc",
+      "name": "ModuleActionProvider.set_offline",
+      "referencedNames": [
+        "activate",
+        "AbilityId",
+        "OFFLINE"
+      ]
+    },
+    {
+      "codeSHA256": "c9dd7b066be284a3cf7238a28cf04a583a69c7fdac6ebefe59ace96a0f35efc0",
+      "firstSourceLine": 750,
+      "member": "frontier/creation/client/module_action_provider.pyc",
+      "name": "_server_time_from",
+      "referencedNames": [
+        "get",
+        "datetimeutils",
+        "filetime_to_datetime"
+      ]
+    },
+    {
+      "codeSHA256": "7eac12dc9524f5844a1b65acff6566157588fc51eefe2d1174d4d305611c2c68",
+      "firstSourceLine": 609,
+      "member": "frontier/creation/common/validation.pyc",
+      "name": "CreationLayoutValidator._absolute_cells",
+      "referencedNames": [
+        "rotate_cells",
+        "rotation",
+        "position",
+        "x",
+        "y",
+        "z"
+      ]
+    },
+    {
+      "codeSHA256": "9930aa4002c2b671ec3a649c687bec47659324fd1eca7496224d147d7123c6e8",
+      "firstSourceLine": 628,
+      "member": "frontier/creation/common/validation.pyc",
+      "name": "CreationLayoutValidator._validate_cell_layout",
+      "referencedNames": [
+        "items",
+        "type_id",
+        "get_creation_part",
+        "ValueError",
+        "getattr",
+        "x",
+        "y",
+        "z",
+        "defaultdict",
+        "dict",
+        "modules",
+        "interior_placements",
+        "get",
+        "get_creation_module",
+        "is_exterior_module",
+        "append",
+        "Diagnostic",
+        "DiagnosticCode",
+        "INVALID_PLACEMENT",
+        "_placement_severity",
+        "part_id",
+        "is_quarter_turned",
+        "rotation",
+        "CreationLayoutValidator",
+        "_absolute_cells",
+        "module_cells",
+        "any",
+        "severity",
+        "Severity",
+        "BLOCKER"
+      ]
+    },
+    {
+      "codeSHA256": "71992cbda0041939242dee41b3e5f54859f2da9d48bcd463033e3623b2caf466",
+      "firstSourceLine": 75,
+      "member": "frontier/creation/common/module_placement.pyc",
+      "name": "module_cells",
+      "referencedNames": [
+        "occupancy_box",
+        "frozenset",
+        "range"
+      ]
+    },
+    {
+      "codeSHA256": "c01474beaef96dab12f948d7ae8ebc2bc265ccbbf58d95373c426d7925e333ca",
+      "firstSourceLine": 27,
+      "member": "frontier/creation/common/cell_rotation.pyc",
+      "name": "rotate_cell",
+      "referencedNames": [
+        "range",
+        "_quarter_turns",
+        "x",
+        "y",
+        "z"
+      ]
+    },
+    {
+      "codeSHA256": "083e9304d62e9e8b4b5863c2d235d601b93782cf4ff9a930e748b44e82a4286d",
+      "firstSourceLine": 309,
+      "member": "neotype/client/variantdetails.pyc",
+      "name": "_fetch_chunk",
+      "referencedNames": [
+        "sm",
+        "RemoteSvc",
+        "GetVariantDetails",
+        "Exception",
+        "logger",
+        "exception",
+        "len",
+        "_failed_item_ids",
+        "put_many",
+        "_missing_item_ids",
+        "difference_update",
+        "update",
+        "ScatterEvent",
+        "list"
+      ]
+    }
+  ],
+  "minimumValidationFlow": [
+    "After actual boarding, verify session shipid, genuine owner, and authored module inventory IDs/flag183 with no duplicate pilot.",
+    "Open native cargo and inspect its real hold flag, quantity, used volume and capacity. Use a confirmed specific cargo destination for partial moves; HUD background dropping can mean jettison.",
+    "Open POWER_FUEL and INSTALL read-only; confirm the positive snapshot renders all authored parts/modules/hardpoints and dogma values.",
+    "An advertised non-propulsion interior module online/offline action can validate the separate fitting-power ability path and be restored. It does not validate layout editing.",
+    "Perform an actual reversible move/install/commit only after exact369 3D validation, source inventory identity and atomic mutation tests pass. Preserve historical 2D behavior under its own profile."
+  ],
+  "nativeContracts": {
+    "abilityMutation": "Online/offline is separate activate_ability(creationID,moduleItemID,\"online\"/\"offline\",**params), not a management change op. Client requires an advertised ability on a real module before invoking. Result mapping server_time, fallback ready_time, is decoded as FILETIME; falsy result yields no time.",
+    "addIdentity": "Native ManagementDraft.new_draft_item_id decreases a draft-only ID; Add/Attach can include sourceItemID distinct from temporary itemID. The server must validate real source ownership and remap temporary IDs rather than assume itemID always names a durable inventory row.",
+    "fittingEntry": "EveCommandService.OpenFitting1706 activates ViewState.Management POWER_FUEL. INSTALL is the Creation module layout editor; this is not the ordinary ship-slot fitting window.",
+    "layoutCommit": "creation.commit_management_draft(creationID,[change.to_dict(),...]) returns iterable diagnostic dictionaries parsed by Diagnostic.from_dict. Server blockers keep the draft. Empty/no-blocker diagnostic list clears it. Exceptions keep the draft.",
+    "readSnapshot": "creation.get_creation(creationID) returns native Creation snapshot data, including type_id-based parts, modules, interior placements and hardpoints. The active Creation follows session.shipid.",
+    "variantDetails": "invbroker.GetVariantDetails(itemIDs) expects mapping itemID->variantDetails. Native _fetch_chunk311 explicitly uses result or{}, so currentNone fallback is tolerated as unavailable variant metadata; it is not proof of fully supported neotype properties.",
+    "wholeShipPower": "set_power_state(creationID,powered_off) is separate from the layout commit."
+  },
+  "nativeHardpointLocationMatch": {
+    "comparison": "dx*dx+dy*dy+dz*dz <= toleranceSquared",
+    "locatorOrdering": "part_hardpoint_locations flattens sorted locator-set mapping then preserves each locations list order",
+    "member": "frontier/creation/common/hardpoint_placement.pyc",
+    "method": "match_fsd_location",
+    "rotationComparedByThisMatcher": false,
+    "sha256": "d8d7dd84597bd2fa30126331f65eeed66d286d7805cb3c9dcab7499b8cc0c220",
+    "sourceLines": [
+      54,
+      70
+    ],
+    "toleranceSquared": 1e-06
+  },
+  "relatedEvidence": [
+    "creation-snapshot-evidence.json",
+    "creation-fuel-flight-oracle.json",
+    "creation-exterior-online-evidence.json",
+    "creation-empty-pilot-evidence.json",
+    "creation-take-command-evidence.json"
+  ],
+  "remainingStructuralEditorAcceptanceGaps": [
+    "Native temporary draft itemID/sourceItemID remapping for install-from-stack is not accepted as complete.",
+    "Raw stage-change missing partID normalization to0 needs stricter target-specific input handling before general structural INSTALL acceptance.",
+    "Current milestone reversible online/offline ability validation is separate from full structural editor commit acceptance."
+  ],
+  "resolvedByCurrentTarget3DValidator": [
+    "Actual369 parts reference type_id; legacy validator resolves graphic_id and cannot locate these parts.",
+    "Actual369 module occupancy is a top-level length/width/height box. Legacy classifier expects placement.occupancy.cells.",
+    "Actual369 part cells include nonzero Z. Legacy validator maps allowed part cells to x:y:0 and applies planar reflection rules.",
+    "Native rotate_cell applies quarter-turn rotations about X, then Y, then Z. This is three-dimensional rotation, not planar reflection/recentering."
+  ],
+  "scope": {
+    "liveInventoryOrFittingMutated": false,
+    "liveVisualValidationClaimed": false,
+    "nativeEngineImported": false,
+    "packagedClientCodeExecuted": false,
+    "stageChanged": false,
+    "structuralINSTALLLiveAccepted": false
+  },
+  "sourceArchiveSHA256": "8f2120a476a6b7c4b146d31a732d0eea4b604b4e39ae6705ec03325d3297f512"
+}

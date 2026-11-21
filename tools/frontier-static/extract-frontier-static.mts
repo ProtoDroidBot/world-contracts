@@ -18,7 +18,7 @@ import {
   buildPythonInvocation,
   resolveFrontierPython,
 } from "./lib/frontier-python.mjs";
-import { assertStaticSource, resolveStaticSchema } from "./lib/static-schema.mjs";
+import { resolvePurePython } from "./lib/pure-python.mjs";
 
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(SCRIPT_DIR, "../..");
@@ -71,6 +71,8 @@ function usage() {
     "  --client-root <path>  Explicit launcher/cache root or build directory",
     "  --build <number>      Require a specific installed client build",
     "  --out <path>          Output directory (default: _local/frontier-sde/<build>)",
+    "  --backend <name>      native (default) or pure (no client loaders/runtime)",
+    "  --layout-path <path>  Additional verified pure-reader layout directory; repeatable",
     "  --force               Replace a previous extractor-owned snapshot",
     "  --dry-run             Resolve and verify inputs without extracting",
     "  -h, --help            Show this help",
@@ -78,12 +80,14 @@ function usage() {
 }
 
 function parseArgs(argv = process.argv.slice(2)) {
-  const options: { build: number | null; clientRoot: string | null; dryRun: boolean; force: boolean; outDir: string | null; } & { help?: boolean } = {
+  const options: { build: number | null; clientRoot: string | null; dryRun: boolean; force: boolean; outDir: string | null; backend: "native" | "pure"; layoutPaths: string[] } & { help?: boolean } = {
     build: null,
     clientRoot: null,
     dryRun: false,
     force: false,
     outDir: null,
+    backend: "native",
+    layoutPaths: [],
   };
 
   for (let index = 0; index < argv.length; index += 1) {
@@ -96,6 +100,16 @@ function parseArgs(argv = process.argv.slice(2)) {
       options.outDir = path.resolve(argv[++index] || "");
     } else if (argument === "--force") {
       options.force = true;
+    } else if (argument === "--backend") {
+      const backend = argv[++index];
+      if (backend !== "pure" && backend !== "native") {
+        throw new Error(`Invalid FSD backend: ${backend}; expected native or pure`);
+      }
+      options.backend = backend;
+    } else if (argument === "--layout-path") {
+      const value = argv[++index];
+      if (!value || value.startsWith("--")) throw new Error("--layout-path requires a directory");
+      options.layoutPaths.push(path.resolve(value));
     } else if (argument === "--dry-run") {
       options.dryRun = true;
     } else if (argument === "--help" || argument === "-h") {
@@ -251,34 +265,14 @@ function prepareDestination(outDir, force) {
   fs.rmSync(outDir, { recursive: true });
 }
 
-// Read-only source validation, also used before setup installs dependencies.
 function buildRequest(selected, clientRoot) {
   const indexPath = selected.files.resourceIndex;
   const entries = readResourceIndex(indexPath);
   const resFilesRoot = selected.resFilesRoot;
   const resources: Record<string, any> = {};
-  const schema = resolveStaticSchema(selected.build);
-  const requiredResources = Object.fromEntries(Object.entries(REQUIRED_RESOURCES)
-    .filter(([key]) => !schema.omittedResourceKeys.includes(key)));
-  if (schema.id === "frontier-phase4-2703993-v1") requiredResources.legacyBlueprints = "res:/staticdata/blueprints.static";
-  const missing = Object.values(requiredResources).filter(logicalPath => !entries.has(logicalPath));
-  if (schema.collisionBundle && !selected.files.collisionBundle) missing.unshift("bin64/bundle.collision");
-  if (missing.length) {
-    throw new Error(
-      `Frontier build ${selected.build} is recognized, but the current static extractor requires ` +
-      `inputs absent from this layout: ${missing.join(", ")}. ` +
-      "Older clients can legitimately omit these inputs and need a build-specific data conversion.",
-    );
-  }
 
-  if (!schema.collisionBundle && selected.files.collisionBundle) throw new Error("The audited Phase 4 source layout has no collision bundle.");
-  for (const [key, logicalPath] of Object.entries(requiredResources)) {
+  for (const [key, logicalPath] of Object.entries(REQUIRED_RESOURCES)) {
     resources[key] = resolveIndexedResource(entries, logicalPath, resFilesRoot);
-    if (schema.id === "frontier-phase4-2703993-v1") {
-      const resource = resources[key];
-      const observed = crypto.createHash("md5").update(fs.readFileSync(resource.physicalPath)).digest("hex");
-      if (observed !== resource.sourceHash.toLowerCase()) throw new Error(`Indexed Frontier resource MD5 mismatch: ${logicalPath}`);
-    }
   }
 
   const mapObjectsPath = selected.files.mapObjects;
@@ -287,12 +281,7 @@ function buildRequest(selected, clientRoot) {
   }
 
   const collisionBundlePath = selected.files.collisionBundle;
-  const collisionBundle = schema.collisionBundle ? inspectCollisionBundle(collisionBundlePath) : null;
-  const indexSha256 = sha256File(indexPath);
-  const sourceIdentity = schema.id === "frontier-phase4-2703993-v1" ? Object.fromEntries(
-    ["codeArchive", "nativeBlue"].map(key => [key, { sha256: sha256File(selected.files[key]), size: fs.statSync(selected.files[key]).size }]),
-  ) : {};
-  assertStaticSource(selected.build, { index: { sha256: indexSha256 }, ...sourceIdentity });
+  const collisionBundle = inspectCollisionBundle(collisionBundlePath);
 
   const main = selected.startIni;
   if (String(main["main.appname"] || "").toUpperCase() !== "FRONTIER") {
@@ -300,8 +289,6 @@ function buildRequest(selected, clientRoot) {
   }
 
   return {
-    schemaProfile: schema.id,
-    ...sourceIdentity,
     client: {
       appName: main["main.appname"],
       branch: main["main.branch"],
@@ -318,26 +305,25 @@ function buildRequest(selected, clientRoot) {
     index: {
       entryCount: entries.size,
       path: indexPath,
-      sha256: indexSha256,
+      sha256: sha256File(indexPath),
     },
     mapObjectsDb: {
       physicalPath: mapObjectsPath,
       sha256: sha256File(mapObjectsPath),
       size: fs.statSync(mapObjectsPath).size,
     },
-    collisionBundle: collisionBundle ? {
+    collisionBundle: {
       physicalPath: collisionBundlePath,
       sha256: sha256File(collisionBundlePath),
       size: fs.statSync(collisionBundlePath).size,
       ...collisionBundle,
-    } : null,
+    },
     resources,
   };
 }
 
 function publicSourceRequest(request) {
   return {
-    ...(request.codeArchive ? { codeArchive: request.codeArchive, nativeBlue: request.nativeBlue } : {}),
     client: {
       appName: request.client.appName,
       branch: request.client.branch,
@@ -357,7 +343,7 @@ function publicSourceRequest(request) {
       sha256: request.mapObjectsDb.sha256,
       size: request.mapObjectsDb.size,
     },
-    collisionBundle: request.collisionBundle ? {
+    collisionBundle: {
       items: request.collisionBundle.items,
       maxCollisionID: request.collisionBundle.maxCollisionID,
       meshItems: request.collisionBundle.meshItems,
@@ -365,7 +351,7 @@ function publicSourceRequest(request) {
       sha256: request.collisionBundle.sha256,
       size: request.collisionBundle.size,
       uniformItems: request.collisionBundle.uniformItems,
-    } : null,
+    },
     resources: Object.fromEntries(
       Object.entries<any>(request.resources).map(([key, value]) => [
         key,
@@ -397,6 +383,14 @@ function outputMetadata(outDir, outputCounts) {
   return outputs;
 }
 
+function resolveExtractionRunner(backend, buildRoot, toolsRoot, dependencies: Record<string, any> = {}) {
+  return backend === "pure"
+    ? (dependencies.resolvePurePython || resolvePurePython)()
+    : (dependencies.resolveFrontierPython || resolveFrontierPython)(buildRoot, toolsRoot, {
+      requiredImports: ["typesLoader"],
+    });
+}
+
 function main() {
   const options = parseArgs();
   if (options.help) {
@@ -407,6 +401,8 @@ function main() {
   const candidates = discoverFrontierClients({ clientRoot: options.clientRoot });
   const selected = selectBuild(candidates, options.build);
   const request = buildRequest(selected, options.clientRoot);
+  request["backend"] = options.backend;
+  request["layoutPaths"] = options.layoutPaths;
   const outDir = options.outDir ||
     path.join(REPO_ROOT, "_local", "frontier-sde", String(selected.build));
 
@@ -415,16 +411,10 @@ function main() {
     `resources=${Object.keys(request.resources).length}`,
   );
   console.log(`[frontier-static] output=${outDir}`);
-  if (options.dryRun) {
+  if (options.dryRun && options.backend === "native") {
     console.log("[frontier-static] Inputs verified; dry run complete.");
     return;
   }
-
-  prepareDestination(outDir, options.force);
-  fs.mkdirSync(path.dirname(outDir), { recursive: true });
-  const workDir = `${outDir}.tmp-${process.pid}`;
-  fs.rmSync(workDir, { recursive: true, force: true });
-  fs.mkdirSync(workDir, { recursive: true });
 
   const toolsRoot = path.join(
     REPO_ROOT,
@@ -433,11 +423,25 @@ function main() {
     String(selected.build),
   );
   fs.mkdirSync(toolsRoot, { recursive: true });
-  const runner = resolveFrontierPython(selected.buildRoot, toolsRoot, {
-    requiredImports: ["typesLoader"],
-  });
+  const runner = resolveExtractionRunner(options.backend, selected.buildRoot, toolsRoot);
   const requestPath = path.join(toolsRoot, "extraction-request.json");
   fs.writeFileSync(requestPath, `${JSON.stringify(request, null, 2)}\n`, "utf8");
+
+  // Validate all pure layouts/families before replacing any existing snapshot.
+  if (options.backend === "pure") {
+    const preflight = buildPythonInvocation(runner, path.join(SCRIPT_DIR, "dump_frontier_static.py"),
+      ["--request", requestPath, "--out", outDir, "--preflight"]);
+    commandResult(preflight.command, preflight.args, { env: preflight.env });
+    if (options.dryRun) {
+      console.log("[frontier-static] Pure decoding support and inputs verified; dry run complete.");
+      return;
+    }
+  }
+  prepareDestination(outDir, options.force);
+  fs.mkdirSync(path.dirname(outDir), { recursive: true });
+  const workDir = `${outDir}.tmp-${process.pid}`;
+  fs.rmSync(workDir, { recursive: true, force: true });
+  fs.mkdirSync(workDir, { recursive: true });
 
   const invocation = buildPythonInvocation(
     runner,
@@ -454,12 +458,10 @@ function main() {
   const lines = result.stdout.trim().split(/\r?\n/).filter(Boolean);
   const report = JSON.parse(lines.at(-1));
   const outputs = outputMetadata(workDir, report.outputs);
-  let collisionAsset = null;
-  if (request.collisionBundle) {
-    const collisionAssetPath = path.join(workDir, ...COLLISION_ASSET_PATH.split("/"));
-    fs.mkdirSync(path.dirname(collisionAssetPath), { recursive: true });
-    fs.copyFileSync(request.collisionBundle.physicalPath, collisionAssetPath);
-    collisionAsset = {
+  const collisionAssetPath = path.join(workDir, ...COLLISION_ASSET_PATH.split("/"));
+  fs.mkdirSync(path.dirname(collisionAssetPath), { recursive: true });
+  fs.copyFileSync(request.collisionBundle.physicalPath, collisionAssetPath);
+  const collisionAsset = {
     bytes: fs.statSync(collisionAssetPath).size,
     items: request.collisionBundle.items,
     maxCollisionID: request.collisionBundle.maxCollisionID,
@@ -469,13 +471,13 @@ function main() {
     schema: COLLISION_SCHEMA,
     sha256: sha256File(collisionAssetPath),
     uniformItems: request.collisionBundle.uniformItems,
-    };
-  }
+  };
   const manifest = {
-    assets: collisionAsset ? { collisionBundle: collisionAsset } : {},
+    decoder: report.decoder,
+    assets: {
+      collisionBundle: collisionAsset,
+    },
     format: "evejs-frontier-static-v1",
-    schemaProfile: request.schemaProfile,
-    ...(report.legacyUniverse ? { legacyUniverse: report.legacyUniverse } : {}),
     generatedAt: new Date().toISOString(),
     localization: {
       language: report.localizationLanguage,
@@ -484,10 +486,10 @@ function main() {
     outputs,
     source: publicSourceRequest(request),
     totals: {
-      assetBytes: collisionAsset?.bytes ?? 0,
+      assetBytes: collisionAsset.bytes,
       bytes:
         Object.values<any>(outputs).reduce((sum, entry) => sum + entry.bytes, 0) +
-        (collisionAsset?.bytes ?? 0),
+        collisionAsset.bytes,
       records: Object.values<any>(outputs).reduce((sum, entry) => sum + entry.records, 0),
     },
   };
@@ -523,5 +525,6 @@ export {
   discoverBuilds,
   inspectCollisionBundle,
   parseArgs,
+  resolveExtractionRunner,
   selectBuild,
 };

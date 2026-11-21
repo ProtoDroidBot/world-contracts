@@ -4,8 +4,22 @@ function identity(session) {
   const characterID = Number(session?.characterID || session?.charid);
   return Number.isSafeInteger(userID) && userID > 0 && Number.isSafeInteger(characterID) && characterID > 0 ? { userID, characterID } : null;
 }
+function isActive() {
+  if (!process.env.EVEJS_EXPLORATION_WORLD_PATH) return false;
+  const build = Number(require("../../config").clientBuild);
+  if (build === 3640684) return true;
+  if (build !== 3693609) return false;
+  try {
+    // This loader validates the complete registered source/catalog crosswalk
+    // and enforces the configured server build before returning its world.
+    const world = require("./explorationWorld").getConfiguredExplorationWorld();
+    return world.targetBuild === 3693609 && world.sourceProfile === "3551616-fsd-for-3693609-v1" &&
+      world.source?.build === 3551616 && world.source?.profile === "3551616-fsd-for-3693609-v1" &&
+      world.canonicalSource === true && !world.contentProfile;
+  } catch (_) { return false; }
+}
 function commit(session, systemID, observation) {
-  if (Number(require("../../config").clientBuild) !== 3640684 || !process.env.EVEJS_EXPLORATION_WORLD_PATH) return false;
+  if (!isActive()) return false;
   const actor = identity(session); if (!actor || !Object.keys(observation).length) return false;
   try { require("./explorationRuntime").getExplorationRuntime().recordScanDiscovery(actor, Number(systemID), observation); return true; }
   catch (error) { require("../../utils/logger").warn(`[Exploration] Scan discovery could not be saved: ${error.message}`); return false; }
@@ -36,6 +50,6 @@ function remoteObservation(result) {
   }
   return observation;
 }
-module.exports = { identity, directionalObservation, remoteObservation,
+module.exports = { identity, isActive, directionalObservation, remoteObservation,
   recordDirectionalScan: (session, scan) => commit(session, Number(session?._space?.systemID || session?.solarsystemid2 || session?.solarSystemID), directionalObservation(scan)),
   recordRemoteScan: (session, result) => commit(session, result?.targetSystemID, remoteObservation(result)) };

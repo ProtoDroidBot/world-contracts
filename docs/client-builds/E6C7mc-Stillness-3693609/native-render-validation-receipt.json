@@ -1,0 +1,196 @@
+{
+  "format": "evejs-frontier-native-render-validation-v1",
+  "capturedAtUTC": "2026-11-12T14:20:51.548840+00:00",
+  "targetBuild": 3693609,
+  "sourceGeographyBuild": 3551616,
+  "attempt": {
+    "number": 3,
+    "clientPID": 34008,
+    "windowID": 265176,
+    "windowTitle": "EVE Frontier - Test Pilot",
+    "identityObservation": "Observed by root agent through Computer Use",
+    "clientStartUTC": "2026-11-12T14:12:56.248000+00:00",
+    "sessionID": "9042278027552620648",
+    "logs": {
+      "client": {
+        "path": "_local/frontier-live-client/3693609/attempt-3/logs/logs-client.jsonl",
+        "capturedPrefixBytes": 281847,
+        "capturedPrefixSHA256": "6e0cd01ba9fa89b44842f54991a88f91d1aee0ad3e0ac7e875778ad5c2c7d108"
+      },
+      "server": {
+        "path": "_local/frontier-worlds/3551616-for-3693609/runtimes/a255638a8765646e-761473cb9af59430/logs/server.log",
+        "capturedPrefixBytes": 511370,
+        "capturedPrefixSHA256": "98eb4b6e4943784a0ea120dfeeb35afa3ed2e32b55076187cd88fe1181a0a844"
+      }
+    }
+  },
+  "provenance": {
+    "originalArchiveSHA256": "8f2120a476a6b7c4b146d31a732d0eea4b604b4e39ae6705ec03325d3297f512",
+    "originalNativeDestiny": {
+      "bytes": 24363184,
+      "sha256": "5367befd73c9bcaddb7c2471fee2a3e87d8d87d58a5ac95df70c84fc0b87f780"
+    },
+    "stagedNativeDestiny": {
+      "bytes": 24363184,
+      "sha256": "5367befd73c9bcaddb7c2471fee2a3e87d8d87d58a5ac95df70c84fc0b87f780"
+    },
+    "world": {
+      "bytes": 244546107,
+      "sha256": "701e3405b86c5e797974c44ee0ba40e572e08aded4a2b713a9aa4d892cf81544"
+    },
+    "worldRevision": "a255638a8765646e40d011fc037b5edc38aa62f189a7564d34b0d6aff4de0156",
+    "generatedManifest": {
+      "bytes": 34509,
+      "sha256": "761473cb9af59430f0bb076bbdbbc4409383d1547e9381ecbc774325c6238937"
+    },
+    "catalogManifestSHA256": "6c420e19e271c685fb67892aac59906bf62f88f9c6768ad27a17614810f3a867",
+    "runtimeMarker": {
+      "bytes": 24487,
+      "sha256": "e5649c28918927286596762daa80c1dc58cd3bf5abc2a5642976c564caaf26fe"
+    },
+    "nativeWireEvidence": "docs/client-builds/E6C7mc-Stillness-3693609/destiny-native-evidence.json",
+    "offlineSeedQualification": "docs/client-builds/E6C7mc-Stillness-3693609/runtime-data-validation-receipt.json"
+  },
+  "visualObservations": {
+    "firstPositiveFrame": {
+      "observer": "Root agent Computer Use",
+      "observed": "Full UR7-5FN HUD, ship, starfield and dominant orange/blue planetary sphere at prepared P1 viewpoint",
+      "savedImage": false,
+      "planetGuiNameConfirmed": false
+    },
+    "savedLaterFrame": {
+      "path": "_local/frontier-evidence/3693609-native/rendered-ship-hud.png",
+      "bytes": 165842,
+      "sha256": "6a0a00829d02a871b987c08afa343644c43066a29f963c098c802706e5894396",
+      "mediaType": "image/jpeg",
+      "width": 1707,
+      "height": 1067,
+      "independentlyInspectedFromSavedFile": true,
+      "visible": [
+        "UR7-5FN location HUD",
+        "ship",
+        "starfield",
+        "speed/throttle and status HUD",
+        "Insider bar",
+        "chat connection failure message"
+      ],
+      "planetVisible": false,
+      "note": "Later frame after physical user input and flying/camera change; does not itself prove the planetary sphere observation"
+    }
+  },
+  "donorCorrelation": {
+    "method": "Inference from authored scene inventory, prepared and persisted actor pose, native PlanetWrapper telemetry; GUI planet name was not confirmed",
+    "systemID": 30000004,
+    "systemName": "UR7-5FN",
+    "planetCount": 1,
+    "moonCount": 0,
+    "planetID": 42000001,
+    "planetName": "UR7-5FN P1",
+    "typeID": 2016,
+    "targetTypeName": "Planet (Barren)",
+    "targetGraphicID": 3837,
+    "authoredPosition": {
+      "x": 442227988313.32,
+      "y": 25474436386.898045,
+      "z": -239760125567.07526
+    },
+    "authoredRadiusM": 673789,
+    "starID": 40000004,
+    "planetWrapperTelemetry": {
+      "timestampUTC": "2026-11-12T14:13:34.717000+00:00",
+      "module": "universeAudioController",
+      "message": "Normalization failed for property 'planets', value: {42000001: <frontier.crdata.client.cfg_universe_shim._PlanetWrapper object at 0x000001816A8A9D60>}, error: '<' not supported between instances of 'int' and 'dict'"
+    }
+  },
+  "readOnlyPersistedActorSnapshot": {
+    "capturedAtUTC": "2026-11-12T14:20:51.263911+00:00",
+    "readMethod": "SQLite URI mode=ro, PRAGMA query_only=ON, one read transaction; no gameStore writer imported",
+    "accountID": 1,
+    "characterID": 140000001,
+    "shipID": 9988400000001,
+    "typeID": 670,
+    "systemID": 30000004,
+    "stationID": null,
+    "structureID": null,
+    "worldSpaceID": 0,
+    "position": {
+      "x": 442225027410.01184,
+      "y": 25474264781.937366,
+      "z": -239758528803.255
+    },
+    "mode": "STOP",
+    "velocity": {
+      "x": -49.15379979383887,
+      "y": -66.25422653712747,
+      "z": -125.27681921165798
+    },
+    "planetCenterDistanceM": 3368390.0249978076,
+    "planetSurfaceClearanceM": 2694601.0249978076,
+    "qualification": "Last persisted pose at capture, not a direct read of client or live simulation memory"
+  },
+  "hydration": {
+    "responses": [
+      {
+        "request": "eve_public.exploration.api.GetKnownUniverseRequest",
+        "status": 200,
+        "count": 188
+      },
+      {
+        "request": "eve_public.exploration.api.GetSystemDetailRequest",
+        "status": 200,
+        "count": 1
+      },
+      {
+        "request": "eve_public.exploration.api.GetSystemDetailRequest",
+        "status": 403,
+        "count": 2
+      },
+      {
+        "request": "eve_public.exploration.api.GetSystemSitesRequest",
+        "status": 404,
+        "count": 1
+      }
+    ],
+    "nativeClientPageSize": 128,
+    "completeWorldSystemCount": 24026,
+    "unvisitedDetail403": "Authority denial remains enabled",
+    "nativeStreamParseErrorsInAttempt": 0,
+    "wireProfile": {
+      "headerBytes": 141,
+      "rigidNoConvexMeshBytes": 87,
+      "freeStopNoConvexMeshBytes": 248,
+      "gotoTrailerBytes": 28,
+      "followOrbitTrailerBytes": 12,
+      "warpTrailerBytes": 56
+    },
+    "liveSetStateSceneRenderingObserved": true,
+    "liveAddBallsIndependentlyIsolated": false
+  },
+  "runtimePreparation": {
+    "pilotRelocationReceipt": "_local/frontier-worlds/3551616-for-3693609/runtimes/a255638a8765646e-761473cb9af59430/evidence/render-character-140000001.json",
+    "pilotRelocationReceiptFingerprint": {
+      "bytes": 10594,
+      "sha256": "1a1a885c07c87b00ee8418d0a869a6bf0276d4d3358d4ce1b5e55b7c1e6dd397"
+    },
+    "scope": "Only isolated account1/TestPilot and existing owned capsule; original dangling pointer recorded and canonically repaired; frozen world/seed remain unchanged"
+  },
+  "remainingLimitations": [
+    "GUI planet name was not confirmed; planetary identity is correlated rather than visually labelled",
+    "The first positive planet frame was observed but not saved; the saved later frame shows ship/HUD/starfield with planet offscreen",
+    "GetSystemSites returns404; native client refusal handling continues and no landscape placement is enabled",
+    "Chat connection still fails to advertised127.0.0.1:5222 in saved frame",
+    "Native SetStrafingThrust receives4arguments where target expects2; strafing compatibility remains unvalidated",
+    "creation.get_creation wrapped errors and scanner readout warnings remain; full gameplay is not validated",
+    "The frozen seed retains qualified bootstrap pointer/credential gaps; the isolated pilot was repaired and future builder/verifier were fixed without rebuilding this baseline"
+  ],
+  "scope": {
+    "nativeLoginValidated": true,
+    "basicNativeSceneHudShipRenderingValidated": true,
+    "planetarySphereVisuallyObservedByRoot": true,
+    "planetIdentityGuiValidated": false,
+    "fullGameplayValidated": false,
+    "readOnlyEvidenceCollection": true,
+    "liveRuntimeOrClientMutatedByCollector": false,
+    "pythonConsoleOrProcessInjectionUsed": false
+  }
+}

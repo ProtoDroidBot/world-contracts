@@ -1,0 +1,16 @@
+{
+  "clientArchiveSHA256": "8f2120a476a6b7c4b146d31a732d0eea4b604b4e39ae6705ec03325d3297f512",
+  "clientBuild": 3693609,
+  "donorSystemInventorySHA256": "edeebb17847b33d5e78181ff8c914002d1ba9cd866f90082bfc1bfee6ecd8332",
+  "fields": 11024196,
+  "gameplayValidated": false,
+  "method": "Every supplied wire field compared through the unmodified target generated readers; security uses its declared Float32 representation",
+  "nativeClientLaunched": false,
+  "pages": 47,
+  "sourceBuild": 3551616,
+  "status": "pass",
+  "systems": 24026,
+  "uniqueSystemCoverage": true,
+  "wireManifestSHA256": "21f50e69292757c67ca24ac46fd7e72f9e4fc248f07b83d5e701e99332adfd1c",
+  "worldRevision": "a255638a8765646e40d011fc037b5edc38aa62f189a7564d34b0d6aff4de0156"
+}

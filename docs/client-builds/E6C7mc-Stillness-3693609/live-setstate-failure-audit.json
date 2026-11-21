@@ -1,0 +1,106 @@
+{
+  "capturedPrefix": {
+    "bytes": 274,
+    "entirePacketAvailable": false,
+    "hex": "0028c5f56a10064960ad72dd01e8030000000000000000f03f0000000000000000000000000000f03f0190d003000000000b001304471217d553cdb7594200b2f31a22b41742c0b8de7700e34bc20600000080000000000000f03f000000000000000000000000000000000000000000000000ab6c00000000803f00000000ff045a6202000000000b2a46704e0000000000000000000000000000000000000000000000000600000080000000000000f03f000000000000000000000000000000000000000000000000ffffffff0000803f00000000ff81de8002000000000bd07f24497b54d6e5b5bd594299978b3494b91742a2893f9768e94bc20600000080000000000000f03f000000000000000000",
+    "sha256": "ebf7b149d7b5cfd033c8febd50f623308a93d90dc36ea5cf1f46bbd2388ed040"
+  },
+  "clientBuild": 3693609,
+  "conclusion": {
+    "authoredMode89": false,
+    "inference": "A native/header/record-layout mismatch can advance the reader into coordinate bytes. The diagnostic prefix alone does not prove which occurrence caused the error.",
+    "nativeReadCursorProven": false
+  },
+  "diagnostic": {
+    "error": "ReadBallFromStream: unknown ball mode 89 in stream",
+    "exception": 45,
+    "messageSha256": "4045ad9aefff59bbb06ee13bb9937904ee33e00a2a65076841f7c401250dc844",
+    "nativeMethod": "_destiny.Ballpark via michelle.SetState",
+    "sessionRegionID": 10000004,
+    "sessionSystemID": 30000004,
+    "timestamp": 1794491692116
+  },
+  "format": "evejs-frontier-live-setstate-failure-audit-v1",
+  "replay": {
+    "byteIdenticalPrefix": true,
+    "comparedBytes": 274,
+    "function": "encodeFrontierRigidBall",
+    "nativeClientExecuted": false,
+    "storesOpened": false,
+    "testCollisionBundle": null
+  },
+  "serverHeader": {
+    "bytes": 41,
+    "packetType": 0,
+    "physics": [
+      1.0,
+      0.0,
+      1.0
+    ],
+    "simFileTime": "134389652861290000",
+    "stamp": 1794491688,
+    "tickIntervalMs": 1000
+  },
+  "serverRecords": [
+    {
+      "fullyCaptured": true,
+      "itemID": 64000001,
+      "kind": "station",
+      "mode": 11,
+      "modeOffset": 49,
+      "position": [
+        441831477076.3605,
+        25451595452.92383,
+        -239545151421.44336
+      ],
+      "radius": 33811.0,
+      "serverRecordBytes": 87,
+      "start": 41
+    },
+    {
+      "fullyCaptured": true,
+      "itemID": 40000004,
+      "kind": "sun",
+      "mode": 11,
+      "modeOffset": 136,
+      "position": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "radius": 1007782528.0,
+      "serverRecordBytes": 87,
+      "start": 128
+    },
+    {
+      "fullyCaptured": false,
+      "itemID": 42000001,
+      "kind": "planet",
+      "mode": 11,
+      "modeOffset": 223,
+      "position": [
+        442227988313.32,
+        25474436386.898045,
+        -239760125567.07526
+      ],
+      "radius": 673789.0,
+      "serverRecordBytes": 87,
+      "start": 215
+    }
+  ],
+  "sourceWorldBuild": 3551616,
+  "visible89ByteOffsets": [
+    {
+      "field": "position.x",
+      "itemID": 64000001,
+      "offset": 60,
+      "zeroBasedByteInDouble": 6
+    },
+    {
+      "field": "position.x",
+      "itemID": 42000001,
+      "offset": 234,
+      "zeroBasedByteInDouble": 6
+    }
+  ]
+}

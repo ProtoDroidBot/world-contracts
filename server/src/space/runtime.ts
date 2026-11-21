@@ -54,6 +54,9 @@ function traceVisibilityEligibilityResult(
 const AIR_CIVILIAN_ASTERO_TYPE_ID = 58745;
 
 const config = require(path.join(__dirname, "../config"));
+const { isCustomStrafingDisabled } = require("../services/ship/strafeCompatibility");
+const { getShipFuelPropertyAttributeEntries } = require("../services/frontier/fuelPropertyCompatibility");
+const { usesFrontier3693609WireProfile } = require("./destiny/stream/frontier3693609WireProfile");
 const log = require(path.join(__dirname, "../utils/logger"));
 const {
   createAdaptiveTickRateController,
@@ -3719,6 +3722,7 @@ function normalizeSlimShipModules(modules) {
 function getShipEntityInventoryCharacterID(entity, fallback = 0) {
   return toInt(
     entity && (
+      entity.inventoryCharacterID ??
       entity.pilotCharacterID ??
       entity.characterID
     ),
@@ -7392,6 +7396,7 @@ function applySessionStateToShipEntity(entity, session, shipItem = null) {
   );
   entity.characterID = characterID;
   entity.pilotCharacterID = characterID;
+  entity.inventoryCharacterID = characterID;
   entity.corporationID = toInt(session && session.corporationID, 0);
   entity.allianceID = toInt(session && session.allianceID, 0);
   entity.warFactionID = toInt(session && session.warFactionID, 0);
@@ -8689,7 +8694,7 @@ function persistedManualFlightState(source, mode) {
     manualRollRate: active ? clamp(toFiniteNumber(source.manualRollRate, 0), -1, 1) : 0,
     manualBrakeFraction: active ? clamp(toFiniteNumber(source.manualBrakeFraction, 0), 0, 1) : 0,
     manualHeading: active && source.manualHeading ? normalizeVector(cloneVector(source.manualHeading), DEFAULT_RIGHT) : null,
-    manualStrafingThrust: active ? cloneVector(source.manualStrafingThrust) : { x: 0, y: 0, z: 0 },
+    manualStrafingThrust: active && !isCustomStrafingDisabled(config) ? cloneVector(source.manualStrafingThrust) : { x: 0, y: 0, z: 0 },
   };
 }
 
@@ -10641,18 +10646,29 @@ function buildPassiveShipResourceState(characterID, shipItem, options: Record<st
     // Sessionless runtime ships such as `/fire` dummies still need a real
     // dogma-derived health envelope so targeting, damage, death, and damage
     // state updates all follow the same authoritative combat path.
-    return buildShipResourceState(0, shipItem, {
+    return project3693609ShipFuelResourceState(buildShipResourceState(0, shipItem, {
       ...options,
       fittedItems: Array.isArray(options.fittedItems) ? options.fittedItems : [],
       skillMap: options.skillMap instanceof Map ? options.skillMap : new Map(),
-    });
+    }), shipItem);
   }
 
   if (!shipItem.itemID) {
     return null;
   }
 
-  return buildShipResourceState(numericCharacterID, shipItem, options);
+  return project3693609ShipFuelResourceState(buildShipResourceState(numericCharacterID, shipItem, options), shipItem);
+}
+
+function project3693609ShipFuelResourceState(resourceState, shipItem) {
+  const profile = { compatibilityProfile: config.clientCompatibilityProfile, clientBuild: config.clientBuild };
+  if (resourceState?.attributes && usesFrontier3693609WireProfile(profile)) {
+    const properties = getShipFuelProperties(shipItem);
+    for (const [attributeID, propertyName] of getShipFuelPropertyAttributeEntries(profile)) {
+      resourceState.attributes[attributeID] = properties[propertyName];
+    }
+  }
+  return resourceState;
 }
 
 function getSkillLevel(skillMap, skillTypeID) {
@@ -10876,7 +10892,11 @@ function applyPassiveResourceStateToEntity(entity, resourceState, options: Recor
     entity.baseMass || nextMass,
   );
   const dogmaMaxVelocity =
-    toFiniteNumber(resourceState.maxVelocity, 0) > 0
+    (entity.creationPowerState && usesFrontier3693609WireProfile({
+      compatibilityProfile: config.clientCompatibilityProfile, clientBuild: config.clientBuild,
+    }))
+      ? Math.max(0, toFiniteNumber(resourceState.maxVelocity, 0))
+      : toFiniteNumber(resourceState.maxVelocity, 0) > 0
       ? toFiniteNumber(resourceState.maxVelocity, 0)
       : toFiniteNumber(entity.dogmaMaxVelocity, 0) > 0
         ? toFiniteNumber(entity.dogmaMaxVelocity, 0)
@@ -10905,7 +10925,9 @@ function applyPassiveResourceStateToEntity(entity, resourceState, options: Recor
     () => (nextMass > 0 ? nextMass : entity.mass),
     () => (nextInertia > 0 ? nextInertia : entity.inertia),
     () => (
-      massAdjustedMaxVelocity > 0
+      massAdjustedMaxVelocity > 0 || (entity.creationPowerState && usesFrontier3693609WireProfile({
+        compatibilityProfile: config.clientCompatibilityProfile, clientBuild: config.clientBuild,
+      }))
         ? massAdjustedMaxVelocity
         : entity.maxVelocity
     ),
@@ -11171,12 +11193,9 @@ function setEntityFuelProperties(entity, fuelProperties) {
   if (!attributes || typeof attributes !== "object") {
     return;
   }
-  for (const [attributeID, propertyName] of [
-    [ATTRIBUTE_FUEL_EFFICIENCY, "fuelEfficiency"],
-    [ATTRIBUTE_FUEL_THERMAL_INEFFICIENCY, "fuelThermalInefficiency"],
-    [ATTRIBUTE_FUEL_CONTAINMENT_BURDEN, "fuelContainmentBurden"],
-    [ATTRIBUTE_FUEL_VOLATILITY, "fuelVolatility"],
-  ]) {
+  for (const [attributeID, propertyName] of getShipFuelPropertyAttributeEntries({
+    compatibilityProfile: config.clientCompatibilityProfile, clientBuild: config.clientBuild,
+  })) {
     attributes[attributeID] = Math.max(
       0,
       toFiniteNumber(fuelProperties && fuelProperties[propertyName], 0),
@@ -15312,7 +15331,7 @@ function buildEntityDerivedAttributeSnapshot(entity) {
     return null;
   }
 
-  return Object.fromEntries(
+  const snapshot = Object.fromEntries(
     Object.entries<any>(attributes)
       .map(([attributeID, value]) => [toInt(attributeID, 0), Number(value)])
       .filter(
@@ -15320,6 +15339,12 @@ function buildEntityDerivedAttributeSnapshot(entity) {
           attributeID > 0 && Number.isFinite(value),
       ),
   );
+  if (entity.kind === "ship" && usesFrontier3693609WireProfile({
+    compatibilityProfile: config.clientCompatibilityProfile, clientBuild: config.clientBuild,
+  })) {
+    snapshot[ATTRIBUTE_CHARGE] = getEntityCapacitorAmount(entity);
+  }
+  return snapshot;
 }
 
 function notifyShipDerivedAttributesToSession(
@@ -15764,12 +15789,9 @@ function notifyFuelPropertyChangesToSession(
     : session && session._space && session._space.simFileTime
       ? resolveSessionNotificationFileTime(session)
       : currentFileTime();
-  const changes = [
-    [ATTRIBUTE_FUEL_EFFICIENCY, "fuelEfficiency"],
-    [ATTRIBUTE_FUEL_THERMAL_INEFFICIENCY, "fuelThermalInefficiency"],
-    [ATTRIBUTE_FUEL_CONTAINMENT_BURDEN, "fuelContainmentBurden"],
-    [ATTRIBUTE_FUEL_VOLATILITY, "fuelVolatility"],
-  ].flatMap(([attributeID, propertyName]) => {
+  const changes = getShipFuelPropertyAttributeEntries({
+    compatibilityProfile: config.clientCompatibilityProfile, clientBuild: config.clientBuild,
+  }).flatMap(([attributeID, propertyName]) => {
     const previousValue = Math.max(
       0,
       toFiniteNumber(previousFuelProperties && previousFuelProperties[propertyName], 0),
@@ -15997,7 +16019,8 @@ function advanceEntityCapacitorRecharge(
             getEntityPassiveAttribute(
               entity,
               CREATION_ATTRIBUTE_CONTAINMENT_REDUCTION,
-              1,
+              usesFrontier3693609WireProfile({ compatibilityProfile: config.clientCompatibilityProfile,
+                clientBuild: config.clientBuild }) ? 10 : 1,
             ),
           )
         : 1,
@@ -21068,7 +21091,11 @@ function buildShipEntityCore(source, systemID, options: Record<string, any> = {}
     addVectors(position, scaleVector(direction, 1.0e16)),
   );
   const dogmaMaxVelocity =
-    toFiniteNumber(passiveResourceState && passiveResourceState.maxVelocity, 0) > 0
+    (source.creationPowerState && usesFrontier3693609WireProfile({
+      compatibilityProfile: config.clientCompatibilityProfile, clientBuild: config.clientBuild,
+    }))
+      ? Math.max(0, toFiniteNumber(passiveResourceState && passiveResourceState.maxVelocity, 0))
+      : toFiniteNumber(passiveResourceState && passiveResourceState.maxVelocity, 0) > 0
       ? toFiniteNumber(passiveResourceState.maxVelocity, 0)
       : toFiniteNumber(movement && movement.maxVelocity, 0) > 0
         ? toFiniteNumber(movement.maxVelocity, 0)
@@ -21172,6 +21199,7 @@ function buildShipEntityCore(source, systemID, options: Record<string, any> = {}
     ),
     characterID: toInt(source.characterID, 0),
     pilotCharacterID,
+    inventoryCharacterID: source.inventoryCharacterID,
     npcEntityType: source.npcEntityType || null,
     corporationID: toInt(source.corporationID, 0),
     allianceID: toInt(source.allianceID, 0),
@@ -21395,6 +21423,7 @@ function buildShipEntity(session, shipItem, systemID) {
     ownerID: shipItem.ownerID || session.characterID,
     characterID: session.characterID || 0,
     pilotCharacterID: session.characterID || 0,
+    inventoryCharacterID: session.characterID || 0,
     corporationID: session.corporationID || 0,
     allianceID: session.allianceID || 0,
     warFactionID: session.warFactionID || 0,
@@ -21418,14 +21447,16 @@ function buildShipEntity(session, shipItem, systemID) {
 
 function buildRuntimeShipEntity(shipSpec, systemID, options: Record<string, any> = {}) {
   const source = shipSpec || {};
+  const inventoryCharacterID = source.inventoryCharacterID ??
+    source.pilotCharacterID ?? source.characterID;
   const creationDogmaContext = resolveFrontierCreationDogmaContext(
     source,
-    source.pilotCharacterID ?? source.characterID,
+    inventoryCharacterID,
   );
   const passiveResourceState =
     source.passiveResourceState ||
     buildPassiveShipResourceState(
-      source.pilotCharacterID ?? source.characterID,
+      inventoryCharacterID,
       {
         itemID: source.itemID,
         typeID: source.typeID,
@@ -21509,7 +21540,10 @@ function buildRuntimePersistedSpaceShipEntity(shipItem, systemID, options: Recor
       : null;
   if (
     options.includeOfflinePlayerShips === false &&
-    isPlayerOwnedPersistedSpaceShipRecord(shipItem, characterData) &&
+    // The active player's ship is attached by the login path. Other owned
+    // space hulls are unoccupied inventory and must survive a cold scene
+    // restore, including completed Creation builds without an offline flag.
+    isPlayerOwnedActiveSpaceShipRecord(shipItem, characterData) &&
     shipItem.spaceState.offlinePersistent !== true
   ) {
     return null;
@@ -21522,7 +21556,13 @@ function buildRuntimePersistedSpaceShipEntity(shipItem, systemID, options: Recor
     itemName: shipItem.itemName,
     ownerID: shipItem.ownerID,
     characterID: 0,
-    pilotCharacterID: inventoryCharacterID,
+    // Inventory ownership grants access to the hull and its fittings. It does
+    // not put that character into every owned ship. Only the character's
+    // actual active ship can retain its pilot identity while disconnected.
+    pilotCharacterID: isPlayerOwnedActiveSpaceShipRecord(shipItem, characterData)
+      ? inventoryCharacterID
+      : 0,
+    inventoryCharacterID,
     corporationID: toInt(characterData && characterData.corporationID, 0),
     allianceID: toInt(characterData && characterData.allianceID, 0),
     warFactionID: toInt(
@@ -22587,6 +22627,7 @@ const {
 } = movementWarpStateHelpers;
 
 const movementSimulator = createDestinyMovementSimulator({
+  getRuntimeConfig: () => config,
   addVectors,
   advanceSessionlessWarpIngress,
   buildPerpendicular,
@@ -23467,6 +23508,7 @@ const {
 } = movementStopSpeedCommands;
 
 const movementManualFlightCommands = createMovementManualFlightCommands({
+  getRuntimeConfig: () => config,
   addVectors,
   armMovementTrace,
   clamp,
@@ -23727,9 +23769,9 @@ class SolarSystemScene {
         this.systemID,
         this.getCurrentSimTimeMs(),
         {
-          // Fresh scenes should not resurrect persisted player-owned ships for
-          // bystanders. The owning pilot is reattached explicitly on login,
-          // and other player hulls should not leak back into space on restart.
+          // The active player's ordinary logout hull waits for login attach.
+          // Unoccupied owned inventory hulls and explicitly persistent offline
+          // ships remain part of the scene across restarts.
           includeOfflinePlayerShips: false,
         },
       );
@@ -29881,6 +29923,7 @@ class SolarSystemScene {
     // Blister) update the durable ship row before asking the live ball to
     // refresh. Hydrate the fuel fields first so the subsequent entity
     // persistence cannot write its pre-action queue back over that commit.
+    const previousCapacitorAmount = getEntityCapacitorAmount(entity);
     const persistedConditionState = shipRecord.conditionState;
     if (
       persistedConditionState &&
@@ -29924,6 +29967,11 @@ class SolarSystemScene {
     );
     const previousDerivedAttributeSnapshot =
       buildEntityDerivedAttributeSnapshot(entity);
+    if (previousDerivedAttributeSnapshot && usesFrontier3693609WireProfile({
+      compatibilityProfile: config.clientCompatibilityProfile, clientBuild: config.clientBuild,
+    })) {
+      previousDerivedAttributeSnapshot[ATTRIBUTE_CHARGE] = previousCapacitorAmount;
+    }
     const previousTargetingSnapshot = buildEntityTargetingAttributeSnapshot(entity);
     const previousInertia = toFiniteNumber(entity.inertia, 0);
     const previousMass = toFiniteNumber(entity.mass, 0);
@@ -42583,6 +42631,7 @@ class SolarSystemScene {
   }
 
   setStrafingThrust(session, thrust) {
+    if (isCustomStrafingDisabled(config)) return false;
     const entity = this.getShipEntityForSession(session);
     if (
       !entity ||
@@ -48172,6 +48221,7 @@ class SpaceRuntime {
   }
 
   setStrafingThrust(session, thrust) {
+    if (isCustomStrafingDisabled(config)) return false;
     const scene = this.getSceneForSession(session);
     return scene ? scene.setStrafingThrust(session, thrust) : false;
   }
@@ -49392,6 +49442,7 @@ runtimeExports._testing = {
   refreshShipPresentationFieldsForTesting: refreshShipPresentationFields,
   normalizeSlimShipModulesForTesting: normalizeSlimShipModules,
   persistShipEntityForTesting: persistShipEntity,
+  persistedManualFlightStateForTesting: persistedManualFlightState,
   serializeSpaceStateForTesting: serializeSpaceState,
   shouldPersistShipEntityAtTickForTesting: shouldPersistShipEntityAtTick,
   buildPublicGridKeyForTesting: buildPublicGridKey,

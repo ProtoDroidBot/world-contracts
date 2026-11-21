@@ -11,7 +11,7 @@ async function main() {
   if (node.error) throw node.error;
   if (node.status !== 0) return node.status ?? 1;
   const { resolvePython312 } = await import("../../tools/frontier-host/preflight.mjs");
-  const python = resolvePython312();
+  const python = resolvePython312(undefined, root);
   for (const pattern of ["test_frontier_windows_client.py", "test_frontier_linux_client.py", "test_2703993_native_profile.py",
     "test_2703993_docking_profile.py", "test_2703993_features_profile.py", "test_2703993_staging.py", "test_frontier_patch_plan.py"]) {
     const suite = spawnSync(python, ["-B", "-m", "unittest", "discover", "-s", "tools/frontier-client/test", "-p", pattern], { cwd: root, stdio: "inherit" });

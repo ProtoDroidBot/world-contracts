@@ -1,0 +1,1118 @@
+{
+  "format": "evejs-3693609-empty-creation-pilot-source-evidence-v1",
+  "members": {
+    "eve/client/script/ui/services/menusvc.pyc": {
+      "bytes": 200966,
+      "sha256": "37fac38d23bd963460315f734e9623ad2525f3c1cb0dfe38a099b4c0ed7f9fa8"
+    },
+    "frontier/crdata/common/objects/cr_ship.pyc": {
+      "bytes": 11377,
+      "sha256": "f2c74e304246aeecde03a9f4016cf34f8eef188d76c907eebe6978de0c6a0b3c"
+    },
+    "frontier/crdata/common/objects/cr_structure.pyc": {
+      "bytes": 11653,
+      "sha256": "f7fb2b8e38ae13f2feae2fd36e4182a8ad597645063225b5664e575cfeb9a50a"
+    },
+    "menucheckers/celestialCheckers.pyc": {
+      "bytes": 68574,
+      "sha256": "604f4776e2da3330e5a51e174f5af8ba0c1aba1b4c4b4e5fb4ecd3cb92659109"
+    }
+  },
+  "methods": [
+    {
+      "arguments": [
+        "self",
+        "data",
+        "hint",
+        "multi"
+      ],
+      "codeSHA256": "b286b63ca668fc8af03dc332196434e480e844a2f0162d47c2333bb1c0b020ba",
+      "firstSourceLine": 1722,
+      "instructions": [
+        {
+          "argument": "celestial",
+          "offset": 13746,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 2137
+        },
+        {
+          "argument": 1,
+          "offset": 13748,
+          "opcode": "EXTENDED_ARG",
+          "sourceLine": 2137
+        },
+        {
+          "argument": "OfferPilotMenu",
+          "offset": 13750,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 2137
+        },
+        {
+          "argument": 0,
+          "offset": 13770,
+          "opcode": "CALL",
+          "sourceLine": 2137
+        },
+        {
+          "argument": 13914,
+          "offset": 13778,
+          "opcode": "POP_JUMP_IF_FALSE",
+          "sourceLine": 2137
+        },
+        {
+          "argument": "getattr",
+          "offset": 13780,
+          "opcode": "LOAD_GLOBAL",
+          "sourceLine": 2138
+        },
+        {
+          "argument": "crData",
+          "offset": 13790,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 2138
+        },
+        {
+          "argument": "charID",
+          "offset": 13792,
+          "opcode": "LOAD_CONST",
+          "sourceLine": 2138
+        },
+        {
+          "argument": null,
+          "offset": 13794,
+          "opcode": "LOAD_CONST",
+          "sourceLine": 2138
+        },
+        {
+          "argument": 3,
+          "offset": 13796,
+          "opcode": "CALL",
+          "sourceLine": 2138
+        },
+        {
+          "argument": 1,
+          "offset": 13804,
+          "opcode": "COPY",
+          "sourceLine": 2138
+        },
+        {
+          "argument": 13834,
+          "offset": 13806,
+          "opcode": "POP_JUMP_IF_TRUE",
+          "sourceLine": 2138
+        },
+        {
+          "argument": null,
+          "offset": 13808,
+          "opcode": "POP_TOP",
+          "sourceLine": 2138
+        },
+        {
+          "argument": "crData",
+          "offset": 13810,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 2138
+        },
+        {
+          "argument": 1,
+          "offset": 13812,
+          "opcode": "EXTENDED_ARG",
+          "sourceLine": 2138
+        },
+        {
+          "argument": "ownerID",
+          "offset": 13814,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 2138
+        },
+        {
+          "argument": "charID",
+          "offset": 13834,
+          "opcode": "STORE_FAST",
+          "sourceLine": 2138
+        },
+        {
+          "argument": "charID",
+          "offset": 13836,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 2139
+        },
+        {
+          "argument": 13914,
+          "offset": 13838,
+          "opcode": "POP_JUMP_IF_FALSE",
+          "sourceLine": 2139
+        },
+        {
+          "argument": "menuEntries",
+          "offset": 13840,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 2140
+        },
+        {
+          "argument": null,
+          "offset": 13842,
+          "opcode": "LOAD_CONST",
+          "sourceLine": 2140
+        },
+        {
+          "argument": 1,
+          "offset": 13844,
+          "opcode": "BUILD_LIST",
+          "sourceLine": 2140
+        },
+        {
+          "argument": 13,
+          "offset": 13846,
+          "opcode": "BINARY_OP",
+          "sourceLine": 2140
+        },
+        {
+          "argument": "menuEntries",
+          "offset": 13850,
+          "opcode": "STORE_FAST",
+          "sourceLine": 2140
+        },
+        {
+          "argument": "menuEntries",
+          "offset": 13852,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 2141
+        },
+        {
+          "argument": "MenuLabel",
+          "offset": 13854,
+          "opcode": "LOAD_GLOBAL",
+          "sourceLine": 2141
+        },
+        {
+          "argument": "UI/Common/Pilot",
+          "offset": 13864,
+          "opcode": "LOAD_CONST",
+          "sourceLine": 2141
+        },
+        {
+          "argument": 1,
+          "offset": 13866,
+          "opcode": "CALL",
+          "sourceLine": 2141
+        },
+        {
+          "argument": "isDynamic",
+          "offset": 13874,
+          "opcode": "LOAD_CONST",
+          "sourceLine": 2141
+        },
+        {
+          "argument": "self",
+          "offset": 13876,
+          "opcode": "LOAD_DEREF",
+          "sourceLine": 2141
+        },
+        {
+          "argument": "CharacterMenu",
+          "offset": 13878,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 2141
+        },
+        {
+          "argument": "charID",
+          "offset": 13898,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 2141
+        },
+        {
+          "argument": 1,
+          "offset": 13900,
+          "opcode": "BUILD_TUPLE",
+          "sourceLine": 2141
+        },
+        {
+          "argument": 3,
+          "offset": 13902,
+          "opcode": "BUILD_TUPLE",
+          "sourceLine": 2141
+        },
+        {
+          "argument": 2,
+          "offset": 13904,
+          "opcode": "BUILD_TUPLE",
+          "sourceLine": 2141
+        },
+        {
+          "argument": 1,
+          "offset": 13906,
+          "opcode": "BUILD_LIST",
+          "sourceLine": 2141
+        },
+        {
+          "argument": 13,
+          "offset": 13908,
+          "opcode": "BINARY_OP",
+          "sourceLine": 2141
+        },
+        {
+          "argument": "menuEntries",
+          "offset": 13912,
+          "opcode": "STORE_FAST",
+          "sourceLine": 2141
+        }
+      ],
+      "member": "eve/client/script/ui/services/menusvc.pyc",
+      "name": "MenuSvc._CelestialMenu"
+    },
+    {
+      "arguments": [
+        "self"
+      ],
+      "codeSHA256": "0062eb0084227802895282c3bd28a582dc5ec098874d48efea3c52fb6d36ff6f",
+      "firstSourceLine": 244,
+      "instructions": [
+        {
+          "argument": 0,
+          "offset": 0,
+          "opcode": "RESUME",
+          "sourceLine": 244
+        },
+        {
+          "argument": null,
+          "offset": 2,
+          "opcode": "NOP",
+          "sourceLine": 245
+        },
+        {
+          "argument": "self",
+          "offset": 4,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 248
+        },
+        {
+          "argument": "IsShip",
+          "offset": 6,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 248
+        },
+        {
+          "argument": 0,
+          "offset": 26,
+          "opcode": "CALL",
+          "sourceLine": 248
+        },
+        {
+          "argument": 38,
+          "offset": 34,
+          "opcode": "POP_JUMP_IF_TRUE",
+          "sourceLine": 248
+        },
+        {
+          "argument": false,
+          "offset": 36,
+          "opcode": "RETURN_CONST",
+          "sourceLine": 249
+        },
+        {
+          "argument": "self",
+          "offset": 38,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 250
+        },
+        {
+          "argument": "IsActiveShip",
+          "offset": 40,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 250
+        },
+        {
+          "argument": 0,
+          "offset": 60,
+          "opcode": "CALL",
+          "sourceLine": 250
+        },
+        {
+          "argument": 72,
+          "offset": 68,
+          "opcode": "POP_JUMP_IF_FALSE",
+          "sourceLine": 250
+        },
+        {
+          "argument": false,
+          "offset": 70,
+          "opcode": "RETURN_CONST",
+          "sourceLine": 251
+        },
+        {
+          "argument": "self",
+          "offset": 72,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 252
+        },
+        {
+          "argument": "IsInteractive",
+          "offset": 74,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 252
+        },
+        {
+          "argument": 0,
+          "offset": 94,
+          "opcode": "CALL",
+          "sourceLine": 252
+        },
+        {
+          "argument": 106,
+          "offset": 102,
+          "opcode": "POP_JUMP_IF_FALSE",
+          "sourceLine": 252
+        },
+        {
+          "argument": false,
+          "offset": 104,
+          "opcode": "RETURN_CONST",
+          "sourceLine": 253
+        },
+        {
+          "argument": "self",
+          "offset": 106,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 254
+        },
+        {
+          "argument": "session",
+          "offset": 108,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 254
+        },
+        {
+          "argument": "isPilotWarping",
+          "offset": 128,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 254
+        },
+        {
+          "argument": 0,
+          "offset": 148,
+          "opcode": "CALL",
+          "sourceLine": 254
+        },
+        {
+          "argument": 160,
+          "offset": 156,
+          "opcode": "POP_JUMP_IF_FALSE",
+          "sourceLine": 254
+        },
+        {
+          "argument": false,
+          "offset": 158,
+          "opcode": "RETURN_CONST",
+          "sourceLine": 255
+        },
+        {
+          "argument": "self",
+          "offset": 160,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 256
+        },
+        {
+          "argument": "getDistanceToActiveShip",
+          "offset": 162,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 256
+        },
+        {
+          "argument": 0,
+          "offset": 182,
+          "opcode": "CALL",
+          "sourceLine": 256
+        },
+        {
+          "argument": "dist",
+          "offset": 190,
+          "opcode": "STORE_FAST",
+          "sourceLine": 256
+        },
+        {
+          "argument": "dist",
+          "offset": 192,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 257
+        },
+        {
+          "argument": 198,
+          "offset": 194,
+          "opcode": "POP_JUMP_IF_NOT_NONE",
+          "sourceLine": 257
+        },
+        {
+          "argument": false,
+          "offset": 196,
+          "opcode": "RETURN_CONST",
+          "sourceLine": 258
+        },
+        {
+          "argument": "dist",
+          "offset": 198,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 259
+        },
+        {
+          "argument": "appConst",
+          "offset": 200,
+          "opcode": "LOAD_GLOBAL",
+          "sourceLine": 259
+        },
+        {
+          "argument": "maxBoardingDistance",
+          "offset": 210,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 259
+        },
+        {
+          "argument": ">",
+          "offset": 230,
+          "opcode": "COMPARE_OP",
+          "sourceLine": 259
+        },
+        {
+          "argument": 238,
+          "offset": 234,
+          "opcode": "POP_JUMP_IF_FALSE",
+          "sourceLine": 259
+        },
+        {
+          "argument": false,
+          "offset": 236,
+          "opcode": "RETURN_CONST",
+          "sourceLine": 260
+        },
+        {
+          "argument": "bool",
+          "offset": 238,
+          "opcode": "LOAD_GLOBAL",
+          "sourceLine": 261
+        },
+        {
+          "argument": "self",
+          "offset": 248,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 261
+        },
+        {
+          "argument": "session",
+          "offset": 250,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 261
+        },
+        {
+          "argument": "IsPilotInShipInSpace",
+          "offset": 270,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 261
+        },
+        {
+          "argument": 0,
+          "offset": 290,
+          "opcode": "CALL",
+          "sourceLine": 261
+        },
+        {
+          "argument": 1,
+          "offset": 298,
+          "opcode": "CALL",
+          "sourceLine": 261
+        },
+        {
+          "argument": null,
+          "offset": 306,
+          "opcode": "RETURN_VALUE",
+          "sourceLine": 261
+        }
+      ],
+      "member": "menucheckers/celestialCheckers.pyc",
+      "name": "CelestialChecker._OfferBoardShipConditions"
+    },
+    {
+      "arguments": [
+        "self"
+      ],
+      "codeSHA256": "3317f606de63d7e9d9ce39a22121e6d9eaa276446873701519eec4dd514166e1",
+      "firstSourceLine": 350,
+      "instructions": [
+        {
+          "argument": 0,
+          "offset": 0,
+          "opcode": "RESUME",
+          "sourceLine": 350
+        },
+        {
+          "argument": "self",
+          "offset": 2,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 352
+        },
+        {
+          "argument": "IsShip",
+          "offset": 4,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 352
+        },
+        {
+          "argument": 0,
+          "offset": 24,
+          "opcode": "CALL",
+          "sourceLine": 352
+        },
+        {
+          "argument": 36,
+          "offset": 32,
+          "opcode": "POP_JUMP_IF_TRUE",
+          "sourceLine": 352
+        },
+        {
+          "argument": false,
+          "offset": 34,
+          "opcode": "RETURN_CONST",
+          "sourceLine": 353
+        },
+        {
+          "argument": "self",
+          "offset": 36,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 354
+        },
+        {
+          "argument": "GetBall",
+          "offset": 38,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 354
+        },
+        {
+          "argument": 0,
+          "offset": 58,
+          "opcode": "CALL",
+          "sourceLine": 354
+        },
+        {
+          "argument": "ball",
+          "offset": 66,
+          "opcode": "STORE_FAST",
+          "sourceLine": 354
+        },
+        {
+          "argument": "ball",
+          "offset": 68,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 355
+        },
+        {
+          "argument": 98,
+          "offset": 70,
+          "opcode": "POP_JUMP_IF_FALSE",
+          "sourceLine": 355
+        },
+        {
+          "argument": "ball",
+          "offset": 72,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 355
+        },
+        {
+          "argument": "isInteractive",
+          "offset": 74,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 355
+        },
+        {
+          "argument": 98,
+          "offset": 94,
+          "opcode": "POP_JUMP_IF_FALSE",
+          "sourceLine": 355
+        },
+        {
+          "argument": true,
+          "offset": 96,
+          "opcode": "RETURN_CONST",
+          "sourceLine": 356
+        },
+        {
+          "argument": false,
+          "offset": 98,
+          "opcode": "RETURN_CONST",
+          "sourceLine": 357
+        }
+      ],
+      "member": "menucheckers/celestialCheckers.pyc",
+      "name": "CelestialChecker.OfferPilotMenu"
+    },
+    {
+      "arguments": [
+        "self"
+      ],
+      "codeSHA256": "722614606563c5c5b60e9c4f5c87febaff7290f323dd57009a44f82a2a420bbd",
+      "firstSourceLine": 1084,
+      "instructions": [
+        {
+          "argument": 0,
+          "offset": 0,
+          "opcode": "RESUME",
+          "sourceLine": 1084
+        },
+        {
+          "argument": "self",
+          "offset": 2,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 1086
+        },
+        {
+          "argument": "GetBall",
+          "offset": 4,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 1086
+        },
+        {
+          "argument": 0,
+          "offset": 24,
+          "opcode": "CALL",
+          "sourceLine": 1086
+        },
+        {
+          "argument": "ball",
+          "offset": 32,
+          "opcode": "STORE_FAST",
+          "sourceLine": 1086
+        },
+        {
+          "argument": "ball",
+          "offset": 34,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 1087
+        },
+        {
+          "argument": 1,
+          "offset": 36,
+          "opcode": "COPY",
+          "sourceLine": 1087
+        },
+        {
+          "argument": 64,
+          "offset": 38,
+          "opcode": "POP_JUMP_IF_FALSE",
+          "sourceLine": 1087
+        },
+        {
+          "argument": null,
+          "offset": 40,
+          "opcode": "POP_TOP",
+          "sourceLine": 1087
+        },
+        {
+          "argument": "ball",
+          "offset": 42,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 1087
+        },
+        {
+          "argument": "isInteractive",
+          "offset": 44,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 1087
+        },
+        {
+          "argument": null,
+          "offset": 64,
+          "opcode": "RETURN_VALUE",
+          "sourceLine": 1087
+        }
+      ],
+      "member": "menucheckers/celestialCheckers.pyc",
+      "name": "CelestialChecker.IsInteractive"
+    },
+    {
+      "arguments": [
+        "self",
+        "typeID",
+        "itemID",
+        "ownerID",
+        "dirty_callback"
+      ],
+      "codeSHA256": "3d17107db3cf9280d21a287c61703c641d470051e95ff5a1a90a01d3df91a467",
+      "firstSourceLine": 15,
+      "instructions": [
+        {
+          "argument": 1,
+          "offset": 0,
+          "opcode": "COPY_FREE_VARS",
+          "sourceLine": 15
+        },
+        {
+          "argument": 0,
+          "offset": 2,
+          "opcode": "RESUME",
+          "sourceLine": 15
+        },
+        {
+          "argument": null,
+          "offset": 4,
+          "opcode": "NOP",
+          "sourceLine": 16
+        },
+        {
+          "argument": "super",
+          "offset": 6,
+          "opcode": "LOAD_GLOBAL",
+          "sourceLine": 22
+        },
+        {
+          "argument": "CRBoardable",
+          "offset": 16,
+          "opcode": "LOAD_GLOBAL",
+          "sourceLine": 22
+        },
+        {
+          "argument": "self",
+          "offset": 26,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 22
+        },
+        {
+          "argument": "__init__",
+          "offset": 28,
+          "opcode": "LOAD_SUPER_ATTR",
+          "sourceLine": 22
+        },
+        {
+          "argument": "typeID",
+          "offset": 32,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 22
+        },
+        {
+          "argument": "itemID",
+          "offset": 34,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 22
+        },
+        {
+          "argument": "ownerID",
+          "offset": 36,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 22
+        },
+        {
+          "argument": "dirty_callback",
+          "offset": 38,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 22
+        },
+        {
+          "argument": 4,
+          "offset": 40,
+          "opcode": "CALL",
+          "sourceLine": 22
+        },
+        {
+          "argument": null,
+          "offset": 48,
+          "opcode": "POP_TOP",
+          "sourceLine": 22
+        },
+        {
+          "argument": 0,
+          "offset": 50,
+          "opcode": "BUILD_LIST",
+          "sourceLine": 25
+        },
+        {
+          "argument": "self",
+          "offset": 52,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 25
+        },
+        {
+          "argument": "_modules",
+          "offset": 54,
+          "opcode": "STORE_ATTR",
+          "sourceLine": 25
+        },
+        {
+          "argument": null,
+          "offset": 64,
+          "opcode": "LOAD_CONST",
+          "sourceLine": 26
+        },
+        {
+          "argument": "self",
+          "offset": 66,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 26
+        },
+        {
+          "argument": "_skinMaterialSetID",
+          "offset": 68,
+          "opcode": "STORE_ATTR",
+          "sourceLine": 26
+        },
+        {
+          "argument": null,
+          "offset": 78,
+          "opcode": "LOAD_CONST",
+          "sourceLine": 27
+        },
+        {
+          "argument": "self",
+          "offset": 80,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 27
+        },
+        {
+          "argument": "_charID",
+          "offset": 82,
+          "opcode": "STORE_ATTR",
+          "sourceLine": 27
+        },
+        {
+          "argument": null,
+          "offset": 92,
+          "opcode": "LOAD_CONST",
+          "sourceLine": 29
+        },
+        {
+          "argument": "self",
+          "offset": 94,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 29
+        },
+        {
+          "argument": "_docked",
+          "offset": 96,
+          "opcode": "STORE_ATTR",
+          "sourceLine": 29
+        },
+        {
+          "argument": null,
+          "offset": 106,
+          "opcode": "RETURN_CONST",
+          "sourceLine": 29
+        }
+      ],
+      "member": "frontier/crdata/common/objects/cr_structure.pyc",
+      "name": "CRBoardable.__init__"
+    },
+    {
+      "arguments": [
+        "self"
+      ],
+      "codeSHA256": "e88f7611334816a179de3b93eb3d2d668d43a07ab17ddb20837141992455089f",
+      "firstSourceLine": 57,
+      "instructions": [
+        {
+          "argument": 0,
+          "offset": 0,
+          "opcode": "RESUME",
+          "sourceLine": 57
+        },
+        {
+          "argument": "self",
+          "offset": 2,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 59
+        },
+        {
+          "argument": "_charID",
+          "offset": 4,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 59
+        },
+        {
+          "argument": null,
+          "offset": 24,
+          "opcode": "RETURN_VALUE",
+          "sourceLine": 59
+        }
+      ],
+      "member": "frontier/crdata/common/objects/cr_structure.pyc",
+      "name": "CRBoardable.charID"
+    },
+    {
+      "arguments": [
+        "self",
+        "value"
+      ],
+      "codeSHA256": "fe907b5bd605652d6f230518bd1a99325fc3830f7c5437bd260eb1ecb2c038df",
+      "firstSourceLine": 61,
+      "instructions": [
+        {
+          "argument": 0,
+          "offset": 0,
+          "opcode": "RESUME",
+          "sourceLine": 61
+        },
+        {
+          "argument": "value",
+          "offset": 2,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 63
+        },
+        {
+          "argument": 38,
+          "offset": 4,
+          "opcode": "POP_JUMP_IF_NONE",
+          "sourceLine": 63
+        },
+        {
+          "argument": "isinstance",
+          "offset": 6,
+          "opcode": "LOAD_GLOBAL",
+          "sourceLine": 63
+        },
+        {
+          "argument": "value",
+          "offset": 16,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 63
+        },
+        {
+          "argument": "int",
+          "offset": 18,
+          "opcode": "LOAD_GLOBAL",
+          "sourceLine": 63
+        },
+        {
+          "argument": 2,
+          "offset": 28,
+          "opcode": "CALL",
+          "sourceLine": 63
+        },
+        {
+          "argument": 54,
+          "offset": 36,
+          "opcode": "POP_JUMP_IF_FALSE",
+          "sourceLine": 63
+        },
+        {
+          "argument": "value",
+          "offset": 38,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 64
+        },
+        {
+          "argument": "self",
+          "offset": 40,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 64
+        },
+        {
+          "argument": "_charID",
+          "offset": 42,
+          "opcode": "STORE_ATTR",
+          "sourceLine": 64
+        },
+        {
+          "argument": null,
+          "offset": 52,
+          "opcode": "RETURN_CONST",
+          "sourceLine": 64
+        },
+        {
+          "argument": "self",
+          "offset": 54,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 66
+        },
+        {
+          "argument": "USE_TRACEBACK",
+          "offset": 56,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 66
+        },
+        {
+          "argument": 0,
+          "offset": 76,
+          "opcode": "CALL",
+          "sourceLine": 66
+        },
+        {
+          "argument": 128,
+          "offset": 84,
+          "opcode": "POP_JUMP_IF_FALSE",
+          "sourceLine": 66
+        },
+        {
+          "argument": "log",
+          "offset": 86,
+          "opcode": "LOAD_GLOBAL",
+          "sourceLine": 67
+        },
+        {
+          "argument": "LogTraceback",
+          "offset": 96,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 67
+        },
+        {
+          "argument": "Incorrect charID, expected an integer",
+          "offset": 116,
+          "opcode": "LOAD_CONST",
+          "sourceLine": 67
+        },
+        {
+          "argument": 1,
+          "offset": 118,
+          "opcode": "CALL",
+          "sourceLine": 67
+        },
+        {
+          "argument": null,
+          "offset": 126,
+          "opcode": "POP_TOP",
+          "sourceLine": 67
+        },
+        {
+          "argument": "TypeError",
+          "offset": 128,
+          "opcode": "LOAD_GLOBAL",
+          "sourceLine": 68
+        },
+        {
+          "argument": 0,
+          "offset": 138,
+          "opcode": "CALL",
+          "sourceLine": 68
+        },
+        {
+          "argument": 1,
+          "offset": 146,
+          "opcode": "RAISE_VARARGS",
+          "sourceLine": 68
+        }
+      ],
+      "member": "frontier/crdata/common/objects/cr_structure.pyc",
+      "name": "CRBoardable.charID"
+    }
+  ],
+  "nativeContract": {
+    "boardMenu": "_OfferBoardShipConditions rejects IsInteractive()==true. It also rejects nonships, the active hull, warping, missing/out-of-range distance; it then requires a current pilot in space.",
+    "crShipInheritance": "CRShip inherits CRBoardable from cr_structure. CRBoardable stores _charID=None initially; getter returns only _charID, setter accepts None or integer. No model-level owner fallback.",
+    "existingServerMapping": "Destiny BALL_FLAG.IS_INTERACTIVE is0x08; existing isFreeBallInteractive derives ordinary player-ship occupancy from session or pilotCharacterID/characterID. Runtime unboarded pilot0/sessionnull must therefore clear this bit, rather than mutate public ownerID.",
+    "interpretation": "The screenshot Pilot->TestPilot is explained by the old occupied/interactivity envelope. Zero charID alone still falls back to owner inside an interactive ship menu. Clearing truthful unoccupied interactivity suppresses Pilot and permits the conditional Board path.",
+    "pilotMenu": "CelestialChecker.OfferPilotMenu returns true only for a ship with a ball whose isInteractive is truthy. Inside that gate, MenuSvc falls back from falsy charID to ownerID before constructing Pilot -> CharacterMenu.",
+    "requiredEmptyHullPresentation": {
+      "nativeBallIsInteractive": false,
+      "privateInventoryOwnerAndBoardingAuthority": "Retain owner checks and the server inventoryCharacterID context separately from pilot occupancy",
+      "publicInventoryOwnerID": "Preserve genuine ownerID; do not replace with a fake character/system owner",
+      "publicPilotCharID": "No positive pilot; native supports None or integer0"
+    },
+    "requiredOccupiedHullPresentation": {
+      "nativeBallIsInteractive": true,
+      "publicPilotCharID": "Actual active pilot ID"
+    }
+  },
+  "scope": {
+    "inventoryOrRuntimeMutated": false,
+    "liveVisualAcceptanceAfterFix": false,
+    "nativeEngineExecuted": false,
+    "packagedClientCodeExecuted": false,
+    "qualification": "This is native consumer source evidence. Discovery owns runtime occupancy and serialized-flag regression tests; root owns activation and visual verification.",
+    "uiOrStageMutated": false
+  },
+  "sourceArchiveSHA256": "8f2120a476a6b7c4b146d31a732d0eea4b604b4e39ae6705ec03325d3297f512"
+}

@@ -1,4 +1,5 @@
 import type { Vector3 } from "./../../types";
+const { isCustomStrafingDisabled } = require("../../../services/ship/strafeCompatibility");
 
 "use strict";
 
@@ -675,6 +676,8 @@ function createDestinyMovementSimulator(deps: Record<string, any> = {}) {
   }
 
   function hasManualStrafingThrust(entity) {
+    const runtimeConfig = typeof deps.getRuntimeConfig === "function" ? deps.getRuntimeConfig() : {};
+    if (isCustomStrafingDisabled(runtimeConfig)) return false;
     return Boolean(
       entity &&
       entity.manualFlightActive === true &&

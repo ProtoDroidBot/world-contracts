@@ -1,0 +1,77 @@
+{
+  "format": "evejs-3693609-strafing-native-evidence-v1",
+  "observedAt": "2026-11-12T15:08:32.695763+00:00",
+  "source": {
+    "build": 3693609,
+    "nativePath": "clientbuilds/E6C7mc-Stillness-3693609/stillness/bin64/_destiny.pyd",
+    "nativeBytes": 24363184,
+    "nativeSha256": "5367befd73c9bcaddb7c2471fee2a3e87d8d87d58a5ac95df70c84fc0b87f780"
+  },
+  "method": "_destiny.Ballpark.SetStrafingThrust",
+  "probe": {
+    "pythonVersion": "3.12.10",
+    "scriptPath": "_local/frontier-evidence/probe_369_strafe_args.py",
+    "scriptSha256": "1125c62a532b1d65ded4d82675fd4aef7dbf0cd35be1702ebb69f32a744cf0e2",
+    "ballID": 987654321,
+    "ballExists": false
+  },
+  "results": [
+    {
+      "shape": "tuple3",
+      "argumentValues": [
+        987654321,
+        [
+          0.0,
+          -30.0,
+          0.0
+        ]
+      ],
+      "result": "None"
+    },
+    {
+      "shape": "list3",
+      "argumentValues": [
+        987654321,
+        [
+          0.0,
+          -30.0,
+          0.0
+        ]
+      ],
+      "result": "None"
+    },
+    {
+      "shape": "flattened4",
+      "argumentValues": [
+        987654321,
+        0.0,
+        -30.0,
+        0.0
+      ],
+      "exceptionType": "TypeError",
+      "message": "function takes exactly 2 arguments (4 given)"
+    },
+    {
+      "shape": "wrongTupleLength",
+      "argumentValues": [
+        987654321,
+        [
+          0.0,
+          0.0
+        ]
+      ],
+      "exceptionType": "RuntimeError",
+      "message": "IteratableToVector: Got less than 3 points in iteratable"
+    }
+  ],
+  "scope": {
+    "nativeArgumentConversionInvoked": true,
+    "ballAdded": false,
+    "parkStarted": false,
+    "blueInitialized": false,
+    "liveProcessAccess": false,
+    "retailOrStageMutation": false,
+    "validBallThrustApplicationTested": false,
+    "qualification": "A new empty native Ballpark accepts two arguments (ID,vector3), and rejects legacy four-argument shape with the observed live TypeError. No existing ball or simulation state was changed."
+  }
+}

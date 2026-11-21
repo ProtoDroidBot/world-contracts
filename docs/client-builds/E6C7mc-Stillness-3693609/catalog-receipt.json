@@ -1,0 +1,232 @@
+{
+  "activeRuntime": false,
+  "allOutputHashesAndJSONLRowCountsVerified": true,
+  "archiveSHA256": "8f2120a476a6b7c4b146d31a732d0eea4b604b4e39ae6705ec03325d3297f512",
+  "build": 3693609,
+  "catalogFiles": {
+    "agentTypes.jsonl": {
+      "bytes": 135,
+      "md5": "54ee000063b0e66fda2513914b0c1e73",
+      "rows": 12,
+      "sha256": "4475fed7e380b97414623d6e03e57403b052615dca16a2505bcfe21cc0ba8497",
+      "size": 135
+    },
+    "bloodlines.jsonl": {
+      "bytes": 9740,
+      "md5": "32054b5d395e6ac327cea5dcb3a31bd6",
+      "rows": 18,
+      "sha256": "a7afd46c0c622831814b3ebde0a14c31cb5110d33c39be9dad362ab9f7b6b89a",
+      "size": 9740
+    },
+    "categories.jsonl": {
+      "bytes": 4740,
+      "md5": "b351e191ab1208393483fb4b0a11a7ae",
+      "rows": 48,
+      "sha256": "7e1651d90250686b0cbf88fa9cdb9daeb2b0c52786848eb947991914604193fc",
+      "size": 4740
+    },
+    "creationHardpointTypes.jsonl": {
+      "bytes": 323,
+      "md5": "4d3ba142cd5a29f20621d85d5326c5a1",
+      "rows": 3,
+      "sha256": "4cc5a8187e970053f1b2edce7d3708fef6617ce3183370874cfa4166d3d6ab47",
+      "size": 323
+    },
+    "creationModules.jsonl": {
+      "bytes": 8172,
+      "md5": "d2a69d04e02a289dc557f0cd63247b3b",
+      "rows": 49,
+      "sha256": "3a520f25969e767d9cda0b75930d986e193f7d5a12e9860e0bf21c8978618beb",
+      "size": 8172
+    },
+    "creationParts.jsonl": {
+      "bytes": 96010,
+      "md5": "695e5744495e8d0c3c9e62c489662af7",
+      "rows": 47,
+      "sha256": "0ec2f9c44e02b75b67845f045ff8444230d68e340162cfbaa165ee4ad6d8bb9c",
+      "size": 96010
+    },
+    "creationTemplates.jsonl": {
+      "bytes": 82200,
+      "md5": "da484240374a30ce54f062aaf3460da3",
+      "rows": 11,
+      "sha256": "d086037347142a405e1337ef6645a426fa7335bad8ea9ec4e8f99c574883d798",
+      "size": 82200
+    },
+    "dbuffCollections.jsonl": {
+      "bytes": 44086,
+      "md5": "2e8ac72228a3acd18267496b07f9fb7f",
+      "rows": 122,
+      "sha256": "81823242345466216589181e512e55b976c2af2cbe87fbeafd2875119e049846",
+      "size": 44086
+    },
+    "dogmaAttributes.jsonl": {
+      "bytes": 882891,
+      "md5": "4dece9e1fa273d4c1b90742336e69131",
+      "rows": 2811,
+      "sha256": "f1f3a6afb90fbd30853c48c3444d6323bba280451bc694efe1b52d6d323b874b",
+      "size": 882891
+    },
+    "dogmaEffects.jsonl": {
+      "bytes": 1581027,
+      "md5": "2cd645e295964b6e526d14d070e285f4",
+      "rows": 3051,
+      "sha256": "071ed954dce9e42007940b338383f4fe5da153c19c437eaa48337d1a67201210",
+      "size": 1581027
+    },
+    "factions.jsonl": {
+      "bytes": 23187,
+      "md5": "e1a13b6a20bd9b39a6cb158158e07898",
+      "rows": 47,
+      "sha256": "6e6432829e3fd6e47c12996a5b8c9967b0120a022ef3e5117d0e71af51fc0b01",
+      "size": 23187
+    },
+    "frontierDungeonTemplates.jsonl": {
+      "bytes": 17648963,
+      "md5": "bc26d7183b4f043837735689194b5cc0",
+      "rows": 396,
+      "sha256": "692a2140e10c20b1c13b980f3d7db6a9587a4ac43d689ca93296094ef0325aeb",
+      "size": 17648963
+    },
+    "frontierIndustryBlueprints.jsonl": {
+      "bytes": 642,
+      "md5": "46c62732db4e3ebde246b7e4f4a2eae3",
+      "rows": 3,
+      "sha256": "47f68f75b1bb6a84d532e586bf31aaf6defa53c431fc15d0cdb4b30609d98efc",
+      "size": 642
+    },
+    "frontierIndustryFacilities.jsonl": {
+      "bytes": 496,
+      "md5": "97c305b749d971a235470515d835dc7d",
+      "rows": 16,
+      "sha256": "a1d05a3bae5dfd2509f94072d4a9d099c0bc9035d55060093725fdf29d9bcba5",
+      "size": 496
+    },
+    "graphics.jsonl": {
+      "bytes": 380997,
+      "md5": "4b0fa5733f148324958e36141f290462",
+      "rows": 2855,
+      "sha256": "b14d1eff47106835c811d9582ce87b7f07ec5a667f719fff22fea9fe1aded1e4",
+      "size": 380997
+    },
+    "groups.jsonl": {
+      "bytes": 310405,
+      "md5": "a10f7a81d8b9af369668c5fd6940114f",
+      "rows": 1465,
+      "sha256": "4ff8fa61853e7e422a43f73fc9069f2d9c7ad82e49f093af63e3b89e751c5d0a",
+      "size": 310405
+    },
+    "landscapeDungeonTemplates.jsonl": {
+      "bytes": 11924702,
+      "md5": "aaf49a2f06a166ad3331a6c545afaf15",
+      "rows": 396,
+      "sha256": "5d68280c127da4c0aa23bcfe356f42ef940f09e9628c0fd7b821dfdfab846c5e",
+      "size": 11924702
+    },
+    "landscapeEcosystems.jsonl": {
+      "bytes": 24819,
+      "md5": "53273d4c260f7443d3e4a1a993e9f3df",
+      "rows": 35,
+      "sha256": "f7874f539d3b143e4eed56a433b10f20413c3552f338afbf352305cd8b49b348",
+      "size": 24819
+    },
+    "npcCharacters.jsonl": {
+      "bytes": 10040,
+      "md5": "17c844fa7a104957c95df6221cb7f7c7",
+      "rows": 27,
+      "sha256": "827d6c8733aec83d3ff12c6e0f946b7f3e138f35611df5a14828f5f5b12fa3f1",
+      "size": 10040
+    },
+    "npcCorporations.jsonl": {
+      "bytes": 34727,
+      "md5": "6c31534a77e375a4c0bcf4427e2ccfb2",
+      "rows": 69,
+      "sha256": "82fe2ac62ddff880a33edd5247bb1c6932a7ba5ae06134f52d1a8639c3233020",
+      "size": 34727
+    },
+    "races.jsonl": {
+      "bytes": 7871,
+      "md5": "291c2ce2f44790db58696a9797fb72e1",
+      "rows": 14,
+      "sha256": "3aa038b7aed0281995a6cf6b4307a891506719d5e06747ec2db1f0c423ccc59a",
+      "size": 7871
+    },
+    "spaceComponentsByType.jsonl": {
+      "bytes": 1742644,
+      "md5": "5e7d4cf8dbd99ac41720c8fe1aa31523",
+      "rows": 9209,
+      "sha256": "815dd2b2aaeb75760ac41786aadb9df9c228cecda5cc420c1fdbf1a48cf1829d",
+      "size": 1742644
+    },
+    "stationOperations.jsonl": {
+      "bytes": 31443,
+      "md5": "877c59ff5e909904ad29301e4140276a",
+      "rows": 62,
+      "sha256": "c3dd6d13d56a7f3ffd88b24f5b7f23d506a3b76a18658e5ca9af18ec0e15cfd8",
+      "size": 31443
+    },
+    "typeDogma.jsonl": {
+      "bytes": 16581516,
+      "md5": "213de6d2ad468520d6a13ed1c38064ea",
+      "rows": 15234,
+      "sha256": "f38bea8d0a9784efed3a8d259303770cbd796e487e044cde883f0888d6eac719",
+      "size": 16581516
+    },
+    "typeLists.jsonl": {
+      "bytes": 175026,
+      "md5": "de1c26726f93f54b9cb89ac59c16d751",
+      "rows": 433,
+      "sha256": "ceb95f7d5340913f629c6b59e5773bb2d205a9ca63bddd76958820a9f1b449e2",
+      "size": 175026
+    },
+    "typeMaterials.jsonl": {
+      "bytes": 729,
+      "md5": "20b90f141c5621bea16ace2fefe46449",
+      "rows": 5,
+      "sha256": "29f12248645f2491dfd634d7cad75819ba24a4f255a7e63d61ec2228369b2992",
+      "size": 729
+    },
+    "types.jsonl": {
+      "bytes": 16824052,
+      "md5": "1d53337e3efca76902ad614f0a28c356",
+      "rows": 33092,
+      "sha256": "4e6f674a305d770e2180e2ae17b595c8c4ab57e44454d456f4e20f4451538052",
+      "size": 16824052
+    }
+  },
+  "catalogScope": {
+    "contentPolicy": "Target dungeon/ecosystem templates only; no absent landscape or donor placements synthesized.",
+    "geographyExported": false,
+    "indexedStaticPayloads": 120,
+    "industryPolicy": "Exact target recipe/property/facility inputs preserved; no EVE activities conversion or gameplay activation.",
+    "landscapePlacementsAvailable": false,
+    "normalizedTables": 27,
+    "rawNativeTables": 108
+  },
+  "catalogValidation": {
+    "categories": 48,
+    "groups": 1465,
+    "qualification": "Catalog reference presence only; no gameplay capability or native rendering acceptance.",
+    "typeGroupCategoryClosure": true,
+    "types": 33092
+  },
+  "collisionAsset": {
+    "bytes": 58289472,
+    "md5": "a325687030aee723c09ab1f69a879c26",
+    "path": "assets/collision/bundle.collision",
+    "sha256": "46efc59bf7c39206e00547413f6e5d6c78846e009b437eb87379b02df4190c20",
+    "size": 58289472
+  },
+  "format": "evejs-frontier-native-catalog-receipt-v1",
+  "gameplayCapabilitiesEnabled": [],
+  "identicalRepeatManifest": true,
+  "manifestSHA256": "6c420e19e271c685fb67892aac59906bf62f88f9c6768ad27a17614810f3a867",
+  "outputDirectory": "_local/frontier-catalogs/3693609",
+  "outputFileCount": 258,
+  "rawNonfiniteMetadata": {},
+  "recorded": "2026-11-12",
+  "repeatDirectory": "_local/frontier-catalogs/3693609-repeat",
+  "repeatManifestSHA256": "6c420e19e271c685fb67892aac59906bf62f88f9c6768ad27a17614810f3a867",
+  "sourceBeforeAfterEqual": true,
+  "undecodedResources": {}
+}

@@ -21,6 +21,21 @@ const {
 
 const SERVER_FEATURES = ["publicGatewayContracts", "economy", "voxelMining", "progression"];
 
+test("3693609 uses recovered identity without inheriting baseline gameplay capabilities", () => {
+  const profile = getClientBuildProfile("frontier-3693609");
+  assert.equal(profile.clientBuild, 3693609);
+  assert.equal(profile.clientVersion, 20.04);
+  assert.equal(profile.clientCodename, "cycle-7");
+  assert.equal(profile.clientBranch, "//frontier/cycle-7");
+  assert.equal(profile.installationProfile, "stillness");
+  assert.equal(profile.machoVersion, 489);
+  assert.equal(profile.eveBirthday, 170472);
+  const resolved = applyClientBuildProfile({ clientBuildProfile: profile.id, eveBirthday: 1 });
+  assert.equal(resolved.eveBirthday, 170472);
+  assert.deepEqual(getServerBuildFeatures(3693609), { publicGatewayContracts: true, economy: false, voxelMining: false, progression: false });
+  for (const state of Object.values(profile.features)) assert.equal(state, "U");
+});
+
 test("build profiles use exact identity and never infer a nearby build", () => {
   const profile = getClientBuildProfile("frontier-3640684");
   assert.equal(getClientBuildProfileForBuild(3640684), profile);
@@ -37,7 +52,7 @@ test("build profiles use exact identity and never infer a nearby build", () => {
 test("the catalog and exposed feature definitions cannot be mutated", () => {
   const catalog = getClientBuildCatalog();
   const profiles = listClientBuildProfiles();
-  assert.equal(profiles.length, 19);
+  assert.equal(profiles.length, 20);
   assert.equal(new Set(profiles.map(profile => profile.id)).size, profiles.length);
   assert.equal(new Set(profiles.map(profile => profile.clientBuild)).size, profiles.length);
   assert.equal(catalog.profiles, profiles);
@@ -80,8 +95,9 @@ test("implemented server capabilities are enabled only for their exact audited b
     const features = getServerBuildFeatures(build);
     assert.ok(Object.isFrozen(features));
     for (const feature of SERVER_FEATURES) {
-      assert.equal(features[feature], build === 3640684, `${String(build)}: ${feature}`);
-      assert.equal(hasServerBuildFeature(build, feature), build === 3640684);
+      const supported = build === 3640684 || (build === 3693609 && feature === "publicGatewayContracts");
+      assert.equal(features[feature], supported, `${String(build)}: ${feature}`);
+      assert.equal(hasServerBuildFeature(build, feature), supported);
     }
   }
   assert.equal(hasServerBuildFeature("3640684", "voxelMining"), true);
@@ -172,6 +188,18 @@ test("startup and config snapshots apply the same explicit profile after environ
     assert.equal(snapshot.sources.clientBuildProfile, "env");
     assert.equal(snapshot.sources.clientBuild, "profile");
     assert.equal(snapshot.fileConfig.clientBuild, 3396210);
+  `);
+});
+
+test("3693609 snapshot attributes the recovered birthday to the exact profile", t => {
+  checkConfig(t, { clientBuildProfile: "auto", eveBirthday: 123456 }, {
+    EVEJS_CLIENT_BUILD_PROFILE: "frontier-3693609", EVEJS_EVE_BIRTHDAY: "42",
+  }, `
+    assert.equal(config.eveBirthday, 170472);
+    assert.equal(snapshot.resolvedConfig.eveBirthday, 170472);
+    assert.equal(snapshot.sources.eveBirthday, "profile");
+    assert.equal(snapshot.fileConfig.eveBirthday, 123456);
+    assert.equal(snapshot.buildProfile.id, "frontier-3693609");
   `);
 });
 

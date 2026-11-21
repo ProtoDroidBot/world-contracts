@@ -4,6 +4,7 @@ EVE Client Code Grabber  —  Production GUI v3
 import tkinter as tk
 from tkinter import filedialog
 import threading, queue, sys, os, math, time
+import importlib.util
 import zlib, shutil, zipfile, subprocess, random
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor, ProcessPoolExecutor, as_completed
@@ -24,7 +25,7 @@ def _decompile_worker(args):
         pass  # fall through to subprocess
     try:
         r = subprocess.run(
-            [unc_cmd, "-o", str(py.parent), str(pyc)],
+            [*unc_cmd, "-o", str(py.parent), str(pyc)],
             capture_output=True, text=True, timeout=30)
         if py.exists() and py.stat().st_size > 0:
             return True, ""
@@ -1049,18 +1050,10 @@ class App(tk.Tk):
         # ── Phase 2: Decompile (ProcessPool for true parallelism) ─────────────
         self._put(type="phase_start", i=2, lbl="Decompile")
         t0 = time.time()
-        unc = shutil.which("uncompyle6")
-        if not unc:
-            import sysconfig
-            user_scripts = Path(sysconfig.get_path("scripts", "nt_user"))
-            for cand in [str(Path(sys.executable).parent/"Scripts"/"uncompyle6.exe"),
-                         str(Path(sys.executable).parent/"Scripts"/"uncompyle6"),
-                         str(user_scripts/"uncompyle6.exe"),
-                         str(user_scripts/"uncompyle6")]:
-                if os.path.exists(cand): unc = cand; break
-        if not unc:
-            self._put(type="phase_err", i=2, d="uncompyle6 missing  (pip install uncompyle6)")
+        if importlib.util.find_spec("uncompyle6") is None:
+            self._put(type="phase_err", i=2, d=f'uncompyle6 missing  ("{sys.executable}" -m pip install uncompyle6)')
             self._put(type="done", summary="Aborted — install uncompyle6."); return
+        unc = [sys.executable, "-m", "uncompyle6.bin.uncompile"]
 
         self._put(type="log", text=f"  uncompyle6: {unc}", tag="dim")
         self._put(type="log", text=f"  Workers: {workers}  (ProcessPool — true parallelism)", tag="dim")

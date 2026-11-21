@@ -57,7 +57,7 @@ for the complete native Windows sequence from no running server or synchronized
 world through client launch, including dApp dependencies, HTTPS, and shutdown.
 
 The [server build-profile scaffold](docs/client-builds/server-profiles.md)
-adds exact selection for 19 audited builds, their observed client feature sets,
+adds exact selection for 20 registered builds, their observed client feature sets,
 and separate server-capability gates. The default `auto` setting preserves
 existing launch configuration; historical compatibility still needs validation.
 
@@ -68,6 +68,21 @@ deferred.
 Initial setup and `FrontierWorld.ps1 up`, `restart`, or `sync` prepare the private
 bridge configuration automatically for the selected build. The manual
 `frontier:convert-evm` command remains available for custom configurations.
+
+The current [Stillness 3712181 port plan](docs/FRONTIER_BUILD_3712181_PORT_PLAN.md)
+uses the implemented 3693609 client as its comparison baseline and carries the
+3551616 FSD geography forward into a separate Windows candidate.
+
+The [3693609 port plan](docs/FRONTIER_BUILD_3693609_PORT_PLAN.md) covers the supplied
+Stillness cycle-7 client, exact-build staging and protocol work, target catalogs,
+explicit world-data composition, gameplay carry-forward and Windows acceptance.
+The [3693609 implementation record](docs/FRONTIER_3693609_IMPLEMENTATION.md)
+records source evidence, discovery, descriptor export and exact-profile selection.
+The [3693609 Windows staging record](docs/FRONTIER_3693609_STAGING.md) adds the
+derived native patch and verified isolated client stage. The
+[catalog/world milestone](docs/FRONTIER_3693609_WORLD.md) adds the target catalogs,
+explicit 3551616 FSD conversion and verified isolated Windows server runtime.
+The [native validation record](docs/FRONTIER_3693609_NATIVE_VALIDATION.md) establishes human login and the imported UR7-5FN space scene. Broader gameplay acceptance remains open; the target has not been promoted.
 
 The [3640684 port plan](docs/FRONTIER_BUILD_3640684_PORT_PLAN.md) selects
 `3502403-MOD4-STUFF1` galaxy and solar-system data for delivery to the

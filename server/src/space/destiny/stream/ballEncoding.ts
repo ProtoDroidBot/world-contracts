@@ -51,6 +51,8 @@ const {
 const {
   resolveEntityCollisionPresentation,
 } = require("../collision/collisionBundle");
+const { usesFrontier3693609WireProfile } = require("./frontier3693609WireProfile");
+const { isCustomStrafingDisabled } = require("../../../services/ship/strafeCompatibility");
 
 const FREE_MODE_BY_NAME = Object.freeze({
   GOTO: BALL_MODE.GOTO,
@@ -603,18 +605,21 @@ function appendFrontierCommonBallTail(chunks, entity, options: Record<string, an
   pushFloat(chunks, collision.collisionScale);
 }
 
-function appendFrontierFreeBallConfiguration(chunks, entity) {
+function appendFrontierFreeBallConfiguration(chunks, entity, options: Record<string, any> = {}) {
   // Native defaults for dynamical orientation and individual warp factors.
   pushFloat(chunks, Math.max(0, toFiniteNumber(entity && entity.maxAngularSpeed, 0)));
-  pushDouble(chunks, 0);
-  pushDouble(chunks, 0);
-  pushDouble(chunks, 0);
+  const angularVelocity = usesFrontier3693609WireProfile(options)
+    ? buildVector(entity && (entity.newAngularVelocity || entity.angularVelocity))
+    : { x: 0, y: 0, z: 0 };
+  pushDouble(chunks, angularVelocity.x);
+  pushDouble(chunks, angularVelocity.y);
+  pushDouble(chunks, angularVelocity.z);
   pushFloat(chunks, Math.max(0, toFiniteNumber(entity && entity.angularAgility, 1)));
   pushDouble(chunks, -1);
   pushDouble(chunks, -1);
 }
 
-function appendFrontierModeData(chunks, entity, mode) {
+function appendFrontierModeData(chunks, entity, mode, options: Record<string, any> = {}) {
   switch (mode) {
     case BALL_MODE.GOTO: {
       const targetPoint = getShipTargetPoint(entity);
@@ -626,12 +631,14 @@ function appendFrontierModeData(chunks, entity, mode) {
     }
     case BALL_MODE.FOLLOW:
     case BALL_MODE.ORBIT: {
-      const targetPoint = getShipTargetPoint(entity);
       pushBigInt64(chunks, getEntityFollowID(entity));
       pushFloat(chunks, getEntityFollowRange(entity));
-      pushDouble(chunks, targetPoint.x);
-      pushDouble(chunks, targetPoint.y);
-      pushDouble(chunks, targetPoint.z);
+      if (!usesFrontier3693609WireProfile(options)) {
+        const targetPoint = getShipTargetPoint(entity);
+        pushDouble(chunks, targetPoint.x);
+        pushDouble(chunks, targetPoint.y);
+        pushDouble(chunks, targetPoint.z);
+      }
       break;
     }
     case BALL_MODE.WARP: {
@@ -663,10 +670,26 @@ function appendFrontierModeData(chunks, entity, mode) {
   }
 }
 
-function encodeFrontierRigidBall(entity) {
+function requireSupportedFrontier3693609ConvexMesh(entity, options) {
+  if (usesFrontier3693609WireProfile(options) &&
+      entity && entity.convexCollisionID !== undefined && entity.convexCollisionID !== null &&
+      Number(entity.convexCollisionID) !== 0) {
+    // A nonzero native mesh ID adds a second, conditional 32-byte quaternion.
+    // Keep the validated zero-mesh bootstrap explicit until that path is ported.
+    throw new RangeError("3693609 convex collision mesh serialization requires convexCollisionID zero");
+  }
+}
+
+function encodeFrontierRigidBall(entity, options: Record<string, any> = {}) {
+  requireSupportedFrontier3693609ConvexMesh(entity, options);
   const chunks: any[] = [];
   const position = buildVector(entity && entity.position);
   const mode = getStaticBallMode(entity);
+  if (usesFrontier3693609WireProfile(options) && mode !== BALL_MODE.RIGID) {
+    // Native mass/cloak/ownership fields are conditional on non-RIGID mode,
+    // independently of IS_FREE. This static encoder implements RIGID only.
+    throw new RangeError("3693609 non-free Destiny entities require RIGID mode");
+  }
   const miniGeometryFlags = getEntityMiniGeometryFlags(entity);
   pushBigInt64(
     chunks,
@@ -687,12 +710,13 @@ function encodeFrontierRigidBall(entity) {
   if (miniGeometryFlags !== 0) {
     appendMiniGeometrySections(chunks, entity);
   }
-  appendFrontierModeData(chunks, entity, mode);
+  appendFrontierModeData(chunks, entity, mode, options);
   return Buffer.concat(chunks);
 }
 
 function encodeFrontierFreeBall(entity, options: Record<string, any> = {}) {
   const encodedEntity = buildAddBallsBootstrapEntity(entity, options);
+  requireSupportedFrontier3693609ConvexMesh(encodedEntity, options);
   const chunks: any[] = [];
   const position = buildVector(encodedEntity && encodedEntity.position);
   const velocity = buildVector(encodedEntity && encodedEntity.velocity);
@@ -723,18 +747,39 @@ function encodeFrontierFreeBall(entity, options: Record<string, any> = {}) {
   );
   pushUInt8(chunks, getEntityCloakMode(encodedEntity));
   appendFreeBallOwnershipHeader(chunks, encodedEntity);
+  const target3693609 = usesFrontier3693609WireProfile(options);
+  if (target3693609) {
+    // The exact 3693609 native field registry includes this on free balls too.
+    pushInt32(chunks, toInt32(encodedEntity.convexCollisionID, 0));
+  }
   pushFloat(chunks, toFiniteNumber(encodedEntity.maxVelocity, 0));
   pushDouble(chunks, velocity.x);
   pushDouble(chunks, velocity.y);
   pushDouble(chunks, velocity.z);
   pushFloat(chunks, toFiniteNumber(encodedEntity.inertia, 1));
   pushFloat(chunks, toFiniteNumber(encodedEntity.speedFraction, 0));
-  pushDouble(chunks, angularVelocity.x);
-  pushDouble(chunks, angularVelocity.y);
-  pushDouble(chunks, angularVelocity.z);
-  appendFrontierFreeBallConfiguration(chunks, encodedEntity);
+  if (target3693609) {
+    const disabled = isCustomStrafingDisabled(options);
+    const thrust = disabled ? { x: 0, y: 0, z: 0 }
+      : buildVector(encodedEntity.manualStrafingThrust || encodedEntity.strafingThrust);
+    const appliedThrust = disabled ? { x: 0, y: 0, z: 0 }
+      : buildVector(encodedEntity.appliedStrafingThrust || thrust);
+    // The server applies its authored strafe acceleration immediately; it has
+    // no additional client-side easing state to synthesize on rehydration.
+    for (const vector of [thrust, appliedThrust]) {
+      pushDouble(chunks, vector.x);
+      pushDouble(chunks, vector.y);
+      pushDouble(chunks, vector.z);
+    }
+  } else {
+    pushDouble(chunks, angularVelocity.x);
+    pushDouble(chunks, angularVelocity.y);
+    pushDouble(chunks, angularVelocity.z);
+  }
+  appendFrontierFreeBallConfiguration(chunks, encodedEntity, options);
+  if (target3693609) pushFloat(chunks, toFiniteNumber(encodedEntity.brakeForce, 0));
   pushUInt8(chunks, 0xff);
-  appendFrontierModeData(chunks, encodedEntity, mode);
+  appendFrontierModeData(chunks, encodedEntity, mode, options);
   return Buffer.concat(chunks);
 }
 
@@ -835,7 +880,7 @@ function encodeEntityBall(entity, options: Record<string, any> = {}) {
   if (usesFrontierBallEncoding(options)) {
     return isFreeBallEntity(entity)
       ? encodeFrontierFreeBall(entity, options)
-      : encodeFrontierRigidBall(entity);
+      : encodeFrontierRigidBall(entity, options);
   }
   return isFreeBallEntity(entity)
     ? encodeFreeBall(entity, options)

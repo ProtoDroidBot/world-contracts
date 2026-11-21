@@ -5,7 +5,10 @@ param(
     [ValidatePattern('^\d+$')] [string]$Build = '3502403',
     [string]$StagedRoot,
     [ValidateSet('127.0.0.1')] [string]$ServerHost = '127.0.0.1',
+    [ValidateRange(1, 65535)] [int]$ServerPort = 26000,
+    [ValidateRange(1, 65535)] [int]$GatewayPort = 26103,
     [ValidatePattern('^[A-Za-z0-9._-]+$')] [string]$SettingsProfile = 'EveJSFrontier',
+    [string]$LogRoot,
     [string]$SessionFile,
     [switch]$UseCapturedSession,
     [switch]$Background,
@@ -15,6 +18,7 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 if ($env:OS -ne 'Windows_NT') { throw 'PlayFrontier.ps1 supports Windows only.' }
+if ($ServerPort -eq $GatewayPort) { throw 'Game and TLS gateway ports must be different.' }
 
 $RepoRoot = [IO.Path]::GetFullPath($PSScriptRoot)
 Import-Module (Join-Path $RepoRoot 'tools\frontier-client\FrontierWindows.Common.psm1') -Force
@@ -55,7 +59,11 @@ function Invoke-WithFrontierClientEnvironment {
     }
 }
 $WindowsRoot = Join-Path $env:LOCALAPPDATA 'EveJS-Frontier\windows'
-if (-not $StagedRoot) { $StagedRoot = Join-Path $WindowsRoot "staged-client\$Build" }
+if (-not $StagedRoot) {
+    $StagedRoot = if ($Build -eq '3693609') {
+        Join-Path $RepoRoot "_local\frontier-client-stage\$Build"
+    } else { Join-Path $WindowsRoot "staged-client\$Build" }
+}
 $StagedRoot = [IO.Path]::GetFullPath($StagedRoot)
 $marker = Read-FrontierStageMarker -StageRoot $StagedRoot -ExpectedBuild ([int]$Build)
 
@@ -64,8 +72,43 @@ $marker = Read-FrontierStageMarker -StageRoot $StagedRoot -ExpectedBuild ([int]$
 $exefile = Join-Path $StagedRoot 'bin64\exefile.exe'
 $workDir = Join-Path $StagedRoot 'bin64'
 $resFiles = Join-Path $StagedRoot 'ResFiles'
-$logRoot = Join-Path $WindowsRoot "logs\$Build"
-$clientPidMarker = Join-Path $logRoot 'client.pid.json'
+$clientControlRoot = Join-Path $WindowsRoot "logs\$Build"
+if (-not $LogRoot) { $LogRoot = $clientControlRoot }
+$logRoot = [IO.Path]::GetFullPath($LogRoot)
+# Control ownership stays build-scoped even when output logs use another root.
+# Changing the log directory must not bypass duplicate launch/stop guards.
+$clientPidMarker = Join-Path $clientControlRoot 'client.pid.json'
+for ($current = $logRoot; $current; $current = Split-Path -Parent $current) {
+    $item = $null
+    try { $item = Get-Item -LiteralPath $current -Force -ErrorAction Stop }
+    catch {
+        if ($_.Exception -isnot [Management.Automation.ItemNotFoundException] -and
+            $_.Exception -isnot [IO.DirectoryNotFoundException] -and
+            $_.Exception -isnot [IO.FileNotFoundException]) { throw }
+    }
+    if ($item -and (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+            -not ($item.Attributes -band [IO.FileAttributes]::Directory))) {
+        throw "Refusing redirected or non-directory client log path: $current"
+    }
+}
+$protectedLogInputs = @($StagedRoot)
+foreach ($name in @('sourceRoot', 'sourceClientRoot')) {
+    if ($marker.PSObject.Properties[$name] -and $marker.$name) {
+        $protectedLogInputs += [IO.Path]::GetFullPath([string]$marker.$name)
+    }
+}
+foreach ($name in @('sourceTarget', 'target')) {
+    if ($marker.resFiles.PSObject.Properties[$name] -and $marker.resFiles.$name) {
+        $protectedLogInputs += [IO.Path]::GetFullPath([string]$marker.resFiles.$name)
+    }
+}
+foreach ($protected in $protectedLogInputs) {
+    if ((Test-FrontierSamePath $logRoot $protected) -or
+        (Test-FrontierContainedPath $logRoot $protected) -or
+        (Test-FrontierContainedPath $protected $logRoot)) {
+        throw "Client log root overlaps a staged or retail input: $logRoot"
+    }
+}
 if (-not $SessionFile) { $SessionFile = Join-Path $WindowsRoot 'launcher-session.args' }
 $arguments = [Collections.Generic.List[string]]::new()
 $arguments.Add('/noconsole')
@@ -101,6 +144,7 @@ function Set-LaunchArgument {
 
 Set-LaunchArgument '/noconsole' '/noconsole'
 Set-LaunchArgument '/server:' "/server:$ServerHost"
+Set-LaunchArgument '/port:' "/port:$ServerPort"
 Set-LaunchArgument '/tenant=' '/tenant=dev'
 Set-LaunchArgument '/settingsprofile=' "/settingsprofile=$SettingsProfile"
 Set-LaunchArgument '/language=' '/language=en'
@@ -109,7 +153,10 @@ Set-LaunchArgument '/remotefilecachefolder=' "/remotefilecachefolder=$resFiles"
 
 $redacted = @($arguments | ForEach-Object { Protect-FrontierLaunchArgument $_ })
 Write-Host "[evejs-frontier] Client: $exefile"
-Write-Host '[evejs-frontier] Server: 127.0.0.1:26000'
+Write-Host "[evejs-frontier] Server: ${ServerHost}:$ServerPort"
+Write-Host "[evejs-frontier] TLS gateway: ${ServerHost}:$GatewayPort"
+Write-Host "[evejs-frontier] Settings profile: $SettingsProfile"
+Write-Host "[evejs-frontier] Logs: $logRoot"
 Write-Host "[evejs-frontier] ResFiles: $resFiles ($($marker.resFiles.mode))"
 Write-Host "[evejs-frontier] Arguments: $($redacted -join ' ')"
 if ($DryRun) {
@@ -120,7 +167,7 @@ if ($DryRun) {
 $jsonlPath = Join-Path $logRoot 'logs-client.jsonl'
 $environment = @{
     EO_REMOTEFILECACHEFOLDER = $resFiles
-    FRONTIER_PUBLIC_GATEWAY_ADDRESS = '127.0.0.1:26103'
+    FRONTIER_PUBLIC_GATEWAY_ADDRESS = "${ServerHost}:$GatewayPort"
     FRONTIER_PUBLIC_GATEWAY_IS_SECURE = '1'
     'JSONL-LOGPATH' = $logRoot
 }
@@ -143,7 +190,7 @@ if ($Background) {
         }
 
         $existingState = Get-FrontierClientProcessState -MarkerPath $clientPidMarker `
-            -Build ([int]$Build)
+            -Build ([int]$Build) -ExpectedStageRoot $StagedRoot
         if ($existingState.State -eq 'running') {
             throw "A marker-owned background client is already running for build $Build (pid=$($existingState.Marker.pid))."
         }
@@ -153,6 +200,7 @@ if ($Background) {
         }
 
         New-Item -ItemType Directory -Path $logRoot -Force | Out-Null
+        New-Item -ItemType Directory -Path $clientControlRoot -Force | Out-Null
         [IO.File]::WriteAllText($jsonlPath, '', [Text.UTF8Encoding]::new($false))
         $process = $null
         $processStartTicks = [int64]0
@@ -176,6 +224,11 @@ if ($Background) {
                 stdoutLog = $stdout
                 stderrLog = $stderr
                 jsonlLog = $jsonlPath
+                serverHost = $ServerHost
+                serverPort = $ServerPort
+                gatewayPort = $GatewayPort
+                settingsProfile = $SettingsProfile
+                logRoot = $logRoot
             }
             Write-FrontierJsonAtomic -Path $clientPidMarker -Value $pidMarker
             $process.Refresh()

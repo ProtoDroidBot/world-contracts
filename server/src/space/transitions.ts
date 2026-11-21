@@ -69,6 +69,7 @@ const {
 } = require(path.join(__dirname, "../services/ship/shipCosmeticsState"));
 const {
   defersUndockBallparkStateUntilBeyonceBind,
+  requiresInitialBallparkBind,
 } = require(path.join(__dirname, "../services/ship/destinyCompatibility"));
 const {
   getEnabledCosmeticsEntries,
@@ -129,10 +130,12 @@ const {
 const {
   bindSameSceneShipHandoffDeliveryScope,
   createSameSceneShipHandoffDeliveryScope,
+  hasSameSceneShipHandoffCapability,
 } = require(path.join(
   __dirname,
   "./destiny/delivery/sameSceneShipHandoff.js",
 ));
+const { usesFrontier3693609WireProfile } = require("./destiny/stream/frontier3693609WireProfile");
 const {
   clearSameSceneDynamicClassification,
 } = require(path.join(
@@ -468,7 +471,8 @@ function submitSameSceneShipHandoffPlan(
   let followingRemovalAcceptedStamp = null;
   let emittedStamp = null;
   try {
-    const handoffDeliveryScope = shouldStageFollowingRemoval
+    const requiresHandoffScope = hasSameSceneShipHandoffCapability(plan.sendOptions);
+    const handoffDeliveryScope = requiresHandoffScope
       ? createSameSceneShipHandoffDeliveryScope(
           session,
           plan.sendOptions,
@@ -485,7 +489,7 @@ function submitSameSceneShipHandoffPlan(
         deliveryCommitted = false;
       },
     };
-    const handoffSendOptions = shouldStageFollowingRemoval
+    const handoffSendOptions = requiresHandoffScope
       ? bindSameSceneShipHandoffDeliveryScope(
           plan.sendOptions,
           handoffDeliveryScope,
@@ -2664,6 +2668,10 @@ function restoreSpaceSession(session) {
     pendingUndockMovement: false,
     broadcast: true,
     emitSimClockRebase: false,
+    deferInitialBallparkStateUntilBind: requiresInitialBallparkBind(
+      session.compatibilityProfile,
+      config.clientBuild,
+    ),
     deferUniverseSiteReconcile: true,
     universeSiteReconcileReason: "space-login",
   });
@@ -3310,7 +3318,11 @@ function boardSpaceShip(session, shipID) {
     }
     const shouldConsumePreviousCapsule =
       Number(currentShip.typeID) === CAPSULE_TYPE_ID &&
-      Number(targetShip.typeID) !== CAPSULE_TYPE_ID;
+      Number(targetShip.typeID) !== CAPSULE_TYPE_ID &&
+      !usesFrontier3693609WireProfile({
+        compatibilityProfile: session.compatibilityProfile,
+        clientBuild: config.clientBuild,
+      });
     const sourceDestinyGeneration = session._space;
     if (typeof scene.prepareSameSceneSessionTetherRelease === "function") {
       const tetherReleaseResult = scene.prepareSameSceneSessionTetherRelease(
@@ -3492,6 +3504,8 @@ function boardSpaceShip(session, shipID) {
         previousEntity: abandonedCurrentEntity,
         boardedEntity,
         buildSlimItemObject,
+        compatibilityProfile: session.compatibilityProfile,
+        clientBuild: config.clientBuild,
         includeFollowingRemoval: shouldConsumePreviousCapsule,
         stampOverride: resolveSameSceneEgoAddBallsStamp(scene, session),
       });

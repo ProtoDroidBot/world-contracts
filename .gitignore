@@ -85,3 +85,5 @@ tools/FRONTIER-COMPATIBILITY.md
 decompiled___init__.py
 /.pnpm-store
 /.tmp
+/docs/client-builds/E6C7mc-Stillness-3693609
+/tools/cfsd_reader

@@ -43,10 +43,11 @@ function buildExplorationReferenceTable(world, tableName, baseline = {}) {
     // Reused location IDs can describe a different body in another source.
     // Canonical projection never borrows labels, geometry or parent metadata.
     const base = canonical ? {} : prior.get(Number(row.id)) || {};
+    const targetRadius = world.sourceProfile === "3551616-fsd-for-3693609-v1" ? world.source.typeCrosswalk[row.typeId].targetRadius : undefined;
     return { ...base, itemID: row.id, typeID: row.typeId, solarSystemID: system.id, constellationID: system.constellationId, regionID: system.regionId,
       kind, groupID, categoryID: 2, itemName: (canonical ? row.name : base.itemName || row.name) || `${kind} ${row.id}`, position: vector(row.position),
       x: vector(row.position).x, y: vector(row.position).y, z: vector(row.position).z,
-      radius: row.radiusM ?? base.radius ?? 0, orbitID: row.hostCelestialId || orbitID,
+      radius: row.radiusM ?? targetRadius ?? base.radius ?? 0, orbitID: row.hostCelestialId || orbitID,
       celestialIndex: row.celestialIndex ?? base.celestialIndex, orbitIndex: row.orbitIndex ?? base.orbitIndex,
       ...(row.nameId ? { nameID: row.nameId } : {}), explorationWorldRevision: world.revision };
   }
@@ -82,8 +83,11 @@ function buildExplorationReferenceTable(world, tableName, baseline = {}) {
 }
 let worldCache, tableCache = new Map();
 function getExplorationReferenceTable(tableName, readBaseline) {
-  if (!TABLES.has(tableName) || Number(require("../../config").clientBuild) !== 3640684 || !process.env.EVEJS_EXPLORATION_WORLD_PATH) return null;
+  if (!TABLES.has(tableName) || ![3640684, 3693609].includes(Number(require("../../config").clientBuild)) || !process.env.EVEJS_EXPLORATION_WORLD_PATH) return null;
   const world = require("./explorationWorld").getConfiguredExplorationWorld();
+  if (Number(require("../../config").clientBuild) === 3693609 && world.sourceProfile !== "3551616-fsd-for-3693609-v1") {
+    throw new Error("3693609 reference data requires its explicit 3551616 FSD world profile");
+  }
   if (worldCache !== world) { worldCache = world; tableCache = new Map(); }
   if (!tableCache.has(tableName)) tableCache.set(tableName, buildExplorationReferenceTable(world, tableName, readBaseline()));
   return tableCache.get(tableName);

@@ -1,0 +1,2712 @@
+{
+  "bindDeclaration": {
+    "arguments": [
+      "self",
+      "sess",
+      "call"
+    ],
+    "defaults": [
+      null,
+      null
+    ],
+    "makeFunctionFlags": 1,
+    "sourceLine": 153
+  },
+  "conclusion": {
+    "bindSignature": "Moniker.Bind(self, sess=None, call=None)",
+    "nativeFirstPostParkBind": {
+      "arguments": [
+        "current scalar solarSystemID",
+        null
+      ],
+      "method": "MachoBindObject",
+      "service": "beyonce"
+    },
+    "order": [
+      "AddBallpark calls _initialize; _initialize synchronously calls GetFormations",
+      "AddBallpark assigns __bp from destiny.Ballpark before constructing Park wrapper",
+      "Park constructor starts InitializeRemoteBallpark tasklet",
+      "InitializeRemoteBallpark constructs system-scoped moniker and calls Bind with no arguments",
+      "Moniker.Bind calls MachoBindObject(bindParams, call); call is None",
+      "AddBallpark later sets bpReady=True; SetState waits bpReady before applying state"
+    ],
+    "qualifications": [
+      "A scalar-system bind with no inline call proves this native path occurs after __bp creation",
+      "It does not prove bpReady=True; native SetState contains the readiness wait",
+      "Generic MachoBindObject with an inline call is not the audited milestone",
+      "Sending state from GetFormations can precede __bp creation and be silently discarded by _ApplyDestinyUpdate"
+    ]
+  },
+  "format": "evejs-3693609-ballpark-bootstrap-source-evidence-v1",
+  "members": {
+    "carbon/common/script/net/moniker.pyc": {
+      "bytes": 18350,
+      "sha256": "02356ebcf532a743081ed453f6b5c10b32d71a18244172dd81571a6e30d8fd6d"
+    },
+    "eve/client/script/remote/michelle.pyc": {
+      "bytes": 131915,
+      "sha256": "84cc12fac0a1ad15b68b2f15600c512f7ed051f7cd28a7831e1182ffbd9062df"
+    },
+    "eve/common/script/net/eveMoniker.pyc": {
+      "bytes": 9236,
+      "sha256": "3119cc4326a1421f7264b02759fc8eabfa51f65228d0614d480d3cf68837cc29"
+    }
+  },
+  "methods": {
+    "GetBallPark": {
+      "codeSHA256": "2d89c40ac53b43dea907e25fc9ef43445f08b7bc188c152c7c1a169881345bd9",
+      "member": "eve/common/script/net/eveMoniker.pyc",
+      "selectedInstructions": [
+        {
+          "argument": "beyonce",
+          "offset": 12,
+          "opcode": "LOAD_CONST",
+          "sourceLine": 166
+        },
+        {
+          "argument": 2,
+          "offset": 16,
+          "opcode": "CALL",
+          "sourceLine": 166
+        },
+        {
+          "argument": "SetSessionCheck",
+          "offset": 28,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 167
+        },
+        {
+          "argument": "solarsystemid",
+          "offset": 48,
+          "opcode": "LOAD_CONST",
+          "sourceLine": 167
+        },
+        {
+          "argument": 1,
+          "offset": 54,
+          "opcode": "CALL",
+          "sourceLine": 167
+        }
+      ],
+      "sourceLines": [
+        165,
+        168
+      ]
+    },
+    "Michelle.AddBallpark": {
+      "codeSHA256": "9d24378c00c99eacfe7658551d84791b890363c3460532afb9aff6009fe1c95f",
+      "member": "eve/client/script/remote/michelle.pyc",
+      "selectedInstructions": [
+        {
+          "argument": "LogNotice",
+          "offset": 4,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 300
+        },
+        {
+          "argument": "Adding ballpark",
+          "offset": 24,
+          "opcode": "LOAD_CONST",
+          "sourceLine": 300
+        },
+        {
+          "argument": 2,
+          "offset": 28,
+          "opcode": "CALL",
+          "sourceLine": 300
+        },
+        {
+          "argument": "_initialize",
+          "offset": 40,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 301
+        },
+        {
+          "argument": 0,
+          "offset": 60,
+          "opcode": "CALL",
+          "sourceLine": 301
+        },
+        {
+          "argument": false,
+          "offset": 70,
+          "opcode": "LOAD_CONST",
+          "sourceLine": 302
+        },
+        {
+          "argument": "bpReady",
+          "offset": 74,
+          "opcode": "STORE_ATTR",
+          "sourceLine": 302
+        },
+        {
+          "argument": "_Michelle__bp",
+          "offset": 86,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 303
+        },
+        {
+          "argument": 140,
+          "offset": 106,
+          "opcode": "POP_JUMP_IF_NONE",
+          "sourceLine": 303
+        },
+        {
+          "argument": "RemoveBallpark",
+          "offset": 110,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 304
+        },
+        {
+          "argument": 0,
+          "offset": 130,
+          "opcode": "CALL",
+          "sourceLine": 304
+        },
+        {
+          "argument": "classes",
+          "offset": 150,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 305
+        },
+        {
+          "argument": "CreateInstance",
+          "offset": 170,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 305
+        },
+        {
+          "argument": "destiny.Ballpark",
+          "offset": 190,
+          "opcode": "LOAD_CONST",
+          "sourceLine": 305
+        },
+        {
+          "argument": 1,
+          "offset": 192,
+          "opcode": "CALL",
+          "sourceLine": 305
+        },
+        {
+          "argument": "_Michelle__bp",
+          "offset": 202,
+          "opcode": "STORE_ATTR",
+          "sourceLine": 305
+        },
+        {
+          "argument": "_Michelle__bp",
+          "offset": 224,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 307
+        },
+        {
+          "argument": 1,
+          "offset": 244,
+          "opcode": "CALL",
+          "sourceLine": 307
+        },
+        {
+          "argument": "LogInfo",
+          "offset": 256,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 309
+        },
+        {
+          "argument": "GetBallpark1 object",
+          "offset": 276,
+          "opcode": "LOAD_CONST",
+          "sourceLine": 309
+        },
+        {
+          "argument": "_Michelle__bp",
+          "offset": 280,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 309
+        },
+        {
+          "argument": "now has:",
+          "offset": 300,
+          "opcode": "LOAD_CONST",
+          "sourceLine": 309
+        },
+        {
+          "argument": "getrefcount",
+          "offset": 312,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 309
+        },
+        {
+          "argument": "_Michelle__bp",
+          "offset": 334,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 309
+        },
+        {
+          "argument": 1,
+          "offset": 354,
+          "opcode": "CALL",
+          "sourceLine": 309
+        },
+        {
+          "argument": "references",
+          "offset": 362,
+          "opcode": "LOAD_CONST",
+          "sourceLine": 309
+        },
+        {
+          "argument": 5,
+          "offset": 364,
+          "opcode": "CALL",
+          "sourceLine": 309
+        },
+        {
+          "argument": "_Michelle__bp",
+          "offset": 386,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 310
+        },
+        {
+          "argument": 1,
+          "offset": 420,
+          "opcode": "CALL",
+          "sourceLine": 310
+        },
+        {
+          "argument": [
+            "broker",
+            "solarsystemID"
+          ],
+          "offset": 428,
+          "opcode": "LOAD_CONST",
+          "sourceLine": 310
+        },
+        {
+          "argument": 2,
+          "offset": 432,
+          "opcode": "CALL",
+          "sourceLine": 310
+        },
+        {
+          "argument": "_Michelle__bp",
+          "offset": 444,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 311
+        },
+        {
+          "argument": "Start",
+          "offset": 464,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 311
+        },
+        {
+          "argument": 0,
+          "offset": 484,
+          "opcode": "CALL",
+          "sourceLine": 311
+        },
+        {
+          "argument": "LogInfo",
+          "offset": 496,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 312
+        },
+        {
+          "argument": "GetBallpark2 object",
+          "offset": 516,
+          "opcode": "LOAD_CONST",
+          "sourceLine": 312
+        },
+        {
+          "argument": "_Michelle__bp",
+          "offset": 520,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 312
+        },
+        {
+          "argument": "now has:",
+          "offset": 540,
+          "opcode": "LOAD_CONST",
+          "sourceLine": 312
+        },
+        {
+          "argument": "getrefcount",
+          "offset": 552,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 312
+        },
+        {
+          "argument": "_Michelle__bp",
+          "offset": 574,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 312
+        },
+        {
+          "argument": 1,
+          "offset": 594,
+          "opcode": "CALL",
+          "sourceLine": 312
+        },
+        {
+          "argument": "references",
+          "offset": 602,
+          "opcode": "LOAD_CONST",
+          "sourceLine": 312
+        },
+        {
+          "argument": 5,
+          "offset": 604,
+          "opcode": "CALL",
+          "sourceLine": 312
+        },
+        {
+          "argument": "_Michelle__bp",
+          "offset": 616,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 313
+        },
+        {
+          "argument": "LoadFormations",
+          "offset": 636,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 313
+        },
+        {
+          "argument": "formations",
+          "offset": 658,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 313
+        },
+        {
+          "argument": 1,
+          "offset": 678,
+          "opcode": "CALL",
+          "sourceLine": 313
+        },
+        {
+          "argument": "ballNotInParkErrors",
+          "offset": 692,
+          "opcode": "STORE_ATTR",
+          "sourceLine": 315
+        },
+        {
+          "argument": 0,
+          "offset": 712,
+          "opcode": "CALL",
+          "sourceLine": 316
+        },
+        {
+          "argument": "handledBallErrors",
+          "offset": 722,
+          "opcode": "STORE_ATTR",
+          "sourceLine": 316
+        },
+        {
+          "argument": "_Michelle__bp",
+          "offset": 734,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 317
+        },
+        {
+          "argument": "SetBallNotInParkCallback",
+          "offset": 754,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 317
+        },
+        {
+          "argument": "HandleBallNotInParkError",
+          "offset": 776,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 317
+        },
+        {
+          "argument": 1,
+          "offset": 796,
+          "opcode": "CALL",
+          "sourceLine": 317
+        },
+        {
+          "argument": "laneSequences",
+          "offset": 808,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 318
+        },
+        {
+          "argument": "clear",
+          "offset": 828,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 318
+        },
+        {
+          "argument": 0,
+          "offset": 848,
+          "opcode": "CALL",
+          "sourceLine": 318
+        },
+        {
+          "argument": "_StartFrameIntake",
+          "offset": 860,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 319
+        },
+        {
+          "argument": "_Michelle__bp",
+          "offset": 882,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 319
+        },
+        {
+          "argument": 1,
+          "offset": 902,
+          "opcode": "CALL",
+          "sourceLine": 319
+        },
+        {
+          "argument": "_SubscribeToDestinyLane",
+          "offset": 914,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 320
+        },
+        {
+          "argument": 0,
+          "offset": 934,
+          "opcode": "CALL",
+          "sourceLine": 320
+        },
+        {
+          "argument": "ScatterEvent",
+          "offset": 954,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 321
+        },
+        {
+          "argument": "OnAddBallpark",
+          "offset": 974,
+          "opcode": "LOAD_CONST",
+          "sourceLine": 321
+        },
+        {
+          "argument": 1,
+          "offset": 976,
+          "opcode": "CALL",
+          "sourceLine": 321
+        },
+        {
+          "argument": true,
+          "offset": 986,
+          "opcode": "LOAD_CONST",
+          "sourceLine": 322
+        },
+        {
+          "argument": "bpReady",
+          "offset": 990,
+          "opcode": "STORE_ATTR",
+          "sourceLine": 322
+        },
+        {
+          "argument": "on_ballpark_added",
+          "offset": 1010,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 323
+        },
+        {
+          "argument": 0,
+          "offset": 1030,
+          "opcode": "CALL",
+          "sourceLine": 323
+        },
+        {
+          "argument": "LogNotice",
+          "offset": 1042,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 325
+        },
+        {
+          "argument": "Done adding ballpark",
+          "offset": 1062,
+          "opcode": "LOAD_CONST",
+          "sourceLine": 325
+        },
+        {
+          "argument": 2,
+          "offset": 1066,
+          "opcode": "CALL",
+          "sourceLine": 325
+        },
+        {
+          "argument": "_Michelle__bp",
+          "offset": 1078,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 326
+        }
+      ],
+      "sourceLines": [
+        299,
+        326
+      ]
+    },
+    "Michelle._ApplyDestinyUpdate": {
+      "codeSHA256": "927df908902a6eeae349e080fb530aac311a612c5919715141967991b80bba9e",
+      "member": "eve/client/script/remote/michelle.pyc",
+      "selectedInstructions": [
+        {
+          "argument": "LogInfo",
+          "offset": 4,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 613
+        },
+        {
+          "argument": "DoDestinyUpdate call for tick",
+          "offset": 24,
+          "opcode": "LOAD_CONST",
+          "sourceLine": 613
+        },
+        {
+          "argument": 0,
+          "offset": 28,
+          "opcode": "LOAD_CONST",
+          "sourceLine": 613
+        },
+        {
+          "argument": 0,
+          "offset": 34,
+          "opcode": "LOAD_CONST",
+          "sourceLine": 613
+        },
+        {
+          "argument": "containing",
+          "offset": 40,
+          "opcode": "LOAD_CONST",
+          "sourceLine": 613
+        },
+        {
+          "argument": 1,
+          "offset": 54,
+          "opcode": "CALL",
+          "sourceLine": 613
+        },
+        {
+          "argument": "updates.  waitForBubble=",
+          "offset": 62,
+          "opcode": "LOAD_CONST",
+          "sourceLine": 613
+        },
+        {
+          "argument": 6,
+          "offset": 66,
+          "opcode": "CALL",
+          "sourceLine": 613
+        },
+        {
+          "argument": "_Michelle__bp",
+          "offset": 78,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 619
+        },
+        {
+          "argument": 144,
+          "offset": 98,
+          "opcode": "POP_JUMP_IF_NONE",
+          "sourceLine": 619
+        },
+        {
+          "argument": "_Michelle__bp",
+          "offset": 102,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 619
+        },
+        {
+          "argument": "released",
+          "offset": 122,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 619
+        },
+        {
+          "argument": null,
+          "offset": 144,
+          "opcode": "RETURN_CONST",
+          "sourceLine": 620
+        },
+        {
+          "argument": "LogInfo",
+          "offset": 152,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 623
+        },
+        {
+          "argument": "OnMultiEvent has",
+          "offset": 172,
+          "opcode": "LOAD_CONST",
+          "sourceLine": 623
+        },
+        {
+          "argument": 1,
+          "offset": 186,
+          "opcode": "CALL",
+          "sourceLine": 623
+        },
+        {
+          "argument": "messages",
+          "offset": 194,
+          "opcode": "LOAD_CONST",
+          "sourceLine": 623
+        },
+        {
+          "argument": 3,
+          "offset": 196,
+          "opcode": "CALL",
+          "sourceLine": 623
+        },
+        {
+          "argument": "ScatterEvent",
+          "offset": 216,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 624
+        },
+        {
+          "argument": "OnMultiEvent",
+          "offset": 236,
+          "opcode": "LOAD_CONST",
+          "sourceLine": 624
+        },
+        {
+          "argument": 2,
+          "offset": 240,
+          "opcode": "CALL",
+          "sourceLine": 624
+        },
+        {
+          "argument": 1,
+          "offset": 266,
+          "opcode": "LOAD_CONST",
+          "sourceLine": 632
+        },
+        {
+          "argument": 0,
+          "offset": 272,
+          "opcode": "LOAD_CONST",
+          "sourceLine": 632
+        },
+        {
+          "argument": "PackagedAction",
+          "offset": 278,
+          "opcode": "LOAD_CONST",
+          "sourceLine": 632
+        },
+        {
+          "argument": "marshal",
+          "offset": 298,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 634
+        },
+        {
+          "argument": "Load",
+          "offset": 318,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 634
+        },
+        {
+          "argument": 1,
+          "offset": 340,
+          "opcode": "LOAD_CONST",
+          "sourceLine": 634
+        },
+        {
+          "argument": 1,
+          "offset": 346,
+          "opcode": "LOAD_CONST",
+          "sourceLine": 634
+        },
+        {
+          "argument": 1,
+          "offset": 352,
+          "opcode": "CALL",
+          "sourceLine": 634
+        },
+        {
+          "argument": "extend",
+          "offset": 364,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 635
+        },
+        {
+          "argument": 1,
+          "offset": 386,
+          "opcode": "CALL",
+          "sourceLine": 635
+        },
+        {
+          "argument": "append",
+          "offset": 400,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 642
+        },
+        {
+          "argument": 1,
+          "offset": 422,
+          "opcode": "CALL",
+          "sourceLine": 642
+        },
+        {
+          "argument": 0,
+          "offset": 460,
+          "opcode": "LOAD_CONST",
+          "sourceLine": 646
+        },
+        {
+          "argument": 1,
+          "offset": 488,
+          "opcode": "CALL",
+          "sourceLine": 647
+        },
+        {
+          "argument": 1,
+          "offset": 496,
+          "opcode": "LOAD_CONST",
+          "sourceLine": 647
+        },
+        {
+          "argument": "LogError",
+          "offset": 506,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 648
+        },
+        {
+          "argument": "Found update batch with",
+          "offset": 526,
+          "opcode": "LOAD_CONST",
+          "sourceLine": 648
+        },
+        {
+          "argument": 1,
+          "offset": 540,
+          "opcode": "CALL",
+          "sourceLine": 648
+        },
+        {
+          "argument": "items and",
+          "offset": 548,
+          "opcode": "LOAD_CONST",
+          "sourceLine": 648
+        },
+        {
+          "argument": 1,
+          "offset": 562,
+          "opcode": "CALL",
+          "sourceLine": 648
+        },
+        {
+          "argument": "timestamps",
+          "offset": 570,
+          "opcode": "LOAD_CONST",
+          "sourceLine": 648
+        },
+        {
+          "argument": 5,
+          "offset": 572,
+          "opcode": "CALL",
+          "sourceLine": 648
+        },
+        {
+          "argument": "LogError",
+          "offset": 594,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 650
+        },
+        {
+          "argument": "Action:",
+          "offset": 614,
+          "opcode": "LOAD_CONST",
+          "sourceLine": 650
+        },
+        {
+          "argument": 2,
+          "offset": 618,
+          "opcode": "CALL",
+          "sourceLine": 650
+        },
+        {
+          "argument": "_Michelle__bp",
+          "offset": 634,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 652
+        },
+        {
+          "argument": "FlushState",
+          "offset": 654,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 652
+        },
+        {
+          "argument": 2,
+          "offset": 678,
+          "opcode": "CALL",
+          "sourceLine": 652
+        },
+        {
+          "argument": null,
+          "offset": 688,
+          "opcode": "RETURN_CONST",
+          "sourceLine": 652
+        },
+        {
+          "argument": "LogException",
+          "offset": 718,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 638
+        },
+        {
+          "argument": "Exception whilst expanding a PackagedAction",
+          "offset": 738,
+          "opcode": "LOAD_CONST",
+          "sourceLine": 638
+        },
+        {
+          "argument": 1,
+          "offset": 740,
+          "opcode": "CALL",
+          "sourceLine": 638
+        }
+      ],
+      "sourceLines": [
+        612,
+        652
+      ]
+    },
+    "Michelle._initialize": {
+      "codeSHA256": "50203dc74ef83807b92ef5c5b3df1f4e81e76097207a0963d3984e2d7cc8a43c",
+      "member": "eve/client/script/remote/michelle.pyc",
+      "selectedInstructions": [
+        {
+          "argument": "initialized",
+          "offset": 4,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 224
+        },
+        {
+          "argument": "RemoteSvc",
+          "offset": 36,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 225
+        },
+        {
+          "argument": "beyonce",
+          "offset": 56,
+          "opcode": "LOAD_CONST",
+          "sourceLine": 225
+        },
+        {
+          "argument": 1,
+          "offset": 58,
+          "opcode": "CALL",
+          "sourceLine": 225
+        },
+        {
+          "argument": "GetDestinyConfigurationSettings",
+          "offset": 70,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 226
+        },
+        {
+          "argument": 0,
+          "offset": 90,
+          "opcode": "CALL",
+          "sourceLine": 226
+        },
+        {
+          "argument": "useSeparateBallID",
+          "offset": 104,
+          "opcode": "STORE_ATTR",
+          "sourceLine": 226
+        },
+        {
+          "argument": "convexCollisionsEnabled",
+          "offset": 118,
+          "opcode": "STORE_ATTR",
+          "sourceLine": 226
+        },
+        {
+          "argument": 1,
+          "offset": 140,
+          "opcode": "CALL",
+          "sourceLine": 227
+        },
+        {
+          "argument": "GetFormations",
+          "offset": 152,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 228
+        },
+        {
+          "argument": 0,
+          "offset": 172,
+          "opcode": "CALL",
+          "sourceLine": 228
+        },
+        {
+          "argument": "formations",
+          "offset": 182,
+          "opcode": "STORE_ATTR",
+          "sourceLine": 228
+        },
+        {
+          "argument": "_InitializeCollisionData",
+          "offset": 194,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 229
+        },
+        {
+          "argument": 0,
+          "offset": 214,
+          "opcode": "CALL",
+          "sourceLine": 229
+        },
+        {
+          "argument": true,
+          "offset": 224,
+          "opcode": "LOAD_CONST",
+          "sourceLine": 230
+        },
+        {
+          "argument": "initialized",
+          "offset": 228,
+          "opcode": "STORE_ATTR",
+          "sourceLine": 230
+        },
+        {
+          "argument": null,
+          "offset": 238,
+          "opcode": "RETURN_CONST",
+          "sourceLine": 230
+        },
+        {
+          "argument": null,
+          "offset": 240,
+          "opcode": "RETURN_CONST",
+          "sourceLine": 224
+        }
+      ],
+      "sourceLines": [
+        223,
+        230
+      ]
+    },
+    "Moniker.Bind": {
+      "codeSHA256": "fcc9ec2c80fa6c983bb6623c6d4bf9e77c73917c185472c359efccc0f14214c7",
+      "member": "carbon/common/script/net/moniker.pyc",
+      "selectedInstructions": [
+        {
+          "argument": [
+            "machoTimeout",
+            "noCallThrottling"
+          ],
+          "offset": 4,
+          "opcode": "LOAD_CONST",
+          "sourceLine": 166
+        },
+        {
+          "argument": 0,
+          "offset": 18,
+          "opcode": "CALL",
+          "sourceLine": 168
+        },
+        {
+          "argument": "_Moniker__bindParams",
+          "offset": 34,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 172
+        },
+        {
+          "argument": "Thou shall not use None as a Moniker's __bindParams",
+          "offset": 66,
+          "opcode": "LOAD_CONST",
+          "sourceLine": 173
+        },
+        {
+          "argument": 1,
+          "offset": 68,
+          "opcode": "CALL",
+          "sourceLine": 173
+        },
+        {
+          "argument": "__semaphoreB__",
+          "offset": 78,
+          "opcode": "LOAD_CONST",
+          "sourceLine": 175
+        },
+        {
+          "argument": "__dict__",
+          "offset": 82,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 175
+        },
+        {
+          "argument": "Semaphore",
+          "offset": 116,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 176
+        },
+        {
+          "argument": "moniker::Bind",
+          "offset": 136,
+          "opcode": "LOAD_CONST",
+          "sourceLine": 176
+        },
+        {
+          "argument": "_Moniker__serviceName",
+          "offset": 140,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 176
+        },
+        {
+          "argument": "_Moniker__bindParams",
+          "offset": 162,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 176
+        },
+        {
+          "argument": 1,
+          "offset": 184,
+          "opcode": "CALL",
+          "sourceLine": 176
+        },
+        {
+          "argument": "__semaphoreB__",
+          "offset": 194,
+          "opcode": "STORE_ATTR",
+          "sourceLine": 176
+        },
+        {
+          "argument": "__semaphoreB__",
+          "offset": 206,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 178
+        },
+        {
+          "argument": "acquire",
+          "offset": 226,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 178
+        },
+        {
+          "argument": 0,
+          "offset": 246,
+          "opcode": "CALL",
+          "sourceLine": 178
+        },
+        {
+          "argument": "boundObject",
+          "offset": 260,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 180
+        },
+        {
+          "argument": "_Moniker__nodeID",
+          "offset": 286,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 181
+        },
+        {
+          "argument": "_Moniker__ResolveImpl",
+          "offset": 310,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 182
+        },
+        {
+          "argument": 1,
+          "offset": 332,
+          "opcode": "CALL",
+          "sourceLine": 182
+        },
+        {
+          "argument": "IsInClientContext",
+          "offset": 368,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 185
+        },
+        {
+          "argument": 0,
+          "offset": 388,
+          "opcode": "CALL",
+          "sourceLine": 185
+        },
+        {
+          "argument": "role",
+          "offset": 434,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 188
+        },
+        {
+          "argument": "GetActualSession",
+          "offset": 480,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 189
+        },
+        {
+          "argument": 0,
+          "offset": 500,
+          "opcode": "CALL",
+          "sourceLine": 189
+        },
+        {
+          "argument": "GetServiceSession",
+          "offset": 522,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 191
+        },
+        {
+          "argument": "util.Moniker",
+          "offset": 542,
+          "opcode": "LOAD_CONST",
+          "sourceLine": 191
+        },
+        {
+          "argument": 1,
+          "offset": 544,
+          "opcode": "CALL",
+          "sourceLine": 191
+        },
+        {
+          "argument": "GetActualSession",
+          "offset": 558,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 193
+        },
+        {
+          "argument": 0,
+          "offset": 578,
+          "opcode": "CALL",
+          "sourceLine": 193
+        },
+        {
+          "argument": "_Moniker__nodeID",
+          "offset": 590,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 196
+        },
+        {
+          "argument": "GetService",
+          "offset": 620,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 196
+        },
+        {
+          "argument": "machoNet",
+          "offset": 640,
+          "opcode": "LOAD_CONST",
+          "sourceLine": 196
+        },
+        {
+          "argument": 1,
+          "offset": 642,
+          "opcode": "CALL",
+          "sourceLine": 196
+        },
+        {
+          "argument": "GetNodeID",
+          "offset": 650,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 196
+        },
+        {
+          "argument": 0,
+          "offset": 670,
+          "opcode": "CALL",
+          "sourceLine": 196
+        },
+        {
+          "argument": "ConnectToService",
+          "offset": 686,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 198
+        },
+        {
+          "argument": "_Moniker__serviceName",
+          "offset": 708,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 198
+        },
+        {
+          "argument": 1,
+          "offset": 728,
+          "opcode": "CALL",
+          "sourceLine": 198
+        },
+        {
+          "argument": "MachoGetObjectBoundToSession",
+          "offset": 740,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 199
+        },
+        {
+          "argument": "_Moniker__bindParams",
+          "offset": 762,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 199
+        },
+        {
+          "argument": 2,
+          "offset": 784,
+          "opcode": "CALL",
+          "sourceLine": 199
+        },
+        {
+          "argument": "boundObject",
+          "offset": 794,
+          "opcode": "STORE_ATTR",
+          "sourceLine": 199
+        },
+        {
+          "argument": "ConnectToRemoteService",
+          "offset": 810,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 202
+        },
+        {
+          "argument": "_Moniker__serviceName",
+          "offset": 832,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 202
+        },
+        {
+          "argument": "_Moniker__nodeID",
+          "offset": 854,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 202
+        },
+        {
+          "argument": 2,
+          "offset": 874,
+          "opcode": "CALL",
+          "sourceLine": 202
+        },
+        {
+          "argument": "_Moniker__PerformSessionCheck",
+          "offset": 886,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 203
+        },
+        {
+          "argument": 0,
+          "offset": 906,
+          "opcode": "CALL",
+          "sourceLine": 203
+        },
+        {
+          "argument": 1056,
+          "offset": 918,
+          "opcode": "POP_JUMP_IF_NONE",
+          "sourceLine": 204
+        },
+        {
+          "argument": 2,
+          "offset": 922,
+          "opcode": "LOAD_CONST",
+          "sourceLine": 204
+        },
+        {
+          "argument": 2,
+          "offset": 942,
+          "opcode": "LOAD_CONST",
+          "sourceLine": 206
+        },
+        {
+          "argument": "items",
+          "offset": 948,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 206
+        },
+        {
+          "argument": 0,
+          "offset": 968,
+          "opcode": "CALL",
+          "sourceLine": 206
+        },
+        {
+          "argument": 1,
+          "offset": 976,
+          "opcode": "CALL",
+          "sourceLine": 206
+        },
+        {
+          "argument": 0,
+          "offset": 1036,
+          "opcode": "LOAD_CONST",
+          "sourceLine": 207
+        },
+        {
+          "argument": 1,
+          "offset": 1044,
+          "opcode": "LOAD_CONST",
+          "sourceLine": 207
+        },
+        {
+          "argument": "MachoBindObject",
+          "offset": 1058,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 208
+        },
+        {
+          "argument": "_Moniker__bindParams",
+          "offset": 1080,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 208
+        },
+        {
+          "argument": 2,
+          "offset": 1102,
+          "opcode": "CALL",
+          "sourceLine": 208
+        },
+        {
+          "argument": "boundObject",
+          "offset": 1116,
+          "opcode": "STORE_ATTR",
+          "sourceLine": 208
+        },
+        {
+          "argument": "_Moniker__serviceName",
+          "offset": 1130,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 209
+        },
+        {
+          "argument": "_Moniker__bindParams",
+          "offset": 1152,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 209
+        },
+        {
+          "argument": "boundObject",
+          "offset": 1176,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 209
+        },
+        {
+          "argument": "persistantObjectID",
+          "offset": 1196,
+          "opcode": "STORE_ATTR",
+          "sourceLine": 209
+        },
+        {
+          "argument": "add",
+          "offset": 1210,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 212
+        },
+        {
+          "argument": "_Moniker__serviceName",
+          "offset": 1232,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 212
+        },
+        {
+          "argument": "_Moniker__bindParams",
+          "offset": 1254,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 212
+        },
+        {
+          "argument": 1,
+          "offset": 1276,
+          "opcode": "CALL",
+          "sourceLine": 212
+        },
+        {
+          "argument": "__semaphoreB__",
+          "offset": 1288,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 213
+        },
+        {
+          "argument": "release",
+          "offset": 1308,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 213
+        },
+        {
+          "argument": 0,
+          "offset": 1328,
+          "opcode": "CALL",
+          "sourceLine": 213
+        },
+        {
+          "argument": "add",
+          "offset": 1342,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 212
+        },
+        {
+          "argument": "_Moniker__serviceName",
+          "offset": 1364,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 212
+        },
+        {
+          "argument": "_Moniker__bindParams",
+          "offset": 1386,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 212
+        },
+        {
+          "argument": 1,
+          "offset": 1408,
+          "opcode": "CALL",
+          "sourceLine": 212
+        },
+        {
+          "argument": "__semaphoreB__",
+          "offset": 1420,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 213
+        },
+        {
+          "argument": "release",
+          "offset": 1440,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 213
+        },
+        {
+          "argument": 0,
+          "offset": 1460,
+          "opcode": "CALL",
+          "sourceLine": 213
+        },
+        {
+          "argument": 1510,
+          "offset": 1472,
+          "opcode": "POP_JUMP_IF_NONE",
+          "sourceLine": 215
+        },
+        {
+          "argument": "MonikeredCall",
+          "offset": 1476,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 216
+        },
+        {
+          "argument": 2,
+          "offset": 1500,
+          "opcode": "CALL",
+          "sourceLine": 216
+        },
+        {
+          "argument": null,
+          "offset": 1510,
+          "opcode": "RETURN_CONST",
+          "sourceLine": 217
+        },
+        {
+          "argument": "add",
+          "offset": 1528,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 212
+        },
+        {
+          "argument": "_Moniker__serviceName",
+          "offset": 1550,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 212
+        },
+        {
+          "argument": "_Moniker__bindParams",
+          "offset": 1572,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 212
+        },
+        {
+          "argument": 1,
+          "offset": 1594,
+          "opcode": "CALL",
+          "sourceLine": 212
+        },
+        {
+          "argument": "__semaphoreB__",
+          "offset": 1606,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 213
+        },
+        {
+          "argument": "release",
+          "offset": 1626,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 213
+        },
+        {
+          "argument": 0,
+          "offset": 1646,
+          "opcode": "CALL",
+          "sourceLine": 213
+        },
+        {
+          "argument": "serviceName",
+          "offset": 1684,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 219
+        },
+        {
+          "argument": "bindParams",
+          "offset": 1706,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 219
+        },
+        {
+          "argument": "LogException",
+          "offset": 1744,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 220
+        },
+        {
+          "argument": 0,
+          "offset": 1764,
+          "opcode": "CALL",
+          "sourceLine": 220
+        },
+        {
+          "argument": "UpdateMoniker referred us to the same location twice",
+          "offset": 1784,
+          "opcode": "LOAD_CONST",
+          "sourceLine": 221
+        },
+        {
+          "argument": "serviceName",
+          "offset": 1788,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 221
+        },
+        {
+          "argument": "bindParams",
+          "offset": 1810,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 221
+        },
+        {
+          "argument": 2,
+          "offset": 1832,
+          "opcode": "CALL",
+          "sourceLine": 221
+        },
+        {
+          "argument": "bindParams",
+          "offset": 1844,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 223
+        },
+        {
+          "argument": "_Moniker__bindParams",
+          "offset": 1866,
+          "opcode": "STORE_ATTR",
+          "sourceLine": 223
+        },
+        {
+          "argument": "serviceName",
+          "offset": 1878,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 224
+        },
+        {
+          "argument": "_Moniker__serviceName",
+          "offset": 1900,
+          "opcode": "STORE_ATTR",
+          "sourceLine": 224
+        },
+        {
+          "argument": "nodeID",
+          "offset": 1912,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 225
+        },
+        {
+          "argument": "_Moniker__nodeID",
+          "offset": 1934,
+          "opcode": "STORE_ATTR",
+          "sourceLine": 225
+        },
+        {
+          "argument": "Unbind",
+          "offset": 1946,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 226
+        },
+        {
+          "argument": 0,
+          "offset": 1966,
+          "opcode": "CALL",
+          "sourceLine": 226
+        },
+        {
+          "argument": null,
+          "offset": 1978,
+          "opcode": "LOAD_CONST",
+          "sourceLine": 227
+        },
+        {
+          "argument": null,
+          "offset": 1986,
+          "opcode": "LOAD_CONST",
+          "sourceLine": 227
+        }
+      ],
+      "sourceLines": [
+        153,
+        217
+      ]
+    },
+    "Park.InitializeRemoteBallpark": {
+      "codeSHA256": "2b3ed32ac38b0e173f8b1557301b83aa13f056d53903754586bc0d9324de27e1",
+      "member": "eve/client/script/remote/michelle.pyc",
+      "selectedInstructions": [
+        {
+          "argument": "remoteBallpark",
+          "offset": 4,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 2660
+        },
+        {
+          "argument": 10,
+          "offset": 26,
+          "opcode": "LOAD_CONST",
+          "sourceLine": 2661
+        },
+        {
+          "argument": "GetBallPark",
+          "offset": 50,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 2664
+        },
+        {
+          "argument": "solarsystemID",
+          "offset": 72,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 2664
+        },
+        {
+          "argument": 1,
+          "offset": 92,
+          "opcode": "CALL",
+          "sourceLine": 2664
+        },
+        {
+          "argument": "remoteBallpark",
+          "offset": 102,
+          "opcode": "STORE_ATTR",
+          "sourceLine": 2664
+        },
+        {
+          "argument": "remoteBallpark",
+          "offset": 114,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 2665
+        },
+        {
+          "argument": "Bind",
+          "offset": 134,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 2665
+        },
+        {
+          "argument": 0,
+          "offset": 154,
+          "opcode": "CALL",
+          "sourceLine": 2665
+        },
+        {
+          "argument": null,
+          "offset": 164,
+          "opcode": "RETURN_CONST",
+          "sourceLine": 2666
+        },
+        {
+          "argument": "Failed to connect to remote ballpark in time after trying %d times",
+          "offset": 166,
+          "opcode": "LOAD_CONST",
+          "sourceLine": 2671
+        },
+        {
+          "argument": "error",
+          "offset": 186,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 2672
+        },
+        {
+          "argument": 1,
+          "offset": 208,
+          "opcode": "CALL",
+          "sourceLine": 2672
+        },
+        {
+          "argument": null,
+          "offset": 218,
+          "opcode": "RETURN_CONST",
+          "sourceLine": 2672
+        },
+        {
+          "argument": null,
+          "offset": 220,
+          "opcode": "RETURN_CONST",
+          "sourceLine": 2660
+        },
+        {
+          "argument": "synchro",
+          "offset": 236,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 2668
+        },
+        {
+          "argument": "SleepWallclock",
+          "offset": 256,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 2668
+        },
+        {
+          "argument": 1000,
+          "offset": 276,
+          "opcode": "LOAD_CONST",
+          "sourceLine": 2668
+        },
+        {
+          "argument": 1,
+          "offset": 278,
+          "opcode": "CALL",
+          "sourceLine": 2668
+        },
+        {
+          "argument": 1,
+          "offset": 290,
+          "opcode": "LOAD_CONST",
+          "sourceLine": 2669
+        },
+        {
+          "argument": "exception",
+          "offset": 308,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 2670
+        },
+        {
+          "argument": "Failed to connect to remote ballpark. Retrying",
+          "offset": 328,
+          "opcode": "LOAD_CONST",
+          "sourceLine": 2670
+        },
+        {
+          "argument": 1,
+          "offset": 330,
+          "opcode": "CALL",
+          "sourceLine": 2670
+        }
+      ],
+      "sourceLines": [
+        2659,
+        2672
+      ]
+    },
+    "Park.SetState": {
+      "codeSHA256": "0b7e36a7fa9c36d9c5a9b2ebbf103c0da72b5d0e0bfc80927942bb6e6f752ccc",
+      "member": "eve/client/script/remote/michelle.pyc",
+      "selectedInstructions": [
+        {
+          "argument": "broker",
+          "offset": 4,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 1320
+        },
+        {
+          "argument": "bpReady",
+          "offset": 24,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 1320
+        },
+        {
+          "argument": "Yield",
+          "offset": 56,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 1321
+        },
+        {
+          "argument": 0,
+          "offset": 76,
+          "opcode": "CALL",
+          "sourceLine": 1321
+        },
+        {
+          "argument": "broker",
+          "offset": 88,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 1320
+        },
+        {
+          "argument": "bpReady",
+          "offset": 108,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 1320
+        },
+        {
+          "argument": "broker",
+          "offset": 134,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 1323
+        },
+        {
+          "argument": "CreateComponentRegistry",
+          "offset": 154,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 1323
+        },
+        {
+          "argument": 0,
+          "offset": 174,
+          "opcode": "CALL",
+          "sourceLine": 1323
+        },
+        {
+          "argument": "componentRegistry",
+          "offset": 184,
+          "opcode": "STORE_ATTR",
+          "sourceLine": 1323
+        },
+        {
+          "argument": "SendEvent",
+          "offset": 204,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 1324
+        },
+        {
+          "argument": "DoBallClear",
+          "offset": 224,
+          "opcode": "LOAD_CONST",
+          "sourceLine": 1324
+        },
+        {
+          "argument": "solItem",
+          "offset": 228,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 1324
+        },
+        {
+          "argument": 2,
+          "offset": 248,
+          "opcode": "CALL",
+          "sourceLine": 1324
+        },
+        {
+          "argument": "ClearAll",
+          "offset": 260,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 1325
+        },
+        {
+          "argument": 0,
+          "offset": 280,
+          "opcode": "CALL",
+          "sourceLine": 1325
+        },
+        {
+          "argument": "MemStream",
+          "offset": 300,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 1327
+        },
+        {
+          "argument": 0,
+          "offset": 320,
+          "opcode": "CALL",
+          "sourceLine": 1327
+        },
+        {
+          "argument": "Write",
+          "offset": 332,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 1328
+        },
+        {
+          "argument": "state",
+          "offset": 354,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 1328
+        },
+        {
+          "argument": 1,
+          "offset": 374,
+          "opcode": "CALL",
+          "sourceLine": 1328
+        },
+        {
+          "argument": "_parent_ReadFullStateFromStream",
+          "offset": 386,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 1330
+        },
+        {
+          "argument": 1,
+          "offset": 408,
+          "opcode": "CALL",
+          "sourceLine": 1330
+        },
+        {
+          "argument": "ego",
+          "offset": 430,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 1331
+        },
+        {
+          "argument": 1,
+          "offset": 450,
+          "opcode": "CALL",
+          "sourceLine": 1331
+        },
+        {
+          "argument": "ego",
+          "offset": 460,
+          "opcode": "STORE_ATTR",
+          "sourceLine": 1331
+        },
+        {
+          "argument": "_parent_SetCollisionRestitution",
+          "offset": 474,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 1333
+        },
+        {
+          "argument": "collisionRestitution",
+          "offset": 496,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 1333
+        },
+        {
+          "argument": 1,
+          "offset": 516,
+          "opcode": "CALL",
+          "sourceLine": 1333
+        },
+        {
+          "argument": "_parent_SetCollisionFriction",
+          "offset": 530,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 1337
+        },
+        {
+          "argument": "collisionFriction",
+          "offset": 552,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 1337
+        },
+        {
+          "argument": 1,
+          "offset": 572,
+          "opcode": "CALL",
+          "sourceLine": 1337
+        },
+        {
+          "argument": "_parent_SetSidewaysFrictionMultiplier",
+          "offset": 586,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 1341
+        },
+        {
+          "argument": "frictionMultiplier",
+          "offset": 608,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 1341
+        },
+        {
+          "argument": 1,
+          "offset": 628,
+          "opcode": "CALL",
+          "sourceLine": 1341
+        },
+        {
+          "argument": "_parent_SetAutoBankEnabled",
+          "offset": 642,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 1345
+        },
+        {
+          "argument": "autoBankEnabled",
+          "offset": 664,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 1345
+        },
+        {
+          "argument": 1,
+          "offset": 684,
+          "opcode": "CALL",
+          "sourceLine": 1345
+        },
+        {
+          "argument": "_parent_SetBankTuning",
+          "offset": 698,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 1355
+        },
+        {
+          "argument": "maxBankAngle",
+          "offset": 720,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 1356
+        },
+        {
+          "argument": "bankAgility",
+          "offset": 742,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 1357
+        },
+        {
+          "argument": "relevelAgility",
+          "offset": 774,
+          "opcode": "LOAD_CONST",
+          "sourceLine": 1358
+        },
+        {
+          "argument": "relevelAgility",
+          "offset": 788,
+          "opcode": "LOAD_CONST",
+          "sourceLine": 1358
+        },
+        {
+          "argument": -1.0,
+          "offset": 790,
+          "opcode": "LOAD_CONST",
+          "sourceLine": 1358
+        },
+        {
+          "argument": 3,
+          "offset": 792,
+          "opcode": "CALL",
+          "sourceLine": 1358
+        },
+        {
+          "argument": 3,
+          "offset": 800,
+          "opcode": "CALL",
+          "sourceLine": 1358
+        },
+        {
+          "argument": 3,
+          "offset": 808,
+          "opcode": "CALL",
+          "sourceLine": 1355
+        },
+        {
+          "argument": "_parent_SetManualStopTimescale",
+          "offset": 822,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 1363
+        },
+        {
+          "argument": "manualStopTimescale",
+          "offset": 844,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 1363
+        },
+        {
+          "argument": 1,
+          "offset": 864,
+          "opcode": "CALL",
+          "sourceLine": 1363
+        },
+        {
+          "argument": "_parent_SetBankErrorTracking",
+          "offset": 878,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 1367
+        },
+        {
+          "argument": "bankErrorTracking",
+          "offset": 900,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 1367
+        },
+        {
+          "argument": 1,
+          "offset": 920,
+          "opcode": "CALL",
+          "sourceLine": 1367
+        },
+        {
+          "argument": "_parent_SetBankGain",
+          "offset": 934,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 1371
+        },
+        {
+          "argument": "bankGain",
+          "offset": 956,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 1371
+        },
+        {
+          "argument": 1,
+          "offset": 976,
+          "opcode": "CALL",
+          "sourceLine": 1371
+        },
+        {
+          "argument": "_parent_Start",
+          "offset": 988,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 1374
+        },
+        {
+          "argument": 0,
+          "offset": 1008,
+          "opcode": "CALL",
+          "sourceLine": 1374
+        },
+        {
+          "argument": "crdataMgr",
+          "offset": 1020,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 1376
+        },
+        {
+          "argument": "Clear",
+          "offset": 1040,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 1376
+        },
+        {
+          "argument": 0,
+          "offset": 1060,
+          "opcode": "CALL",
+          "sourceLine": 1376
+        },
+        {
+          "argument": 0,
+          "offset": 1080,
+          "opcode": "CALL",
+          "sourceLine": 1377
+        },
+        {
+          "argument": "range_based_occlusion",
+          "offset": 1092,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 1379
+        },
+        {
+          "argument": "Clear",
+          "offset": 1112,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 1379
+        },
+        {
+          "argument": 0,
+          "offset": 1132,
+          "opcode": "CALL",
+          "sourceLine": 1379
+        },
+        {
+          "argument": "crdata",
+          "offset": 1144,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 1381
+        },
+        {
+          "argument": "items",
+          "offset": 1164,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 1381
+        },
+        {
+          "argument": 0,
+          "offset": 1184,
+          "opcode": "CALL",
+          "sourceLine": 1381
+        },
+        {
+          "argument": "balls",
+          "offset": 1210,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 1383
+        },
+        {
+          "argument": "BallNotInPark",
+          "offset": 1244,
+          "opcode": "LOAD_CONST",
+          "sourceLine": 1384
+        },
+        {
+          "argument": 3,
+          "offset": 1250,
+          "opcode": "CALL",
+          "sourceLine": 1384
+        },
+        {
+          "argument": "range_based_occlusion",
+          "offset": 1262,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 1386
+        },
+        {
+          "argument": "AddBall",
+          "offset": 1282,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 1386
+        },
+        {
+          "argument": 3,
+          "offset": 1308,
+          "opcode": "CALL",
+          "sourceLine": 1386
+        },
+        {
+          "argument": true,
+          "offset": 1322,
+          "opcode": "LOAD_CONST",
+          "sourceLine": 1393
+        },
+        {
+          "argument": "validState",
+          "offset": 1326,
+          "opcode": "STORE_ATTR",
+          "sourceLine": 1393
+        },
+        {
+          "argument": "FlushSimulationHistory",
+          "offset": 1338,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 1394
+        },
+        {
+          "argument": 0,
+          "offset": 1358,
+          "opcode": "CALL",
+          "sourceLine": 1394
+        },
+        {
+          "argument": "QueueBallData",
+          "offset": 1370,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 1396
+        },
+        {
+          "argument": 2,
+          "offset": 1396,
+          "opcode": "CALL",
+          "sourceLine": 1396
+        },
+        {
+          "argument": "os",
+          "offset": 1416,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 1397
+        },
+        {
+          "argument": "GetSimTime",
+          "offset": 1436,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 1397
+        },
+        {
+          "argument": 0,
+          "offset": 1456,
+          "opcode": "CALL",
+          "sourceLine": 1397
+        },
+        {
+          "argument": "damageState",
+          "offset": 1470,
+          "opcode": "STORE_ATTR",
+          "sourceLine": 1399
+        },
+        {
+          "argument": "damageState",
+          "offset": 1482,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 1400
+        },
+        {
+          "argument": "items",
+          "offset": 1502,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 1400
+        },
+        {
+          "argument": 0,
+          "offset": 1522,
+          "opcode": "CALL",
+          "sourceLine": 1400
+        },
+        {
+          "argument": "range_based_occlusion",
+          "offset": 1546,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 1401
+        },
+        {
+          "argument": "UpdateDamageState",
+          "offset": 1566,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 1401
+        },
+        {
+          "argument": 2,
+          "offset": 1594,
+          "opcode": "CALL",
+          "sourceLine": 1401
+        },
+        {
+          "argument": "effectStates",
+          "offset": 1610,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 1404
+        },
+        {
+          "argument": "OnSpecialFX",
+          "offset": 1642,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 1405
+        },
+        {
+          "argument": "ScatterEwars",
+          "offset": 1672,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 1406
+        },
+        {
+          "argument": "solItem",
+          "offset": 1704,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 1408
+        },
+        {
+          "argument": "solItem",
+          "offset": 1726,
+          "opcode": "STORE_ATTR",
+          "sourceLine": 1408
+        },
+        {
+          "argument": "OnDbuffUpdated",
+          "offset": 1738,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 1410
+        },
+        {
+          "argument": "ego",
+          "offset": 1760,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 1410
+        },
+        {
+          "argument": "dbuffState",
+          "offset": 1782,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 1410
+        },
+        {
+          "argument": 2,
+          "offset": 1802,
+          "opcode": "CALL",
+          "sourceLine": 1410
+        },
+        {
+          "argument": "ScatterEvent",
+          "offset": 1822,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 1412
+        },
+        {
+          "argument": "OnBallparkSetState",
+          "offset": 1842,
+          "opcode": "LOAD_CONST",
+          "sourceLine": 1412
+        },
+        {
+          "argument": 1,
+          "offset": 1844,
+          "opcode": "CALL",
+          "sourceLine": 1412
+        },
+        {
+          "argument": null,
+          "offset": 1854,
+          "opcode": "RETURN_CONST",
+          "sourceLine": 1412
+        }
+      ],
+      "sourceLines": [
+        1318,
+        1412
+      ]
+    },
+    "Park.__init__": {
+      "codeSHA256": "0c111f8a06419d57254280fed16c86dfdf0b9406faa22189af344d9be0ee5032",
+      "member": "eve/client/script/remote/michelle.pyc",
+      "selectedInstructions": [
+        {
+          "argument": "__predefs__",
+          "offset": 4,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 1043
+        },
+        {
+          "argument": 1,
+          "offset": 26,
+          "opcode": "LOAD_CONST",
+          "sourceLine": 1044
+        },
+        {
+          "argument": "__predefs__",
+          "offset": 30,
+          "opcode": "STORE_ATTR",
+          "sourceLine": 1044
+        },
+        {
+          "argument": "categoryShip",
+          "offset": 50,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 1045
+        },
+        {
+          "argument": "__categoryRequireOwnerPrime__",
+          "offset": 74,
+          "opcode": "STORE_ATTR",
+          "sourceLine": 1045
+        },
+        {
+          "argument": -1,
+          "offset": 84,
+          "opcode": "LOAD_CONST",
+          "sourceLine": 1047
+        },
+        {
+          "argument": "lastStamp",
+          "offset": 88,
+          "opcode": "STORE_ATTR",
+          "sourceLine": 1047
+        },
+        {
+          "argument": 0,
+          "offset": 98,
+          "opcode": "LOAD_CONST",
+          "sourceLine": 1048
+        },
+        {
+          "argument": "dirty",
+          "offset": 102,
+          "opcode": "STORE_ATTR",
+          "sourceLine": 1048
+        },
+        {
+          "argument": "states",
+          "offset": 116,
+          "opcode": "STORE_ATTR",
+          "sourceLine": 1049
+        },
+        {
+          "argument": 0,
+          "offset": 136,
+          "opcode": "CALL",
+          "sourceLine": 1050
+        },
+        {
+          "argument": "crdataMgr",
+          "offset": 146,
+          "opcode": "STORE_ATTR",
+          "sourceLine": 1050
+        },
+        {
+          "argument": "itemIDToBallID",
+          "offset": 160,
+          "opcode": "STORE_ATTR",
+          "sourceLine": 1051
+        },
+        {
+          "argument": "damageState",
+          "offset": 174,
+          "opcode": "STORE_ATTR",
+          "sourceLine": 1052
+        },
+        {
+          "argument": null,
+          "offset": 184,
+          "opcode": "LOAD_CONST",
+          "sourceLine": 1053
+        },
+        {
+          "argument": "componentRegistry",
+          "offset": 188,
+          "opcode": "STORE_ATTR",
+          "sourceLine": 1053
+        },
+        {
+          "argument": null,
+          "offset": 198,
+          "opcode": "LOAD_CONST",
+          "sourceLine": 1054
+        },
+        {
+          "argument": "fleetState",
+          "offset": 202,
+          "opcode": "STORE_ATTR",
+          "sourceLine": 1054
+        },
+        {
+          "argument": null,
+          "offset": 212,
+          "opcode": "LOAD_CONST",
+          "sourceLine": 1055
+        },
+        {
+          "argument": "solItem",
+          "offset": 216,
+          "opcode": "STORE_ATTR",
+          "sourceLine": 1055
+        },
+        {
+          "argument": 0,
+          "offset": 226,
+          "opcode": "LOAD_CONST",
+          "sourceLine": 1056
+        },
+        {
+          "argument": "validState",
+          "offset": 230,
+          "opcode": "STORE_ATTR",
+          "sourceLine": 1056
+        },
+        {
+          "argument": "history",
+          "offset": 244,
+          "opcode": "STORE_ATTR",
+          "sourceLine": 1057
+        },
+        {
+          "argument": 0,
+          "offset": 254,
+          "opcode": "LOAD_CONST",
+          "sourceLine": 1058
+        },
+        {
+          "argument": "latestSetStateTime",
+          "offset": 258,
+          "opcode": "STORE_ATTR",
+          "sourceLine": 1058
+        },
+        {
+          "argument": false,
+          "offset": 268,
+          "opcode": "LOAD_CONST",
+          "sourceLine": 1059
+        },
+        {
+          "argument": "shouldRebase",
+          "offset": 272,
+          "opcode": "STORE_ATTR",
+          "sourceLine": 1059
+        },
+        {
+          "argument": -8000000000000000000,
+          "offset": 282,
+          "opcode": "LOAD_CONST",
+          "sourceLine": 1060
+        },
+        {
+          "argument": "clientBallNextID",
+          "offset": 286,
+          "opcode": "STORE_ATTR",
+          "sourceLine": 1060
+        },
+        {
+          "argument": false,
+          "offset": 296,
+          "opcode": "LOAD_CONST",
+          "sourceLine": 1061
+        },
+        {
+          "argument": "released",
+          "offset": 300,
+          "opcode": "STORE_ATTR",
+          "sourceLine": 1061
+        },
+        {
+          "argument": "StartTasklet",
+          "offset": 320,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 1063
+        },
+        {
+          "argument": "InitializeRemoteBallpark",
+          "offset": 342,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 1063
+        },
+        {
+          "argument": 1,
+          "offset": 362,
+          "opcode": "CALL",
+          "sourceLine": 1063
+        },
+        {
+          "argument": "initRemoteBallparkThread",
+          "offset": 372,
+          "opcode": "STORE_ATTR",
+          "sourceLine": 1063
+        },
+        {
+          "argument": 1,
+          "offset": 394,
+          "opcode": "CALL",
+          "sourceLine": 1067
+        },
+        {
+          "argument": "range_based_occlusion",
+          "offset": 404,
+          "opcode": "STORE_ATTR",
+          "sourceLine": 1067
+        },
+        {
+          "argument": false,
+          "offset": 414,
+          "opcode": "LOAD_CONST",
+          "sourceLine": 1069
+        },
+        {
+          "argument": "is_synchronizing_simulation",
+          "offset": 418,
+          "opcode": "STORE_ATTR",
+          "sourceLine": 1069
+        },
+        {
+          "argument": "Signal",
+          "offset": 438,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 1070
+        },
+        {
+          "argument": 0,
+          "offset": 458,
+          "opcode": "CALL",
+          "sourceLine": 1070
+        },
+        {
+          "argument": "on_tick_finished",
+          "offset": 468,
+          "opcode": "STORE_ATTR",
+          "sourceLine": 1070
+        },
+        {
+          "argument": "on_server_call_signals",
+          "offset": 482,
+          "opcode": "STORE_ATTR",
+          "sourceLine": 1071
+        },
+        {
+          "argument": null,
+          "offset": 492,
+          "opcode": "RETURN_CONST",
+          "sourceLine": 1071
+        }
+      ],
+      "sourceLines": [
+        1042,
+        1071
+      ]
+    }
+  },
+  "scope": {
+    "liveProcessesChanged": false,
+    "nativeEngineExecuted": false,
+    "packagedClientCodeExecuted": false,
+    "retailMutated": false
+  },
+  "sourceArchiveSHA256": "8f2120a476a6b7c4b146d31a732d0eea4b604b4e39ae6705ec03325d3297f512"
+}

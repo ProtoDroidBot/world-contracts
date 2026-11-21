@@ -108,13 +108,16 @@ function commandResult(command, args, options: Record<string, any> = {}) {
   return result;
 }
 
-function prepareDestination(outDir, force) {
+function validateDestination(outDir, force) {
   if (!fs.existsSync(outDir)) {
     return;
   }
+  const stat = fs.lstatSync(outDir);
+  if (stat.isSymbolicLink() || !stat.isDirectory()) {
+    throw new Error(`Refusing to replace a non-directory or symbolic-link output: ${outDir}`);
+  }
   const entries = fs.readdirSync(outDir);
   if (entries.length === 0) {
-    fs.rmSync(outDir, { recursive: true });
     return;
   }
   if (!force) {
@@ -131,7 +134,31 @@ function prepareDestination(outDir, force) {
   if (manifest.format !== OUTPUT_FORMAT) {
     throw new Error(`Refusing to replace an unrecognized snapshot: ${outDir}`);
   }
-  fs.rmSync(outDir, { recursive: true });
+}
+
+function publishSnapshot(workDir: string, outDir: string, force: boolean,
+  rename: typeof fs.renameSync = fs.renameSync) {
+  validateDestination(outDir, force);
+  const backup = `${outDir}.backup-${crypto.randomUUID()}`;
+  let backedUp = false;
+  if (fs.existsSync(outDir)) {
+    rename(outDir, backup);
+    backedUp = true;
+  }
+  try {
+    rename(workDir, outDir);
+  } catch (error) {
+    if (backedUp) {
+      try {
+        rename(backup, outDir);
+      } catch (rollbackError) {
+        throw new AggregateError([error, rollbackError],
+          `Contract publication and rollback failed; previous snapshot is preserved at ${backup}`);
+      }
+    }
+    throw error;
+  }
+  if (backedUp) fs.rmSync(backup, { recursive: true });
 }
 
 function outputMetadata(outDir, outputNames) {
@@ -194,7 +221,7 @@ function main() {
     return;
   }
 
-  prepareDestination(outDir, options.force);
+  validateDestination(outDir, options.force);
   fs.mkdirSync(path.dirname(outDir), { recursive: true });
   const workDir = `${outDir}.tmp-${process.pid}`;
   fs.rmSync(workDir, { recursive: true, force: true });
@@ -263,7 +290,8 @@ function main() {
     `${JSON.stringify(manifest, null, 2)}\n`,
     "utf8",
   );
-  fs.renameSync(workDir, outDir);
+  // Publish only after extraction and manifest creation have completed.
+  publishSnapshot(workDir, outDir, options.force);
   console.log(
     `[frontier-contracts] Exported ${report.summary.descriptorFiles} protobuf files ` +
       `and indexed ${report.summary.clientModules} client modules.`,
@@ -290,4 +318,5 @@ export {
   isInventoryMember,
   isPublicProtoMember,
   parseArgs,
+  publishSnapshot,
 };

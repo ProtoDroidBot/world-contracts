@@ -5,6 +5,46 @@ const { createExplorationRuntime } = require("../src/services/frontier/explorati
 const { buildExplorationReferenceTable } = require("../src/services/frontier/explorationReferenceData");
 const { directionalObservation, remoteObservation } = require("../src/services/frontier/explorationDiscovery");
 
+function bridgeFixture(options: Record<string, any> = {}) {
+  const world = { targetBuild: 3693609, sourceProfile: "3551616-fsd-for-3693609-v1", canonicalSource: true,
+    source: { build: 3551616, profile: "3551616-fsd-for-3693609-v1" }, ...options.world };
+  const calls = [], warnings = [];
+  const sandbox = { module: { exports: {} }, exports: {}, process: { env: { EVEJS_EXPLORATION_WORLD_PATH: options.worldPath === undefined ? "selected-world.json" : options.worldPath } },
+    require(name) {
+      if (name === "../../config") return { clientBuild: options.build ?? 3693609 };
+      if (name === "./explorationWorld") return { getConfiguredExplorationWorld() { if (options.invalidWorld) throw new Error("Invalid source/catalog binding"); return world; } };
+      if (name === "./explorationRuntime") return { getExplorationRuntime: () => ({ recordScanDiscovery: (...args) => calls.push(args) }) };
+      if (name === "../../utils/logger") return { warn: message => warnings.push(message) };
+      throw new Error("Unexpected bridge dependency: " + name);
+    } };
+  require("node:vm").runInNewContext(require("node:fs").readFileSync(require.resolve("../src/services/frontier/explorationDiscovery"), "utf8"), sandbox);
+  return { bridge: sandbox.module.exports as any, calls, warnings };
+}
+
+test("3693609 discovery requires the configured, validated exact donor world and excludes overlays", () => {
+  assert.equal(bridgeFixture().bridge.isActive(), true);
+  for (const options of [
+    { build: 3551616 }, { worldPath: "" }, { invalidWorld: true },
+    { world: { targetBuild: 3640684 } }, { world: { sourceProfile: "3572727-canonical-fsd-v1" } },
+    { world: { canonicalSource: false } }, { world: { source: { build: 3551616, profile: "unregistered" } } },
+    { world: { contentProfile: { temporary: true } } },
+  ]) assert.equal(bridgeFixture(options).bridge.isActive(), false);
+  assert.equal(bridgeFixture({ build: 3640684 }).bridge.isActive(), true);
+});
+
+test("3693609 scan bridge retains server session identity and directional current-system authority", () => {
+  const f = bridgeFixture(), session = { userid: 10, characterID: 20, _space: { systemID: 1 }, solarsystemid2: 2 };
+  const scan = { userid: 999, characterID: 999, targetSystemID: 999, updatedScans: [{ signature_results: [[4, 8, 2]] }] };
+  assert.equal(f.bridge.recordDirectionalScan(session, scan), true);
+  assert.deepEqual(JSON.parse(JSON.stringify(f.calls[0])), [{ userID: 10, characterID: 20 }, 1, { thermal: "resolved" }]);
+  assert.equal(f.bridge.recordRemoteScan(session, { targetSystemID: 3, heatMapCells: [{ resolutionTier: "deep", channels: { electromagnetic: 1 } }] }), true);
+  assert.deepEqual(JSON.parse(JSON.stringify(f.calls[1])), [{ userID: 10, characterID: 20 }, 3, { em: "resolved" }]);
+  assert.equal(f.bridge.recordDirectionalScan({ userid: 10 }, scan), false);
+  assert.equal(f.bridge.recordDirectionalScan(session, { updatedScans: [] }), false);
+  assert.equal(bridgeFixture({ invalidWorld: true }).bridge.recordDirectionalScan(session, scan), false);
+  assert.equal(f.calls.length, 2);
+});
+
 function fixture() {
   const saved = new Map(), notices = [];
   const world = { revision: "test-world", version: { major: 1 }, starterSystemIds: [1], systems: new Map([[1, {}], [2, {}]]),

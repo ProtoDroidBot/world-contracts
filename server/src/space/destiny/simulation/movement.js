@@ -1,5 +1,7 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
+const { isCustomStrafingDisabled } = require("../../../services/ship/strafeCompatibility");
+"use strict";
 const { DESTINY_ORBITAL_PRECESSION_PER_TICK: DEFAULT_DESTINY_ORBITAL_PRECESSION_PER_TICK, DESTINY_SPACE_FRICTION: DEFAULT_DESTINY_SPACE_FRICTION, DESTINY_STAMP_INTERVAL_MS: DEFAULT_DESTINY_STAMP_INTERVAL_MS, } = require("../constants");
 const { normalizeEntityID, } = require("../identity/entityID");
 const { advanceDestinyStamp: advanceDefaultDestinyStamp, getCurrentDestinyStamp: getDefaultCurrentDestinyStamp, } = require("../delivery/stamps");
@@ -386,6 +388,9 @@ function createDestinyMovementSimulator(deps = {}) {
         };
     }
     function hasManualStrafingThrust(entity) {
+        const runtimeConfig = typeof deps.getRuntimeConfig === "function" ? deps.getRuntimeConfig() : {};
+        if (isCustomStrafingDisabled(runtimeConfig))
+            return false;
         return Boolean(entity &&
             entity.manualFlightActive === true &&
             magnitude(entity.manualStrafingThrust || { x: 0, y: 0, z: 0 }) >

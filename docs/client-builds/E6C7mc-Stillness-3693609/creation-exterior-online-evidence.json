@@ -1,0 +1,1903 @@
+{
+  "catalogOutputPins": {
+    "creationModules.jsonl": {
+      "sha256": "3a520f25969e767d9cda0b75930d986e193f7d5a12e9860e0bf21c8978618beb"
+    },
+    "creationTemplates.jsonl": {
+      "sha256": "d086037347142a405e1337ef6645a426fa7335bad8ea9ec4e8f99c574883d798"
+    },
+    "typeDogma.jsonl": {
+      "sha256": "f38bea8d0a9784efed3a8d259303770cbd796e487e044cde883f0888d6eac719"
+    }
+  },
+  "directNativeEvidence": {
+    "actualAuthoredLinks": "The six Reiver95326 exteriors are all attached to the95320 R10 provider.",
+    "attachmentQAContract": "After a successful fit commit, native dev_fit_type explicitly calls _dev_bring_online only for non-exterior modules. Exterior attachments deliberately skip this extra RPC.",
+    "effectivelyOnline": "EquippedModulesController.is_effectively_online requires the child online and, for attached exteriors, its parent online.",
+    "manualToggle": "Both management controller paths explicitly prohibit toggling an attached/exterior module independently, even if it has effect16.",
+    "onlineStateSource": "ModuleRef has ID/type/abilities/loaded-charge fields, no online default. ModuleActionProvider reads live godma effect16 isActive; modules without effect16 are treated as always online. 95326 does have effect16.",
+    "parentCommand": "Toggling an interior parent sends one activate_ability(creationID,parentItemID,online/offline) RPC. Client does not issue six child online RPCs."
+  },
+  "format": "evejs-3693609-attached-exterior-online-source-evidence-v1",
+  "inferenceAndLimits": {
+    "flightOracleQualification": "360m/s fixture assumes all six valid exteriors and R10 online. It is not evidence that current persisted children are online, nor a reason to force arbitrary modules online.",
+    "inference": "The backend must establish an attached exterior state usable through attachment/provider lifecycle; individual manual online is not the native UI workflow. Current server seeding every effect16 module offline strands these attached exteriors behind a control the client intentionally hides.",
+    "notDirectlyProven": "The packaged client does not contain the retail server construction/attach implementation. It does not establish whether retail persists exterior online=True on attach or explicitly cascades parent transitions.",
+    "safeScopeForAnyAdapter": "Exact369 only; require real authored attachment, matching Creation/owner/type/location/flag and provider linkage. Provider offline, powered-off Creation, detached/foreign/stale module must remain ineffective. Do not treat unrelated fitted or cargo modules as attached exteriors."
+  },
+  "members": {
+    "frontier/creation/client/management/equipped/controller.pyc": {
+      "bytes": 17371,
+      "sha256": "d2c1016740dbb9cef68290f9066737e3559b3c543ee6117c43e7f105b64a2d57"
+    },
+    "frontier/creation/client/management/integration.pyc": {
+      "bytes": 138753,
+      "sha256": "b7047714ab8cd56bffbced51d7e3f8080d4d83bb0a2b0460867bbdd98dddad49"
+    },
+    "frontier/creation/client/module_action_provider.pyc": {
+      "bytes": 31136,
+      "sha256": "c71db24846d5cbfff7e09137a67ebbb014c09a950bad68dabbcef688a6b329d6"
+    },
+    "frontier/creation/client/qa_tools.pyc": {
+      "bytes": 22997,
+      "sha256": "6b440150e744767a21c63451af8fd40132d3d8c5eb75aa1214b6651f59199fe7"
+    },
+    "frontier/creation/common/model.pyc": {
+      "bytes": 20610,
+      "sha256": "ded66c9eecd8779d363571592e460f326ee3e758b82e88c734943ed899602f52"
+    }
+  },
+  "methods": [
+    {
+      "codeSHA256": "55dc0ec20f0d775892195370f29bf621dd5803b52c74f56262613d1eb7497c7d",
+      "firstSourceLine": 270,
+      "member": "frontier/creation/client/management/equipped/controller.pyc",
+      "name": "EquippedModulesController.is_effectively_online",
+      "selectedInstructions": [
+        {
+          "argument": 0,
+          "offset": 0,
+          "opcode": "RESUME",
+          "sourceLine": 270
+        },
+        {
+          "argument": null,
+          "offset": 2,
+          "opcode": "NOP",
+          "sourceLine": 271
+        },
+        {
+          "argument": "self",
+          "offset": 4,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 272
+        },
+        {
+          "argument": "is_online",
+          "offset": 6,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 272
+        },
+        {
+          "argument": "module",
+          "offset": 26,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 272
+        },
+        {
+          "argument": "item_id",
+          "offset": 28,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 272
+        },
+        {
+          "argument": 1,
+          "offset": 48,
+          "opcode": "CALL",
+          "sourceLine": 272
+        },
+        {
+          "argument": 60,
+          "offset": 56,
+          "opcode": "POP_JUMP_IF_TRUE",
+          "sourceLine": 272
+        },
+        {
+          "argument": false,
+          "offset": 58,
+          "opcode": "RETURN_CONST",
+          "sourceLine": 273
+        },
+        {
+          "argument": "module",
+          "offset": 60,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 274
+        },
+        {
+          "argument": "parent_item_id",
+          "offset": 62,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 274
+        },
+        {
+          "argument": 138,
+          "offset": 82,
+          "opcode": "POP_JUMP_IF_NONE",
+          "sourceLine": 274
+        },
+        {
+          "argument": "self",
+          "offset": 84,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 275
+        },
+        {
+          "argument": "is_online",
+          "offset": 86,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 275
+        },
+        {
+          "argument": "module",
+          "offset": 106,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 275
+        },
+        {
+          "argument": "parent_item_id",
+          "offset": 108,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 275
+        },
+        {
+          "argument": 1,
+          "offset": 128,
+          "opcode": "CALL",
+          "sourceLine": 275
+        },
+        {
+          "argument": null,
+          "offset": 136,
+          "opcode": "RETURN_VALUE",
+          "sourceLine": 275
+        },
+        {
+          "argument": true,
+          "offset": 138,
+          "opcode": "RETURN_CONST",
+          "sourceLine": 276
+        }
+      ]
+    },
+    {
+      "codeSHA256": "6e5fc7d834579303e7b4762df8538bbbaaa20a92d9020dd4541860c436d74e0d",
+      "firstSourceLine": 300,
+      "member": "frontier/creation/client/management/equipped/controller.pyc",
+      "name": "EquippedModulesController.set_online",
+      "selectedInstructions": [
+        {
+          "argument": 0,
+          "offset": 0,
+          "opcode": "RESUME",
+          "sourceLine": 300
+        },
+        {
+          "argument": "self",
+          "offset": 2,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 301
+        },
+        {
+          "argument": "creation_id",
+          "offset": 4,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 301
+        },
+        {
+          "argument": "creation_id",
+          "offset": 24,
+          "opcode": "STORE_FAST",
+          "sourceLine": 301
+        },
+        {
+          "argument": "creation_id",
+          "offset": 26,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 302
+        },
+        {
+          "argument": 32,
+          "offset": 28,
+          "opcode": "POP_JUMP_IF_NOT_NONE",
+          "sourceLine": 302
+        },
+        {
+          "argument": null,
+          "offset": 30,
+          "opcode": "RETURN_CONST",
+          "sourceLine": 303
+        },
+        {
+          "argument": "online",
+          "offset": 32,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 304
+        },
+        {
+          "argument": 94,
+          "offset": 34,
+          "opcode": "POP_JUMP_IF_FALSE",
+          "sourceLine": 304
+        },
+        {
+          "argument": "self",
+          "offset": 36,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 305
+        },
+        {
+          "argument": "_provider",
+          "offset": 38,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 305
+        },
+        {
+          "argument": "set_online",
+          "offset": 58,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 305
+        },
+        {
+          "argument": "creation_id",
+          "offset": 78,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 305
+        },
+        {
+          "argument": "item_id",
+          "offset": 80,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 305
+        },
+        {
+          "argument": 2,
+          "offset": 82,
+          "opcode": "CALL",
+          "sourceLine": 305
+        },
+        {
+          "argument": null,
+          "offset": 90,
+          "opcode": "POP_TOP",
+          "sourceLine": 305
+        },
+        {
+          "argument": null,
+          "offset": 92,
+          "opcode": "RETURN_CONST",
+          "sourceLine": 305
+        },
+        {
+          "argument": "self",
+          "offset": 94,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 307
+        },
+        {
+          "argument": "_provider",
+          "offset": 96,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 307
+        },
+        {
+          "argument": "set_offline",
+          "offset": 116,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 307
+        },
+        {
+          "argument": "creation_id",
+          "offset": 136,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 307
+        },
+        {
+          "argument": "item_id",
+          "offset": 138,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 307
+        },
+        {
+          "argument": 2,
+          "offset": 140,
+          "opcode": "CALL",
+          "sourceLine": 307
+        },
+        {
+          "argument": null,
+          "offset": 148,
+          "opcode": "POP_TOP",
+          "sourceLine": 307
+        },
+        {
+          "argument": null,
+          "offset": 150,
+          "opcode": "RETURN_CONST",
+          "sourceLine": 307
+        }
+      ]
+    },
+    {
+      "codeSHA256": "19e29f89134eac0bf873262e0270d55735af444c11c82d466622cc3b7c63b7f9",
+      "firstSourceLine": 339,
+      "member": "frontier/creation/client/management/equipped/controller.pyc",
+      "name": "EquippedModulesController._build",
+      "selectedInstructions": [
+        {
+          "argument": "self",
+          "offset": 2,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 345
+        },
+        {
+          "argument": "_service",
+          "offset": 4,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 345
+        },
+        {
+          "argument": "get_active_creation",
+          "offset": 24,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 345
+        },
+        {
+          "argument": 0,
+          "offset": 44,
+          "opcode": "CALL",
+          "sourceLine": 345
+        },
+        {
+          "argument": "creation",
+          "offset": 52,
+          "opcode": "STORE_FAST",
+          "sourceLine": 345
+        },
+        {
+          "argument": "creation",
+          "offset": 54,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 346
+        },
+        {
+          "argument": "modules",
+          "offset": 56,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 346
+        },
+        {
+          "argument": "item_id",
+          "offset": 76,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 346
+        },
+        {
+          "argument": null,
+          "offset": 78,
+          "opcode": "BINARY_SUBSCR",
+          "sourceLine": 346
+        },
+        {
+          "argument": "module",
+          "offset": 82,
+          "opcode": "STORE_FAST",
+          "sourceLine": 346
+        },
+        {
+          "argument": "self",
+          "offset": 84,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 349
+        },
+        {
+          "argument": "_provider",
+          "offset": 86,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 349
+        },
+        {
+          "argument": "has_online_effect",
+          "offset": 106,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 349
+        },
+        {
+          "argument": "module",
+          "offset": 126,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 349
+        },
+        {
+          "argument": "type_id",
+          "offset": 128,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 349
+        },
+        {
+          "argument": 1,
+          "offset": 148,
+          "opcode": "CALL",
+          "sourceLine": 349
+        },
+        {
+          "argument": 1,
+          "offset": 156,
+          "opcode": "COPY",
+          "sourceLine": 349
+        },
+        {
+          "argument": 168,
+          "offset": 158,
+          "opcode": "POP_JUMP_IF_FALSE",
+          "sourceLine": 349
+        },
+        {
+          "argument": null,
+          "offset": 160,
+          "opcode": "POP_TOP",
+          "sourceLine": 349
+        },
+        {
+          "argument": "parent_item_id",
+          "offset": 162,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 349
+        },
+        {
+          "argument": null,
+          "offset": 164,
+          "opcode": "LOAD_CONST",
+          "sourceLine": 349
+        },
+        {
+          "argument": 0,
+          "offset": 166,
+          "opcode": "IS_OP",
+          "sourceLine": 349
+        },
+        {
+          "argument": "can_toggle",
+          "offset": 168,
+          "opcode": "STORE_FAST",
+          "sourceLine": 348
+        },
+        {
+          "argument": "EquippedModule",
+          "offset": 170,
+          "opcode": "LOAD_GLOBAL",
+          "sourceLine": 351
+        },
+        {
+          "argument": "item_id",
+          "offset": 180,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 352
+        },
+        {
+          "argument": "module",
+          "offset": 182,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 353
+        },
+        {
+          "argument": "type_id",
+          "offset": 184,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 353
+        },
+        {
+          "argument": "evetypes",
+          "offset": 204,
+          "opcode": "LOAD_GLOBAL",
+          "sourceLine": 354
+        },
+        {
+          "argument": "GetName",
+          "offset": 214,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 354
+        },
+        {
+          "argument": "module",
+          "offset": 234,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 354
+        },
+        {
+          "argument": "type_id",
+          "offset": 236,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 354
+        },
+        {
+          "argument": 1,
+          "offset": 256,
+          "opcode": "CALL",
+          "sourceLine": 354
+        },
+        {
+          "argument": "SystemId",
+          "offset": 264,
+          "opcode": "LOAD_GLOBAL",
+          "sourceLine": 355
+        },
+        {
+          "argument": "get_creation_module",
+          "offset": 274,
+          "opcode": "LOAD_GLOBAL",
+          "sourceLine": 355
+        },
+        {
+          "argument": "module",
+          "offset": 284,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 355
+        },
+        {
+          "argument": "type_id",
+          "offset": 286,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 355
+        },
+        {
+          "argument": 1,
+          "offset": 306,
+          "opcode": "CALL",
+          "sourceLine": 355
+        },
+        {
+          "argument": "system",
+          "offset": 314,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 355
+        },
+        {
+          "argument": 1,
+          "offset": 334,
+          "opcode": "CALL",
+          "sourceLine": 355
+        },
+        {
+          "argument": "can_toggle",
+          "offset": 342,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 356
+        },
+        {
+          "argument": "parent_item_id",
+          "offset": 344,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 357
+        },
+        {
+          "argument": "exterior_count",
+          "offset": 346,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 358
+        },
+        {
+          "argument": [
+            "item_id",
+            "type_id",
+            "name",
+            "system",
+            "can_toggle",
+            "parent_item_id",
+            "exterior_count",
+            "stats"
+          ],
+          "offset": 424,
+          "opcode": "KW_NAMES",
+          "sourceLine": 351
+        },
+        {
+          "argument": 8,
+          "offset": 426,
+          "opcode": "CALL",
+          "sourceLine": 351
+        },
+        {
+          "argument": null,
+          "offset": 434,
+          "opcode": "RETURN_VALUE",
+          "sourceLine": 351
+        }
+      ]
+    },
+    {
+      "codeSHA256": "fc31d0ed069e65c25de597a25314c5d33d7e85ef5fa8afe14eb02de0efe10530",
+      "firstSourceLine": 1567,
+      "member": "frontier/creation/client/management/integration.pyc",
+      "name": "ManagementViewIntegration._can_toggle_module_online",
+      "selectedInstructions": [
+        {
+          "argument": 0,
+          "offset": 0,
+          "opcode": "RESUME",
+          "sourceLine": 1567
+        },
+        {
+          "argument": "self",
+          "offset": 2,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 1568
+        },
+        {
+          "argument": "_get_module_type_id",
+          "offset": 4,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 1568
+        },
+        {
+          "argument": "module_id",
+          "offset": 24,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 1568
+        },
+        {
+          "argument": 1,
+          "offset": 26,
+          "opcode": "CALL",
+          "sourceLine": 1568
+        },
+        {
+          "argument": "type_id",
+          "offset": 34,
+          "opcode": "STORE_FAST",
+          "sourceLine": 1568
+        },
+        {
+          "argument": "type_id",
+          "offset": 36,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 1569
+        },
+        {
+          "argument": 42,
+          "offset": 38,
+          "opcode": "POP_JUMP_IF_NOT_NONE",
+          "sourceLine": 1569
+        },
+        {
+          "argument": false,
+          "offset": 40,
+          "opcode": "RETURN_CONST",
+          "sourceLine": 1570
+        },
+        {
+          "argument": "self",
+          "offset": 42,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 1571
+        },
+        {
+          "argument": "_module_action_provider",
+          "offset": 44,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 1571
+        },
+        {
+          "argument": "has_online_effect",
+          "offset": 64,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 1571
+        },
+        {
+          "argument": "type_id",
+          "offset": 84,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 1572
+        },
+        {
+          "argument": 1,
+          "offset": 86,
+          "opcode": "CALL",
+          "sourceLine": 1571
+        },
+        {
+          "argument": 1,
+          "offset": 94,
+          "opcode": "COPY",
+          "sourceLine": 1571
+        },
+        {
+          "argument": 122,
+          "offset": 96,
+          "opcode": "POP_JUMP_IF_FALSE",
+          "sourceLine": 1571
+        },
+        {
+          "argument": null,
+          "offset": 98,
+          "opcode": "POP_TOP",
+          "sourceLine": 1571
+        },
+        {
+          "argument": "is_exterior_module",
+          "offset": 100,
+          "opcode": "LOAD_GLOBAL",
+          "sourceLine": 1573
+        },
+        {
+          "argument": "type_id",
+          "offset": 110,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 1573
+        },
+        {
+          "argument": 1,
+          "offset": 112,
+          "opcode": "CALL",
+          "sourceLine": 1573
+        },
+        {
+          "argument": null,
+          "offset": 120,
+          "opcode": "UNARY_NOT",
+          "sourceLine": 1573
+        },
+        {
+          "argument": null,
+          "offset": 122,
+          "opcode": "RETURN_VALUE",
+          "sourceLine": 1571
+        }
+      ]
+    },
+    {
+      "codeSHA256": "bcd7308eef6b7c58af6eba439f56534a6f840bf66c88963368768fb225f28d20",
+      "firstSourceLine": 315,
+      "member": "frontier/creation/client/module_action_provider.pyc",
+      "name": "ModuleActionProvider._is_online",
+      "selectedInstructions": [
+        {
+          "argument": 0,
+          "offset": 0,
+          "opcode": "RESUME",
+          "sourceLine": 315
+        },
+        {
+          "argument": "self",
+          "offset": 2,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 316
+        },
+        {
+          "argument": "_godma",
+          "offset": 4,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 316
+        },
+        {
+          "argument": "GetItem",
+          "offset": 24,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 316
+        },
+        {
+          "argument": "module_item_id",
+          "offset": 44,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 316
+        },
+        {
+          "argument": 1,
+          "offset": 46,
+          "opcode": "CALL",
+          "sourceLine": 316
+        },
+        {
+          "argument": "module_item",
+          "offset": 54,
+          "opcode": "STORE_FAST",
+          "sourceLine": 316
+        },
+        {
+          "argument": "module_item",
+          "offset": 56,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 317
+        },
+        {
+          "argument": 62,
+          "offset": 58,
+          "opcode": "POP_JUMP_IF_NOT_NONE",
+          "sourceLine": 317
+        },
+        {
+          "argument": false,
+          "offset": 60,
+          "opcode": "RETURN_CONST",
+          "sourceLine": 318
+        },
+        {
+          "argument": "module_item",
+          "offset": 62,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 319
+        },
+        {
+          "argument": "effects",
+          "offset": 64,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 319
+        },
+        {
+          "argument": "values",
+          "offset": 84,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 319
+        },
+        {
+          "argument": 0,
+          "offset": 104,
+          "opcode": "CALL",
+          "sourceLine": 319
+        },
+        {
+          "argument": null,
+          "offset": 112,
+          "opcode": "GET_ITER",
+          "sourceLine": 319
+        },
+        {
+          "argument": 248,
+          "offset": 114,
+          "opcode": "FOR_ITER",
+          "sourceLine": 319
+        },
+        {
+          "argument": "effect",
+          "offset": 118,
+          "opcode": "STORE_FAST",
+          "sourceLine": 319
+        },
+        {
+          "argument": "effect",
+          "offset": 120,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 320
+        },
+        {
+          "argument": "effectID",
+          "offset": 122,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 320
+        },
+        {
+          "argument": "dogma",
+          "offset": 142,
+          "opcode": "LOAD_GLOBAL",
+          "sourceLine": 320
+        },
+        {
+          "argument": "const",
+          "offset": 152,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 320
+        },
+        {
+          "argument": "effectOnline",
+          "offset": 172,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 320
+        },
+        {
+          "argument": "==",
+          "offset": 192,
+          "opcode": "COMPARE_OP",
+          "sourceLine": 320
+        },
+        {
+          "argument": 200,
+          "offset": 196,
+          "opcode": "POP_JUMP_IF_TRUE",
+          "sourceLine": 320
+        },
+        {
+          "argument": 114,
+          "offset": 198,
+          "opcode": "JUMP_BACKWARD",
+          "sourceLine": 320
+        },
+        {
+          "argument": "bool",
+          "offset": 200,
+          "opcode": "LOAD_GLOBAL",
+          "sourceLine": 321
+        },
+        {
+          "argument": "getattr",
+          "offset": 210,
+          "opcode": "LOAD_GLOBAL",
+          "sourceLine": 321
+        },
+        {
+          "argument": "effect",
+          "offset": 220,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 321
+        },
+        {
+          "argument": "isActive",
+          "offset": 222,
+          "opcode": "LOAD_CONST",
+          "sourceLine": 321
+        },
+        {
+          "argument": false,
+          "offset": 224,
+          "opcode": "LOAD_CONST",
+          "sourceLine": 321
+        },
+        {
+          "argument": 3,
+          "offset": 226,
+          "opcode": "CALL",
+          "sourceLine": 321
+        },
+        {
+          "argument": 1,
+          "offset": 234,
+          "opcode": "CALL",
+          "sourceLine": 321
+        },
+        {
+          "argument": 2,
+          "offset": 242,
+          "opcode": "SWAP",
+          "sourceLine": 321
+        },
+        {
+          "argument": null,
+          "offset": 244,
+          "opcode": "POP_TOP",
+          "sourceLine": 321
+        },
+        {
+          "argument": null,
+          "offset": 246,
+          "opcode": "RETURN_VALUE",
+          "sourceLine": 321
+        },
+        {
+          "argument": null,
+          "offset": 248,
+          "opcode": "END_FOR",
+          "sourceLine": 319
+        },
+        {
+          "argument": true,
+          "offset": 250,
+          "opcode": "RETURN_CONST",
+          "sourceLine": 323
+        }
+      ]
+    },
+    {
+      "codeSHA256": "73dac0517f920934e4d95276848108ff40cb60a77c776d1d3f0317562a967d65",
+      "firstSourceLine": 716,
+      "member": "frontier/creation/client/module_action_provider.pyc",
+      "name": "ModuleActionProvider.set_online",
+      "selectedInstructions": [
+        {
+          "argument": 0,
+          "offset": 0,
+          "opcode": "RESUME",
+          "sourceLine": 716
+        },
+        {
+          "argument": "self",
+          "offset": 2,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 719
+        },
+        {
+          "argument": "activate",
+          "offset": 4,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 719
+        },
+        {
+          "argument": "creation_id",
+          "offset": 24,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 719
+        },
+        {
+          "argument": "module_item_id",
+          "offset": 26,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 719
+        },
+        {
+          "argument": "AbilityId",
+          "offset": 28,
+          "opcode": "LOAD_GLOBAL",
+          "sourceLine": 719
+        },
+        {
+          "argument": "ONLINE",
+          "offset": 38,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 719
+        },
+        {
+          "argument": 3,
+          "offset": 58,
+          "opcode": "CALL",
+          "sourceLine": 719
+        },
+        {
+          "argument": null,
+          "offset": 66,
+          "opcode": "RETURN_VALUE",
+          "sourceLine": 719
+        }
+      ]
+    },
+    {
+      "codeSHA256": "73dac0517f920934e4d95276848108ff40cb60a77c776d1d3f0317562a967d65",
+      "firstSourceLine": 721,
+      "member": "frontier/creation/client/module_action_provider.pyc",
+      "name": "ModuleActionProvider.set_offline",
+      "selectedInstructions": [
+        {
+          "argument": 0,
+          "offset": 0,
+          "opcode": "RESUME",
+          "sourceLine": 721
+        },
+        {
+          "argument": "self",
+          "offset": 2,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 724
+        },
+        {
+          "argument": "activate",
+          "offset": 4,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 724
+        },
+        {
+          "argument": "creation_id",
+          "offset": 24,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 724
+        },
+        {
+          "argument": "module_item_id",
+          "offset": 26,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 724
+        },
+        {
+          "argument": "AbilityId",
+          "offset": 28,
+          "opcode": "LOAD_GLOBAL",
+          "sourceLine": 724
+        },
+        {
+          "argument": "OFFLINE",
+          "offset": 38,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 724
+        },
+        {
+          "argument": 3,
+          "offset": 58,
+          "opcode": "CALL",
+          "sourceLine": 724
+        },
+        {
+          "argument": null,
+          "offset": 66,
+          "opcode": "RETURN_VALUE",
+          "sourceLine": 724
+        }
+      ]
+    },
+    {
+      "codeSHA256": "89bd84f8096c5930c1eaf801b173f757df35bc12482ad6470e236c80ad9e6f80",
+      "firstSourceLine": 465,
+      "member": "frontier/creation/client/qa_tools.pyc",
+      "name": "dev_fit_type",
+      "selectedInstructions": [
+        {
+          "argument": "creation_service",
+          "offset": 284,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 490
+        },
+        {
+          "argument": "commit_management_draft",
+          "offset": 286,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 490
+        },
+        {
+          "argument": "creation",
+          "offset": 306,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 491
+        },
+        {
+          "argument": "item_id",
+          "offset": 308,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 491
+        },
+        {
+          "argument": "changes",
+          "offset": 328,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 491
+        },
+        {
+          "argument": 2,
+          "offset": 330,
+          "opcode": "CALL",
+          "sourceLine": 490
+        },
+        {
+          "argument": "diagnostics",
+          "offset": 338,
+          "opcode": "STORE_FAST",
+          "sourceLine": 490
+        },
+        {
+          "argument": "diagnostics",
+          "offset": 340,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 493
+        },
+        {
+          "argument": null,
+          "offset": 342,
+          "opcode": "GET_ITER",
+          "sourceLine": 493
+        },
+        {
+          "argument": "d",
+          "offset": 344,
+          "opcode": "LOAD_FAST_AND_CLEAR",
+          "sourceLine": 493
+        },
+        {
+          "argument": 2,
+          "offset": 346,
+          "opcode": "SWAP",
+          "sourceLine": 493
+        },
+        {
+          "argument": 0,
+          "offset": 348,
+          "opcode": "BUILD_LIST",
+          "sourceLine": 493
+        },
+        {
+          "argument": 2,
+          "offset": 350,
+          "opcode": "SWAP",
+          "sourceLine": 493
+        },
+        {
+          "argument": 390,
+          "offset": 352,
+          "opcode": "FOR_ITER",
+          "sourceLine": 493
+        },
+        {
+          "argument": "d",
+          "offset": 356,
+          "opcode": "STORE_FAST",
+          "sourceLine": 493
+        },
+        {
+          "argument": "d",
+          "offset": 358,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 493
+        },
+        {
+          "argument": "is_blocker",
+          "offset": 360,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 493
+        },
+        {
+          "argument": 384,
+          "offset": 380,
+          "opcode": "POP_JUMP_IF_TRUE",
+          "sourceLine": 493
+        },
+        {
+          "argument": 352,
+          "offset": 382,
+          "opcode": "JUMP_BACKWARD",
+          "sourceLine": 493
+        },
+        {
+          "argument": "d",
+          "offset": 384,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 493
+        },
+        {
+          "argument": 2,
+          "offset": 386,
+          "opcode": "LIST_APPEND",
+          "sourceLine": 493
+        },
+        {
+          "argument": 352,
+          "offset": 388,
+          "opcode": "JUMP_BACKWARD",
+          "sourceLine": 493
+        },
+        {
+          "argument": null,
+          "offset": 390,
+          "opcode": "END_FOR",
+          "sourceLine": 493
+        },
+        {
+          "argument": "blockers",
+          "offset": 392,
+          "opcode": "STORE_FAST",
+          "sourceLine": 493
+        },
+        {
+          "argument": "d",
+          "offset": 394,
+          "opcode": "STORE_FAST",
+          "sourceLine": 493
+        },
+        {
+          "argument": "blockers",
+          "offset": 396,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 494
+        },
+        {
+          "argument": 506,
+          "offset": 398,
+          "opcode": "POP_JUMP_IF_FALSE",
+          "sourceLine": 494
+        },
+        {
+          "argument": "logger",
+          "offset": 400,
+          "opcode": "LOAD_GLOBAL",
+          "sourceLine": 495
+        },
+        {
+          "argument": "warning",
+          "offset": 410,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 495
+        },
+        {
+          "argument": "dev_fit_type: commit blocked fitting type %s: %s",
+          "offset": 430,
+          "opcode": "LOAD_CONST",
+          "sourceLine": 496
+        },
+        {
+          "argument": "type_id",
+          "offset": 432,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 497
+        },
+        {
+          "argument": "blockers",
+          "offset": 434,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 498
+        },
+        {
+          "argument": null,
+          "offset": 436,
+          "opcode": "GET_ITER",
+          "sourceLine": 498
+        },
+        {
+          "argument": "d",
+          "offset": 438,
+          "opcode": "LOAD_FAST_AND_CLEAR",
+          "sourceLine": 498
+        },
+        {
+          "argument": 2,
+          "offset": 440,
+          "opcode": "SWAP",
+          "sourceLine": 498
+        },
+        {
+          "argument": 0,
+          "offset": 442,
+          "opcode": "BUILD_LIST",
+          "sourceLine": 498
+        },
+        {
+          "argument": 2,
+          "offset": 444,
+          "opcode": "SWAP",
+          "sourceLine": 498
+        },
+        {
+          "argument": 486,
+          "offset": 446,
+          "opcode": "FOR_ITER",
+          "sourceLine": 498
+        },
+        {
+          "argument": "d",
+          "offset": 450,
+          "opcode": "STORE_FAST",
+          "sourceLine": 498
+        },
+        {
+          "argument": "d",
+          "offset": 452,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 498
+        },
+        {
+          "argument": "to_dict",
+          "offset": 454,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 498
+        },
+        {
+          "argument": 0,
+          "offset": 474,
+          "opcode": "CALL",
+          "sourceLine": 498
+        },
+        {
+          "argument": 2,
+          "offset": 482,
+          "opcode": "LIST_APPEND",
+          "sourceLine": 498
+        },
+        {
+          "argument": 446,
+          "offset": 484,
+          "opcode": "JUMP_BACKWARD",
+          "sourceLine": 498
+        },
+        {
+          "argument": null,
+          "offset": 486,
+          "opcode": "END_FOR",
+          "sourceLine": 498
+        },
+        {
+          "argument": 2,
+          "offset": 488,
+          "opcode": "SWAP",
+          "sourceLine": 498
+        },
+        {
+          "argument": "d",
+          "offset": 490,
+          "opcode": "STORE_FAST",
+          "sourceLine": 498
+        },
+        {
+          "argument": 3,
+          "offset": 492,
+          "opcode": "CALL",
+          "sourceLine": 495
+        },
+        {
+          "argument": null,
+          "offset": 500,
+          "opcode": "POP_TOP",
+          "sourceLine": 495
+        },
+        {
+          "argument": null,
+          "offset": 502,
+          "opcode": "POP_TOP",
+          "sourceLine": 500
+        },
+        {
+          "argument": null,
+          "offset": 504,
+          "opcode": "RETURN_CONST",
+          "sourceLine": 500
+        },
+        {
+          "argument": "is_exterior_module",
+          "offset": 506,
+          "opcode": "LOAD_GLOBAL",
+          "sourceLine": 501
+        },
+        {
+          "argument": "type_id",
+          "offset": 516,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 501
+        },
+        {
+          "argument": 1,
+          "offset": 518,
+          "opcode": "CALL",
+          "sourceLine": 501
+        },
+        {
+          "argument": 574,
+          "offset": 526,
+          "opcode": "POP_JUMP_IF_TRUE",
+          "sourceLine": 501
+        },
+        {
+          "argument": "_dev_bring_online",
+          "offset": 528,
+          "opcode": "LOAD_GLOBAL",
+          "sourceLine": 502
+        },
+        {
+          "argument": "creation_service",
+          "offset": 538,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 502
+        },
+        {
+          "argument": "creation",
+          "offset": 540,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 502
+        },
+        {
+          "argument": "item_id",
+          "offset": 542,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 502
+        },
+        {
+          "argument": "item_id",
+          "offset": 562,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 502
+        },
+        {
+          "argument": 3,
+          "offset": 564,
+          "opcode": "CALL",
+          "sourceLine": 502
+        },
+        {
+          "argument": null,
+          "offset": 572,
+          "opcode": "POP_TOP",
+          "sourceLine": 502
+        },
+        {
+          "argument": "CreationLayoutValidator",
+          "offset": 574,
+          "opcode": "LOAD_GLOBAL",
+          "sourceLine": 504
+        },
+        {
+          "argument": "reconstruct_final_layout",
+          "offset": 584,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 504
+        },
+        {
+          "argument": 2,
+          "offset": 626,
+          "opcode": "CALL",
+          "sourceLine": 504
+        },
+        {
+          "argument": "creation",
+          "offset": 634,
+          "opcode": "STORE_FAST",
+          "sourceLine": 504
+        },
+        {
+          "argument": 170,
+          "offset": 636,
+          "opcode": "JUMP_BACKWARD",
+          "sourceLine": 504
+        },
+        {
+          "argument": 2,
+          "offset": 646,
+          "opcode": "SWAP",
+          "sourceLine": 493
+        },
+        {
+          "argument": "d",
+          "offset": 648,
+          "opcode": "STORE_FAST",
+          "sourceLine": 493
+        },
+        {
+          "argument": 0,
+          "offset": 650,
+          "opcode": "RERAISE",
+          "sourceLine": 493
+        },
+        {
+          "argument": 2,
+          "offset": 652,
+          "opcode": "SWAP",
+          "sourceLine": 493
+        },
+        {
+          "argument": null,
+          "offset": 654,
+          "opcode": "POP_TOP",
+          "sourceLine": 493
+        },
+        {
+          "argument": 2,
+          "offset": 656,
+          "opcode": "SWAP",
+          "sourceLine": 498
+        },
+        {
+          "argument": "d",
+          "offset": 658,
+          "opcode": "STORE_FAST",
+          "sourceLine": 498
+        },
+        {
+          "argument": 0,
+          "offset": 660,
+          "opcode": "RERAISE",
+          "sourceLine": 498
+        }
+      ]
+    },
+    {
+      "codeSHA256": "51d9ba6de05ac77b7a1677002d710ea0c8e45c7c92c37c561612324a54e50976",
+      "firstSourceLine": 560,
+      "member": "frontier/creation/client/qa_tools.pyc",
+      "name": "_dev_bring_online",
+      "selectedInstructions": [
+        {
+          "argument": 0,
+          "offset": 0,
+          "opcode": "RESUME",
+          "sourceLine": 560
+        },
+        {
+          "argument": null,
+          "offset": 2,
+          "opcode": "NOP",
+          "sourceLine": 561
+        },
+        {
+          "argument": null,
+          "offset": 4,
+          "opcode": "NOP",
+          "sourceLine": 566
+        },
+        {
+          "argument": "creation_service",
+          "offset": 6,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 567
+        },
+        {
+          "argument": "activate_ability",
+          "offset": 8,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 567
+        },
+        {
+          "argument": "creation_id",
+          "offset": 28,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 567
+        },
+        {
+          "argument": "item_id",
+          "offset": 30,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 567
+        },
+        {
+          "argument": "AbilityId",
+          "offset": 32,
+          "opcode": "LOAD_GLOBAL",
+          "sourceLine": 567
+        },
+        {
+          "argument": "ONLINE",
+          "offset": 42,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 567
+        },
+        {
+          "argument": 3,
+          "offset": 62,
+          "opcode": "CALL",
+          "sourceLine": 567
+        },
+        {
+          "argument": null,
+          "offset": 70,
+          "opcode": "POP_TOP",
+          "sourceLine": 567
+        },
+        {
+          "argument": null,
+          "offset": 72,
+          "opcode": "RETURN_CONST",
+          "sourceLine": 567
+        },
+        {
+          "argument": null,
+          "offset": 74,
+          "opcode": "PUSH_EXC_INFO",
+          "sourceLine": 567
+        },
+        {
+          "argument": "CreationError",
+          "offset": 76,
+          "opcode": "LOAD_GLOBAL",
+          "sourceLine": 568
+        },
+        {
+          "argument": null,
+          "offset": 86,
+          "opcode": "CHECK_EXC_MATCH",
+          "sourceLine": 568
+        },
+        {
+          "argument": 176,
+          "offset": 88,
+          "opcode": "POP_JUMP_IF_FALSE",
+          "sourceLine": 568
+        },
+        {
+          "argument": "error",
+          "offset": 90,
+          "opcode": "STORE_FAST",
+          "sourceLine": 568
+        },
+        {
+          "argument": "logger",
+          "offset": 92,
+          "opcode": "LOAD_GLOBAL",
+          "sourceLine": 569
+        },
+        {
+          "argument": "info",
+          "offset": 102,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 569
+        },
+        {
+          "argument": "dev_fit_type: Module %s left Offline: %s",
+          "offset": 122,
+          "opcode": "LOAD_CONST",
+          "sourceLine": 570
+        },
+        {
+          "argument": "item_id",
+          "offset": 124,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 570
+        },
+        {
+          "argument": "error",
+          "offset": 126,
+          "opcode": "LOAD_FAST",
+          "sourceLine": 570
+        },
+        {
+          "argument": "msg",
+          "offset": 128,
+          "opcode": "LOAD_ATTR",
+          "sourceLine": 570
+        },
+        {
+          "argument": 3,
+          "offset": 148,
+          "opcode": "CALL",
+          "sourceLine": 569
+        },
+        {
+          "argument": null,
+          "offset": 156,
+          "opcode": "POP_TOP",
+          "sourceLine": 569
+        },
+        {
+          "argument": null,
+          "offset": 158,
+          "opcode": "POP_EXCEPT",
+          "sourceLine": 569
+        },
+        {
+          "argument": null,
+          "offset": 160,
+          "opcode": "LOAD_CONST",
+          "sourceLine": 569
+        },
+        {
+          "argument": "error",
+          "offset": 162,
+          "opcode": "STORE_FAST",
+          "sourceLine": 569
+        },
+        {
+          "argument": "error",
+          "offset": 164,
+          "opcode": "DELETE_FAST",
+          "sourceLine": 569
+        },
+        {
+          "argument": null,
+          "offset": 166,
+          "opcode": "RETURN_CONST",
+          "sourceLine": 569
+        },
+        {
+          "argument": null,
+          "offset": 168,
+          "opcode": "LOAD_CONST",
+          "sourceLine": 569
+        },
+        {
+          "argument": "error",
+          "offset": 170,
+          "opcode": "STORE_FAST",
+          "sourceLine": 569
+        },
+        {
+          "argument": "error",
+          "offset": 172,
+          "opcode": "DELETE_FAST",
+          "sourceLine": 569
+        },
+        {
+          "argument": 1,
+          "offset": 174,
+          "opcode": "RERAISE",
+          "sourceLine": 569
+        },
+        {
+          "argument": 0,
+          "offset": 176,
+          "opcode": "RERAISE",
+          "sourceLine": 568
+        },
+        {
+          "argument": 3,
+          "offset": 178,
+          "opcode": "COPY",
+          "sourceLine": 568
+        },
+        {
+          "argument": null,
+          "offset": 180,
+          "opcode": "POP_EXCEPT",
+          "sourceLine": 568
+        },
+        {
+          "argument": 1,
+          "offset": 182,
+          "opcode": "RERAISE",
+          "sourceLine": 568
+        }
+      ]
+    }
+  ],
+  "moduleRefDataModelFields": [
+    "__name__",
+    "__module__",
+    "__qualname__",
+    "__annotations__",
+    "field",
+    "list",
+    "abilities",
+    "loaded_type_id",
+    "loaded_count",
+    "to_dict",
+    "classmethod",
+    "from_dict"
+  ],
+  "reiverAttachedThrusters": [
+    {
+      "exteriorTypeID": 95326,
+      "hardpointIndex": 0,
+      "providerTypeID": 95320
+    },
+    {
+      "exteriorTypeID": 95326,
+      "hardpointIndex": 1,
+      "providerTypeID": 95320
+    },
+    {
+      "exteriorTypeID": 95326,
+      "hardpointIndex": 2,
+      "providerTypeID": 95320
+    },
+    {
+      "exteriorTypeID": 95326,
+      "hardpointIndex": 3,
+      "providerTypeID": 95320
+    },
+    {
+      "exteriorTypeID": 95326,
+      "hardpointIndex": 4,
+      "providerTypeID": 95320
+    },
+    {
+      "exteriorTypeID": 95326,
+      "hardpointIndex": 5,
+      "providerTypeID": 95320
+    }
+  ],
+  "scope": {
+    "backendRetailPolicyClaimedAsObserved": false,
+    "clientCodeExecuted": false,
+    "liveStateChanged": false,
+    "nativeEngineImported": false,
+    "stageChanged": false
+  },
+  "sourceArchiveSHA256": "8f2120a476a6b7c4b146d31a732d0eea4b604b4e39ae6705ec03325d3297f512",
+  "thrusterDogmaDefinition": {
+    "_key": 95326,
+    "dogmaAttributes": [
+      {
+        "attributeID": 30,
+        "value": 0.0
+      },
+      {
+        "attributeID": 50,
+        "value": 0.0
+      },
+      {
+        "attributeID": 6253,
+        "value": 150000000.0
+      }
+    ],
+    "dogmaEffects": [
+      {
+        "effectID": 16,
+        "isDefault": 0
+      },
+      {
+        "effectID": 12910,
+        "isDefault": 0
+      }
+    ]
+  },
+  "thrusterModuleDefinition": {
+    "_key": 95326,
+    "behavior": "generic",
+    "occupancy": {
+      "height": 1,
+      "length": 1,
+      "width": 1
+    },
+    "placement": {
+      "compatible_hardpoints": [
+        "booster"
+      ]
+    },
+    "system": "propulsion"
+  }
+}

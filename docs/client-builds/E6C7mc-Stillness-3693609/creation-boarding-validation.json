@@ -1,0 +1,107 @@
+{
+  "format": "evejs-frontier-3693609-creation-boarding-validation-v1",
+  "observedAtUTC": "2026-11-12T16:16:35.224849+00:00",
+  "build": 3693609,
+  "status": "isolated-server-rpc-validation-passed-native-retry-pending",
+  "nativeContract": "docs/client-builds/E6C7mc-Stillness-3693609/creation-take-command-evidence.json",
+  "sources": {
+    "server/src/services/frontier/creationService.ts": {
+      "bytes": 22969,
+      "sha256": "f2cbe1d37cb259341f4980b696479103f34b8569f24ff9a2a05be9b862f33400"
+    },
+    "server/src/space/transitions.ts": {
+      "bytes": 145377,
+      "sha256": "d70014df8b68fe7e182760d24ff7b9c4477d9eb8b7ebbecffc48ff0d58883064"
+    },
+    "server/src/space/runtime.ts": {
+      "bytes": 1621857,
+      "sha256": "214fc8f95222b45b24788d71e10f7fd54c9f7d2e38991fe0813b19488cb8d9bd"
+    },
+    "server/src/space/destiny/presentation/shipBoarding.ts": {
+      "bytes": 10320,
+      "sha256": "559aaaefa0bfe13fe4ee8d8caca11440416da0a30d6e3c1fa2c9eb038b4c7632"
+    },
+    "server/src/space/destiny/delivery/sameSceneShipHandoff.ts": {
+      "bytes": 23271,
+      "sha256": "dcb1415c7534b49871159a9b083f06932fbcd82d5047134ca3610532d8d6a041"
+    },
+    "server/tests/frontier369CreationBoarding.test.ts": {
+      "bytes": 12625,
+      "sha256": "b7c7cc7d9d3ad757bcea4b90af90589361541d8eecfff29ba803de46b50de172"
+    },
+    "docs/client-builds/E6C7mc-Stillness-3693609/creation-take-command-evidence.json": {
+      "bytes": 68285,
+      "sha256": "1822eeb933bb5dc9bef6a60ae8030d5bb4eabe1d76b18f0a548ec7945235da1c"
+    }
+  },
+  "execution": {
+    "cwd": "D:\\carbonengine-stuff_EF\\EveJS-Frontier",
+    "commands": [
+      "npx tsc -p tsconfig.json",
+      "npx tsc -p tsconfig.tests.json",
+      "npm run test:isolated -- server/tests/frontier369CreationBoarding.test.js"
+    ],
+    "environment": {
+      "TEMP": "D:\\carbonengine-stuff_EF\\EveJS-Frontier\\_local\\test-temp",
+      "TMP": "D:\\carbonengine-stuff_EF\\EveJS-Frontier\\_local\\test-temp",
+      "EVEJS_TEST_FRONTIER_FIXTURES": "0",
+      "EVEJS_TEST_STORE_BASELINE_ROOT": "D:\\carbonengine-stuff_EF\\EveJS-Frontier\\_local\\frontier-test-temp\\creation-deployment-baseline"
+    },
+    "result": {
+      "exitCode": 0,
+      "tests": 5,
+      "passed": 5,
+      "failed": 0,
+      "skipped": 0
+    },
+    "observedDisposableStore": "D:\\carbonengine-stuff_EF\\EveJS-Frontier\\_local\\test-temp\\evejs-test-store-pzLgTD",
+    "fixtureClockMs": 1700000000000
+  },
+  "positiveRpc": {
+    "entrypoint": "CreationService.Handle_take_command([ownedCreationID], session)",
+    "transition": "real transitions.boardSpaceShip; not stubbed in positive case",
+    "canonicalInventoryAndCharacterStore": true,
+    "actualSolarSystemSceneAndDestinyHandoff": true,
+    "transportBoundary": "notifications and session deltas captured by an accepting disposable session",
+    "characterShipIDChanged": true,
+    "sessionShipIDChanged": true,
+    "spaceEgoShipIDChanged": true,
+    "nativeShipIDSessionDeltaEmitted": true,
+    "solePilotAfterBoarding": true,
+    "selectedHullModuleItemIDsPreserved": true,
+    "ownedReiversInFixture": 3,
+    "otherHullsOwnershipAndAuthoredFittingsPreserved": true,
+    "abandonedCapsulePreservedInSpace": true,
+    "abandonedCapsulePilotCleared": true,
+    "capsuleCargoStackRowsPreservedExactly": true,
+    "capsuleCargoMaterialTypeID": 98214,
+    "capsuleCargoQuantity": 17,
+    "capsuleCargoTransferred": false,
+    "syntheticCapacityAdded": false,
+    "ordinaryPhysicsAndThermalStateMayAdvanceOnSceneWake": true
+  },
+  "rejectionsAndCompatibility": {
+    "unknownForeignAndNonCreationRejectedBeforeTransition": true,
+    "visibleGridDistance7000MetersRejectedAsTooFarAway": true,
+    "occupiedPilotOrSessionRejected": true,
+    "absentGridEntityRejected": true,
+    "notInSpaceRejected": true,
+    "canonicalWrongSystemRejected": true,
+    "failuresThrowSupportedNativeCreationErrors": [
+      "CreationError_UnknownCreation",
+      "CreationError_AccessDenied",
+      "CreationError_Generic"
+    ],
+    "failedTransitionAndUnexpectedExceptionNeverReturnSuccessAck": true,
+    "denialsLeaveCharacterShipSessionAndInventoryUnchanged": true,
+    "historical3640684AndNonFrontierProfileBehaviorUnchanged": true
+  },
+  "limits": {
+    "liveRuntimeOrInventoryMutated": false,
+    "nativeClientLaunched": false,
+    "nativeBoardingVisuallyAccepted": false,
+    "fixtureCreationModulesPerHull": 1,
+    "fullTargetCatalogModuleCountsCoveredSeparately": "docs/client-builds/E6C7mc-Stillness-3693609/creation-scene-restoration-validation.json",
+    "unrelatedReducedBaselineNpcTickWarning": "ITEM_RESOLVE_FAILED:52182; NPC behavior is outside this boarding fixture"
+  }
+}

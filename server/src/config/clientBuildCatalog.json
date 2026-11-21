@@ -1033,6 +1033,55 @@
         "voxel_regolith_scoop": "C",
         "weaving_frontier_skills": "C"
       }
+    },
+    {
+      "id": "frontier-3693609",
+      "clientBuild": 3693609,
+      "clientCompatibilityProfile": "frontier",
+      "clientVersion": 20.04,
+      "clientBranch": "//frontier/cycle-7",
+      "clientCodename": "cycle-7",
+      "machoVersion": 489,
+      "eveBirthday": 170472,
+      "installationProfile": "stillness",
+      "evidence": "docs/client-builds/E6C7mc-Stillness-3693609/source-manifest.json",
+      "report": "docs/FRONTIER_3693609_IMPLEMENTATION.md",
+      "missingIndexedStaticPayloadCount": 0,
+      "blockchain": {
+        "protocol": "sui",
+        "signing": "sui",
+        "evidence": [
+          "frontier/web3/client/sui_wallet_service.pyc",
+          "frontier/web3/client/sui_wallet_provider.pyc"
+        ],
+        "qualification": "Packaged consuming Sui wallet and provider verified by static bytecode inspection. This identity registration does not establish signer, deployment, gateway or gameplay compatibility; domain feature observations remain unresolved pending the scoped audit.",
+        "requirementsEvidence": "docs/FRONTIER_3693609_GAPS.md",
+        "requirementsProfileId": "frontier-3693609"
+      },
+      "features": {
+        "creation_editor": "U",
+        "crowns_memory_ascension": "U",
+        "cycle_hub": "U",
+        "digital_chemistry": "U",
+        "feral_lens_trading": "U",
+        "frontier_aimed_weapons": "U",
+        "frontier_base_building_ui": "U",
+        "frontier_jump_drive": "U",
+        "frontier_scanning": "U",
+        "gate_iff_clients": "U",
+        "heat_temperature": "U",
+        "industry_manufacturing": "U",
+        "lagrange_occupancy": "U",
+        "magnetic_docking": "U",
+        "manual_flight_integration": "U",
+        "medical_status": "U",
+        "race_track": "U",
+        "relay_lens_wrapper": "U",
+        "resolved_universe": "U",
+        "smart_depot_assembly": "U",
+        "voxel_regolith_scoop": "U",
+        "weaving_frontier_skills": "U"
+      }
     }
   ]
 }

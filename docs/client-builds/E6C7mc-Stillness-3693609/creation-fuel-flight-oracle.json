@@ -1,0 +1,144 @@
+{
+  "catalogManifestSHA256": "6c420e19e271c685fb67892aac59906bf62f88f9c6768ad27a17614810f3a867",
+  "catalogOutputs": {
+    "creationTemplates.jsonl": {
+      "bytes": 82200,
+      "sha256": "d086037347142a405e1337ef6645a426fa7335bad8ea9ec4e8f99c574883d798"
+    },
+    "dogmaAttributes.jsonl": {
+      "bytes": 882891,
+      "sha256": "f1f3a6afb90fbd30853c48c3444d6323bba280451bc694efe1b52d6d323b874b"
+    },
+    "dogmaEffects.jsonl": {
+      "bytes": 1581027,
+      "sha256": "071ed954dce9e42007940b338383f4fe5da153c19c437eaa48337d1a67201210"
+    },
+    "typeDogma.jsonl": {
+      "bytes": 16581516,
+      "sha256": "f38bea8d0a9784efed3a8d259303770cbd796e487e044cde883f0888d6eac719"
+    }
+  },
+  "d1Fuel": {
+    "engineResponseParameters6413to6416": [
+      10.0,
+      4.0,
+      12.0,
+      0.0
+    ],
+    "nativeEngineResponseVectors": [
+      {
+        "arguments": [
+          17.0,
+          10.0,
+          4.0,
+          12.0,
+          0.0
+        ],
+        "response": 11.628379102343633
+      },
+      {
+        "arguments": [
+          5.0,
+          10.0,
+          4.0,
+          12.0,
+          0.0
+        ],
+        "response": 5.0
+      },
+      {
+        "arguments": [
+          30.0,
+          10.0,
+          4.0,
+          0.0,
+          0.0
+        ],
+        "response": 15.0
+      },
+      {
+        "arguments": [
+          5.0,
+          10.0,
+          4.0,
+          12.0,
+          10.0
+        ],
+        "response": 2.5
+      }
+    ],
+    "nativeFuelAttributeFactor": 17.0,
+    "rawContainment6124": 3.0,
+    "rawFuelImpulse5607": 17.0,
+    "rawThermal6123": 4.0,
+    "rawVolatility6311": 0.6,
+    "shipContainmentReduction": 10.0,
+    "shipContainmentReductionAttributeID": 6341,
+    "shipPropertyProjection": {
+      "6493": 17.0,
+      "6494": 4.0,
+      "6495": 3.0,
+      "6496": 0.6
+    },
+    "typeID": 88335
+  },
+  "format": "evejs-3693609-native-creation-flight-pure-oracle-v1",
+  "nativeFunctions": {
+    "CreationDogmaItem._add_derived_cap": {
+      "codeSHA256": "cc881417f4c86b50633d192b722b6337682c525325067a6db24b7466d8fbe284",
+      "firstSourceLine": 219
+    },
+    "engine_response": {
+      "codeSHA256": "3d0a4141b972f4cf2a302aeaf34aa17dcd7f01242d4eab3fb5d1761b6ebc03f1",
+      "firstSourceLine": 54
+    },
+    "fuel_attribute_factor": {
+      "codeSHA256": "43485b609e5a0d3664cd9d653c09e29a7fb247ed6ca227db2a815426d3d96dc8",
+      "firstSourceLine": 20
+    }
+  },
+  "ordinaryAllOnlineReiver": {
+    "agility70IsNotUsedInNativeVelocityCap": true,
+    "baseMaxVelocity37": 0.0,
+    "effectiveThrust6250": 1800000000.0,
+    "engineThrustMultiplier": 2.0,
+    "engineTypeID": 95320,
+    "maxVelocity37BeforeOtherModifiers": 360.0,
+    "nativeVelocityScale": 2e-07,
+    "recordedNativeDerivedCapOperations": [
+      {
+        "operation": "ModAdd",
+        "sourceAttributeID": 6250,
+        "targetAttributeID": 37
+      },
+      {
+        "literal": 2e-07,
+        "operation": "PostMul",
+        "targetAttributeID": 37
+      }
+    ],
+    "shipTypeID": 97520,
+    "thrustAddPerThruster": 150000000.0,
+    "thrusterCount": 6,
+    "thrusterTypeID": 95326
+  },
+  "scope": {
+    "liveProcessesChanged": false,
+    "nativeEngineImported": false,
+    "onlyThreeWhitelistedPureNativeFunctionsExecuted": true,
+    "packagedModulesExecuted": false,
+    "qualification": "All six authored thrusters and the R10 are assumed online. This does not prove live onlineability, skill modifiers, acceleration, warp behavior, network delivery or physical flight. Engine response is attested separately; it is not speculatively applied to ordinary passive thrust.",
+    "sourceChanged": false
+  },
+  "sourceArchiveSHA256": "8f2120a476a6b7c4b146d31a732d0eea4b604b4e39ae6705ec03325d3297f512",
+  "sourceMembers": {
+    "frontier/creation/common/dogma_item.pyc": {
+      "bytes": 54322,
+      "sha256": "9300a8752357ebb37244250ba74e7155daf9dc3e066a4d76b02fca7ff809a4aa"
+    },
+    "frontier/jump_drive/common/jump_drive_fuel_cost.pyc": {
+      "bytes": 2041,
+      "sha256": "b0da58b6edf0da19e7d8945df527b79310d3b07ba7ac52d45da56a51bb92fb05"
+    }
+  }
+}

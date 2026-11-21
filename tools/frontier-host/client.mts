@@ -22,6 +22,13 @@ Stage options:
   --clean                Recreate only a verified, owned stage
   --no-patch             Copy without applying client patches
 
+Windows stage/patch/check option:
+  --skip-root-trust      Verify staged files without importing the CA into Windows
+                         Launch still requires the Windows CA trust check
+Windows patch/check option:
+  --xmpp-port <port>     Opt-in exact3693609 staged XMPP port (native default5222)
+                         Requires a completed stage and stopped client; retains trust checks
+
 Launch options:
   --settings-profile <name>  Client settings profile
   --session-file <path>      Private captured launcher arguments
@@ -32,6 +39,9 @@ Linux trust requires --dapp-cert <public-cert>; --flatpak-app/--flatpak-bin sele
 a Flatpak runner. --node, --ca, --xmpp-leaf and --gateway-leaf override Linux
 verification inputs. Windows launch additionally accepts --use-captured-session
 and --server-host 127.0.0.1. Windows trust uses the existing certificate setup.
+Windows launch accepts --server-port, --gateway-port and --log-root for an
+isolated runtime; defaults remain 26000 and 26103. Background PID ownership
+remains build-scoped when log output uses another directory.
 macOS clients continue to use StageFrontierClient.sh and PlayFrontier.sh.`;
 
 type Invocation = { program: string; args: string[]; cwd: string; env?: NodeJS.ProcessEnv; help?: never };
@@ -39,7 +49,7 @@ type Help = { help: string; program?: never; args?: never; cwd?: never; env?: ne
 export type ClientPlan = Invocation | Help;
 
 const ACTIONS = new Set(["stage", "patch", "check", "launch", "trust", "status", "stop"]);
-const SWITCHES = new Set(["dry-run", "copy-resfiles", "clean", "no-patch", "background", "use-captured-session"]);
+const SWITCHES = new Set(["dry-run", "copy-resfiles", "clean", "no-patch", "background", "use-captured-session", "skip-root-trust"]);
 const COMMON = ["build", "python", "dry-run"];
 const STAGE = ["source-root", "staging-base", "copy-resfiles", "clean", "no-patch"];
 const LAUNCH = ["settings-profile", "session-file", "background"];
@@ -59,7 +69,9 @@ export function clientPlan(repoRoot: string, args: string[], platform = process.
     ...(platform === "linux" ? LINUX_INPUTS : []),
     ...(platform === "linux" && ["launch", "trust"].includes(action) ? WINE : []),
     ...(platform === "linux" && action === "trust" ? ["dapp-cert"] : []),
-    ...(platform === "win32" && action === "launch" ? ["use-captured-session", "server-host"] : []),
+    ...(platform === "win32" && action === "launch" ? ["use-captured-session", "server-host", "server-port", "gateway-port", "log-root"] : []),
+    ...(platform === "win32" && ["stage", "patch", "check"].includes(action) ? ["skip-root-trust"] : []),
+    ...(platform === "win32" && ["patch", "check"].includes(action) ? ["xmpp-port"] : []),
   ]);
   const options = new Map<string, string | true>();
   for (let index = 0; index < rest.length; index++) {
@@ -75,6 +87,16 @@ export function clientPlan(repoRoot: string, args: string[], platform = process.
     }
   }
   const build = parseBuild(options.get("build"));
+  for (const name of ["server-port", "gateway-port", "xmpp-port"]) {
+    if (options.has(name) && (!/^[1-9][0-9]*$/.test(String(options.get(name))) || Number(options.get(name)) > 65535)) {
+      throw new Error(`--${name} must be a TCP port in 1..65535.`);
+    }
+  }
+  if (options.has("xmpp-port") && build !== "3693609") throw new Error("--xmpp-port requires exact build 3693609.");
+  if (options.has("server-port") || options.has("gateway-port")) {
+    const game = Number(options.get("server-port") || 26000), gateway = Number(options.get("gateway-port") || 26103);
+    if (game === gateway) throw new Error("Game and TLS gateway ports must be different.");
+  }
   resolveBuildProfile(repoRoot, build);
   const cwd = path.resolve(repoRoot);
   const explicitPython = options.get("python") as string | undefined;
@@ -105,7 +127,10 @@ export function clientPlan(repoRoot: string, args: string[], platform = process.
   if (["patch", "check"].includes(action) && !options.has("staged-root")) throw new Error(`client ${action} requires --staged-root on Windows.`);
   const flags = { "source-root": "-SourceRoot", "staging-base": "-StagingBase", "staged-root": "-StagedRoot", "dry-run": "-DryRun",
     "copy-resfiles": "-CopyResFiles", clean: "-Clean", "no-patch": "-NoPatch", "settings-profile": "-SettingsProfile",
-    "session-file": "-SessionFile", background: "-Background", "use-captured-session": "-UseCapturedSession", "server-host": "-ServerHost" };
+    "skip-root-trust": "-SkipRootTrust",
+    "xmpp-port": "-XmppPort",
+    "session-file": "-SessionFile", background: "-Background", "use-captured-session": "-UseCapturedSession", "server-host": "-ServerHost",
+    "server-port": "-ServerPort", "gateway-port": "-GatewayPort", "log-root": "-LogRoot" };
   for (const [name, value] of options) {
     if (["build", "python"].includes(name)) continue;
     translated.push(flags[name]);

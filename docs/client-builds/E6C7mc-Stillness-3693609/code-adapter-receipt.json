@@ -1,0 +1,488 @@
+{
+  "archive": {
+    "path": "clientbuilds/E6C7mc-Stillness-3693609/stillness/code.ccp",
+    "sha256": "8f2120a476a6b7c4b146d31a732d0eea4b604b4e39ae6705ec03325d3297f512"
+  },
+  "build": 3693609,
+  "format": "evejs-frontier-code-adapter-receipt-v1",
+  "method": "Static marshal/disassembly only; no client module imported or executed. Profiles change boolean assignments, not function bodies.",
+  "optionalAdapters": [
+    {
+      "adapter": "industry_storage",
+      "decision": "deferred-not-selected",
+      "legacyBuild": 3502403,
+      "members": [
+        {
+          "exactLegacyMemberMatch": false,
+          "member": "frontier/industry/client/ui/controller.pyc",
+          "source3502403MemberSHA256": "4d09160ff67c023c2135a2fe0306d5dec9f6f01b9afaa19ed55a43639865d423",
+          "targetCodeSHA256": "ec15d20436b8c962143fa3d644ce230769b43ed482981ab2b30d362fcc17bd60",
+          "targetMemberSHA256": "5e47d0411e6d837b760a8b848ced37a03e900c8d9dd0a9cf956134128da5ad64",
+          "targetOccurrences": 1
+        },
+        {
+          "exactLegacyMemberMatch": false,
+          "member": "frontier/industry/client/facility.pyc",
+          "source3502403MemberSHA256": "af9fcccdd843b3ceb3276f235cef7de588cfa25ff1d1223d072c8fc6d3d69abe",
+          "targetCodeSHA256": "82cbd7093b1fdcff1f95b6d87de4fa0088e87819d6cd57c7aaac064a4d088d0a",
+          "targetMemberSHA256": "386e43162827807c106ae64aa79b078d29220f4679191c74ef86d64ae9b5e9b3",
+          "targetOccurrences": 1
+        },
+        {
+          "exactLegacyMemberMatch": false,
+          "member": "frontier/industry/client/modular/facility.pyc",
+          "source3502403MemberSHA256": "68aca777764c7a3646224dba9c8166bb294859e3e03129f0313f27d3cad8366d",
+          "targetCodeSHA256": "79d721f703b25945a2388d5284e9dce3e084e138910db4b44ef3abaced71d18f",
+          "targetMemberSHA256": "c151419216e51f2e2002e0f3391cfc15b5271d82c7e3c770beb89b001b1aa1ec",
+          "targetOccurrences": 1
+        },
+        {
+          "exactLegacyMemberMatch": false,
+          "member": "frontier/smart_assemblies/client/storage/smart_storage_inventory.pyc",
+          "source3502403MemberSHA256": "51c2936c149ce051a1c5c5a183a4d6a86d743832834438bf968363e9a4a3e4ce",
+          "targetCodeSHA256": "e385f44d724b79dc111460f3c50784a1b20227b080e71ceb78dfa9eccacaaf9b",
+          "targetMemberSHA256": "aca4e2c9461e80616d2bc2ec05fbf4d1bdd3a2879361558e3ffe7ed6a3f4ef23",
+          "targetOccurrences": 1
+        },
+        {
+          "exactLegacyMemberMatch": false,
+          "member": "frontier/industry/client/ui/active_blueprint_panel.pyc",
+          "source3502403MemberSHA256": "51ee3c0ef8afd74c4247a9dac9e9c9e69611962dd451282e7ddadd4aaa36ffbd",
+          "targetCodeSHA256": "8aed40881181de862ef4bdf25ddbe28d16c08f224b27ea7ab24e0994a4b50c31",
+          "targetMemberSHA256": "ebe8f49f5b5bfa2a4c57f6d43199ee2a7a399b8fda209ccda585528b0d8f13a6",
+          "targetOccurrences": 1
+        },
+        {
+          "exactLegacyMemberMatch": false,
+          "member": "frontier/industry/client/industry_svc.pyc",
+          "source3502403MemberSHA256": "6a75a99b60098ab4434cc9e4739e6193a301d5096d1d209a9728d4c4eb5bc40d",
+          "targetCodeSHA256": "613cf932c823a4a4461b2e9e9051ef4dbc8bce89d15b813c6853fc1437e55c14",
+          "targetMemberSHA256": "576243447f7e99ecc6ea08a6884524b71accc654730e021234be7b19ec617ce8",
+          "targetOccurrences": 1
+        },
+        {
+          "exactLegacyMemberMatch": false,
+          "member": "frontier/smart_assemblies/client/window/window.pyc",
+          "source3502403MemberSHA256": "a99b1764101b4ce954cb141c170094ddb044a2980d5d97ebda0702cb793d5f35",
+          "targetCodeSHA256": "00099f27abbf1a8c49e5b559c7189027c39c05d4560810758229af03480d9b92",
+          "targetMemberSHA256": "02ee53e2ac9c59d5222d1a049e7468550210810939f5d1d02255607d1703f3fa",
+          "targetOccurrences": 1
+        }
+      ],
+      "patcher": "tools/frontier-client/patch_frontier_industry_storage.py",
+      "reason": "Exact target member fingerprints differ or target modules are absent; earlier injected wrappers are not admitted. Native replacement vs new adapter requirement needs target/domain behavior acceptance."
+    },
+    {
+      "adapter": "map_view",
+      "decision": "deferred-not-selected",
+      "legacyBuild": 3502403,
+      "members": [
+        {
+          "exactLegacyMemberMatch": false,
+          "member": "frontier/hud/bracket/state.pyc",
+          "source3502403MemberSHA256": "55ac03aed94839e454c947aab18fc5fbfe7a7eddc5178dbf7fad59ba4abb848a",
+          "targetCodeSHA256": "6e4a986abfd3a6234ffa814aa0d60345a0a22dc7b64e3faf0c8a13abac1b44aa",
+          "targetMemberSHA256": "7e02bae2d09f45b664746a9d9963f468af76be684ab011eda9319f8c1321991d",
+          "targetOccurrences": 1
+        },
+        {
+          "exactLegacyMemberMatch": false,
+          "member": "eve/client/script/ui/shared/mapView/mapView.pyc",
+          "source3502403MemberSHA256": "8988074150c99949b45ca4028493cd29557a06ea137ff23f5ae1a7bb78815169",
+          "targetCodeSHA256": "6e609443143543548e31d39202bd885d6394a09c3fe6f857a3d2fa46b8c92980",
+          "targetMemberSHA256": "9682797310ee680c8d2e5fb255455889559023db5e31d9b230f3ab8a696fec4a",
+          "targetOccurrences": 1
+        }
+      ],
+      "patcher": "tools/frontier-client/patch_frontier_map_view.py",
+      "reason": "Exact target member fingerprints differ or target modules are absent; earlier injected wrappers are not admitted. Native replacement vs new adapter requirement needs target/domain behavior acceptance."
+    },
+    {
+      "adapter": "fitting",
+      "decision": "deferred-not-selected",
+      "legacyBuild": 3502403,
+      "members": [
+        {
+          "exactLegacyMemberMatch": false,
+          "member": "eve/client/script/ui/eveCommands.pyc",
+          "source3502403MemberSHA256": "533a19a7e8e995f415bd9f2649b52d64372538de240791d8b5c227ef76c24f4d",
+          "targetCodeSHA256": "84c3fe7e44c45ea0b427bb779866d4bcdfe979d90f71071b9e384a707e37ac41",
+          "targetMemberSHA256": "0e40fcb77238bb84e17e6841dcce29548dcb70d37fcad20cb15d0e437ad359e9",
+          "targetOccurrences": 1
+        },
+        {
+          "exactLegacyMemberMatch": false,
+          "member": "eve/client/script/ui/services/menusvc.pyc",
+          "source3502403MemberSHA256": "014f7513310f4027e6617befa0200d1dd1f0ab8a24c7e42529fb9d138961689f",
+          "targetCodeSHA256": "7874e81b6b106668828ebe1c962183a8064fd95b0c018a6097302c0d1c01acee",
+          "targetMemberSHA256": "37fac38d23bd963460315f734e9623ad2525f3c1cb0dfe38a099b4c0ed7f9fa8",
+          "targetOccurrences": 1
+        },
+        {
+          "exactLegacyMemberMatch": false,
+          "member": "frontier/hud/primary_action.pyc",
+          "source3502403MemberSHA256": "75f678916ba0a728654b5cc10556f9e8daaf65a938cb621a5b8774c5dad7d3b1",
+          "targetCodeSHA256": "2be9f2f3fe831eed34cc46e9e56b7475e17c0be7319cdfd2555ee2e1544c1c57",
+          "targetMemberSHA256": "8948fa0a9a24543d7da2c13edde1f1b2c8612c21a7dfd513d76d43cd45ab47fb",
+          "targetOccurrences": 1
+        },
+        {
+          "exactLegacyMemberMatch": false,
+          "member": "frontier/creation/client/service.pyc",
+          "source3502403MemberSHA256": "55d9b955b0ab99fed39032db1580076946fb2e554c0ac8691eb7747d792f367c",
+          "targetCodeSHA256": "d094e1bb4e3a51e4c0637303772741346a3fc8d1dab582bb8e321907959ae019",
+          "targetMemberSHA256": "bd32f94ff6ca144d19010a0128d9d6c4fa91930e51cce29d48761f7f73d41539",
+          "targetOccurrences": 1
+        },
+        {
+          "exactLegacyMemberMatch": false,
+          "member": "frontier/creation/client/module_action_provider.pyc",
+          "source3502403MemberSHA256": "fe9644684a5c001c6a6509461efcd4905f928c20937dcf6ab7fda813f13a3a5e",
+          "targetCodeSHA256": "a1577e4e85ba356e17d5c6d1581a5226f0883ceb8ba0a0cc7f496b174e341acc",
+          "targetMemberSHA256": "c71db24846d5cbfff7e09137a67ebbb014c09a950bad68dabbcef688a6b329d6",
+          "targetOccurrences": 1
+        },
+        {
+          "exactLegacyMemberMatch": false,
+          "member": "frontier/hud/action_bar/integration.pyc",
+          "source3502403MemberSHA256": "092f955e64a6ee6b89b54b395c77c8b9fe432af590fa9a22de210b72068363c4",
+          "targetCodeSHA256": "8e7e8855575681916892a92ea55df0aae643ffcd4e09919b07dbdc9e5e6375eb",
+          "targetMemberSHA256": "1fdd06bba9e0f13e16241c42a02fe8006853d3b8f9fda6ad5ad872db1d21d446",
+          "targetOccurrences": 1
+        },
+        {
+          "exactLegacyMemberMatch": false,
+          "member": "frontier/hud/action_bar/slot/ui.pyc",
+          "source3502403MemberSHA256": "8e35c8469499c816c8c052922a9768e12821339c48c4fccb20524f4cd97ac435",
+          "targetCodeSHA256": "ab4e35305cbe2dedafc2b3680fc869ef7e17acac6debfdc39a3297d786b148b9",
+          "targetMemberSHA256": "3171f45e5c5148ac6de7ddbcc71042a9c9c6aa0a29941646bcffb35c20a551c0",
+          "targetOccurrences": 1
+        },
+        {
+          "member": "frontier/hud/leap_hint.pyc",
+          "source3502403MemberSHA256": "b18124158bf3455fe87223d4e56b78ea79e0a15e7872a519614e84926df01af0",
+          "targetOccurrences": 0
+        },
+        {
+          "exactLegacyMemberMatch": false,
+          "member": "frontier/skillshot/client/controller.pyc",
+          "source3502403MemberSHA256": "4c4162c18f4116b728755169581736ffc7984deb1c5d45cc6454e49dbeb81e75",
+          "targetCodeSHA256": "ad6ee9a3e3bff4475170dacb19acc12ea6998d42fa4f31aea04b21900e954bf5",
+          "targetMemberSHA256": "a5346d6c0acc0c5330dea3d0fe2c89a72981602215ef194d9fff13d4f519ecd5",
+          "targetOccurrences": 1
+        },
+        {
+          "exactLegacyMemberMatch": false,
+          "member": "frontier/skillshot/client/mode/auto_cannon.pyc",
+          "source3502403MemberSHA256": "b4698b692cfb9c2af113b367b16aea3c5d1603e94b31415018c91460cecd538c",
+          "targetCodeSHA256": "617e29e9dabe6e0fd234b8744de23b54cb06faa14c0a5a8ef2ee1342f83cc2be",
+          "targetMemberSHA256": "d6d33cb2ca30f6d68761127c4aa8fca2c16c388c8065fa8651ec4e7f2c1fd480",
+          "targetOccurrences": 1
+        },
+        {
+          "exactLegacyMemberMatch": false,
+          "member": "frontier/skillshot/client/mode/held_beam.pyc",
+          "source3502403MemberSHA256": "bdca981a4054cdd13dca7988eb2322243259a787316236f42e60ddfb0d57427b",
+          "targetCodeSHA256": "003733b2088610f6d32dff37894eca1cbc93e66d4f1cd370ab994018958dad00",
+          "targetMemberSHA256": "1e9f8b015b3271114ded15a428ef68b0a693b3719a0e6850615e0b7a4912f1ca",
+          "targetOccurrences": 1
+        }
+      ],
+      "patcher": "tools/frontier-client/patch_frontier_fitting.py",
+      "reason": "Exact target member fingerprints differ or target modules are absent; earlier injected wrappers are not admitted. Native replacement vs new adapter requirement needs target/domain behavior acceptance."
+    },
+    {
+      "adapter": "inventory",
+      "decision": "deferred-not-selected",
+      "legacyBuild": 3502403,
+      "members": [
+        {
+          "exactLegacyMemberMatch": false,
+          "member": "frontier/hud/inventory/client/open.pyc",
+          "source3502403MemberSHA256": "5a4a20255e0702eb5233092f9b43e29d8816e8389926c4f3fce80ea607b40beb",
+          "targetCodeSHA256": "173a5d71be4600f2d28d6c75cf92788df9a3dedc02abc0b550170750c28deadc",
+          "targetMemberSHA256": "96b533695d8f2b4df5b9e52d19264227d6b2f2676b240aee66900be0db8ed399",
+          "targetOccurrences": 1
+        },
+        {
+          "exactLegacyMemberMatch": false,
+          "member": "frontier/hud/inventory/client/view_state.pyc",
+          "source3502403MemberSHA256": "b886cc98fe362c12ede9d60d3b8f523d64414c9e067b2bc8d15cbec8c3600629",
+          "targetCodeSHA256": "34cd3cfb355f8fa3f703bd36e93b582fb10829d8138840363fa667210bce5205",
+          "targetMemberSHA256": "71004771a3992f36187ca833a971a5d8cba084bcf58380e7df0054015353aa4c",
+          "targetOccurrences": 1
+        }
+      ],
+      "patcher": "tools/frontier-client/patch_frontier_inventory.py",
+      "reason": "Exact target member fingerprints differ or target modules are absent; earlier injected wrappers are not admitted. Native replacement vs new adapter requirement needs target/domain behavior acceptance."
+    },
+    {
+      "adapter": "creation_transform",
+      "decision": "deferred-not-selected",
+      "legacyBuild": 3502403,
+      "members": [
+        {
+          "exactLegacyMemberMatch": false,
+          "member": "frontier/creation/client/management/integration.pyc",
+          "source3502403MemberSHA256": "5d06b9f846c4bfee3b0dcda925144306a5754777bf93f0bf077c2327bdc8dd60",
+          "targetCodeSHA256": "9398889302005fcd10af42a48b1e4a41a66feec08bc8430e877ed99341019e44",
+          "targetMemberSHA256": "b7047714ab8cd56bffbced51d7e3f8080d4d83bb0a2b0460867bbdd98dddad49",
+          "targetOccurrences": 1
+        },
+        {
+          "exactLegacyMemberMatch": false,
+          "member": "frontier/creation/common/validation.pyc",
+          "source3502403MemberSHA256": "578a21c3f7ff5c6bf62a4672a684958c7f18765687846bc3a5adbb84975e0ef5",
+          "targetCodeSHA256": "cca3a62e936e3cebc204befa2366f112320c47b6e073feacb6c5b8612f28af29",
+          "targetMemberSHA256": "a4fec5fc33d3c87333e6f4908ea1c37ebd0f892f616a1f80757e1ae673f1d101",
+          "targetOccurrences": 1
+        },
+        {
+          "exactLegacyMemberMatch": false,
+          "member": "frontier/creation/client/management/view.pyc",
+          "source3502403MemberSHA256": "e9996dee87d5e243706e4ffbd83fd45f1a8f8b838e779fbd66f7ea527b8095c4",
+          "targetCodeSHA256": "87bea0db2e886a03b16730e6c296552a3bbcde730383d5d58b369ac8a12eddd5",
+          "targetMemberSHA256": "508493e0934dcb361976525014f522ec19c224e229ab85cfee0f746524d705f4",
+          "targetOccurrences": 1
+        }
+      ],
+      "patcher": "tools/frontier-client/patch_frontier_creation_transform.py",
+      "reason": "Exact target member fingerprints differ or target modules are absent; earlier injected wrappers are not admitted. Native replacement vs new adapter requirement needs target/domain behavior acceptance."
+    },
+    {
+      "adapter": "collision_vfx",
+      "decision": "deferred-not-selected",
+      "legacyBuild": 3502403,
+      "members": [
+        {
+          "exactLegacyMemberMatch": false,
+          "member": "eve/client/script/environment/spaceObject/ship.pyc",
+          "source3502403MemberSHA256": "4c1685990e3900228ad53d2ce84bef43e44f534a4a4d89bfcebdf8031b9a0630",
+          "targetCodeSHA256": "cfe3f55b06e5a23817ebc204813a960196d296961c8fc31d4f5621fd7aca8e4b",
+          "targetMemberSHA256": "15239c2cc58053cc6a164700be0b5fc7f3a0e50cc6f8c8d7c8bac17fda8a6cb2",
+          "targetOccurrences": 1
+        }
+      ],
+      "patcher": "tools/frontier-client/patch_frontier_collision_vfx.py",
+      "reason": "Exact target member fingerprints differ or target modules are absent; earlier injected wrappers are not admitted. Native replacement vs new adapter requirement needs target/domain behavior acceptance."
+    },
+    {
+      "adapter": "asteroid_visual_scale",
+      "decision": "deferred-not-selected",
+      "legacyBuild": 3502403,
+      "members": [
+        {
+          "exactLegacyMemberMatch": false,
+          "member": "eve/client/script/environment/spaceObject/scalableSpaceObject.pyc",
+          "source3502403MemberSHA256": "660d5bc8e4dd58a4e76c6c080fea28bcf7a0dc82aaabde5745be4690c831b586",
+          "targetCodeSHA256": "d436af19891395d6c6af84e3b80df5b527d7c378d60064e5e51e89fad47ed8c6",
+          "targetMemberSHA256": "2966dc88bd79ae552a749b1453adefd60fe403a5e0868f0a1dacd6fe0cd8b8f2",
+          "targetOccurrences": 1
+        }
+      ],
+      "patcher": "tools/frontier-client/patch_frontier_asteroid_visual_scale.py",
+      "reason": "Exact target member fingerprints differ or target modules are absent; earlier injected wrappers are not admitted. Native replacement vs new adapter requirement needs target/domain behavior acceptance."
+    },
+    {
+      "adapter": "dungeon_prop_hologram",
+      "decision": "deferred-not-selected",
+      "legacyBuild": 3502403,
+      "members": [
+        {
+          "exactLegacyMemberMatch": false,
+          "member": "eve/client/script/remote/michelle.pyc",
+          "source3502403MemberSHA256": "08dc47213d7c506c750d3d4e681312a1b36cdcc3450ee54064050e20fd86036e",
+          "targetCodeSHA256": "009910f687264f70bf1c9322a6ad8192744bb620396d4d6d05b4dbdb0200723c",
+          "targetMemberSHA256": "84cc12fac0a1ad15b68b2f15600c512f7ed051f7cd28a7831e1182ffbd9062df",
+          "targetOccurrences": 1
+        }
+      ],
+      "patcher": "tools/frontier-client/patch_frontier_dungeon_prop_hologram.py",
+      "reason": "Exact target member fingerprints differ or target modules are absent; earlier injected wrappers are not admitted. Native replacement vs new adapter requirement needs target/domain behavior acceptance."
+    },
+    {
+      "adapter": "physics_gun",
+      "decision": "deferred-not-selected",
+      "legacyBuild": 3502403,
+      "members": [
+        {
+          "exactLegacyMemberMatch": false,
+          "member": "frontier/skillshot/profile.pyc",
+          "source3502403MemberSHA256": "fc3c68c3c285ca989c98b896ff91ab1a4fcb038aea0546ebde67007061e74ba2",
+          "targetCodeSHA256": "abf22ff49ad8e63c5aebb24170ef8e751dd43702a9be7aeba247f57ccac84e63",
+          "targetMemberSHA256": "2aec10e50ea280651bc9d12d1b9821dc76ddcf501bef85752f2efcafb9098c29",
+          "targetOccurrences": 1
+        },
+        {
+          "exactLegacyMemberMatch": false,
+          "member": "evetypes/data.pyc",
+          "source3502403MemberSHA256": "a09bb8b45975fe016b71f5abd9527d4f507c19e2be11c69b0927f30b19735ba1",
+          "targetCodeSHA256": "68e597e9d0b59410a61e7d5b738319e102a85fd4be78aa39e75fd3619e4333dc",
+          "targetMemberSHA256": "0a6b38690effdd1dc712cbe74762c92346694abb1e554491d987dcaf4526a6aa",
+          "targetOccurrences": 1
+        },
+        {
+          "exactLegacyMemberMatch": false,
+          "member": "dogma/data.pyc",
+          "source3502403MemberSHA256": "a36e9f0b38c80407cdd987de9e901aced961a70388aefad4952973de3950f7ad",
+          "targetCodeSHA256": "78a15c5768b2af1f890d1181d558b4a484f74393ffc622a4ba6e6ecbe88c116d",
+          "targetMemberSHA256": "8426462ff1cd17cf62846c5b6051746bf03106f15061f2f660cdc6b902bca55d",
+          "targetOccurrences": 1
+        },
+        {
+          "exactLegacyMemberMatch": false,
+          "member": "frontier/creation/common/data_loader.pyc",
+          "source3502403MemberSHA256": "19a5a38dd8ecd17e2d87d8c672bde64228ab1ec4313259a2053bd233f7d1e132",
+          "targetCodeSHA256": "49c35391beb5d833a4f5308ded52642f4764ac88dc9ac679e2da04eb7e054dd1",
+          "targetMemberSHA256": "92da1277941502f429e41bdf52945839f41af0c3dec858fd0cf74da9a98e5f20",
+          "targetOccurrences": 1
+        },
+        {
+          "exactLegacyMemberMatch": false,
+          "member": "localization/__init__.pyc",
+          "source3502403MemberSHA256": "d5f3ff04271c7baed8ad895bd839ef7e23a002c2614ca55b6547b6d27a72ca25",
+          "targetCodeSHA256": "bec70862b03dabf651ef07bb533f0cbe083ec017ea95a2368265a80ae78437aa",
+          "targetMemberSHA256": "0c33dd070cb5d5ad5b8fd662f7fe08aff138ae3217e9c0c3de51d771ac4400e5",
+          "targetOccurrences": 1
+        },
+        {
+          "exactLegacyMemberMatch": false,
+          "member": "evetypes/localizationUtils.pyc",
+          "source3502403MemberSHA256": "769b0c1ab274af501f347d506c33126ad1d05f9e01f24c88f8c0d1395ee158d9",
+          "targetCodeSHA256": "438f791f429cb84ff61073a688bb7d7de340ea6ce6aee69b1a6cc83606cb8cc8",
+          "targetMemberSHA256": "a7f153db9ff7d2ecf4e455e6271ba7f315de584cf89ab58058883f7d70b4fd18",
+          "targetOccurrences": 1
+        }
+      ],
+      "patcher": "tools/frontier-client/patch_frontier_physics_gun.py",
+      "reason": "Exact target member fingerprints differ or target modules are absent; earlier injected wrappers are not admitted. Native replacement vs new adapter requirement needs target/domain behavior acceptance."
+    },
+    {
+      "adapter": "turret_tracking",
+      "decision": "deferred-not-selected",
+      "legacyBuild": 3502403,
+      "members": [
+        {
+          "exactLegacyMemberMatch": false,
+          "member": "eve/client/script/parklife/turret.pyc",
+          "source3502403MemberSHA256": "f4a940cab083a94f863a3cc613b926d6b79e2c5769fd18c55aaee91fc311bf35",
+          "targetCodeSHA256": "aebebce496eb43d09c421f048fa9a0527d14484e945efd5e308b33dad1db7ec3",
+          "targetMemberSHA256": "09f4c0214488b75534a9c0bf7d43c893529a47b2625e6cd575303f9bee1d0c6d",
+          "targetOccurrences": 1
+        }
+      ],
+      "patcher": "tools/frontier-client/patch_frontier_turret_tracking.py",
+      "reason": "Exact target member fingerprints differ or target modules are absent; earlier injected wrappers are not admitted. Native replacement vs new adapter requirement needs target/domain behavior acceptance."
+    }
+  ],
+  "profiles": {
+    "frontier/beta.pyc": {
+      "assignments": {
+        "FRONTIER_BETA_DISABLE_SAFE_LOGOFF": {
+          "loadOffset": 206,
+          "patchedValue": false,
+          "sourceConstantIndex": 5,
+          "sourceValue": true
+        },
+        "FRONTIER_BETA_HIDE_HUD_ROUTE_PANEL": {
+          "loadOffset": 270,
+          "patchedValue": false,
+          "sourceConstantIndex": 5,
+          "sourceValue": true
+        },
+        "FRONTIER_BETA_HIDE_HUD_SEARCH_PANEL": {
+          "loadOffset": 274,
+          "patchedValue": false,
+          "sourceConstantIndex": 5,
+          "sourceValue": true
+        },
+        "FRONTIER_BETA_HIDE_HUD_SYSTEM_INFO_PANEL": {
+          "loadOffset": 266,
+          "patchedValue": false,
+          "sourceConstantIndex": 5,
+          "sourceValue": true
+        },
+        "FRONTIER_BETA_HIDE_MAPVIEW_MARKERS": {
+          "loadOffset": 186,
+          "patchedValue": false,
+          "sourceConstantIndex": 5,
+          "sourceValue": true
+        },
+        "FRONTIER_BETA_HIDE_SKILLS": {
+          "loadOffset": 54,
+          "patchedValue": false,
+          "sourceConstantIndex": 5,
+          "sourceValue": true
+        }
+      },
+      "occurrences": 1,
+      "patched_code_sha256": "f716bec84c4e4573c76af691e155ad528351c3269fdd5355251f0f2f53bc8f66",
+      "patched_member_sha256": "2a14b5de8ad749b14336e276a859338cf3d43ae7c923c660c140be04b1dcef00",
+      "patcher": "tools/frontier-client/patch_frontier_features.py",
+      "source_code_sha256": "db8885b0eb90a020dda5d7932fa271d4731b25b94e3c2aa1174a0afcc275246b",
+      "source_member_sha256": "8d8a8b19f3eb3317cb9c90a75e852aa26771d9d44a2058971528062fc2aaa54f"
+    },
+    "frontier/shell/common/const.pyc": {
+      "assignments": {
+        "HIDE_SHELL_IMPLANT_SYSTEM": {
+          "loadOffset": 86,
+          "patchedValue": false,
+          "sourceConstantIndex": 10,
+          "sourceValue": true
+        }
+      },
+      "occurrences": 1,
+      "patched_code_sha256": "be285e84e2b59c471e66bb6b675ce5755415fd8bcf055b86d69fef3c97575e22",
+      "patched_member_sha256": "4c14687cc93afeaf333909efd24859a075e4111e3aa8b76b949ac268a6108785",
+      "patcher": "tools/frontier-client/patch_frontier_features.py",
+      "source_code_sha256": "52baee32738aafe7305592af0a412d030a8654a4c441e7122097722642a3e648",
+      "source_member_sha256": "eaf6b58ea53af66851527e775ecfaeba06fef5ede4b52d7f40cce8dac79ff738"
+    },
+    "menucheckers/celestialCheckers.pyc": {
+      "assignments": {
+        "DOCKING_DISABLED": {
+          "constantReferenceCount": 1,
+          "loadOffset": 404,
+          "patchedValue": false,
+          "sourceConstantIndex": 25,
+          "sourceValue": true
+        }
+      },
+      "occurrences": 1,
+      "patched_code_sha256": "0805b5927cc13ff3689b3875cfa501990b404f7ab0ca8e49e196ff37a156d48e",
+      "patched_member_sha256": "1a55f9a9a935d6b6908a1ea4f8761c8f0b4014a95341a3a30b0d2737e197fd64",
+      "patcher": "tools/frontier-client/patch_frontier_docking.py",
+      "source_code_sha256": "6a55768bb219da14e9782825349e088db957e60562b5a4f4c44090294d411960",
+      "source_member_sha256": "604f4776e2da3330e5a51e174f5af8ba0c1aba1b4c4b4e5fb4ecd3cb92659109"
+    }
+  },
+  "recorded": "2026-11-12",
+  "selection": {
+    "checks": [
+      "docking",
+      "features"
+    ],
+    "qualification": "Baseline station access and seven existing narrow UI switches only. Exact server gameplay capabilities remain independently gated; native gameplay not accepted.",
+    "writes": [
+      "docking",
+      "features"
+    ]
+  },
+  "validation": {
+    "changedMembers": 3,
+    "clientModulesExecuted": false,
+    "differingDuplicateNamesPreserved": 5,
+    "fullArchiveCopyPatchedAndRepeated": true,
+    "fullSourceEntries": 12340,
+    "idempotencyVerified": true,
+    "nativeAcceptance": false,
+    "optionalAdapterModuleConfigurationsReadFromRepository": true,
+    "orderedZIPOccurrencesAndMetadataCompared": 12340,
+    "sourceArchiveHashPreserved": true,
+    "testCommand": "_local/frontier-contract-python312/Scripts/python.exe -I -B tools/frontier-client/test/test_frontier_3693609_code_patches.py -v",
+    "testsFailed": 0,
+    "testsPassed": 3,
+    "testsSkipped": 0,
+    "unrelatedEntriesUnchanged": 12337
+  }
+}
