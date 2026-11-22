@@ -7,17 +7,18 @@ const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(SCRIPT_DIR, "../..");
 
 export function usage() {
-  return ["Export exact 3693609 catalogs with their matching Windows native loaders.",
+  return ["Export exact Stillness catalogs with their matching Windows native loaders.",
     "Usage: node tools/frontier-static/export-frontier-catalogs.mjs --client-root <path> [options]",
     "  --client-root <path>  Target Stillness installation or its parent",
-    "  --out <path>          Default: _local/frontier-catalogs/3693609",
+    "  --build <number>      3693609 (default) or 3712181",
+    "  --out <path>          Default: _local/frontier-catalogs/<build>",
     "  --force               Replace an owned target catalog snapshot",
     "  -h, --help            Show help",
     "Exports catalogs and raw source inputs; does not enable gameplay or activate a runtime."].join("\n");
 }
 
 export function parseArgs(args: string[]) {
-  const result = { clientRoot: "", out: path.join(ROOT, "_local/frontier-catalogs/3693609"), force: false, help: false };
+  const result = { clientRoot: "", build: "3693609", out: "", force: false, help: false };
   const seen = new Set<string>();
   for (let index = 0; index < args.length; index++) {
     const flag = args[index];
@@ -27,11 +28,16 @@ export function parseArgs(args: string[]) {
       const value = args[++index];
       if (!value || value.startsWith("--")) throw new Error(`${flag} requires a path`);
       result[flag === "--client-root" ? "clientRoot" : "out"] = path.resolve(value);
+    } else if (flag === "--build") {
+      const build = args[++index];
+      if (build !== "3693609" && build !== "3712181") throw new Error("--build requires 3693609 or 3712181");
+      result.build = build;
     } else if (flag === "--force") result.force = true;
     else if (["--help", "-h"].includes(flag)) result.help = true;
     else throw new Error(`Unknown catalog option: ${flag}`);
   }
   if (!result.help && !result.clientRoot) throw new Error("--client-root is required");
+  if (!result.out) result.out = path.join(ROOT, "_local/frontier-catalogs", result.build);
   return result;
 }
 
@@ -40,7 +46,7 @@ export function main(args = process.argv.slice(2)) {
   if (options.help) { console.log(usage()); return; }
   const python = resolveDonorPython();
   const result = spawnSync(python.command, [...python.args, path.join(SCRIPT_DIR, "export_frontier_catalogs_3693609.py"),
-    "--client-root", options.clientRoot, "--out", options.out, ...(options.force ? ["--force"] : [])],
+    "--client-root", options.clientRoot, "--build", options.build, "--out", options.out, ...(options.force ? ["--force"] : [])],
     { env: python.env, stdio: "inherit" });
   if (result.error) throw result.error;
   if (result.status !== 0) throw new Error(`Target catalog export failed (${result.signal || result.status}).`);

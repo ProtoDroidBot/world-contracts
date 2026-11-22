@@ -3,6 +3,7 @@ const test = require("node:test");
 const protobuf = require("protobufjs");
 const profile = require("../src/_secondary/express/gatewayServices/frontierContracts3693609.json");
 const baseline = require("../src/_secondary/express/gatewayServices/frontierContracts3640684.json");
+const stillnessReceipt = require("../../docs/client-builds/E6C7mc-Stillness-3712181/contract-receipt.json");
 const { applyFrontierSharedContractProfile, validateFrontierNoticeTarget, shouldDeliverFrontierNotice } = require("../src/_secondary/express/gatewayServices/frontierContractProfile");
 const { getServerBuildFeatures } = require("../src/config/clientBuildProfiles");
 
@@ -27,6 +28,15 @@ test("3693609 selects its own pinned, dependency-closed shared descriptor subset
     const value = "9007199254740993";
     assert.equal(type.decode(type.encode(type.fromObject({ sequential: value })).finish()).sequential.toString(), value);
   }
+});
+
+test("3712181 reuses the identical public descriptor export and keeps economy gated", () => {
+  assert.equal(stillnessReceipt.source.build, 3712181);
+  assert.equal(stillnessReceipt.outputs["frontier-public-protos.json"].sha256, profile.sourcePublicDescriptorsSha256);
+  assert.deepEqual(getServerBuildFeatures(3712181), { publicGatewayContracts: true, economy: false, voxelMining: false, progression: false });
+  const previous = applyFrontierSharedContractProfile(new protobuf.Root(), 3693609).resolveAll();
+  const target = applyFrontierSharedContractProfile(new protobuf.Root(), 3712181).resolveAll();
+  assert.deepEqual(target.toJSON(), previous.toJSON());
 });
 
 test("3693609 shared wire support leaves domain capabilities disabled and unsupported notice scopes closed", () => {

@@ -72,6 +72,35 @@ Selected SHA-256 values are relative to `clientbuilds/EF-3712181/EVE Frontier`.
 
 6. **Run acceptance in an isolated runtime.** Put contracts, catalogs and stages under their respective `_local/frontier-{contracts,catalogs,client-stage}/3712181` directories. Give the world, seed, mutable SQLite store, settings and logs their own target paths. Bind runtime ownership to the world and seed hashes and select available loopback ports. Add a focused 3712181 runner, set `EVEJS_FRONTIER_CONTRACT_INDEX` to the target export, and retain the 3693609 runner as a regression check. Run typecheck/build, affected discovery/host/staging tests, target contract and data fixtures, then native Windows acceptance including a second client, disconnect/reconnect, server restart and rollback to the previous profile. Publish the feature results and remaining gaps before considering a default change.
 
+## Sui world compatibility
+
+The `world-stuff-0607` merge removed `contracts/world`, which the game server,
+Smart Assembly dApp, builder extensions, and ten feature contracts still use.
+The port restores that package from `world-stuff-001` and publishes it alongside
+the modular 0607 packages on one localnet. Gameplay uses the restored package
+and its extensions. The modular SDK reads `world-contracts/deployments/localnet/world.json`.
+
+```powershell
+npm run frontier:world -- up --build 3712181
+npm run frontier:world -- status --build 3712181
+```
+
+The sync checks that both deployments have the same chain identifier and binds
+their artifacts to the build-specific server config. It also refreshes the dApp's
+gameplay package IDs. The 25 `smartDeployable.createOnChain` type IDs from the
+client's `spacecomponentsbytype.fsdbinary` match the deployed assembly energy
+catalog. Build 3712181 uses that catalog with its original build recorded in
+the synchronized config.
+
+The build selects the verified cycle-7 public gateway descriptors for assembly
+requests and authenticated wallet reports. MachoNet sends
+`smart_assembly_base_dapp_url` to the native client. The packaged `zk_signer.exe`
+derives the expected local wallet and signs the gameplay transaction format.
+The Docker localnet completed publish, configure, seed, and sync. EveJS created
+and recovered a test character through live Sui gRPC, and the dApp loaded the
+same deployment. Windows login and a native gameplay session remain pending
+with the world data and staging work above.
+
 ## Digital Chemistry
 
 Build 3712181 uses the `digitalChemistry` Macho service for five deployed assemblies and seven `digital_chemistry_*` Creation abilities for four fitted module types. Selecting `frontier-3712181` loads the checked-in catalog. Of the 207 authored recipes, 205 have a facility assignment. Recipes 2 and 11 have none. The client and server planners agreed on all 205 assigned recipes using the same default ingredients, including the variable yields from reprocessing Inkstone and the remote hull repairer from recipe 248. [Catalog](../server/src/services/frontier/data/chemistry3712181.json) · [Planner](../server/src/services/frontier/digitalChemistry3712181Plan.ts)

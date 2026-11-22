@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Export exact 3693609 catalogs independently of unavailable geography/landscape."""
+"""Export exact Stillness cycle-7 catalogs independently of geography."""
 from __future__ import annotations
 
 import argparse
@@ -29,11 +29,19 @@ helpers = local_module("catalog_io_helpers", "import_frontier_donor_3551616.py")
 dump = local_module("catalog_normalizer", "dump_frontier_static.py")
 BUILD = 3693609
 FORMAT = "evejs-frontier-native-catalogs-v1"
-PINS = {
-    "stillness/code.ccp": "8f2120a476a6b7c4b146d31a732d0eea4b604b4e39ae6705ec03325d3297f512",
-    "stillness/start.ini": "c1a2a5dc4a3985ebe61032d6ee8457827804119ce07b8d0fef73befd707231d4",
-    "stillness/resfileindex.txt": "fd4a7510072cb403358f388d830c96f41404c764e15cf0577a5198786a4a4cc4",
-    "index_stillness.txt": "1ce1601c931e7767e639c7c39154e330d39db4da419f8d7be4b7db80260689a6",
+PINS_BY_BUILD = {
+    3693609: {
+        "stillness/code.ccp": "8f2120a476a6b7c4b146d31a732d0eea4b604b4e39ae6705ec03325d3297f512",
+        "stillness/start.ini": "c1a2a5dc4a3985ebe61032d6ee8457827804119ce07b8d0fef73befd707231d4",
+        "stillness/resfileindex.txt": "fd4a7510072cb403358f388d830c96f41404c764e15cf0577a5198786a4a4cc4",
+        "index_stillness.txt": "1ce1601c931e7767e639c7c39154e330d39db4da419f8d7be4b7db80260689a6",
+    },
+    3712181: {
+        "stillness/code.ccp": "d76a534b1a1f953ffe21aa078467f8ae1434ab29ef4efb5b7971b92065c3c228",
+        "stillness/start.ini": "c8948344e85f254d8ebfaac6be2452cef0dd7df2e61defcc46434edec8a68b73",
+        "stillness/resfileindex.txt": "f67c0390847c1136a4ffa153d388d763985d4c2a1fffceb33aa0e6f11f3842b8",
+        "index_stillness.txt": "b020d359896fadb9f692cfc14962a7efaf9ce61ac498708f43246a2cd61669a0",
+    },
 }
 NORMALIZED = {module[:-6].lower(): (key, filename) for key, module, filename in dump.NATIVE_TABLES}
 NORMALIZED.update({
@@ -68,15 +76,15 @@ def verify_installed(root, app_index, relative):
     return receipt
 
 
-def source_receipts(root):
+def source_receipts(root, build=BUILD):
     ini = configparser.ConfigParser()
     ini.read(root / "stillness/start.ini", encoding="utf-8-sig")
-    expected = {"build": str(BUILD), "sync": str(BUILD), "appname": "FRONTIER", "version": "20.04",
+    expected = {"build": str(build), "sync": str(build), "appname": "FRONTIER", "version": "20.04",
                 "branch": "//frontier/cycle-7", "codename": "cycle-7", "region": "ccp"}
     if any(ini.get("main", key, fallback=None) != value for key, value in expected.items()):
-        raise ValueError("Requires exact Stillness 3693609 cycle-7 identity")
+        raise ValueError(f"Requires exact Stillness {build} cycle-7 identity")
     files, resources, paths = {}, {}, {}
-    for relative, sha in PINS.items():
+    for relative, sha in PINS_BY_BUILD[build].items():
         files[relative] = helpers.fingerprint(root / relative)
         if files[relative]["sha256"] != sha:
             raise ValueError(f"Pinned target source differs: {relative}")
@@ -107,7 +115,7 @@ def source_receipts(root):
     return {"files": files, "resources": resources}, paths, loaders
 
 
-def validate_output(root, output, force=False):
+def validate_output(root, output, force=False, *, build=BUILD):
     original = output.absolute()
     for path in (original, *original.parents):
         if path.is_symlink() or (hasattr(path, "is_junction") and path.is_junction()):
@@ -126,8 +134,8 @@ def validate_output(root, output, force=False):
         if not marker.is_file() or marker.is_symlink():
             raise ValueError("Refusing unowned catalog output replacement")
         saved = json.loads(marker.read_text(encoding="utf-8"))
-        if (saved.get("format") != FORMAT or saved.get("build") != BUILD or
-                saved.get("archiveSHA256") != PINS["stillness/code.ccp"]):
+        if (saved.get("format") != FORMAT or saved.get("build") != build or
+                saved.get("archiveSHA256") != PINS_BY_BUILD[build]["stillness/code.ccp"]):
             raise ValueError("Refusing another catalog's output replacement")
     return output
 
@@ -178,14 +186,14 @@ def raw_native_rows(table, rows, nonfinite):
                "value": helpers.normalize(rows, nonfinite, table)}
 
 
-def export(root, output, force=False):
+def export(root, output, force=False, *, build=BUILD):
     root = root.resolve()
     if root.name.lower() == "stillness":
         root = root.parent
-    output = validate_output(root, output, force)
+    output = validate_output(root, output, force, build=build)
     if os.name != "nt" or sys.implementation.name != "cpython" or sys.version_info[:2] != (3, 12) or struct.calcsize("P") != 8:
         raise RuntimeError("Target native catalogs require Windows CPython 3.12 x64")
-    before, paths, loaders = source_receipts(root)
+    before, paths, loaders = source_receipts(root, build)
     output.parent.mkdir(parents=True, exist_ok=True)
     work = Path(tempfile.mkdtemp(prefix="." + output.name + ".initializing-", dir=output.parent))
     outputs, catalog_files, nonfinite, undecoded, loaded, root_shapes = {}, [], Counter(), {}, {}, {}
@@ -242,7 +250,7 @@ def export(root, output, force=False):
         localization = "source-static/localization_fsd_en-us.pickle"
         shutil.copyfile(paths["res:/localizationfsd/localization_fsd_en-us.pickle"], work / localization)
         references = catalog_reference_report(loaded)
-        after, _, _ = source_receipts(root)
+        after, _, _ = source_receipts(root, build)
         if before != after:
             raise ValueError("Target source changed during catalog export")
         for file in sorted(work.rglob("*")):
@@ -250,7 +258,7 @@ def export(root, output, force=False):
                 relative = file.relative_to(work).as_posix()
                 value = helpers.fingerprint(file)
                 outputs.setdefault(relative, {**value, "size": value["bytes"]})
-        manifest = {"format": FORMAT, "build": BUILD, "archiveSHA256": PINS["stillness/code.ccp"],
+        manifest = {"format": FORMAT, "build": build, "archiveSHA256": PINS_BY_BUILD[build]["stillness/code.ccp"],
                     "source": {"before": before, "after": after}, "outputs": outputs, "catalogFiles": sorted(catalog_files),
                     "assets": {"collisionBundle": {"path": collision, **outputs[collision]}},
                     "localizationLanguage": language, "localizationMessages": len(messages),
@@ -275,11 +283,13 @@ def export(root, output, force=False):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--client-root", required=True, type=Path)
-    parser.add_argument("--out", type=Path, default=Path(__file__).resolve().parents[2] / "_local/frontier-catalogs/3693609")
+    parser.add_argument("--build", type=int, choices=PINS_BY_BUILD, default=BUILD)
+    parser.add_argument("--out", type=Path)
     parser.add_argument("--force", action="store_true")
     args = parser.parse_args()
-    manifest = export(args.client_root, args.out, args.force)
-    print(helpers.canonical({"build": BUILD, "output": str(args.out), "catalogFiles": manifest["catalogFiles"], "counts": manifest["catalogValidation"]}))
+    output = args.out or Path(__file__).resolve().parents[2] / "_local/frontier-catalogs" / str(args.build)
+    manifest = export(args.client_root, output, args.force, build=args.build)
+    print(helpers.canonical({"build": args.build, "output": str(output), "catalogFiles": manifest["catalogFiles"], "counts": manifest["catalogValidation"]}))
 
 
 if __name__ == "__main__":

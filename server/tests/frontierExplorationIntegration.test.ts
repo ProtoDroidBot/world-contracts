@@ -301,7 +301,7 @@ class OfflineStream extends EventEmitter {
   end() { this.closed = true; this.emit("finished"); }
 }
 
-for (const clientBuild of [3640684, 3693609]) test(`actual ${clientBuild} public gateway authenticates transport and keeps exploration notices private`, async t => {
+for (const clientBuild of [3640684, 3693609, 3712181]) test(`actual ${clientBuild} public gateway authenticates transport and keeps exploration notices private`, async t => {
   const { runtime } = fixture(t);
   const sessions: any[] = [{ userid: 42, characterID: 123, solarsystemid2: A, socket: { remoteAddress: "127.0.0.1", destroyed: false } }];
   const gateway = isolatedPublicGateway(runtime, sessions, null, clientBuild);
@@ -356,6 +356,39 @@ for (const clientBuild of [3640684, 3693609]) test(`actual ${clientBuild} public
   sessions.splice(0, 1);
   runtime.getKnownUniverse({ userID: 43, characterID: 456, currentSystemID: B });
   assert.deepEqual(listeners.map(value => value.writes.length), [1, 0, 0, 0], "stale streams cannot receive the next account's knowledge");
+});
+
+test("3712181 authenticates the native wallet report and rejects unsupported events", async t => {
+  const { runtime } = fixture(t);
+  const sessions = [{ userid: 42, characterID: 123, solarsystemid2: A, socket: { remoteAddress: "127.0.0.1", destroyed: false } }];
+  const reported = [];
+  const gateway = isolatedPublicGateway(runtime, sessions, (event, identity) => {
+    reported.push([event.payload.type_url, identity.userID, identity.characterID]);
+    return { success: true };
+  }, 3712181);
+  t.after(() => { gateway._testing.resetGatewayState(); gateway._testing.gatewayServiceRegistry.services[0].dispose(); });
+  const Event = gateway._testing.PROTO_ROOT.lookupType("eve_public.Event");
+  const walletReport = "type.googleapis.com/eve_public.wallet.api.Reported";
+  const cases = [
+    { type: walletReport, character: 123, status: "0" },
+    { type: walletReport, character: 999, status: "16" },
+    { type: "type.googleapis.com/eve_public.auth.zklogin.SomeEvent", character: 123, status: "12" },
+  ];
+  for (const { type, character, status } of cases) {
+    const stream = new OfflineStream("127.0.0.1");
+    gateway.handleGatewayStream(stream, { ":path": "/eve_public.gateway.Events/Publish" });
+    const done = once(stream, "finished");
+    const payload = Event.encode(Event.fromObject({
+      authoritative_context: { identity: { character: { sequential: character } } },
+      payload: { type_url: type, value: Buffer.alloc(0) },
+    })).finish();
+    stream.emit("data", gateway.createGrpcFrame(payload));
+    stream.emit("end");
+    await done;
+    assert.equal((stream as any)[Symbol.for("evejs.publicGateway.grpcTrailers")]["grpc-status"], status);
+    assert.equal(stream.writes.length, status === "0" ? 1 : 0);
+  }
+  assert.deepEqual(reported, [[walletReport, 42, 123]]);
 });
 
 test("3693609 event envelopes authenticate but unsupported domains cannot mutate or receive success ACK", async t => {

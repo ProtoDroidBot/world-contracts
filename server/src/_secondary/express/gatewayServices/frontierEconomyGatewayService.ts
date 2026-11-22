@@ -69,8 +69,9 @@ function routeGatewayEvent(envelope, identity, options: Record<string, any> = {}
   if (!identity || !identity.characterID) return { success: false, statusCode: 403, errorMsg: "AUTHENTICATION_REQUIRED" };
   try {
     const event = getFrontierEconomyProtoRoot().lookupType(typeName).decode(bufferFromBytes(envelope.payload.value));
+    if (!event.wallet_address?.hex) return { success: false, statusCode: 400, errorMsg: "INVALID_WALLET_ADDRESS" };
     const runtime = options.frontierEconomyRuntime || require("../../../services/frontier/frontierEconomyRuntime").getFrontierEconomyRuntime();
-    return runtime.reportWallet(identity, event.wallet_address?.hex);
+    return runtime.reportWallet(identity, event.wallet_address.hex);
   } catch (error) { return { success: false, statusCode: failure(error, "").statusCode, errorMsg: String(error.code || error.message) }; }
 }
 module.exports = { createFrontierEconomyGatewayService, routeGatewayEvent, FRONTIER_ECONOMY_REQUESTS: REQUESTS };

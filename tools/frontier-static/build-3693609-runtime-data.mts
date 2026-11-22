@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-/** Build a fresh, isolated 3693609 seed from exact target catalogs and declared donor geography. */
+/** Build an isolated Stillness seed from exact target catalogs and declared donor geography. */
 import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
@@ -13,6 +13,10 @@ export const TARGET_BUILD = 3693609;
 export const SOURCE_BUILD = 3551616;
 export const SOURCE_PROFILE = "3551616-fsd-for-3693609-v1";
 export const ARCHIVE_SHA256 = "8f2120a476a6b7c4b146d31a732d0eea4b604b4e39ae6705ec03325d3297f512";
+const ARCHIVE_BY_BUILD = new Map([
+  [TARGET_BUILD, ARCHIVE_SHA256],
+  [3712181, "d76a534b1a1f953ffe21aa078467f8ae1434ab29ef4efb5b7971b92065c3c228"],
+]);
 export const BOOTSTRAP_TYPE_IDS = [670, 52568, 9854, 40519];
 export const LOCAL_TEST_PASSWORD_HASH = "cbb469ea758d56880871dca6613c055b22e9fb60";
 const WORLD_TABLES = ["agentAuthority", "dungeonAuthority", "missionAuthority", "explorationAuthority",
@@ -68,8 +72,9 @@ function safeCatalogPath(name: string) {
   if (typeof name !== "string" || path.basename(name) !== name || !name.endsWith(".jsonl") || name.startsWith(".")) throw new Error(`Invalid catalog input: ${name}`);
   return name;
 }
-export function validateCatalog(manifest: any) {
-  if (manifest.format !== "evejs-frontier-native-catalogs-v1" || manifest.build !== TARGET_BUILD || manifest.archiveSHA256 !== ARCHIVE_SHA256 ||
+export function validateCatalog(manifest: any, targetBuild = TARGET_BUILD) {
+  const archiveSHA256 = ARCHIVE_BY_BUILD.get(targetBuild);
+  if (!archiveSHA256 || manifest.format !== "evejs-frontier-native-catalogs-v1" || manifest.build !== targetBuild || manifest.archiveSHA256 !== archiveSHA256 ||
       !Array.isArray(manifest.catalogFiles) || new Set(manifest.catalogFiles).size !== manifest.catalogFiles.length) throw new Error("Invalid exact target catalog manifest");
   for (const name of manifest.catalogFiles) {
     safeCatalogPath(name);
@@ -162,8 +167,8 @@ export function indexWorld(world: any, types: Map<number, any>, groups: Map<numb
   }
   return { systems, local, gates, stations, regions, constellations, usedTypes };
 }
-export function emptyWorldAuthorities(revision: string) {
-  const source = { provider: "Explicit empty authority for isolated 3693609 donor-geography candidate", build: TARGET_BUILD, geographySourceBuild: SOURCE_BUILD, explorationWorldRevision: revision };
+export function emptyWorldAuthorities(revision: string, targetBuild = TARGET_BUILD) {
+  const source = { provider: `Explicit empty authority for isolated ${targetBuild} donor-geography candidate`, build: targetBuild, geographySourceBuild: SOURCE_BUILD, explorationWorldRevision: revision };
   return {
     agentAuthority: { version: 1, source, counts: { agentCount: 0 }, agentsByID: {}, missionPoolsByKindAndLevel: {}, indexes: {} },
     dungeonAuthority: { version: 1, source, counts: { templateCount: 0 }, templatesByID: {}, indexes: {}, spawnProfiles: {}, coverage: {}, clientData: {} },
@@ -207,11 +212,11 @@ export function bindBootstrapCapsules(characters: Record<string, any>, items: Re
   return { policy: "Every local bootstrap character uses an existing owned exact-target capsule670; a missing capsule is explicitly created at its donor station with a reserved deterministic local itemID",
     mappings, createdCapsules };
 }
-export function configureLocalTestCredentials(accounts: Record<string, any>) {
+export function configureLocalTestCredentials(accounts: Record<string, any>, targetBuild = TARGET_BUILD) {
   if (accounts.test?.id !== 1) throw new Error("Expected fresh local test account1");
   accounts.test.passwordhash = LOCAL_TEST_PASSWORD_HASH;
   return { localOnly: true, accountID: 1, username: "test", password: "test", passwordHash: LOCAL_TEST_PASSWORD_HASH,
-    contract: "Exact3693609 client PasswordHash('test','test'); normal game-server authentication remains enabled" };
+    contract: `Build ${targetBuild} client PasswordHash('test','test'); normal game-server authentication remains enabled` };
 }
 function files(directory: string, relative = ""): string[] {
   const found: string[] = [];
@@ -228,24 +233,28 @@ export function parseArgs(argv: string[]) {
   const args: Record<string, string> = {};
   for (let i = 0; i < argv.length; i += 2) {
     const flag = argv[i], value = argv[i + 1];
-    if (!["--world", "--catalog", "--snapshot", "--out"].includes(flag) || !value || value.startsWith("--") || args[flag]) throw new Error(`Invalid argument ${flag}`);
-    args[flag] = path.resolve(value);
+    if (!["--build", "--world", "--catalog", "--snapshot", "--out"].includes(flag) || !value || value.startsWith("--") || args[flag]) throw new Error(`Invalid argument ${flag}`);
+    args[flag] = flag === "--build" ? value : path.resolve(value);
   }
   for (const flag of ["--world", "--catalog", "--snapshot", "--out"]) if (!args[flag]) throw new Error(`Missing ${flag}`);
-  return { world: args["--world"], catalog: args["--catalog"], snapshot: args["--snapshot"], generated: args["--out"] };
+  const targetBuild = Number(args["--build"] ?? TARGET_BUILD);
+  if (!ARCHIVE_BY_BUILD.has(targetBuild) || args["--build"] && args["--build"] !== String(targetBuild)) throw new Error("Unsupported exact donor target build");
+  return { world: args["--world"], catalog: args["--catalog"], snapshot: args["--snapshot"], generated: args["--out"], targetBuild };
 }
 
 export async function build(options: ReturnType<typeof parseArgs>) {
-  const { world: worldFile, catalog, snapshot, generated } = options;
+  const { world: worldFile, catalog, snapshot, generated, targetBuild = TARGET_BUILD } = options;
+  const sourceProfile = `3551616-fsd-for-${targetBuild}-v1`;
+  const archiveSHA256 = ARCHIVE_BY_BUILD.get(targetBuild);
   validatePaths(worldFile, catalog, snapshot, generated);
   const world = read(worldFile), catalogFile = path.join(catalog, "manifest.json"), catalogManifest = read(catalogFile);
-  validateCatalog(catalogManifest);
-  if (world.format !== "evejs-frontier-exploration-world-v1" || world.targetBuild !== TARGET_BUILD || world.source?.profile !== SOURCE_PROFILE ||
-      world.source?.build !== SOURCE_BUILD || world.source?.label !== "3551616-CANONICAL-FSD" || world.conversionPolicyRevision !== "3551616-fsd-to-3693609-v1" ||
+  validateCatalog(catalogManifest, targetBuild);
+  if (world.format !== "evejs-frontier-exploration-world-v1" || world.targetBuild !== targetBuild || world.source?.profile !== sourceProfile ||
+      world.source?.build !== SOURCE_BUILD || world.source?.label !== "3551616-CANONICAL-FSD" || world.conversionPolicyRevision !== `3551616-fsd-to-${targetBuild}-v1` ||
       calculateExplorationWorldRevision(world) !== world.contentRevision) throw new Error("Invalid exact donor/target world artifact");
   const worldReceipt = fingerprint(worldFile), catalogReceipt = fingerprint(catalogFile);
   const proof = world.source.targetCatalogProof;
-  if (proof?.build !== TARGET_BUILD || proof.archiveSHA256 !== ARCHIVE_SHA256 || proof.manifestSHA256 !== catalogReceipt.sha256) throw new Error("World is bound to a different catalog export");
+  if (proof?.build !== targetBuild || proof.archiveSHA256 !== archiveSHA256 || proof.manifestSHA256 !== catalogReceipt.sha256) throw new Error("World is bound to a different catalog export");
   for (const name of catalogManifest.catalogFiles) assertReceipt(path.join(catalog, name), catalogManifest.outputs[name]);
   for (const name of ["types.jsonl", "groups.jsonl", "categories.jsonl", "graphics.jsonl"]) assertReceipt(path.join(catalog, name), proof.outputs[name]);
   const types = keyed(path.join(catalog, "types.jsonl")), groups = keyed(path.join(catalog, "groups.jsonl")), categories = keyed(path.join(catalog, "categories.jsonl"));
@@ -260,7 +269,7 @@ export async function build(options: ReturnType<typeof parseArgs>) {
   for (const name of [...catalogManifest.catalogFiles].sort()) {
     fs.copyFileSync(path.join(catalog, name), path.join(snapshot, name));
     assertReceipt(path.join(snapshot, name), catalogManifest.outputs[name]);
-    snapshotFiles[name] = { rows: catalogManifest.outputs[name].rows, ...fingerprint(path.join(snapshot, name)), sourceBuild: TARGET_BUILD, kind: "target-native-catalog" };
+    snapshotFiles[name] = { rows: catalogManifest.outputs[name].rows, ...fingerprint(path.join(snapshot, name)), sourceBuild: targetBuild, kind: "target-native-catalog" };
   }
   const collision = catalogManifest.assets?.collisionBundle;
   if (!collision || collision.path !== "assets/collision/bundle.collision") throw new Error("Missing exact target collision bundle receipt");
@@ -268,13 +277,13 @@ export async function build(options: ReturnType<typeof parseArgs>) {
   fs.mkdirSync(path.join(snapshot, "assets/collision"), { recursive: true });
   fs.copyFileSync(path.join(catalog, collision.path), path.join(snapshot, collision.path));
   assertReceipt(path.join(snapshot, collision.path), collision);
-  snapshotFiles[collision.path] = { ...fingerprint(path.join(snapshot, collision.path)), sourceBuild: TARGET_BUILD, kind: "target-native-asset" };
+  snapshotFiles[collision.path] = { ...fingerprint(path.join(snapshot, collision.path)), sourceBuild: targetBuild, kind: "target-native-asset" };
   function emit(name: string, rows: Iterable<any>, kind = "donor-fsd-projection") {
     const file = path.join(snapshot, name), count = jsonl(file, rows);
-    snapshotFiles[name] = { rows: count, ...fingerprint(file), sourceBuild: kind === "composition-metadata" ? TARGET_BUILD : SOURCE_BUILD, kind };
+    snapshotFiles[name] = { rows: count, ...fingerprint(file), sourceBuild: kind === "composition-metadata" ? targetBuild : SOURCE_BUILD, kind };
   }
-  emit("_sde.jsonl", [{ _key: "sde", buildNumber: TARGET_BUILD, branch: "//frontier/cycle-7", codename: "cycle-7", version: "20.04",
-    provider: "Explicit 3551616 FSD geography with exact 3693609 native catalogs", geographySourceBuild: SOURCE_BUILD, worldRevision: world.contentRevision }], "composition-metadata");
+  emit("_sde.jsonl", [{ _key: "sde", buildNumber: targetBuild, branch: "//frontier/cycle-7", codename: "cycle-7", version: "20.04",
+    provider: `Explicit 3551616 FSD geography with exact ${targetBuild} native catalogs`, geographySourceBuild: SOURCE_BUILD, worldRevision: world.contentRevision }], "composition-metadata");
   emit("mapRegions.jsonl", world.regions.map((r: any) => ({ ...r, _key: r.id, regionID: r.id, factionID: r.factionId, position: r.center })));
   emit("mapConstellations.jsonl", world.constellations.map((r: any) => ({ ...r, _key: r.id, constellationID: r.id, regionID: r.regionId, factionID: r.factionId, position: r.center })));
   emit("mapSolarSystems.jsonl", world.systems.map((s: any) => ({ ...metadata(s), _key: s.id, solarSystemID: s.id, regionID: s.regionId,
@@ -291,16 +300,16 @@ export async function build(options: ReturnType<typeof parseArgs>) {
   emit("landscapeSites.jsonl", [], "unsupported-no-placement");
   const policy = { geography: "Only the validated 3551616 FSD-derived world; explicit converter policies retained in world artifact",
     excluded: ["donor SQLite", "locationcache", "legacy fsdbinary geography", "donor and target landscape placements"],
-    targetDefinitions: "All catalogFiles from exact 3693609; dungeon/ecosystem definitions remain reference-only",
+    targetDefinitions: `All catalogFiles from exact ${targetBuild}; dungeon/ecosystem definitions remain reference-only`,
     industry: "Native Frontier recipes and facilities retained as catalog inputs; no fabricated EVE activity conversion",
     repositoryPolicies: "DatabaseCreator repository behavior and type-based definitions remain separately listed; inherited world authorities and per-ID placements are emptied",
     bootstrap: "Fresh local test accounts at the lowest-ID donor FSD station; required local test item type IDs must exist in exact target catalogs; no type substitution" };
   const snapshotManifestFile = path.join(snapshot, "composition-manifest.json");
-  write(snapshotManifestFile, { format: "evejs-frontier-static-composition-v1", sourceBuild: SOURCE_BUILD, targetBuild: TARGET_BUILD, sourceProfile: SOURCE_PROFILE,
-    worldRevision: world.contentRevision, worldSHA256: worldReceipt.sha256, catalogManifestSHA256: catalogReceipt.sha256, targetArchiveSHA256: ARCHIVE_SHA256,
+  write(snapshotManifestFile, { format: "evejs-frontier-static-composition-v1", sourceBuild: SOURCE_BUILD, targetBuild, sourceProfile,
+    worldRevision: world.contentRevision, worldSHA256: worldReceipt.sha256, catalogManifestSHA256: catalogReceipt.sha256, targetArchiveSHA256: archiveSHA256,
     donorImportManifestSHA256: world.source.importManifestSHA256, catalogFiles: catalogManifest.catalogFiles, compositionPolicy: policy, files: snapshotFiles });
   const data = path.join(generated, "data");
-  const manifest = await createDatabase({ sdeDir: snapshot, outDir: data, build: TARGET_BUILD, profile: "frontier", sdeUrl: `local:${SOURCE_PROFILE}/${world.contentRevision}`, force: false });
+  const manifest = await createDatabase({ sdeDir: snapshot, outDir: data, build: targetBuild, profile: "frontier", sdeUrl: `local:${sourceProfile}/${world.contentRevision}`, force: false });
   const celestialTable = table(data, "celestials");
   if (celestialTable.celestials.length !== indexed.local.size) throw new Error("Creator omitted donor celestials");
   for (const r of celestialTable.celestials) {
@@ -342,9 +351,9 @@ export async function build(options: ReturnType<typeof parseArgs>) {
     r.explorationWorldRevision = world.contentRevision; r.frontierGeography = metadata(s);
   }
   writeTable(data, "solarSystems", systemTable);
-  for (const [name, value] of Object.entries(emptyWorldAuthorities(world.contentRevision))) writeTable(data, name, value);
+  for (const [name, value] of Object.entries(emptyWorldAuthorities(world.contentRevision, targetBuild))) writeTable(data, name, value);
   const characters = table(data, "characters"), items = table(data, "items"), itemTypes = table(data, "itemTypes");
-  const accounts = table(data, "accounts"), bootstrapCredential = configureLocalTestCredentials(accounts);
+  const accounts = table(data, "accounts"), bootstrapCredential = configureLocalTestCredentials(accounts, targetBuild);
   writeTable(data, "accounts", accounts);
   const validTypes = new Set(itemTypes.types.map((r: any) => r.typeID));
   const bootstrapCapsules = bindBootstrapCapsules(characters, items, itemTypes.types.find((r: any) => r.typeID === 670));
@@ -370,13 +379,13 @@ export async function build(options: ReturnType<typeof parseArgs>) {
     for (const [key, allowed] of [["stationID", indexed.stations], ["solarSystemID", indexed.systems]] as const) if (record[key] && !allowed.has(record[key])) { record[key] = null; unboundCatalogHomeReferences++; }
   }
   writeTable(data, "corporations", corporationTable); writeTable(data, "factions", factionTable);
-  manifest.canonicalWorld = { sourceProfile: SOURCE_PROFILE, sourceBuild: SOURCE_BUILD, targetBuild: TARGET_BUILD, baseRevision: world.contentRevision, worldSHA256: worldReceipt.sha256 };
-  manifest.targetCatalog = { build: TARGET_BUILD, manifestSHA256: catalogReceipt.sha256, archiveSHA256: ARCHIVE_SHA256, tableCount: catalogManifest.catalogFiles.length };
+  manifest.canonicalWorld = { sourceProfile, sourceBuild: SOURCE_BUILD, targetBuild, baseRevision: world.contentRevision, worldSHA256: worldReceipt.sha256 };
+  manifest.targetCatalog = { build: targetBuild, manifestSHA256: catalogReceipt.sha256, archiveSHA256, tableCount: catalogManifest.catalogFiles.length };
   fs.mkdirSync(path.join(generated, "assets/collision"), { recursive: true });
   fs.copyFileSync(path.join(snapshot, collision.path), path.join(generated, collision.path));
   assertReceipt(path.join(generated, collision.path), collision);
-  manifest.assets = { collisionBundle: { path: collision.path, ...fingerprint(path.join(generated, collision.path)), sourceBuild: TARGET_BUILD } };
-  manifest.composition = { format: "evejs-frontier-generated-composition-v1", sourceBuild: SOURCE_BUILD, targetBuild: TARGET_BUILD, sourceProfile: SOURCE_PROFILE,
+  manifest.assets = { collisionBundle: { path: collision.path, ...fingerprint(path.join(generated, collision.path)), sourceBuild: targetBuild } };
+  manifest.composition = { format: "evejs-frontier-generated-composition-v1", sourceBuild: SOURCE_BUILD, targetBuild, sourceProfile,
     snapshotManifestSHA256: fingerprint(snapshotManifestFile).sha256, policy, suppressedRepositoryWorldTables: WORLD_TABLES,
     corrections: ["source-exact celestial positions, radii, names, indices and parents", "source-exact gate positions and topology; exact target type radii", "source station geometry and names without legacy per-ID dock placements", "preserve zero bootstrap faction/school IDs", "unbound incompatible target catalog home references explicitly cleared"],
     bootstrapCapsules, bootstrapCredential,

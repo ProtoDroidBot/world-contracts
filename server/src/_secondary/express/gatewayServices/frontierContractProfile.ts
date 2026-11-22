@@ -1,17 +1,21 @@
 const protobuf = require("protobufjs");
+const cycle7SharedContracts = require("./frontierContracts3693609.json");
+const cycle7DescriptorBuild = 3693609;
 const contractsByBuild = new Map([
-  [3640684, require("./frontierContracts3640684.json")],
-  [3693609, require("./frontierContracts3693609.json")],
+  [3640684, { sourceBuild: 3640684, contracts: require("./frontierContracts3640684.json") }],
+  [3693609, { sourceBuild: cycle7DescriptorBuild, contracts: cycle7SharedContracts }],
+  // The verified 3712181 public descriptor export is byte-identical to 3693609.
+  [3712181, { sourceBuild: cycle7DescriptorBuild, contracts: cycle7SharedContracts }],
 ]);
 const { hasServerBuildFeature } = require("../../../config/clientBuildProfiles");
 
 function applyFrontierSharedContractProfile(root, build = require("../../../config").clientBuild) {
   if (!hasServerBuildFeature(build, "publicGatewayContracts")) return root;
-  const contracts = contractsByBuild.get(Number(build));
-  if (!contracts || contracts.sourceBuild !== Number(build)) throw new Error("Missing exact shared gateway contract profile");
+  const profile = contractsByBuild.get(Number(build));
+  if (!profile || profile.contracts.sourceBuild !== profile.sourceBuild) throw new Error("Missing exact shared gateway contract profile");
   // Replace complete shared messages before compiling encoders. Scalar varints
   // are wire-compatible but not value-compatible (notably sint32 user IDs).
-  for (const [name, descriptor] of Object.entries(contracts.types) as Array<[string, any]>) {
+  for (const [name, descriptor] of Object.entries(profile.contracts.types) as Array<[string, any]>) {
     const previous = root.lookup(name);
     if (previous) previous.parent.remove(previous);
     const split = name.lastIndexOf(".");

@@ -5,7 +5,7 @@
 [submodule "world-contracts"]
 	path = world-contracts
 	url = https://github.com/ProtoDroidBot/world-contracts.git
-	branch = world-stuff-001
+	branch = world-stuff-0607
 [submodule "smart-assembly-control"]
 	path = smart-assembly-control
 	url = https://github.com/ProtoDroidBot/smart-assembly-control.git

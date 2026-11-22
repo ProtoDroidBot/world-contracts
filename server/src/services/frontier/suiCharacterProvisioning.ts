@@ -80,6 +80,7 @@ type SuiWorldSyncConfig = {
   sourceWorkspace?: string;
   deploymentSha256?: string;
   publicationSha256?: string;
+  modularManifestSha256?: string;
   assemblyEnergySha256?: string;
   assemblyEnergy?: Array<{ typeID: number; energyRequired: number }>;
 };
@@ -297,6 +298,7 @@ function readSyncedSuiWorldConfig(
   }
   let assemblyEnergy: Array<{ typeID: number; energyRequired: number }> | undefined;
   let assemblyEnergySourceBuild: number | undefined;
+  const usesLegacyEvmBridge = listLegacyEvmBuildAdapters().some(adapter => adapter.clientBuild === expectedBuild);
   if (config.assemblyEnergy !== undefined) {
     const energy = config.assemblyEnergy;
     if (!energy || typeof energy !== "object" || Array.isArray(energy) ||
@@ -305,10 +307,10 @@ function readSyncedSuiWorldConfig(
       return invalid("contains an invalid assembly energy manifest");
     }
     if (energy.sourceClientBuild !== undefined || energy.compatibilityMode !== undefined) {
-      if (!listLegacyEvmBuildAdapters().some(adapter => adapter.clientBuild === expectedBuild) ||
-          !Number.isSafeInteger(energy.sourceClientBuild) || energy.sourceClientBuild <= 0 ||
-          energy.sourceClientBuild === expectedBuild || energy.compatibilityMode !== "legacy-evm-to-sui") {
-        return invalid("contains invalid legacy assembly energy provenance");
+      const expectedMode = usesLegacyEvmBridge ? "legacy-evm-to-sui" : "shared-world-contract";
+      if (!Number.isSafeInteger(energy.sourceClientBuild) || energy.sourceClientBuild <= 0 ||
+          energy.sourceClientBuild === expectedBuild || energy.compatibilityMode !== expectedMode) {
+        return invalid("contains invalid assembly energy provenance");
       }
       assemblyEnergySourceBuild = energy.sourceClientBuild;
     }
@@ -351,6 +353,8 @@ function readSyncedSuiWorldConfig(
   const assemblyEnergySha256 = typeof artifacts?.assemblyEnergySha256 === "string"
     ? artifacts.assemblyEnergySha256.trim().toLowerCase()
     : "";
+  const modularManifestSha256 = artifacts?.modularManifestSha256;
+  const hasModularManifest = expectedBuild === 3712181 || modularManifestSha256 !== undefined;
   const hasArtifactSnapshot = Boolean(
     sourceWorkspace || deploymentSha256 || publicationSha256,
   );
@@ -365,6 +369,10 @@ function readSyncedSuiWorldConfig(
   if ((assemblyEnergy !== undefined || assemblyEnergySha256) &&
       (!sourceWorkspace || !assemblyEnergy || !/^[0-9a-f]{64}$/.test(assemblyEnergySha256))) {
     return invalid("contains incomplete assembly energy artifact metadata");
+  }
+  if (hasModularManifest && (!sourceWorkspace || typeof modularManifestSha256 !== "string" ||
+      !/^[0-9a-f]{64}$/.test(modularManifestSha256))) {
+    return invalid("contains incomplete modular world manifest metadata");
   }
   if (hasArtifactSnapshot) {
     const deploymentPath = path.join(
@@ -401,6 +409,30 @@ function readSyncedSuiWorldConfig(
         "is stale relative to its deployment artifacts; run FrontierWorld.ps1 sync",
       );
     }
+    if (hasModularManifest) {
+      const modularManifestPath = path.join(
+        sourceWorkspace, "world-contracts", "deployments", "localnet", "world.json",
+      );
+      let currentModularManifestSha256: string;
+      let modularManifest: any;
+      try {
+        const bytes = fs.readFileSync(modularManifestPath);
+        currentModularManifestSha256 = createHash("sha256").update(bytes).digest("hex");
+        modularManifest = JSON.parse(bytes.toString("utf8"));
+      } catch (cause) {
+        throw new SuiCharacterProvisioningError(
+          "INVALID_WORLD_CONFIGURATION",
+          `Synchronized modular Sui world manifest could not be read; run FrontierWorld.ps1 sync: ${configPath}`,
+          { cause },
+        );
+      }
+      if (currentModularManifestSha256 !== modularManifestSha256) {
+        return invalid("is stale relative to its modular world manifest; run FrontierWorld.ps1 sync");
+      }
+      if (modularManifest?.chainId !== chainId) {
+        return invalid("references a modular world manifest on a different chain");
+      }
+    }
     if (assemblyEnergySha256) {
       const assemblyEnergyPath = path.join(
         path.resolve(sourceWorkspace),
@@ -426,6 +458,8 @@ function readSyncedSuiWorldConfig(
       }
       if (assemblyEnergySourceBuild !== undefined &&
           (sourceEnergy?.schemaVersion !== 1 || sourceEnergy.clientBuild !== assemblyEnergySourceBuild ||
+            (!usesLegacyEvmBridge && (!Array.isArray(sourceEnergy.compatibleClientBuilds) ||
+              !sourceEnergy.compatibleClientBuilds.includes(expectedBuild))) ||
             !Array.isArray(sourceEnergy.assemblies) || JSON.stringify(sourceEnergy.assemblies.map((entry: any) =>
               ({ typeID: entry?.typeID, energyRequired: entry?.energyRequired }))) !== JSON.stringify(assemblyEnergy))) {
         return invalid("does not match the deployed assembly energy source");
@@ -470,6 +504,7 @@ function readSyncedSuiWorldConfig(
           deploymentSha256,
           publicationSha256,
           ...(assemblyEnergySha256 ? { assemblyEnergySha256 } : {}),
+          ...(hasModularManifest ? { modularManifestSha256 } : {}),
         }
       : {}),
     ...(assemblyEnergy ? { assemblyEnergy } : {}),
@@ -539,6 +574,7 @@ function assertSuiProvisioningSnapshotCurrent<TIdentity extends SuiCharacterOnCh
     current.packageId !== expected.packageId ||
     current.objectRegistryId !== expected.objectRegistryId ||
     current.adminAclId !== expected.adminAclId ||
+    current.modularManifestSha256 !== expected.modularManifestSha256 ||
     current.adminPrivateKey !== expected.adminPrivateKey
   ) {
     throw new SuiCharacterProvisioningError(

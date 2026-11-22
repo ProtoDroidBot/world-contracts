@@ -68,6 +68,8 @@ test("wallet reports acknowledge only server bindings; local token balances are 
   assert.equal(routeGatewayEvent(event, identity, { frontierEconomyRuntime: runtime }).success, true);
   const forged = envelope("eve_public.wallet.api.Reported", { wallet_address: { hex: "0x99" } });
   assert.equal(routeGatewayEvent(forged, identity, { frontierEconomyRuntime: runtime }).success, false);
+  const missing = envelope("eve_public.wallet.api.Reported", {});
+  assert.equal(routeGatewayEvent(missing, identity, { frontierEconomyRuntime: runtime }).statusCode, 400);
 });
 
 test("LUX exchange is idempotent and signature-bound inverse transfer commits once after restart", async () => {

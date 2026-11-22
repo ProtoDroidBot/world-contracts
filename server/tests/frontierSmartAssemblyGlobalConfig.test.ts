@@ -22,6 +22,7 @@ const {
 
 const CONFIG_KEY = "smartAssemblyBaseDappUrl";
 const CLIENT_KEY = "smartAssemblyBaseDappUrl";
+const NATIVE_CLIENT_KEY = "smart_assembly_base_dapp_url";
 const ENV_KEY = "EVEJS_SMART_ASSEMBLY_BASE_DAPP_URL";
 const DEFAULT_URL = "http://localhost:5174";
 const FRONTIER_MARSHAL_OPTIONS = { compatibilityProfile: "frontier" };
@@ -55,6 +56,7 @@ test("Smart Assembly DApp base URLs preserve paths and avoid doubled client rout
     }));
     const baseUrl = entries.get(CLIENT_KEY);
     assert.equal(baseUrl, "https://dapps.example.test/assemblies");
+    assert.equal(entries.get(NATIVE_CLIENT_KEY), clientCompatibilityProfile === "frontier" ? baseUrl : undefined);
     for (const route of ["root", "behaviour", "networknode/monitor"]) {
       assert.equal(
         `${baseUrl}/client/${route}/?tenant=dev&itemId=123`,

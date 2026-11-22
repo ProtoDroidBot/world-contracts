@@ -2425,8 +2425,9 @@ function handleEventsPublishStream(stream) {
       const identity = resolveExplorationIdentity(envelope, transport, sessionRegistry.getSessions());
       if (!identity) throw Object.assign(new Error("AUTHENTICATION_REQUIRED"), { grpcStatus: "16" });
       identity.session = identity.characterID ? sessionRegistry.findSessionByCharacterID(identity.characterID) : null;
-      // A verified shared envelope does not enable a build-specific domain mutation.
-      if (!hasServerBuildFeature(config.clientBuild, "economy")) {
+      const isStillnessWalletReport = Number(config.clientBuild) === 3712181 &&
+        extractTypeName(envelope.payload?.type_url) === "eve_public.wallet.api.Reported";
+      if (!isStillnessWalletReport && !hasServerBuildFeature(config.clientBuild, "economy")) {
         throw Object.assign(new Error("EVENT_NOT_SUPPORTED"), { grpcStatus: "12" });
       }
       const result = await require("./gatewayServices/frontierEconomyGatewayService").routeGatewayEvent(envelope, identity);

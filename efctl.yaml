@@ -4,7 +4,7 @@ with-frontend: false
 with-graphql: true
 
 world-contracts-url: "https://github.com/ProtoDroidBot/world-contracts.git"
-world-contracts-ref: "world-stuff-001"
+world-contracts-ref: "world-stuff-0607"
 
 builder-scaffold-url: "https://github.com/ProtoDroidBot/builder-scaffold.git"
 builder-scaffold-ref: "main"

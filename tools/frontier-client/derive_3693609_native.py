@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Derive the exact 3693609 PE profile from string references and unwind bounds.
+"""Derive an exact Stillness PE profile from string references and unwind bounds.
 
 Only reads the installed client. The patched PE is calculated in memory; --write
 writes repository profile/evidence files, never retail files or resource caches.
@@ -27,12 +27,8 @@ import pefile
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent.parent
 BUILD = 3693609
-SOURCE_SHA256 = "d07af4826292d545ebc3d51a96d386eab29e78ed7d78f4e46bd5b6bbd7127797"
-PROFILE_PATH = HERE / "blue-pyd.3693609.patch.json"
-EVIDENCE_PATH = REPO / "docs/client-builds/E6C7mc-Stillness-3693609/native-pe-evidence.json"
-DISASSEMBLY_PATH = HERE / "evidence/blue-pyd.3693609.disassembly.txt"
-SOURCE_RECEIPT = EVIDENCE_PATH.with_name("source-manifest.json")
-IDENTITY = {"appname": "FRONTIER", "build": BUILD, "sync": BUILD, "version": "20.04",
+SUPPORTED_BUILDS = (3693609, 3712181)
+IDENTITY = {"appname": "FRONTIER", "version": "20.04",
             "codename": "cycle-7", "branch": "//frontier/cycle-7", "region": "ccp"}
 
 
@@ -66,15 +62,17 @@ def instruction_record(instruction, meaning):
     return record
 
 
-def derive(client_root: Path):
+def derive(client_root: Path, build: int = BUILD):
     client_root = client_root.resolve()
+    receipt = json.loads((REPO / f"docs/client-builds/E6C7mc-Stillness-{build}/source-manifest.json").read_text(encoding="utf-8"))
+    identity = {**IDENTITY, "build": build, "sync": build}
     windows = local_windows_module()
     ini = configparser.ConfigParser(interpolation=None)
     ini.read_string((client_root / "start.ini").read_text(encoding="utf-8-sig"))
-    require(all(ini["main"].get(key) == str(value) for key, value in IDENTITY.items()),
-            "Installed client identity is not the exact Stillness 3693609 source.")
+    require(all(ini["main"].get(key) == str(value) for key, value in identity.items()),
+            f"Installed client identity is not the exact Stillness {build} source.")
     data = (client_root / "bin64/blue.pyd").read_bytes()
-    require(sha256(data) == SOURCE_SHA256, "PE is not the supplied exact 3693609 source.")
+    require(sha256(data) == receipt["files"]["bin64/blue.pyd"]["sha256"], f"PE is not the supplied exact {build} source.")
     pe = pefile.PE(data=data)
     require(pe.FILE_HEADER.Machine == 0x8664 and pe.OPTIONAL_HEADER.Magic == 0x20b,
             "Expected an AMD64 PE32+ image.")
@@ -202,10 +200,12 @@ def derive(client_root: Path):
     struct.pack_into("<I", target, layout["checksumOffset"], checksum)
     require(pefile.PE(data=bytes(target)).generate_checksum() == checksum, "Independent pefile target checksum differs.")
 
-    receipt = json.loads(SOURCE_RECEIPT.read_text(encoding="utf-8"))
     source_files = {}
     selected_files = ["start.ini", "code.ccp", "manifest.dat", "resfileindex.txt", "bin64/blue.pyd", "bin64/exefile.exe",
                       "bin64/cacert.pem", "bin64/packages/certifi/cacert.pem"]
+    if build == 3712181:
+        selected_files += ["bin64/_destiny.pyd", "bin64/bundle.collision", "bin64/python312.dll",
+                           "resfileindex_Windows.txt", "resfileindex_prefetch.txt"]
     for relative in selected_files:
         content = (client_root / relative).read_bytes()
         require(receipt["files"][relative]["sha256"] == sha256(content)
@@ -222,10 +222,11 @@ def derive(client_root: Path):
                    "certificateRevisionHex": hex(certificates[0]["revision"]),
                    "certificateTypeHex": hex(certificates[0]["type"]), "certificateOverlayEndsAtEof": True}
     profile = {
-        "format": "evejs-frontier-windows-pe-patch-v1", "name": "blue.pyd", "build": BUILD, "platform": "windows",
-        "description": "Exact 3693609 manifest result normalization derived from its unique failure-string reference, PE unwind bounds, call/test/jns and caller result/error consumers. Negative verifier errors retain their original path.",
+        "format": "evejs-frontier-windows-pe-patch-v1", "name": "blue.pyd", "build": build, "platform": "windows",
+        "description": f"Exact {build} manifest result normalization derived from its unique failure-string reference, PE unwind bounds, call/test/jns and caller result/error consumers. Negative verifier errors retain their original path.",
         "architecture": {"machine": "AMD64", "machineHex": "0x8664", "peFormat": "PE32+", "imageBaseHex": hex(pe.OPTIONAL_HEADER.ImageBase)},
-        "clientIdentity": IDENTITY, "sourceChannel": "stillness", "sourceFiles": source_files, "isolation": {"requireCopiedResources": True},
+        "clientIdentity": {key: identity[key] for key in ("appname", "build", "sync", "version", "codename", "branch", "region")},
+        "sourceChannel": "stillness", "sourceFiles": source_files, "isolation": {"requireCopiedResources": True},
         "source": {"size": len(data), "sha256": sha256(data), "authenticode": source_auth},
         "target": {"size": len(target), "sha256": sha256(target), "peChecksumHex": hex(checksum),
                    "authenticode": {"state": "stripped-after-content-mutation", "securityDirectoryOffset": 0, "securityDirectorySize": 0}},
@@ -258,7 +259,7 @@ def derive(client_root: Path):
                   "unwindRvaHex": hex(function.UnwindData),
                   "sha256": sha256(pe.get_data(function.BeginAddress, function.EndAddress - function.BeginAddress))}
                  for name, function in [("VerifySignature wrapper", wrapper), ("UnpackManifest", caller)]]
-    evidence = {"format": "evejs-frontier-native-verifier-evidence-v1", "build": BUILD,
+    evidence = {"format": "evejs-frontier-native-verifier-evidence-v1", "build": build,
                 "source": {"relativeClientPath": "stillness/bin64/blue.pyd", "size": len(data), "sha256": sha256(data), "md5": row[2]},
                 "derivation": "Locate this PE's unique UnpackManifest invalid-signature string and executable RIP-relative reference. Bound the caller using PE exception/unwind entries. Among its direct callees, select the unique bounded call/test eax/jns/setne/result-byte-store wrapper. Verify output initialization, negative-path bypass, caller error-string and result-byte consumers. No offsets or function bounds are copied from another build.",
                 "tool": "tools/frontier-client/derive_3693609_native.py", "analysisDependencies": {"capstoneDistribution": importlib.metadata.version("capstone"), "capstoneBindings": capstone.__version__, "pefile": pefile.__version__},
@@ -282,11 +283,18 @@ def derive(client_root: Path):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--client-root", type=Path, required=True, help="Exact Stillness build directory")
+    parser.add_argument("--build", type=int, choices=SUPPORTED_BUILDS, default=BUILD)
     parser.add_argument("--write", action="store_true", help="Write the derived repository profile and evidence; default compares them")
     args = parser.parse_args()
-    profile, evidence, disassembly = derive(args.client_root)
-    outputs = {PROFILE_PATH: json.dumps(profile, indent=2) + "\n",
-               EVIDENCE_PATH: json.dumps(evidence, indent=2) + "\n", DISASSEMBLY_PATH: disassembly}
+    profile, evidence, disassembly = derive(args.client_root, args.build)
+    if args.build == BUILD:
+        evidence_root = REPO / f"docs/client-builds/E6C7mc-Stillness-{BUILD}"
+        disassembly_path = HERE / f"evidence/blue-pyd.{BUILD}.disassembly.txt"
+    else:
+        evidence_root = REPO / f"_local/frontier-evidence/{args.build}"
+        disassembly_path = evidence_root / "blue-pyd.disassembly.txt"
+    outputs = {HERE / f"blue-pyd.{args.build}.patch.json": json.dumps(profile, indent=2) + "\n",
+               evidence_root / "native-pe-evidence.json": json.dumps(evidence, indent=2) + "\n", disassembly_path: disassembly}
     retail_root = args.client_root.resolve().parent
     for destination, contents in outputs.items():
         require(not destination.resolve().is_relative_to(retail_root), "Evidence output cannot be inside the supplied retail/cache installation.")
@@ -295,7 +303,7 @@ def main():
             destination.write_text(contents, encoding="utf-8", newline="\n")
         else:
             require(destination.read_text(encoding="utf-8") == contents, f"Saved derivation differs: {destination}.")
-    print(json.dumps({"build": BUILD, "sourceSha256": profile["source"]["sha256"],
+    print(json.dumps({"build": args.build, "sourceSha256": profile["source"]["sha256"],
                       "targetSha256": profile["target"]["sha256"], "patchRva": profile["patches"][0]["rvaHex"],
                       "negativeErrorPathPreserved": True, "retailUnchanged": True, "wroteEvidence": args.write}))
 

@@ -29,6 +29,8 @@ class CatalogExportTests(unittest.TestCase):
             (root / "stillness/start.ini").write_text("[main]\nbuild=3640684\n")
             with self.assertRaisesRegex(ValueError, "exact Stillness 3693609"):
                 catalog.source_receipts(root)
+            with self.assertRaisesRegex(ValueError, "exact Stillness 3712181"):
+                catalog.source_receipts(root, 3712181)
 
     def test_data_only_localization_accepts_values_and_rejects_globals(self):
         with tempfile.TemporaryDirectory() as directory:

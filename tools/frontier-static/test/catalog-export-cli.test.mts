@@ -9,6 +9,9 @@ test("target catalog CLI requires explicit source and preserves paths and owned-
   assert.equal(result.out, path.resolve("target catalogs"));
   assert.equal(result.force, true);
   assert.ok(parseArgs(["--client-root", "source"]).out.endsWith(path.join("frontier-catalogs", "3693609")));
+  const stillness = parseArgs(["--client-root", "source", "--build", "3712181"]);
+  assert.equal(stillness.build, "3712181");
+  assert.ok(stillness.out.endsWith(path.join("frontier-catalogs", "3712181")));
   assert.equal(parseArgs(["--help"]).help, true);
   assert.match(usage(), /does not enable gameplay/);
 });

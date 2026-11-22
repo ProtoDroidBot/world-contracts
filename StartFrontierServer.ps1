@@ -797,18 +797,35 @@ function Assert-SuiWorldSyncCurrent {
         }
     }
 
+    $modularHash = if ($null -ne $artifacts -and $null -ne $artifacts.PSObject.Properties['modularManifestSha256']) {
+        [string]$artifacts.modularManifestSha256
+    }
+    else { '' }
+    if ($Build -eq '3712181' -or $modularHash) {
+        if (-not $sourceWorkspace -or $modularHash -cnotmatch '^[0-9a-f]{64}$') {
+            throw "Synchronized modular world metadata is incomplete. Run: $remedy"
+        }
+        $modularPath = Join-Path $sourceWorkspace 'world-contracts/deployments/localnet/world.json'
+        try { $currentModularHash = (Get-FileHash -LiteralPath $modularPath -Algorithm SHA256).Hash.ToLowerInvariant() }
+        catch { throw "Synchronized modular world manifest is unavailable. Run: $remedy" }
+        if ($currentModularHash -cne $modularHash) {
+            throw "Synchronized modular world manifest is stale. Run: $remedy"
+        }
+    }
+
     $energy = if ($null -ne $config.PSObject.Properties['assemblyEnergy']) { $config.assemblyEnergy } else { $null }
     if ($null -ne $energy -and ($null -ne $energy.PSObject.Properties['sourceClientBuild'] -or
         $null -ne $energy.PSObject.Properties['compatibilityMode'])) {
-        if (-not $LegacyEvmClientBuild -or [string]$energy.clientBuild -ne $Build -or
+        $expectedMode = if ($LegacyEvmClientBuild) { 'legacy-evm-to-sui' } else { 'shared-world-contract' }
+        if ([string]$energy.clientBuild -ne $Build -or
             $null -eq $energy.PSObject.Properties['sourceClientBuild'] -or
             $energy.sourceClientBuild -isnot [long] -or $energy.sourceClientBuild -le 0 -or
             [string]$energy.sourceClientBuild -eq $Build -or
             $null -eq $energy.PSObject.Properties['compatibilityMode'] -or
-            [string]$energy.compatibilityMode -ne 'legacy-evm-to-sui' -or
+            [string]$energy.compatibilityMode -cne $expectedMode -or
             [string]::IsNullOrWhiteSpace($sourceWorkspace) -or $null -eq $artifacts -or
             $null -eq $artifacts.PSObject.Properties['assemblyEnergySha256']) {
-            throw "Synchronized Sui energy provenance does not match EVM build $Build. Run: $remedy"
+            throw "Synchronized Sui energy provenance does not match build $Build. Run: $remedy"
         }
         $energyPath = Join-Path $sourceWorkspace 'world-contracts\config\assembly-energy.json'
         try {
@@ -818,6 +835,8 @@ function Assert-SuiWorldSyncCurrent {
         catch { throw "Synchronized Sui energy source is unavailable. Run: $remedy" }
         if ($sourceEnergy.clientBuild -ne $energy.sourceClientBuild -or
             $sourceEnergyHash -cne ([string]$artifacts.assemblyEnergySha256).ToLowerInvariant() -or
+            (-not $LegacyEvmClientBuild -and ($null -eq $sourceEnergy.PSObject.Properties['compatibleClientBuilds'] -or
+                [long]$Build -notin $sourceEnergy.compatibleClientBuilds)) -or
             @($sourceEnergy.assemblies).Count -ne @($energy.entries).Count) {
             throw "Synchronized Sui energy source is stale. Run: $remedy"
         }

@@ -82,7 +82,8 @@ Select `frontier-3712181` for the newer Stillness cycle-7 identity. The target
 reports version 20.04, MachoNet 489 and birthday 170472. Its client includes
 the Sui wallet, Digital Chemistry and aimed weapons. The Digital Chemistry Macho service
 and fitted Creation abilities select this build's recipe and variant data. The public
-gateway, economy gateway, mining and progression gates for 3712181 await validation.
+gateway uses the verified cycle-7 descriptors for assembly calls and wallet reports.
+Economy, voxel mining and progression remain disabled for this build.
 [Port status and tests](../FRONTIER_BUILD_3712181_PORT_PLAN.md) · [Contract export receipt](E6C7mc-Stillness-3712181/contract-receipt.json)
 
 `server/src/config/clientBuildProfiles.ts` provides immutable profile lookup,

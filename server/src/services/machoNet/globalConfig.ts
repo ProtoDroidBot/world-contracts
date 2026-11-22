@@ -84,15 +84,12 @@ function normalizeCountryCode(
 }
 
 function buildGlobalConfigEntries(runtimeConfig = getRuntimeConfig()) {
+  const smartAssemblyBaseDappUrl = String(runtimeConfig.smartAssemblyBaseDappUrl || config.smartAssemblyBaseDappUrl)
+    .trim()
+    .replace(/\/+$/, "");
   const baseEntries = [
     ["imageserverurl", runtimeConfig.imageServerUrl],
-    // SmartAssemblySvc appends its own /client/... path to this base URL.
-    [
-      "smartAssemblyBaseDappUrl",
-      String(runtimeConfig.smartAssemblyBaseDappUrl || config.smartAssemblyBaseDappUrl)
-        .trim()
-        .replace(/\/+$/, ""),
-    ],
+    ["smartAssemblyBaseDappUrl", smartAssemblyBaseDappUrl],
     ["defaultPortraitSaveSize", 1024],
     [
       "air_npe_enabled",
@@ -126,6 +123,10 @@ function buildGlobalConfigEntries(runtimeConfig = getRuntimeConfig()) {
     ...require("../frontier/legacyEvmSuiBridge").buildLegacyEvmGlobalConfigEntries(runtimeConfig),
     ...buildClientGlobalConfigEntries(),
   ];
+  if (runtimeConfig.clientCompatibilityProfile === "frontier") {
+    // The native SmartAssemblySvc appends its own /client/... route.
+    baseEntries.push(["smart_assembly_base_dapp_url", smartAssemblyBaseDappUrl]);
+  }
 
   const entriesByKey = new Map();
   for (const [key, value] of baseEntries) {

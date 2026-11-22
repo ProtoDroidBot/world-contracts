@@ -542,8 +542,44 @@ function Invoke-EfctlEnvironment {
         return
     }
 
-    & $Efctl.Path @arguments
-    $exitCode = $LASTEXITCODE
+    # efctl prepares the mounted checkout for its bundled toolchain. Keep its
+    # regenerated Move locks and package metadata out of the source checkout.
+    $sourceFiles = @{}
+    if ($Action -eq 'up') {
+        $contractsPath = Join-Path $WorldContractsRoot 'contracts'
+        $paths = @(Join-Path $WorldContractsRoot 'package.json')
+        if (Test-Path -LiteralPath $contractsPath -PathType Container) {
+            $paths += @(Get-ChildItem -LiteralPath $contractsPath -Directory | Where-Object {
+                -not ($_.Attributes -band [IO.FileAttributes]::ReparsePoint)
+            } | ForEach-Object {
+                Join-Path $_.FullName 'Move.lock'
+            })
+        }
+        foreach ($path in $paths) {
+            $item = Get-Item -LiteralPath $path -ErrorAction SilentlyContinue
+            if ($null -ne $item -and -not $item.PSIsContainer -and
+                -not ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                $sourceFiles[$path] = [IO.File]::ReadAllBytes($path)
+            }
+        }
+    }
+    try {
+        & $Efctl.Path @arguments
+        $exitCode = $LASTEXITCODE
+    }
+    finally {
+        foreach ($entry in $sourceFiles.GetEnumerator()) {
+            $item = Get-Item -LiteralPath $entry.Key -ErrorAction SilentlyContinue
+            if ($null -ne $item -and ($item.PSIsContainer -or
+                ($item.Attributes -band [IO.FileAttributes]::ReparsePoint))) {
+                throw "efctl changed the source file type: $($entry.Key)"
+            }
+            if ($null -eq $item -or
+                (Get-FileHash -LiteralPath $entry.Key -Algorithm SHA256).Hash -ine (Get-Sha256Hex -Bytes $entry.Value)) {
+                [IO.File]::WriteAllBytes($entry.Key, $entry.Value)
+            }
+        }
+    }
     if ($exitCode -ne 0) {
         throw "efctl env $Action failed with exit code $exitCode."
     }
@@ -583,7 +619,8 @@ function Read-StableSourceSnapshots {
         [Parameter(Mandatory)] [string]$PublicationPath,
         [Parameter(Mandatory)] [string]$EnvironmentPath,
         [Parameter(Mandatory)] [string]$AssemblyEnergyPath,
-        [Parameter(Mandatory)] [string]$FeatureDeploymentPath
+        [Parameter(Mandatory)] [string]$FeatureDeploymentPath,
+        [Parameter(Mandatory)] [string]$ModularManifestPath
     )
 
     $paths = [ordered]@{
@@ -592,18 +629,19 @@ function Read-StableSourceSnapshots {
         Environment = $EnvironmentPath
         AssemblyEnergy = $AssemblyEnergyPath
         FeatureDeployment = $FeatureDeploymentPath
+        ModularManifest = $ModularManifestPath
     }
     for ($attempt = 1; $attempt -le 3; $attempt++) {
         $first = @{}
         $second = @{}
         foreach ($entry in $paths.GetEnumerator()) {
-            $first[$entry.Key] = if ($entry.Key -eq 'FeatureDeployment' -and
+            $first[$entry.Key] = if ($entry.Key -in @('FeatureDeployment', 'ModularManifest') -and
                 -not (Test-Path -LiteralPath $entry.Value)) { $null }
                 else { Read-TextFileSnapshot -Path $entry.Value }
         }
         Start-Sleep -Milliseconds 20
         foreach ($entry in $paths.GetEnumerator()) {
-            $second[$entry.Key] = if ($entry.Key -eq 'FeatureDeployment' -and
+            $second[$entry.Key] = if ($entry.Key -in @('FeatureDeployment', 'ModularManifest') -and
                 -not (Test-Path -LiteralPath $entry.Value)) { $null }
                 else { Read-TextFileSnapshot -Path $entry.Value }
         }
@@ -665,10 +703,16 @@ function Read-AssemblyEnergyManifest {
     catch {
         throw "Assembly energy configuration is malformed JSON: $AssemblyEnergyConfigPath"
     }
+    $compatibleBuilds = if ($manifest -is [Collections.IDictionary] -and $manifest.Contains('compatibleClientBuilds')) {
+        $manifest.compatibleClientBuilds
+    }
+    else { @() }
     if ($manifest -isnot [Collections.IDictionary] -or
         $manifest.schemaVersion -isnot [long] -or $manifest.schemaVersion -ne 1 -or
         $manifest.clientBuild -isnot [long] -or $manifest.clientBuild -le 0 -or
-        ($manifest.clientBuild -ne [long]$Build -and -not $LegacyEvmClientBuild) -or
+        ($manifest.Contains('compatibleClientBuilds') -and ($manifest.compatibleClientBuilds -isnot [array] -or
+            @($manifest.compatibleClientBuilds | Where-Object { $_ -isnot [long] -or $_ -le 0 }).Count -gt 0)) -or
+        ($manifest.clientBuild -ne [long]$Build -and -not $LegacyEvmClientBuild -and [long]$Build -notin $compatibleBuilds) -or
         $manifest.assemblies -isnot [array] -or $manifest.assemblies.Count -eq 0) {
         throw 'Assembly energy configuration has an unsupported schema, build, or empty catalog.'
     }
@@ -829,6 +873,7 @@ function Read-SourceWorld {
     $deploymentPath = Join-Path $WorldContractsRoot 'deployments/localnet/extracted-object-ids.json'
     $publicationPath = Join-Path $WorldContractsRoot 'contracts/world/Pub.localnet.toml'
     $environmentPath = Join-Path $WorldContractsRoot '.env'
+    $modularManifestPath = Join-Path $WorldContractsRoot 'deployments/localnet/world.json'
     $worldFeaturesPath = Join-Path $WorldContractsRoot 'deployments/localnet/world-features.v1.json'
     $legacyNpcDeploymentPath = Join-Path $WorldContractsRoot 'deployments/localnet/npc-deployment.json'
     $featureDeploymentPath = if (Test-Path -LiteralPath $worldFeaturesPath -PathType Leaf) {
@@ -847,7 +892,8 @@ function Read-SourceWorld {
         -PublicationPath $publicationPath `
         -EnvironmentPath $environmentPath `
         -AssemblyEnergyPath $AssemblyEnergyConfigPath `
-        -FeatureDeploymentPath $featureDeploymentPath
+        -FeatureDeploymentPath $featureDeploymentPath `
+        -ModularManifestPath $modularManifestPath
     try {
         $deployment = $snapshots.Deployment.Text | ConvertFrom-Json
     }
@@ -871,6 +917,13 @@ function Read-SourceWorld {
     $publishedPackageId = Assert-SuiAddress -Value $packageMatch.Groups[1].Value -Label 'Published world package ID'
     if ($publishedPackageId -ne $packageId) {
         throw 'World deployment JSON and Pub.localnet.toml refer to different package IDs.'
+    }
+    $modularManifest = $snapshots.ModularManifest
+    if ($null -ne $modularManifest) {
+        Assert-ModularWorldManifest -Snapshot $modularManifest -ChainId $chainId
+    }
+    elseif ($Build -eq '3712181') {
+        throw "Modular world deployment manifest is missing: $modularManifestPath. Run FrontierWorld.ps1 up -Build $Build."
     }
     if (-not $SkipRpcValidation) {
         $liveChainId = Get-LiveChainIdentifier
@@ -902,8 +955,44 @@ function Read-SourceWorld {
         AdminAclId = $adminAclId
         DeploymentSha256 = $snapshots.Deployment.Sha256
         PublicationSha256 = $snapshots.Publication.Sha256
+        ModularManifestSha256 = if ($null -ne $modularManifest) { $modularManifest.Sha256 } else { $null }
         AssemblyEnergy = $assemblyEnergy
         WorldFeatures = $worldFeatures
+    }
+}
+
+function Assert-ModularWorldManifest {
+    param(
+        [Parameter(Mandatory)] [object]$Snapshot,
+        [Parameter(Mandatory)] [string]$ChainId
+    )
+
+    try { $manifest = ConvertFrom-Json -InputObject $Snapshot.Text -AsHashtable }
+    catch { throw "Modular world manifest is malformed JSON: $($Snapshot.Path)" }
+    if ($manifest -isnot [Collections.IDictionary] -or $manifest.chainId -cne $ChainId -or
+        $manifest.packages -isnot [Collections.IDictionary] -or $manifest.sharedObjects -isnot [Collections.IDictionary]) {
+        throw "Modular world manifest does not match legacy chain '$ChainId': $($Snapshot.Path)"
+    }
+    foreach ($name in @('core', 'character', 'metadata', 'creation', 'variant', 'power', 'inventory', 'generic_module', 'killmail')) {
+        $entry = $manifest.packages[$name]
+        if ($entry -isnot [Collections.IDictionary] -or $entry.version -isnot [long] -or $entry.version -le 0) {
+            throw "Modular world manifest has no publication record for $name."
+        }
+        $null = Assert-SuiAddress -Value ([string]$entry.originalId) -Label "Modular $name type-origin ID"
+        $null = Assert-SuiAddress -Value ([string]$entry.publishedAt) -Label "Modular $name published package ID"
+    }
+    $sharedTypes = [ordered]@{
+        objectRegistry = "$($manifest.packages.core.originalId)::object_registry::ObjectRegistry"
+        adminAcl = "$($manifest.packages.core.originalId)::admin_service::AdminACL"
+        variantRegistry = "$($manifest.packages.variant.originalId)::variant::VariantRegistry"
+    }
+    foreach ($name in $sharedTypes.Keys) {
+        $entry = $manifest.sharedObjects[$name]
+        if ($entry -isnot [Collections.IDictionary] -or $entry.type -cne $sharedTypes[$name] -or
+            $entry.initialSharedVersion -isnot [string] -or $entry.initialSharedVersion -cnotmatch '^[1-9][0-9]*$') {
+            throw "Modular world manifest has an invalid shared object reference for $name."
+        }
+        $null = Assert-SuiAddress -Value ([string]$entry.id) -Label "Modular $name shared object ID"
     }
 }
 
@@ -1775,15 +1864,18 @@ function Write-WorldConfig {
             clientBuild = [long]$World.AssemblyEnergy.ClientBuild
             entries = @($World.AssemblyEnergy.Entries)
         }
-        if ($LegacyEvmClientBuild -and $World.AssemblyEnergy.SourceClientBuild -ne [long]$Build) {
+        if ($World.AssemblyEnergy.SourceClientBuild -ne [long]$Build) {
             $value.assemblyEnergy.sourceClientBuild = [long]$World.AssemblyEnergy.SourceClientBuild
-            $value.assemblyEnergy.compatibilityMode = 'legacy-evm-to-sui'
+            $value.assemblyEnergy.compatibilityMode = if ($LegacyEvmClientBuild) { 'legacy-evm-to-sui' } else { 'shared-world-contract' }
         }
         $value.adminPrivateKey = [string]$World.AdminPrivateKey
         $value.artifacts = [ordered]@{
             deploymentSha256 = [string]$World.DeploymentSha256
             publicationSha256 = [string]$World.PublicationSha256
             assemblyEnergySha256 = [string]$World.AssemblyEnergy.Sha256
+        }
+        if ($World.ModularManifestSha256) {
+            $value.artifacts.modularManifestSha256 = [string]$World.ModularManifestSha256
         }
     }
 

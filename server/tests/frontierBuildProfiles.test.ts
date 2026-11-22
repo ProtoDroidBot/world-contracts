@@ -116,7 +116,7 @@ test("implemented server capabilities are enabled only for their exact audited b
     const features = getServerBuildFeatures(build);
     assert.ok(Object.isFrozen(features));
     for (const feature of SERVER_FEATURES) {
-      const supported = build === 3640684 || (build === 3693609 && feature === "publicGatewayContracts");
+      const supported = build === 3640684 || ([3693609, 3712181].includes(Number(build)) && feature === "publicGatewayContracts");
       assert.equal(features[feature], supported, `${String(build)}: ${feature}`);
       assert.equal(hasServerBuildFeature(build, feature), supported);
     }

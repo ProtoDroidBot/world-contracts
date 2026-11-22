@@ -400,7 +400,13 @@ precedence over the synchronized values. The Frontier launchers pin the client
 tenant to `dev`, and MachoNet advertises `localnet` so the in-game signer uses
 the Docker-published Sui endpoint at `127.0.0.1:9000`.
 
-The current world deployment is split into the base package plus NPC,
+The `world-stuff-0607` localnet deploys the modular SDK packages and the
+gameplay ABI used by EveJS, the Smart Assembly dApp, and builder extensions.
+For build `3712181`, use `npm run frontier:world -- up --build 3712181`.
+Sync checks both package families against the same chain and writes the private
+configuration to `_local/frontier-world/3712181/world.private.json`.
+
+The gameplay packages include the base package plus NPC,
 assembly-access, catapult, Smart Industry, transponder, action-queue, Industry
 Actions, Logistics Actions, Infrastructure Actions, and Automation packages.
 `FrontierWorld.ps1` also synchronizes their public call-package, stable
@@ -456,8 +462,8 @@ The dApp forwards its `/evejs/storage`, `/evejs/admin`, `/evejs/energy`,
 the current world deployment, so a rebuilt local world does not require a new
 dApp bundle.
 
-The server advertises `smartAssemblyBaseDappUrl` through MachoNet global
-config. This checkout sets it to `https://dev.dapps.evefrontier.com`, matching
+The server advertises the MachoNet key `smart_assembly_base_dapp_url` for
+Frontier clients. This checkout sets it to `https://dev.dapps.evefrontier.com`, matching
 the dApp's trusted local HTTPS host on port 443. To use another base URL, set
 `smartAssemblyBaseDappUrl` in `evejs.config.local.json` or set the environment
 variable `EVEJS_SMART_ASSEMBLY_BASE_DAPP_URL` before starting the server.

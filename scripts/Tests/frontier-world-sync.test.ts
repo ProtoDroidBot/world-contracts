@@ -42,6 +42,38 @@ function runWorldFunctions(names, body, environment = {}) {
   });
 }
 
+test("efctl startup preserves source locks and package metadata while retaining deployment artifacts",
+  { skip: !canRunPowerShell }, (t) => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "evejs efctl source metadata "));
+    t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+    const packagePath = path.join(root, "package.json");
+    const packageRoot = path.join(root, "contracts", "world");
+    const lockPath = path.join(packageRoot, "Move.lock");
+    const publicationPath = path.join(packageRoot, "Pub.localnet.toml");
+    fs.mkdirSync(packageRoot, { recursive: true });
+    fs.writeFileSync(lockPath, "original lock\n");
+    fs.writeFileSync(packagePath, '{"name":"world-contracts"}\n');
+    const result = runWorldFunctions(["Invoke-EfctlEnvironment", "Get-Sha256Hex"], `
+      $SourceRoot = $env:EVEJS_TEST_CONTRACT_ROOT
+      $WorldContractsRoot = $SourceRoot
+      $EfctlConfigPath = Join-Path $SourceRoot 'efctl.yaml'
+      $DryRun = $false
+      function Assert-SourceWorkspace {}
+      function Assert-DockerWorkspaceOwnership {}
+      $efctl = @{ Path = {
+        Remove-Item -LiteralPath (Join-Path $SourceRoot 'contracts/world/Move.lock')
+        Set-Content -LiteralPath (Join-Path $SourceRoot 'package.json') '{"rewritten":true}'
+        Set-Content -LiteralPath (Join-Path $SourceRoot 'contracts/world/Pub.localnet.toml') 'published'
+        $global:LASTEXITCODE = 0
+      } }
+      Invoke-EfctlEnvironment -Action up -Efctl $efctl
+    `, { EVEJS_TEST_CONTRACT_ROOT: root });
+    assert.equal(result.status, 0, result.stderr || result.stdout);
+    assert.equal(fs.readFileSync(lockPath, "utf8"), "original lock\n");
+    assert.equal(fs.readFileSync(packagePath, "utf8"), '{"name":"world-contracts"}\n');
+    assert.equal(fs.readFileSync(publicationPath, "utf8").trim(), "published");
+  });
+
 test("World Docker ownership accepts only the native workspace path",
   { skip: !canRunPowerShell }, (t) => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "evejs Docker world ownership "));
@@ -1209,6 +1241,55 @@ test(
     }
   },
 );
+
+test("3712181 sync binds the legacy and modular deployments to one chain and energy catalog",
+  { skip: !canRunPowerShell }, (t) => {
+    const fixture = fs.mkdtempSync(path.join(os.tmpdir(), "evejs 3712181 world sync "));
+    t.after(() => fs.rmSync(fixture, { force: true, recursive: true }));
+    const source = writeFixture(fixture);
+    const contracts = path.join(source, "world-contracts");
+    const destination = path.join(fixture, "world");
+    const privatePath = path.join(destination, "world.private.json");
+    const modularPath = path.join(contracts, "deployments", "localnet", "world.json");
+    fs.writeFileSync(path.join(contracts, "config", "assembly-energy.json"),
+      JSON.stringify({ ...ENERGY_MANIFEST, compatibleClientBuilds: [3712181] }));
+    const packages = Object.fromEntries(
+      ["core", "character", "metadata", "creation", "variant", "power", "inventory", "generic_module", "killmail"]
+        .map((name, index) => {
+          const id = `0x${(index + 10).toString(16).padStart(64, "0")}`;
+          return [name, { originalId: id, publishedAt: id, version: 1 }];
+        }),
+    );
+    const modular = {
+      chainId: "a1b2c3d4",
+      packages,
+      sharedObjects: {
+        objectRegistry: { id: NPC_PACKAGE_ID, initialSharedVersion: "1", type: `${packages.core.originalId}::object_registry::ObjectRegistry` },
+        adminAcl: { id: ACCESS_PACKAGE_ID, initialSharedVersion: "1", type: `${packages.core.originalId}::admin_service::AdminACL` },
+        variantRegistry: { id: ACCESS_TYPE_ORIGIN, initialSharedVersion: "1", type: `${packages.variant.originalId}::variant::VariantRegistry` },
+      },
+    };
+    const run = () => runWorld(["sync", "-Build", "3712181", "-SourceRoot", source,
+      "-DestinationRoot", destination, "-EfctlPath", writeFakeEfctl(fixture),
+      "-SkipRpcValidation", "-SkipDockerOwnershipCheck"], {});
+    assert.match(run().stderr, /Modular world deployment manifest is missing/);
+    fs.writeFileSync(modularPath, JSON.stringify({ ...modular, chainId: "deadbeef" }));
+    assert.match(run().stderr, /Modular world manifest does not match legacy chain/);
+    fs.writeFileSync(modularPath, JSON.stringify(modular));
+    const successful = run();
+    assert.equal(successful.status, 0, successful.stderr || successful.stdout);
+    const config = JSON.parse(fs.readFileSync(privatePath, "utf8"));
+    assert.equal(config.world.packageId, PACKAGE_ID);
+    assert.equal(config.assemblyEnergy.clientBuild, 3712181);
+    assert.equal(config.assemblyEnergy.sourceClientBuild, 3502403);
+    assert.equal(config.assemblyEnergy.compatibilityMode, "shared-world-contract");
+
+    const { readSyncedSuiWorldConfig } = require("../../server/src/services/frontier/suiCharacterProvisioning");
+    const env = { EVEJS_SUI_WORLD_CONFIG_PATH: privatePath, EVEJS_CLIENT_BUILD: "3712181" };
+    assert.equal(readSyncedSuiWorldConfig(env).modularManifestSha256, config.artifacts.modularManifestSha256);
+    fs.appendFileSync(modularPath, "\n");
+    assert.throws(() => readSyncedSuiWorldConfig(env), /stale relative to its modular world manifest/);
+  });
 
 test(
   "Frontier world dry-run includes equal NPC faction wallet funding",
