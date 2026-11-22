@@ -7,13 +7,14 @@ import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 import {
+  type FrontierClient,
   discoverFrontierClients,
   selectBuild,
 } from "../frontier-static/lib/frontier-client-discovery.mjs";
 import {
   buildPythonInvocation,
-  resolveFrontierPython,
 } from "../frontier-static/lib/frontier-python.mjs";
+import { resolveContractPython } from "./contract-python.mjs";
 
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(SCRIPT_DIR, "../..");
@@ -223,22 +224,25 @@ function main() {
 
   validateDestination(outDir, options.force);
   fs.mkdirSync(path.dirname(outDir), { recursive: true });
-  const workDir = `${outDir}.tmp-${process.pid}`;
-  fs.rmSync(workDir, { recursive: true, force: true });
-  fs.mkdirSync(workDir, { recursive: true });
+  const workDir = fs.mkdtempSync(`${outDir}.tmp-`);
+  try {
+    const summary = writeContractSnapshot(selected, workDir);
+    publishSnapshot(workDir, outDir, options.force);
+    console.log(
+      `[frontier-contracts] Exported ${summary.descriptorFiles} protobuf files ` +
+        `and indexed ${summary.clientModules} client modules.`,
+    );
+    console.log(`[frontier-contracts] Manifest: ${path.join(outDir, "frontier-contract-manifest.json")}`);
+  } finally {
+    fs.rmSync(workDir, { recursive: true, force: true });
+  }
+}
 
-  const toolsRoot = path.join(
-    REPO_ROOT,
-    "_local",
-    "frontier-tools",
-    String(selected.build),
-  );
-  fs.mkdirSync(toolsRoot, { recursive: true });
-  const runner = resolveFrontierPython(selected.buildRoot, toolsRoot, {
-    requiredImports: ["google.protobuf"],
-    allowPurePython: true,
-  });
-  const requestPath = path.join(toolsRoot, "contract-export-request.json");
+function writeContractSnapshot(selected: FrontierClient, workDir: string) {
+  const codePath = selected.files.codeArchive;
+  const sourceHash = sha256File(codePath);
+  const runner = resolveContractPython();
+  const requestPath = path.join(workDir, "contract-export-request.json");
   fs.writeFileSync(
     requestPath,
     `${JSON.stringify({
@@ -262,8 +266,17 @@ function main() {
     },
   );
   const reportLines = result.stdout.trim().split(/\r?\n/).filter(Boolean);
+  fs.unlinkSync(requestPath);
   const report = JSON.parse(reportLines.at(-1));
+  if (report.summary?.failedDescriptors !== 0 || report.summary?.dependencyClosureVerified !== true) {
+    throw new Error("Contract export did not verify every descriptor and its dependency closure.");
+  }
   const outputs = outputMetadata(workDir, report.outputs);
+  for (const name of ["frontier-protos.pb", "frontier-protos.json", "frontier-public-protos.pb",
+    "frontier-public-protos.json", "frontier-contract-index.json", "frontier-client-modules.json"]) {
+    if (!outputs[name]) throw new Error(`Contract export is missing required output: ${name}`);
+  }
+  if (sha256File(codePath) !== sourceHash) throw new Error("Client archive changed during contract export.");
   const manifest = {
     format: OUTPUT_FORMAT,
     generatedAt: new Date().toISOString(),
@@ -275,7 +288,7 @@ function main() {
       codename: selected.metadata.codename,
       codeArchive: {
         bytes: fs.statSync(codePath).size,
-        sha256: sha256File(codePath),
+        sha256: sourceHash,
       },
       nativeBlueName: selected.nativeBlueName,
       region: selected.metadata.region,
@@ -290,15 +303,7 @@ function main() {
     `${JSON.stringify(manifest, null, 2)}\n`,
     "utf8",
   );
-  // Publish only after extraction and manifest creation have completed.
-  publishSnapshot(workDir, outDir, options.force);
-  console.log(
-    `[frontier-contracts] Exported ${report.summary.descriptorFiles} protobuf files ` +
-      `and indexed ${report.summary.clientModules} client modules.`,
-  );
-  console.log(
-    `[frontier-contracts] Manifest: ${path.join(outDir, "frontier-contract-manifest.json")}`,
-  );
+  return report.summary;
 }
 
 if (

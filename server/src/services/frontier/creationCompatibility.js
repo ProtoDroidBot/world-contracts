@@ -24,21 +24,21 @@ function buildRotation(value, includeW = false) {
     }
     return buildDict(entries);
 }
-function uses3693609CreationSnapshot(options = {}) {
+function usesStructuredCreationLayout(options = {}) {
     const config = require("../../config");
-    return Number(options.clientBuild ?? config.clientBuild) === 3693609 &&
+    return [3693609, 3712181].includes(Number(options.clientBuild ?? config.clientBuild)) &&
         String(options.compatibilityProfile ?? config.clientCompatibilityProfile).trim().toLowerCase() === "frontier";
 }
 function creationPartID(value) {
     const id = Number(unwrapMarshalValue(value));
     if (!Number.isSafeInteger(id) || id < 0)
-        throw new TypeError("3693609 Creation part ID must be a nonnegative integer");
+        throw new TypeError("Creation part ID must be a nonnegative integer");
     return id;
 }
 function targetPosition(value) {
     const position = Array.isArray(value) ? { x: value[0], y: value[1], z: value[2] } : value;
     if (!position || ![position.x, position.y, position.z].every(Number.isFinite)) {
-        throw new TypeError("3693609 Creation position requires three finite coordinates");
+        throw new TypeError("Creation position requires three finite coordinates");
     }
     return buildDict([["x", position.x], ["y", position.y], ["z", position.z]]);
 }
@@ -49,19 +49,19 @@ function buildCreationLayout(template, options = {}) {
     if (!parts) {
         return buildDict([]);
     }
-    const target3693609 = uses3693609CreationSnapshot(options);
+    const structured = usesStructuredCreationLayout(options);
     const entries = Object.entries(parts)
         .map(([rawPartID, part]) => {
-        const partID = target3693609 ? creationPartID(rawPartID) : normalizePositiveInteger(rawPartID);
+        const partID = structured ? creationPartID(rawPartID) : normalizePositiveInteger(rawPartID);
         const position = Array.isArray(part && part.position) ? part.position : [];
         const rotation = Array.isArray(part && part.rotation) ? part.rotation : [];
-        if (!partID && !target3693609) {
+        if (!partID && !structured) {
             return null;
         }
-        if (target3693609) {
+        if (structured) {
             const typeID = normalizePositiveInteger(part && part.type_id);
             if (!typeID)
-                throw new TypeError("3693609 Creation layout requires the authored part type_id");
+                throw new TypeError("Creation layout requires the authored part type_id");
             return [partID, buildDict([
                     ["type_id", typeID], ["position", targetPosition(position)],
                     ["rotation", buildRotation({ x: rotation[0], y: rotation[1], z: rotation[2], w: rotation[3] }, true)],
@@ -114,15 +114,15 @@ function buildCreationModules(state, options = {}) {
         .sort((left, right) => left[0] - right[0]));
 }
 function buildInteriorPlacements(state, options = {}) {
-    const target3693609 = uses3693609CreationSnapshot(options);
+    const structured = usesStructuredCreationLayout(options);
     return buildDict((Array.isArray(state && state.interiorPlacements)
         ? state.interiorPlacements
         : [])
         .map((placement) => [
         normalizePositiveInteger(placement && placement.itemID),
         buildDict([
-            ["part_id", target3693609 ? creationPartID(placement && placement.partID) : normalizePositiveInteger(placement && placement.partID)],
-            ...(target3693609 ? [["position", targetPosition(placement)]] : [
+            ["part_id", structured ? creationPartID(placement && placement.partID) : normalizePositiveInteger(placement && placement.partID)],
+            ...(structured ? [["position", targetPosition(placement)]] : [
                 ["x", toFiniteNumber(placement && placement.x, 0)],
                 ["y", toFiniteNumber(placement && placement.y, 0)],
                 ["z", toFiniteNumber(placement && placement.z, 0)],
@@ -134,14 +134,14 @@ function buildInteriorPlacements(state, options = {}) {
         .sort((left, right) => left[0] - right[0]));
 }
 function buildHardpoints(state, options = {}) {
-    const target3693609 = uses3693609CreationSnapshot(options);
+    const structured = usesStructuredCreationLayout(options);
     return buildList((Array.isArray(state && state.hardpoints) ? state.hardpoints : [])
         .map((hardpoint) => buildDict([
         ["interior_item_id", normalizePositiveInteger(hardpoint && hardpoint.interiorItemID)],
         ["hardpoint_index", Math.max(0, Number(hardpoint && hardpoint.hardpointIndex) || 0)],
         ["creation_id", normalizePositiveInteger(hardpoint && hardpoint.creationID)],
-        ["part_id", target3693609 ? creationPartID(hardpoint && hardpoint.partID) : normalizePositiveInteger(hardpoint && hardpoint.partID)],
-        ...(target3693609 ? [["position", targetPosition(hardpoint)]] : [
+        ["part_id", structured ? creationPartID(hardpoint && hardpoint.partID) : normalizePositiveInteger(hardpoint && hardpoint.partID)],
+        ...(structured ? [["position", targetPosition(hardpoint)]] : [
             ["x", toFiniteNumber(hardpoint && hardpoint.x, 0)],
             ["y", toFiniteNumber(hardpoint && hardpoint.y, 0)],
             ["z", toFiniteNumber(hardpoint && hardpoint.z, 0)],
@@ -183,5 +183,6 @@ module.exports = {
     buildInteriorPlacements,
     normalizePositiveInteger,
     resolveSessionCharacterID,
+    usesStructuredCreationLayout,
 };
 //# sourceMappingURL=creationCompatibility.js.map

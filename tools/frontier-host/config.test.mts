@@ -47,7 +47,7 @@ test("server-only Linux setup installs server native modules before compiling", 
 });
 
 test("Windows and Linux server dispatch share catalogued identity for every selected build", () => {
-  for (const build of ["3366068", "3388875", "3502403", "3551616", "3572727", "3640684", "3693609"]) {
+  for (const build of ["3366068", "3388875", "3502403", "3551616", "3572727", "3640684", "3693609", "3712181"]) {
     const plan = windowsServerPlan(REPO, parseServerArgs(["start", "--build", build]));
     const profile = resolveBuildProfile(REPO, build);
     const linux = serverEnvironment(serverPaths(REPO, build), profile);

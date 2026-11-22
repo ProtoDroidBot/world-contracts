@@ -1,0 +1,63 @@
+{
+  "format": "evejs-frontier-contract-receipt-v1",
+  "outputDirectory": "_local/frontier-contracts/3712181",
+  "outputs": {
+    "frontier-client-modules.json": {
+      "bytes": 16314,
+      "sha256": "a43a20ecb686cd24fd19747b46d85be8de96a0f2efa2f06941b52e3c39c26158"
+    },
+    "frontier-contract-index.json": {
+      "bytes": 3346006,
+      "sha256": "a47b8dec420e3435f92a370e307646a8933eb0a7161c517972a0e9b182095873"
+    },
+    "frontier-protos.json": {
+      "bytes": 3103065,
+      "sha256": "a1675ec86ec3ab3ad587b4ac9ff5d0fab06446c538b7ded014668862018b8e3c"
+    },
+    "frontier-protos.pb": {
+      "bytes": 744982,
+      "sha256": "0b431e1b2a2016a19d5239adf48ed3af2eae63b8a13db42ceafcf0c444587c06"
+    },
+    "frontier-public-protos.json": {
+      "bytes": 444589,
+      "sha256": "821a04e124fa60605a1216a8390a9b47b588ea8492114b4b5aa89b9d76ca46ac"
+    },
+    "frontier-public-protos.pb": {
+      "bytes": 118039,
+      "sha256": "b67f83c0e077aa589bf4b40fabe7828bdaade4dcc6774a0b55a5acf88c7702df"
+    }
+  },
+  "recorded": "2026-11-21",
+  "source": {
+    "appName": "FRONTIER",
+    "branch": "//frontier/cycle-7",
+    "build": 3712181,
+    "channel": "stillness",
+    "codeArchive": {
+      "bytes": 118286257,
+      "sha256": "d76a534b1a1f953ffe21aa078467f8ae1434ab29ef4efb5b7971b92065c3c228"
+    },
+    "codename": "cycle-7",
+    "nativeBlueName": "blue.pyd",
+    "region": "ccp",
+    "sync": 3712181,
+    "version": "20.04"
+  },
+  "summary": {
+    "clientModules": 291,
+    "dependencyClosureVerified": true,
+    "descriptorFiles": 949,
+    "failedDescriptors": 0,
+    "protoMembers": 949,
+    "publicDependencyClosureFiles": 194,
+    "publicDescriptorFiles": 190
+  },
+  "validation": {
+    "allOutputHashesVerified": true,
+    "fullDescriptorPoolResolved": true,
+    "matchingDescriptorSetBuild": 3693609,
+    "publicDependencyClosureExact": true,
+    "publicDescriptorPoolResolved": true,
+    "sourceArchiveVerified": true
+  }
+}

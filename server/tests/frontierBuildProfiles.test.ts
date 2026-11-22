@@ -36,6 +36,27 @@ test("3693609 uses recovered identity without inheriting baseline gameplay capab
   for (const state of Object.values(profile.features)) assert.equal(state, "U");
 });
 
+test("3712181 identity and wallet match the installed Stillness source receipt", () => {
+  const profile = getClientBuildProfile("frontier-3712181");
+  const receipt = require(path.resolve(__dirname, "../..", profile.evidence));
+  const { identity } = receipt.source;
+  assert.equal(getClientBuildProfileForBuild(3712181), profile);
+  assert.equal(profile.clientBuild, Number(identity.build));
+  assert.equal(profile.clientVersion, Number(identity.version));
+  assert.equal(profile.clientBranch, identity.branch);
+  assert.equal(profile.clientCodename, identity.codename);
+  assert.equal(profile.installationProfile, receipt.source.channel);
+  assert.equal(profile.machoVersion, receipt.handshake.machoVersion.value);
+  assert.equal(profile.eveBirthday, receipt.handshake.birthday.value);
+  assert.equal(profile.blockchain.protocol, receipt.wallet.protocol);
+  for (const member of profile.blockchain.evidence) assert.ok(receipt.memberEvidence[member], member);
+  assert.equal(profile.missingIndexedStaticPayloadCount,
+    receipt.resources.staticPayloads - receipt.resources.verifiedStaticPayloads);
+  assert.equal(getClientFeatureState(3712181, "digital_chemistry"), "C");
+  assert.equal(getClientFeatureState(3712181, "frontier_aimed_weapons"), "C");
+  assert.equal(getClientFeatureState(3712181, "voxel_regolith_scoop"), "U");
+});
+
 test("build profiles use exact identity and never infer a nearby build", () => {
   const profile = getClientBuildProfile("frontier-3640684");
   assert.equal(getClientBuildProfileForBuild(3640684), profile);
@@ -52,7 +73,7 @@ test("build profiles use exact identity and never infer a nearby build", () => {
 test("the catalog and exposed feature definitions cannot be mutated", () => {
   const catalog = getClientBuildCatalog();
   const profiles = listClientBuildProfiles();
-  assert.equal(profiles.length, 20);
+  assert.equal(profiles.length, 21);
   assert.equal(new Set(profiles.map(profile => profile.id)).size, profiles.length);
   assert.equal(new Set(profiles.map(profile => profile.clientBuild)).size, profiles.length);
   assert.equal(catalog.profiles, profiles);
@@ -191,16 +212,19 @@ test("startup and config snapshots apply the same explicit profile after environ
   `);
 });
 
-test("3693609 snapshot attributes the recovered birthday to the exact profile", t => {
-  checkConfig(t, { clientBuildProfile: "auto", eveBirthday: 123456 }, {
-    EVEJS_CLIENT_BUILD_PROFILE: "frontier-3693609", EVEJS_EVE_BIRTHDAY: "42",
-  }, `
-    assert.equal(config.eveBirthday, 170472);
-    assert.equal(snapshot.resolvedConfig.eveBirthday, 170472);
-    assert.equal(snapshot.sources.eveBirthday, "profile");
-    assert.equal(snapshot.fileConfig.eveBirthday, 123456);
-    assert.equal(snapshot.buildProfile.id, "frontier-3693609");
-  `);
+test("cycle-7 snapshots attribute recovered birthdays to their exact profiles", t => {
+  for (const build of [3693609, 3712181]) {
+    checkConfig(t, { clientBuildProfile: "auto", eveBirthday: 123456 }, {
+      EVEJS_CLIENT_BUILD_PROFILE: `frontier-${build}`, EVEJS_EVE_BIRTHDAY: "42",
+    }, `
+      assert.equal(config.clientBuild, ${build});
+      assert.equal(config.eveBirthday, 170472);
+      assert.equal(snapshot.resolvedConfig.eveBirthday, 170472);
+      assert.equal(snapshot.sources.eveBirthday, "profile");
+      assert.equal(snapshot.fileConfig.eveBirthday, 123456);
+      assert.equal(snapshot.buildProfile.id, "frontier-${build}");
+    `);
+  }
 });
 
 test("environment auto selection disables a file profile without inheriting its resolved identity", t => {

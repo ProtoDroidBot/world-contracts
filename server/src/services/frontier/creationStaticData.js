@@ -34,6 +34,16 @@ function getIndexes() {
             parts: indexRows(TABLE.CREATION_PARTS),
             templates: indexRows(TABLE.CREATION_TEMPLATES),
         };
+        const repair = require("./remoteRepair3712181Static").getRemoteRepair3712181Data();
+        if (repair) {
+            indexes.templates.set(repair.creationTemplate.typeID, repair.creationTemplate);
+            for (const row of Object.values(repair.creationModules))
+                indexes.modules.set(row.typeID, row);
+            for (const row of Object.values(repair.creationParts))
+                indexes.parts.set(row.typeID, row);
+            for (const [name, row] of Object.entries(repair.hardpointTypes))
+                indexes.hardpointTypes.set(name, row);
+        }
     }
     return indexes;
 }

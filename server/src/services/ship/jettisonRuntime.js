@@ -3,14 +3,13 @@ Object.defineProperty(exports, "__esModule", { value: true });
 const path = require("path");
 const log = require(path.join(__dirname, "../../utils/logger"));
 const { ITEM_FLAGS, findItemById, createSpaceItemForCharacter, moveItemToLocation, moveItemsToLocations, removeInventoryItem, listContainerItems, } = require(path.join(__dirname, "../inventory/itemStore"));
-const { resolveItemByName, } = require(path.join(__dirname, "../inventory/itemTypeRegistry"));
-const { isDisposableJetcanRecord, } = require(path.join(__dirname, "../inventory/cargoLootAuthority"));
+const { resolveItemByTypeID, } = require(path.join(__dirname, "../inventory/itemTypeRegistry"));
+const { DISPOSABLE_JETCAN_TYPE_ID, isDisposableJetcanRecord, } = require(path.join(__dirname, "../inventory/cargoLootAuthority"));
 const spaceRuntime = require(path.join(__dirname, "../../space/runtime"));
 const { buildChildEntityScopeMetadata, } = require(path.join(__dirname, "../../space/destiny/identity/interactionScope.js"));
 // CCP parity: jetcans last exactly 2 hours from creation, regardless of
 // whether items are added or removed.
 const JETCAN_LIFETIME_MS = 2 * 60 * 60 * 1000;
-const JETCAN_CONTAINER_NAME = "Cargo Container";
 const JETTISON_EFFECT_GUID = "effects.Jettison";
 const JETCAN_DESTRUCTION_EFFECT_ID = 3;
 const JETCAN_REMOVED_JUNK_LOCATION_ID = 10;
@@ -288,14 +287,14 @@ function createJetcanForSession(session, context = {}) {
     if (!characterID || !shipID || !systemID) {
         return { success: false, errorMsg: "INVALID_SESSION" };
     }
-    const containerLookup = resolveItemByName(JETCAN_CONTAINER_NAME);
-    if (!containerLookup.success || !containerLookup.match) {
-        log.warn(`[Jettison] Could not resolve container type "${JETCAN_CONTAINER_NAME}"`);
+    const containerType = resolveItemByTypeID(DISPOSABLE_JETCAN_TYPE_ID);
+    if (!containerType) {
+        log.warn(`[Jettison] Could not resolve disposable container type ${DISPOSABLE_JETCAN_TYPE_ID}`);
         return { success: false, errorMsg: "CONTAINER_TYPE_NOT_FOUND" };
     }
     const shipEntity = spaceRuntime.getEntity(session, shipID);
     const simTimeMs = spaceRuntime.getSimulationTimeMsForSession(session, Date.now());
-    const createResult = createSpaceItemForCharacter(characterID, systemID, containerLookup.match, {
+    const createResult = createSpaceItemForCharacter(characterID, systemID, containerType, {
         ...buildNearbySpawnState(shipEntity, 275),
         createdAtMs: simTimeMs,
         expiresAtMs: simTimeMs + JETCAN_LIFETIME_MS,
@@ -566,6 +565,7 @@ function jettisonItemQuantitiesFromSourceForSession(session, rawMoves, options =
     };
 }
 module.exports = {
+    createJetcanForSession,
     JETCAN_LIFETIME_MS,
     JETTISONABLE_FLAG_IDS,
     jettisonItemQuantitiesFromSourceForSession,

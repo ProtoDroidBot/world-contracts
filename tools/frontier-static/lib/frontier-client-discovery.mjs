@@ -7,9 +7,13 @@ const REQUIRED_BUILD_FILES = Object.freeze({
     codeArchive: "code.ccp",
     manifest: "manifest.dat",
     resourceIndex: "resfileindex.txt",
-    mapObjects: path.join("bin64", "staticdata", "mapObjects.db"),
     caBundle: path.join("bin64", "cacert.pem"),
     certifiCaBundle: path.join("bin64", "packages", "certifi", "cacert.pem"),
+});
+// Recent clients receive geography from the server. Older clients can also
+// predate the collision bundle. Each extractor checks the assets it consumes.
+const OPTIONAL_BUILD_FILES = Object.freeze({
+    mapObjects: path.join("bin64", "staticdata", "mapObjects.db"),
     collisionBundle: path.join("bin64", "bundle.collision"),
 });
 function isDirectory(candidate) {
@@ -77,6 +81,17 @@ function parseNumericIniValue(value, label, { required = false } = {}) {
     return numeric;
 }
 function findCacheRoot(buildRoot, preferredCacheRoot = null) {
+    const channelParent = path.dirname(buildRoot);
+    const channelIndex = path.join(channelParent, `index_${path.basename(buildRoot)}.txt`);
+    if (isFile(channelIndex)) {
+        // The launcher index identifies the installation that owns this channel.
+        // A neighboring installation can have a different cache for the same channel.
+        if (isDirectory(path.join(channelParent, "ResFiles")))
+            return canonicalPath(channelParent);
+        if (isDirectory(path.join(buildRoot, "ResFiles")))
+            return canonicalPath(buildRoot);
+        throw new Error(`No ResFiles tree for indexed Frontier channel: ${channelIndex}`);
+    }
     const candidates = [];
     if (preferredCacheRoot) {
         candidates.push(preferredCacheRoot);
@@ -124,6 +139,12 @@ function validateClientLayout(layout) {
             throw new Error(`Frontier ${name} not found: ${filePath}`);
         }
         files[name] = canonicalPath(filePath);
+    }
+    for (const [name, relativePath] of Object.entries(OPTIONAL_BUILD_FILES)) {
+        const filePath = path.join(buildRoot, relativePath);
+        if (isFile(filePath)) {
+            files[name] = canonicalPath(filePath);
+        }
     }
     const windowsExecutable = path.join(buildRoot, "bin64", "exefile.exe");
     const macExecutable = path.join(buildRoot, "bin64", "exefile");

@@ -26,6 +26,8 @@ const creationControlAuthority = require(path.join(
 ));
 const physicsGunPickup = require(path.join(__dirname, "../../space/physicsGunPickup"));
 const physicsGunMovement = require(path.join(__dirname, "../../space/dungeonPropMovement"));
+const { canEntitiesInteractLocally } = require("../../space/destiny/identity/interactionScope");
+const remoteRepair = require("./data/remoteRepair3712181.json");
 const PHYSICS_GUN_TYPE_ID = 99999;
 
 const SKILL_SHOT_EFFECT_GUID = "effects.SkillShotWeapon";
@@ -79,6 +81,7 @@ const SKILL_SHOT_PROFILES = new Map<number, Record<string, any>>([
     spoolUpMs: 250,
     activationEffectID: 12887,
   }],
+  [remoteRepair.typeID, remoteRepair.profile],
 ]);
 
 function toFiniteNumber(value, fallback = 0) {
@@ -193,8 +196,31 @@ function hasAutoFireContractMarker(value) {
 }
 
 function getProfile(typeID) {
-  const profile = SKILL_SHOT_PROFILES.get(toPositiveInt(typeID, 0));
+  const id = toPositiveInt(typeID, 0);
+  if (id === remoteRepair.typeID) {
+    const config = require("../../config");
+    if (config.clientCompatibilityProfile !== "frontier" || Number(config.clientBuild) !== remoteRepair.build) return null;
+  }
+  const profile = SKILL_SHOT_PROFILES.get(id);
   return profile ? { ...profile } : null;
+}
+
+function resolveRemoteRepairSnapshot(interop, characterID, shipItem, moduleItem, chargeItem) {
+  // Repair has its own assistance effect and does not belong to an offensive
+  // turret family. Reuse the fitted-module Dogma resolver for charge modifiers.
+  const attributes = interop.resolveGenericModuleAttributeOverrides(characterID, shipItem, moduleItem, chargeItem);
+  if (!attributes || !(attributes[83] > 0) || !(attributes[54] > 0) ||
+      !(attributes[73] > 0) || !Number.isFinite(attributes[6]) || attributes[6] < 0) return null;
+  return {
+    effectGUID: SKILL_SHOT_EFFECT_GUID,
+    optimalRange: attributes[54],
+    durationMs: attributes[73],
+    capNeed: attributes[6],
+    repairAmount: attributes[83],
+    moduleAttributes: attributes,
+    chargeMode: "ammo",
+    chargeQuantity: Number(chargeItem.stacksize ?? chargeItem.quantity),
+  };
 }
 
 function getModuleAttribute(snapshot, attributeID, fallback = 0) {
@@ -259,11 +285,17 @@ function resolveActiveShipID(session) {
 }
 
 function notifySkillShot(session, name, payload: any[] = []) {
-  if (!session || typeof session.sendNotification !== "function") {
+  if (!session || session._characterControlDisconnected || session.socket?.destroyed ||
+      typeof session.sendNotification !== "function") {
     return false;
   }
-  session.sendNotification(name, "clientID", payload);
-  return true;
+  try {
+    session.sendNotification(name, "clientID", payload);
+    return true;
+  } catch (error) {
+    log.warn(`[SkillShot] ${name} notification failed: ${error.message}`);
+    return false;
+  }
 }
 
 function mapFailureKey(errorMsg, options: Record<string, any> = {}) {
@@ -428,6 +460,17 @@ class SkillShotRuntime {
     if (!moduleItem || !profile || profile.mode !== expectedMode) {
       return failure("UNSUPPORTED_SKILL_SHOT");
     }
+    const repair = moduleItem.typeID === remoteRepair.typeID;
+    const characterID = toPositiveInt(session.characterID || session.charid);
+    if (repair && (!characterID || session._characterControlDisconnected || session.socket?.destroyed ||
+      session.stationid || session.stationid2 || entity.kind !== "ship" || entity.session !== session ||
+      entity.conditionState?.damage >= 1 || entity.pendingDock || entity.mode === "WARP" || entity.pendingWarp ||
+      entity.cloaked || entity.isCloaked > 0 || entity.cloakMode > 0 || entity.stargateJumpCloak ||
+      moduleItem.flagID !== require("./creationRuntime").CREATION_FITTING_FLAG_ID ||
+      moduleItem.ownerID !== characterID || moduleItem.locationID !== entity.itemID ||
+      (state.repairScene && (state.repairScene !== scene || state.repairShipID !== entity.itemID)))) {
+      return failure("REPAIR_MODULE_UNAVAILABLE");
+    }
     if (
       typeof interop.isEffectivelyOnlineModule === "function" &&
       interop.isEffectivelyOnlineModule(moduleItem) !== true
@@ -440,12 +483,16 @@ class SkillShotRuntime {
     if (!chargeItem || toPositiveInt(chargeItem.typeID, 0) <= 0) {
       return failure("NO_CHARGE");
     }
+    if (repair && (chargeItem.typeID !== remoteRepair.charge.typeID || chargeItem.ownerID !== characterID ||
+      chargeItem.locationID !== moduleItem.itemID || chargeItem.flagID !== require("./creationChargeRuntime").CREATION_MODULE_CHARGE_FLAG_ID)) {
+      return failure("NO_CHARGE");
+    }
     const shipItem = typeof interop.getEntityRuntimeShipItem === "function"
       ? interop.getEntityRuntimeShipItem(entity)
       : null;
-    const weaponSnapshot = typeof interop.buildWeaponSnapshotForEntity === "function"
-      ? interop.buildWeaponSnapshotForEntity(entity, moduleItem, chargeItem, { shipItem })
-      : null;
+    const weaponSnapshot = repair
+      ? resolveRemoteRepairSnapshot(interop, characterID, shipItem, moduleItem, chargeItem)
+      : interop.buildWeaponSnapshotForEntity?.(entity, moduleItem, chargeItem, { shipItem });
     if (!weaponSnapshot) {
       return failure("UNSUPPORTED_SKILL_SHOT");
     }
@@ -487,7 +534,7 @@ class SkillShotRuntime {
     });
   }
 
-  _traceShot(scene, sourceEntity, direction, maxRange) {
+  _traceShot(scene, sourceEntity, direction, maxRange, localScopeOnly = false) {
     const normalizedDirection = normalizeDirection(direction);
     const sourcePosition = cloneVector(sourceEntity && sourceEntity.position);
     const range = Math.max(0, toFiniteNumber(maxRange, 0));
@@ -511,7 +558,8 @@ class SkillShotRuntime {
     const end = addVector(start, scaleVector(normalizedDirection, range));
     let earliest = null;
     for (const candidate of this._collision.getSceneCollisionCandidates(scene)) {
-      if (!this._collision.canEntitiesCollide(sourceEntity, candidate)) {
+      if (!this._collision.canEntitiesCollide(sourceEntity, candidate) ||
+          (localScopeOnly && !canEntitiesInteractLocally(sourceEntity, candidate))) {
         continue;
       }
       const candidatePosition = cloneVector(candidate && candidate.position);
@@ -565,7 +613,7 @@ class SkillShotRuntime {
       moduleTypeID: toPositiveInt(moduleItem.typeID, 0),
       targetID,
       chargeTypeID: toPositiveInt(chargeItem && chargeItem.typeID, 0) || null,
-      isOffensive: true,
+      isOffensive: moduleItem.typeID !== remoteRepair.typeID,
       start: active === true,
       active: active === true,
       duration: resolveCycleDurationMs(weaponSnapshot),
@@ -575,6 +623,9 @@ class SkillShotRuntime {
         targetBallID: targetID,
         resolvedTargetBallID: targetID,
         endpointMode: targetID ? "hit" : "miss",
+        ...(moduleItem.typeID === remoteRepair.typeID ? {
+          aimDirection: [trace.direction.x, trace.direction.y, trace.direction.z],
+        } : {}),
         ...(heldBeam ? { beamStateID: toPositiveInt(moduleItem.itemID, 0) } : {}),
       },
     };
@@ -585,16 +636,25 @@ class SkillShotRuntime {
     if (!scene || typeof scene.broadcastSpecialFx !== "function") {
       return null;
     }
-    return scene.broadcastSpecialFx(
-      entity.itemID,
-      String(weaponSnapshot.effectGUID || SKILL_SHOT_EFFECT_GUID),
-      this._buildFxOptions(context, trace, active, heldBeam),
-      entity,
-    );
+    try {
+      return scene.broadcastSpecialFx(
+        entity.itemID,
+        String(weaponSnapshot.effectGUID || SKILL_SHOT_EFFECT_GUID),
+        this._buildFxOptions(context, trace, active, heldBeam),
+        entity,
+      );
+    } catch (error) {
+      log.warn(`[SkillShot] FX broadcast for module ${context.moduleItem.itemID} failed: ${error.message}`);
+      return null;
+    }
   }
 
   _consumeShotResources(context, nowMs) {
     const { entity, moduleItem, chargeItem, weaponSnapshot, interop } = context;
+    if (moduleItem.typeID === remoteRepair.typeID) {
+      const result = interop.consumeRemoteRepairResources(entity, moduleItem, chargeItem, weaponSnapshot.capNeed, nowMs);
+      return result.success ? result : failure(result.errorMsg);
+    }
     const previousCapacitorAmount = typeof interop.getEntityCapacitorAmount === "function"
       ? interop.getEntityCapacitorAmount(entity)
       : null;
@@ -635,6 +695,16 @@ class SkillShotRuntime {
   _applyHit(context, trace, nowMs, options: Record<string, any> = {}) {
     const { scene, entity, moduleItem, chargeItem, weaponSnapshot, interop } = context;
     const targetEntity = trace && trace.entity;
+    if (moduleItem.typeID === remoteRepair.typeID) {
+      const requestedHP = weaponSnapshot.repairAmount * options.damageMultiplier;
+      const appliedHP = targetEntity ? interop.applyRemoteHullRepair(scene, entity, targetEntity, requestedHP, nowMs) : 0;
+      // The HUD scales share by 100. A partially damaged or repair-impeded
+      // receiver can accept less than the amount the source generated.
+      const share = appliedHP > 0 ? Math.min(1, appliedHP / requestedHP) : null;
+      notifySkillShot(options.session, "OnRemoteRepairBeamTick", [moduleItem.itemID,
+        share === null ? null : targetEntity.itemID, share === null ? null : { type: "real", value: share }]);
+      return { appliedHP };
+    }
     if (moduleItem.typeID === PHYSICS_GUN_TYPE_ID) {
       if (!targetEntity) return { damageResult: null, destroyResult: null };
       const contactPoint = cloneVector(trace.contactPoint || trace.endpoint);
@@ -819,17 +889,18 @@ class SkillShotRuntime {
         context.entity,
         state.direction,
         context.weaponSnapshot.optimalRange,
+        context.moduleItem.typeID === remoteRepair.typeID,
       );
       hitResult = this._applyHit(context, trace, nowMs, {
         session,
         heldState: state,
-      damageMultiplier: expectedMode === "held_beam"
-        ? resolveHeldBeamDamageMultiplier(
-            context.weaponSnapshot,
-            options.rampStartedAtMs,
-            nowMs,
-          )
-        : 1,
+        damageMultiplier: expectedMode === "held_beam"
+          ? resolveHeldBeamDamageMultiplier(
+              context.weaponSnapshot,
+              options.rampStartedAtMs,
+              nowMs,
+            )
+          : 1,
       });
     }
     this._cooldowns.set(
@@ -1040,6 +1111,11 @@ class SkillShotRuntime {
       state.timer = null;
     }
     if (state.lastEffect) {
+      if (state.repairScene && state.succeeded) {
+        const { cooldownKey, weaponSnapshot } = state.lastEffect.context;
+        const reactivation = getModuleAttribute(weaponSnapshot, ATTRIBUTE_REACTIVATION_DELAY, 0);
+        this._cooldowns.set(cooldownKey, Math.max(this._cooldowns.get(cooldownKey) || 0, this._now() + reactivation));
+      }
       this._broadcastEffect(
         state.lastEffect.context,
         state.lastEffect.trace,
@@ -1047,6 +1123,9 @@ class SkillShotRuntime {
         true,
       );
       state.lastEffect = null;
+    }
+    if (state.repairScene && !session._characterControlDisconnected && !session.socket?.destroyed) {
+      notifySkillShot(session, "OnRemoteRepairBeamTick", [state.moduleID, null, null]);
     }
     if (state.grabbedWorldEntityID) {
       try {
@@ -1085,19 +1164,27 @@ class SkillShotRuntime {
         this._stopHeldState(session, state);
         return;
       }
-      const result = this._executeShot(
-        session,
-        state,
-        "held_beam",
-        {
+      let result;
+      try {
+        result = this._executeShot(session, state, "held_beam", {
           checkCooldown: false,
           broadcast: state.lastEffect === null,
           rampStartedAtMs: state.rampStartedAtMs,
-        },
-      );
+        });
+      } catch (error) {
+        log.warn(`[SkillShot] held cycle for module ${state.moduleID} failed: ${error.message}`);
+        this._stopHeldState(session, state, { failure: failure("HELD_CYCLE_FAILED") });
+        return;
+      }
       if (!result.success) {
         this._stopHeldState(session, state, { failure: result });
         return;
+      }
+      if (state.repairScene && state.lastEffect &&
+          state.lastEffect.trace.entity?.itemID !== result.data.trace.entity?.itemID) {
+        // Ships can cross a stationary reticle between aim updates.
+        this._broadcastEffect(state.lastEffect.context, state.lastEffect.trace, false, true);
+        this._broadcastEffect(result.data.context, result.data.trace, true, true);
       }
       state.lastEffect = {
         context: result.data.context,
@@ -1149,6 +1236,8 @@ class SkillShotRuntime {
       );
       preparedStates.push({
         ...state,
+        ...(contextResult.data.moduleItem.typeID === remoteRepair.typeID
+          ? { repairScene: contextResult.data.scene, repairShipID: contextResult.data.entity.itemID } : {}),
         lastAimUpdateMs: this._now(),
         rampStartedAtMs: 0,
         lastEffect: null,
@@ -1216,6 +1305,7 @@ class SkillShotRuntime {
           contextResult.data.entity,
           current.direction,
           contextResult.data.weaponSnapshot.optimalRange,
+          current.repairScene != null,
         );
         if (current.lastEffect) {
           this._broadcastEffect(

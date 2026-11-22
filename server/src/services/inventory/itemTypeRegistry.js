@@ -82,6 +82,15 @@ function addEntry(registry, entry) {
         !normalizedEntry.name) {
         return;
     }
+    const previous = registry.byTypeID.get(normalizedEntry.typeID);
+    if (previous) {
+        const oldName = normalizeItemName(previous.name);
+        const remaining = (registry.byName.get(oldName) || []).filter(row => row.typeID !== previous.typeID);
+        if (remaining.length)
+            registry.byName.set(oldName, remaining);
+        else
+            registry.byName.delete(oldName);
+    }
     registry.byTypeID.set(normalizedEntry.typeID, normalizedEntry);
     const normalizedName = normalizeItemName(normalizedEntry.name);
     if (!normalizedName) {
@@ -90,10 +99,7 @@ function addEntry(registry, entry) {
     if (!registry.byName.has(normalizedName)) {
         registry.byName.set(normalizedName, []);
     }
-    const entries = registry.byName.get(normalizedName);
-    if (!entries.some((candidate) => candidate.typeID === normalizedEntry.typeID)) {
-        entries.push(normalizedEntry);
-    }
+    registry.byName.get(normalizedName).push(normalizedEntry);
 }
 function buildFallbackRegistry() {
     const registry = createRegistry();
@@ -124,7 +130,21 @@ function loadRegistry() {
         return cachedRegistry;
     }
     const dbRegistry = loadDbRegistry();
-    if (Number(require("../../config").clientBuild) === 3640684) {
+    const config = require("../../config");
+    if (config.clientCompatibilityProfile === "frontier" && Number(config.clientBuild) === 3712181) {
+        const registry = dbRegistry || buildFallbackRegistry();
+        const chemistry = require("../frontier/data/chemistry3712181.json");
+        for (const entry of chemistry.types) {
+            addEntry(registry, { ...registry.byTypeID.get(entry.typeID), ...entry,
+                defaultMaterialDensity: chemistry.defaultProperties[entry.typeID]?.[4] });
+        }
+        for (const entry of require("../frontier/data/remoteRepair3712181.json").inventoryTypes) {
+            addEntry(registry, { ...registry.byTypeID.get(entry.typeID), ...entry });
+        }
+        cachedRegistry = registry;
+        return registry;
+    }
+    if (Number(config.clientBuild) === 3640684) {
         const registry = dbRegistry || buildFallbackRegistry();
         for (const catalog of [require("../frontier/progressionCatalog3640684.json"), require("../frontier/data/economy3640684.json"), require("../../space/compositeMiningCatalog3640684.json")]) {
             for (const entry of catalog.types || [])

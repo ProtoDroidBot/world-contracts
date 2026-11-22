@@ -195,10 +195,10 @@ function validateNpcFacility(facility, facilityID, options: Record<string, any> 
   }
 }
 
-function validateFacility(session, facilityID, options: Record<string, any> = {}) {
+function validateFacility(session, facilityID, options: Record<string, any> = {}, isFacilityType = blueprints.isIndustryFacilityType) {
   const characterID = positiveInteger(session?.characterID || session?.charid);
   const facility = itemStore.findItemById(positiveInteger(facilityID));
-  if (!facility || !blueprints.isIndustryFacilityType(facility.typeID)) return fail("FACILITY_NOT_FOUND");
+  if (!facility || !isFacilityType(facility.typeID)) return fail("FACILITY_NOT_FOUND");
   const npcAccess = validateNpcFacility(facility, facilityID, options);
   if (npcAccess) return npcAccess;
   const hosted = validateCreationHostedFacility(session, facility, facilityID, options);

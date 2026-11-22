@@ -1,7 +1,24 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { REQUIRED_RESOURCES, parseArgs, selectBuild, } from "../extract-frontier-static.mjs";
+import { REQUIRED_RESOURCES, buildRequest, parseArgs, selectBuild, } from "../extract-frontier-static.mjs";
+test("combined extraction reports missing geography and collision inputs before resolving cache files", t => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "frontier-extraction-layout-"));
+    t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+    const resourceIndex = path.join(root, "resfileindex.txt");
+    fs.writeFileSync(resourceIndex, `${REQUIRED_RESOURCES.types},ab/cd,unused,7,7\n`);
+    const selected = { build: 3712181, files: { resourceIndex }, resFilesRoot: path.join(root, "ResFiles") };
+    assert.throws(() => buildRequest(selected, root), error => {
+        assert.ok(error instanceof Error);
+        assert.match(error.message, /build 3712181 is recognized/);
+        assert.match(error.message, /bin64\/staticdata\/mapObjects\.db/);
+        assert.match(error.message, /bin64\/bundle\.collision/);
+        assert.ok(error.message.includes(REQUIRED_RESOURCES.systems));
+        return true;
+    });
+});
 test("the Frontier snapshot includes deployable component authority", () => {
     assert.equal(REQUIRED_RESOURCES.spaceComponentsByType, "res:/staticdata/spacecomponentsbytype.fsdbinary");
 });

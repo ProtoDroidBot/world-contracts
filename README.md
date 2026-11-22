@@ -57,7 +57,7 @@ for the complete native Windows sequence from no running server or synchronized
 world through client launch, including dApp dependencies, HTTPS, and shutdown.
 
 The [server build-profile scaffold](docs/client-builds/server-profiles.md)
-adds exact selection for 20 registered builds, their observed client feature sets,
+adds exact selection for 21 registered builds, their observed client feature sets,
 and separate server-capability gates. The default `auto` setting preserves
 existing launch configuration; historical compatibility still needs validation.
 
@@ -69,9 +69,10 @@ Initial setup and `FrontierWorld.ps1 up`, `restart`, or `sync` prepare the priva
 bridge configuration automatically for the selected build. The manual
 `frontier:convert-evm` command remains available for custom configurations.
 
-The current [Stillness 3712181 port plan](docs/FRONTIER_BUILD_3712181_PORT_PLAN.md)
-uses the implemented 3693609 client as its comparison baseline and carries the
-3551616 FSD geography forward into a separate Windows candidate.
+Stillness 3712181 now has exact client discovery, a verified 949-file protobuf
+export, and a selectable `frontier-3712181` server identity. Digital Chemistry
+supports the target's 205 facility-assigned recipes through ship modules and
+smart assemblies. Windows client staging and native login are pending. [Port status and commands](docs/FRONTIER_BUILD_3712181_PORT_PLAN.md)
 
 The [3693609 port plan](docs/FRONTIER_BUILD_3693609_PORT_PLAN.md) covers the supplied
 Stillness cycle-7 client, exact-build staging and protocol work, target catalogs,

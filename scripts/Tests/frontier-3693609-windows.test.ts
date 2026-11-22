@@ -49,9 +49,10 @@ function identityReport(result) {
   return JSON.parse(result.stdout.trim().split(/\r?\n/).at(-1));
 }
 
-test("Windows launcher selects catalog identities for 3693609 and historical Sui/EVM builds", { skip: !canRunPowerShell }, t => {
+test("Windows launcher selects exact cycle-7 and historical Sui/EVM identities", { skip: !canRunPowerShell }, t => {
   const root = fixture(t);
   for (const [build, codename, legacyEvm] of [
+    [3712181, "cycle-7", false],
     [3693609, "cycle-7", false],
     [3640684, "cycle-7", false],
     [3572727, "demo-tool-v2", false],

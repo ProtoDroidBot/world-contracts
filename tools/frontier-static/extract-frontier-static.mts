@@ -270,17 +270,26 @@ function buildRequest(selected, clientRoot) {
   const entries = readResourceIndex(indexPath);
   const resFilesRoot = selected.resFilesRoot;
   const resources: Record<string, any> = {};
+  const mapObjectsPath = selected.files.mapObjects;
+  const collisionBundlePath = selected.files.collisionBundle;
+  const missing = Object.values(REQUIRED_RESOURCES).filter(logicalPath => !entries.has(logicalPath));
+  if (!collisionBundlePath || !fs.statSync(collisionBundlePath, { throwIfNoEntry: false })?.isFile()) {
+    missing.unshift("bin64/bundle.collision");
+  }
+  if (!mapObjectsPath || !fs.statSync(mapObjectsPath, { throwIfNoEntry: false })?.isFile()) {
+    missing.unshift("bin64/staticdata/mapObjects.db");
+  }
+  if (missing.length) {
+    throw new Error(
+      `Frontier build ${selected.build} is recognized, but the combined static extractor requires ` +
+      `inputs absent from this layout: ${missing.join(", ")}.`,
+    );
+  }
 
   for (const [key, logicalPath] of Object.entries(REQUIRED_RESOURCES)) {
     resources[key] = resolveIndexedResource(entries, logicalPath, resFilesRoot);
   }
 
-  const mapObjectsPath = selected.files.mapObjects;
-  if (!fs.existsSync(mapObjectsPath) || !fs.statSync(mapObjectsPath).isFile()) {
-    throw new Error(`Frontier mapObjects database not found: ${mapObjectsPath}`);
-  }
-
-  const collisionBundlePath = selected.files.collisionBundle;
   const collisionBundle = inspectCollisionBundle(collisionBundlePath);
 
   const main = selected.startIni;

@@ -21,6 +21,7 @@ const {
   currentFileTime,
 } = require(path.join(__dirname, "../_shared/serviceHelpers"));
 const {
+  emitItemsChangedBatchForSession,
   syncChargeGodmaPrimeForSession,
   syncInventoryItemForSession,
 } = require(path.join(__dirname, "../character/characterState"));
@@ -617,28 +618,30 @@ function normalizeAmmoItemIDs(value) {
   return itemIDs.length > 0 ? itemIDs : null;
 }
 
-function resolveReloadSources(resolved, requestedTypeID, ammoItemIDs, neededQuantity) {
+function resolveReloadSources(resolved, requestedTypeID, ammoItemIDs, neededQuantity, focusedRepair = false) {
   const sourceItems: any[] = [];
   let availableQuantity = 0;
   for (const itemID of ammoItemIDs) {
     const item = itemStore.findItemById(itemID);
-    const quantity = itemQuantity(item);
+    const variant = focusedRepair && item?.singleton === 1 ? item.chemistryVariant : null;
+    const quantity = variant ? toPositiveSafeInteger(variant.quantity) : itemQuantity(item);
     if (
       !item ||
       toPositiveSafeInteger(item.ownerID) !== resolved.characterID ||
       toPositiveSafeInteger(item.locationID) !== resolved.creationID ||
       Number(item.flagID) !== itemStore.ITEM_FLAGS.CARGO_HOLD ||
       !isLoadableCategory(item) ||
-      Number(item.singleton) !== 0 ||
+      (Number(item.singleton) !== 0 && !variant) ||
+      (variant && (variant.properties?.[142] !== 1 || Object.keys(variant.properties).length !== 1)) ||
       toPositiveSafeInteger(item.typeID) !== requestedTypeID ||
       quantity <= 0
     ) {
       return { success: false as const, errorMsg: "CREATION_CHARGE_SOURCE_INVALID" };
     }
-    sourceItems.push({ item, quantity });
+    sourceItems.push({ item, quantity, variant });
     availableQuantity += quantity;
   }
-  if (availableQuantity < neededQuantity) {
+  if (!focusedRepair && availableQuantity < neededQuantity) {
     return { success: false as const, errorMsg: "CREATION_CHARGE_SOURCE_INSUFFICIENT" };
   }
 
@@ -649,10 +652,34 @@ function resolveReloadSources(resolved, requestedTypeID, ammoItemIDs, neededQuan
       break;
     }
     const quantity = Math.min(remaining, source.quantity);
-    moveRequests.push({ itemID: source.item.itemID, quantity });
+    moveRequests.push({ itemID: source.item.itemID, quantity,
+      ...(source.variant ? { chemistryDebit: { availableQuantity: source.quantity, properties: source.variant.properties } } : {}) });
     remaining -= quantity;
   }
-  return { success: true as const, data: { moveRequests } };
+  return { success: true as const, data: { moveRequests, quantity: neededQuantity - remaining } };
+}
+
+// Earlier chemistry jobs stored multiple Focused Repair Charges in one variant
+// row. Its only authored property is a fixed mass of 1. The magazine and the
+// native HUD use ordinary integer charge stacks. Debit and reload together.
+function loadCraftedRepairCharge(resolved, moveRequests, quantity, chargeTypeID) {
+  const result = itemStore.applyInventoryTransactionWithAtomicRows({
+    characterID: resolved.characterID,
+    sourceLocationIDs: [resolved.creationID],
+    sourceFlagIDs: [itemStore.ITEM_FLAGS.CARGO_HOLD],
+    destinationLocationID: resolved.moduleItemID,
+    destinationFlagID: CREATION_MODULE_CHARGE_FLAG_ID,
+    consumptions: moveRequests.map(move => ({ ...move, typeID: chargeTypeID })),
+    grants: [{ typeID: chargeTypeID, quantity }],
+    getDestinationCapacity: () => resolved.moduleItem.capacity,
+  });
+  if (!result.success) return result;
+  try {
+    for (const change of result.data.changes) emitItemsChangedBatchForSession(resolved.session, [change]);
+  } catch (error) {
+    log.warn(`[CreationCharge] Repair magazine reloaded but inventory notification failed: ${error.message}`);
+  }
+  return { success: true, data: { destinationItem: result.data.grantedItems[0], changes: [] } };
 }
 
 function reloadCreationModule(context) {
@@ -728,11 +755,17 @@ function reloadCreationModule(context) {
   if (neededQuantity <= 0) {
     return { success: false as const, errorMsg: "CREATION_CHARGE_STATE_INVALID" };
   }
+  const repair = require("./remoteRepair3712181Static").getRemoteRepair3712181Data();
+  const focusedRepair = repair != null && resolved.moduleTypeID === repair.typeID && requestedTypeID === repair.charge.typeID;
+  if (focusedRepair && resolved.loadedItem && !retainedQuantity) {
+    return { success: false as const, errorMsg: "CREATION_CHARGE_STATE_INVALID" };
+  }
   const sources = resolveReloadSources(
     resolved,
     requestedTypeID,
     ammoItemIDs,
     neededQuantity,
+    focusedRepair,
   );
   if (sources.success === false) {
     return sources;
@@ -743,8 +776,8 @@ function reloadCreationModule(context) {
   );
   const outgoingCargoVolume = Math.max(
     0,
-    itemStore.getInventoryItemUnitVolume(requestedCharge),
-  ) * neededQuantity;
+    focusedRepair ? itemStore.getItemMetadata(requestedTypeID).volume : itemStore.getInventoryItemUnitVolume(requestedCharge),
+  ) * sources.data.quantity;
   const incomingCargoVolume = resolved.loadedItem && loadedTypeID !== requestedTypeID
     ? Math.max(
         0,
@@ -763,38 +796,40 @@ function reloadCreationModule(context) {
   const launchBayReadyAtMs = isLaunchBayModule(resolved.moduleItem)
     ? nowMs + getReloadTimeMs(resolved.moduleItem)
     : 0;
-  const mutation = itemStore.moveItemStacksToLocation(
-    sources.data.moveRequests,
-    resolved.moduleItemID,
-    CREATION_MODULE_CHARGE_FLAG_ID,
-    {
-      destinationItemID:
-        loadedTypeID === requestedTypeID && resolved.loadedItem
-          ? resolved.loadedItem.itemID
-          : 0,
-      moveOptions: { affectsFitting: true },
-      preMoves:
-        resolved.loadedItem && loadedTypeID !== requestedTypeID
-          ? [{
-              destinationFlagID: itemStore.ITEM_FLAGS.CARGO_HOLD,
-              destinationLocationID: resolved.creationID,
-              itemID: resolved.loadedItem.itemID,
-              quantity: resolved.loadedQuantity,
-            }]
-          : [],
-      ...(isLaunchBayModule(resolved.moduleItem)
-        ? {
-          flush: true,
-          updateItemID: resolved.moduleItemID,
-          updateItem: (currentItem) => withLaunchBayReadyAt(
-            currentItem,
-            launchBayReadyAtMs,
-            isCreationModuleOnline(resolved.moduleItem),
-          ),
-        }
-        : {}),
-    },
-  );
+  const mutation = sources.data.moveRequests.some(move => move.chemistryDebit)
+    ? loadCraftedRepairCharge(resolved, sources.data.moveRequests, sources.data.quantity, requestedTypeID)
+    : itemStore.moveItemStacksToLocation(
+      sources.data.moveRequests,
+      resolved.moduleItemID,
+      CREATION_MODULE_CHARGE_FLAG_ID,
+      {
+        destinationItemID:
+          loadedTypeID === requestedTypeID && resolved.loadedItem
+            ? resolved.loadedItem.itemID
+            : 0,
+        moveOptions: { affectsFitting: true },
+        preMoves:
+          resolved.loadedItem && loadedTypeID !== requestedTypeID
+            ? [{
+                destinationFlagID: itemStore.ITEM_FLAGS.CARGO_HOLD,
+                destinationLocationID: resolved.creationID,
+                itemID: resolved.loadedItem.itemID,
+                quantity: resolved.loadedQuantity,
+              }]
+            : [],
+        ...(isLaunchBayModule(resolved.moduleItem)
+          ? {
+            flush: true,
+            updateItemID: resolved.moduleItemID,
+            updateItem: (currentItem) => withLaunchBayReadyAt(
+              currentItem,
+              launchBayReadyAtMs,
+              isCreationModuleOnline(resolved.moduleItem),
+            ),
+          }
+          : {}),
+      },
+    );
   if (!mutation.success) {
     return mutation;
   }
@@ -809,7 +844,7 @@ function reloadCreationModule(context) {
   return {
     success: true as const,
     data: {
-      qty: maximumQuantity,
+      qty: retainedQuantity + sources.data.quantity,
       serverTime: getReadyFileTime(
         resolved.session,
         mutation.data.updatedItem || resolved.moduleItem,

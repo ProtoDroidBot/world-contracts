@@ -25,6 +25,7 @@ registerCreationLaunchBayAbilityHandler();
 registerIffAbilityHandlers();
 registerScanningAbilityHandlers();
 registerCreationIndustryAbilityHandlers();
+require("./creationDigitalChemistryAbilities").registerCreationDigitalChemistryAbilities();
 registerCreationActiveModuleAbilityHandlers();
 const CREATION_ERROR_CLASS = "frontier.creation.common.errors.CreationError";
 const CREATION_ERROR_GENERIC = "CreationError_Generic";

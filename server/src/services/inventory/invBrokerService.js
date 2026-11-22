@@ -4883,6 +4883,50 @@ class InvBrokerService extends BaseService {
     Handle_GetItemByID(args, session) {
         return this.Handle_GetItem(args, session);
     }
+    Handle_GetVariantDetails(args, session) {
+        const config = require("../../config");
+        if (config.clientCompatibilityProfile !== "frontier" || Number(config.clientBuild) !== 3712181)
+            return null;
+        const characterID = this._getCharacterId(session);
+        const request = args?.[0];
+        const ids = request?.type === "list" ? request.items : request;
+        if (!characterID || !Array.isArray(ids) || ids.length > 1000)
+            return buildDict([]);
+        const catalog = require("../frontier/data/chemistry3712181.json");
+        const { getChemistryMaterialFacts } = require("../frontier/digitalChemistry3712181Plan");
+        const { createHash } = require("node:crypto");
+        const entries = [];
+        const seen = new Set();
+        for (const rawID of ids) {
+            if (typeof rawID !== "number" && typeof rawID !== "bigint")
+                continue;
+            const id = Number(rawID);
+            if (!Number.isSafeInteger(id) || id <= 0 || seen.has(id))
+                continue;
+            seen.add(id);
+            const item = findItemById(id);
+            if (!item || Number(item.ownerID) !== characterID)
+                continue;
+            const facts = getChemistryMaterialFacts(catalog, item);
+            if (!facts)
+                continue;
+            // Variant identity follows the material type and its ordered property
+            // vector, so splitting a stack or consuming quantity preserves identity.
+            const properties = Object.entries(facts.properties)
+                .map(([key, value]) => [Number(key), value])
+                .sort(([a], [b]) => a - b);
+            const digest = createHash("sha256").update(JSON.stringify([facts.type_id, properties])).digest();
+            const variantID = digest.readBigUInt64BE() & 0x7fffffffffffffffn;
+            entries.push([id, buildDict([
+                    ["type_id", facts.type_id],
+                    ["variant_id", variantID || 1n],
+                    ["quantity_kind", facts.quantity_kind],
+                    ["quantity", facts.quantity_kind === "continuous" ? { type: "real", value: facts.quantity } : facts.quantity],
+                    ["properties", buildDict(properties.map(([key, value]) => [key, { type: "real", value }]))],
+                ])]);
+        }
+        return buildDict(entries);
+    }
     Handle_GetItems(args, session) {
         const ids = args && args.length > 0 && Array.isArray(args[0]) ? args[0] : [];
         this._traceInventory("GetItems", session, { args });

@@ -10,10 +10,10 @@ const {
   listContainerItems,
 } = require(path.join(__dirname, "../inventory/itemStore"));
 const {
-  resolveItemByName,
+  resolveItemByTypeID,
 } = require(path.join(__dirname, "../inventory/itemTypeRegistry"));
 const {
-  isDisposableJetcanRecord,
+  DISPOSABLE_JETCAN_TYPE_ID, isDisposableJetcanRecord,
 } = require(path.join(__dirname, "../inventory/cargoLootAuthority"));
 const spaceRuntime = require(path.join(__dirname, "../../space/runtime"));
 const {
@@ -27,7 +27,6 @@ const {
 // whether items are added or removed.
 const JETCAN_LIFETIME_MS = 2 * 60 * 60 * 1000;
 
-const JETCAN_CONTAINER_NAME = "Cargo Container";
 const JETTISON_EFFECT_GUID = "effects.Jettison";
 const JETCAN_DESTRUCTION_EFFECT_ID = 3;
 const JETCAN_REMOVED_JUNK_LOCATION_ID = 10;
@@ -364,9 +363,9 @@ function createJetcanForSession(session, context: Record<string, any> = {}) {
     return { success: false as const, errorMsg: "INVALID_SESSION" };
   }
 
-  const containerLookup = resolveItemByName(JETCAN_CONTAINER_NAME);
-  if (!containerLookup.success || !containerLookup.match) {
-    log.warn(`[Jettison] Could not resolve container type "${JETCAN_CONTAINER_NAME}"`);
+  const containerType = resolveItemByTypeID(DISPOSABLE_JETCAN_TYPE_ID);
+  if (!containerType) {
+    log.warn(`[Jettison] Could not resolve disposable container type ${DISPOSABLE_JETCAN_TYPE_ID}`);
     return { success: false as const, errorMsg: "CONTAINER_TYPE_NOT_FOUND" };
   }
 
@@ -375,7 +374,7 @@ function createJetcanForSession(session, context: Record<string, any> = {}) {
   const createResult = createSpaceItemForCharacter(
     characterID,
     systemID,
-    containerLookup.match,
+    containerType,
     {
       ...buildNearbySpawnState(shipEntity, 275),
       createdAtMs: simTimeMs,
@@ -712,6 +711,7 @@ function jettisonItemQuantitiesFromSourceForSession(
 }
 
 module.exports = {
+  createJetcanForSession,
   JETCAN_LIFETIME_MS,
   JETTISONABLE_FLAG_IDS,
   jettisonItemQuantitiesFromSourceForSession,

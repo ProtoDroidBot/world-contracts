@@ -1,6 +1,6 @@
 # Server build profiles
 
-The server has an exact-build profile catalog with 20 registered Frontier builds
+The server has an exact-build profile catalog with 21 registered Frontier builds
 and 22 observed client features. The catalog is a scaffold for adding version
 support. Historical profiles still need their own protocol, runtime and static
 data validation before they can be considered compatible.
@@ -78,6 +78,13 @@ space scene. Economy, voxel mining and progression remain disabled. See its
 [implementation record](../FRONTIER_3693609_IMPLEMENTATION.md) and
 [source receipts](E6C7mc-Stillness-3693609/source-manifest.json).
 
+Select `frontier-3712181` for the newer Stillness cycle-7 identity. The target
+reports version 20.04, MachoNet 489 and birthday 170472. Its client includes
+the Sui wallet, Digital Chemistry and aimed weapons. The Digital Chemistry Macho service
+and fitted Creation abilities select this build's recipe and variant data. The public
+gateway, economy gateway, mining and progression gates for 3712181 await validation.
+[Port status and tests](../FRONTIER_BUILD_3712181_PORT_PLAN.md) · [Contract export receipt](E6C7mc-Stillness-3712181/contract-receipt.json)
+
 `server/src/config/clientBuildProfiles.ts` provides immutable profile lookup,
 selection, client-feature queries and a separate server-capability registry:
 
@@ -93,8 +100,8 @@ profiles.getServerBuildFeatures(3640684);
 profiles.hasServerBuildFeature(3551616, "voxelMining"); // false
 ```
 
-The initial implemented capabilities are `publicGatewayContracts`, `economy`,
-`voxelMining` and `progression`, each enabled only for exact build 3640684.
+The shared `publicGatewayContracts` capability applies to 3640684 and 3693609.
+The `economy`, `voxelMining` and `progression` capabilities apply to 3640684.
 Their existing gates now use the shared API. This list describes those four
 implementation boundaries; it is not an inventory of all working server
 features. Existing mining switches and other operational guards still apply.

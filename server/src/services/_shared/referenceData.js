@@ -311,6 +311,9 @@ function normalizeTypeDogmaPayload(payload) {
     };
 }
 function normalizePayload(tableName, payload) {
+    if (tableName === TABLE.TYPE_DOGMA) {
+        payload = require("../frontier/remoteRepair3712181Static").addRemoteRepairDogma(payload);
+    }
     if (!payload || typeof payload !== "object") {
         return {};
     }
@@ -326,14 +329,14 @@ function readBaseStaticTable(tableName) {
     if (typeof database.tableExists === "function" &&
         !database.tableExists(tableName)) {
         log.info(`[ReferenceData] Static table ${tableName} not available; using empty fallback`);
-        const fallback = {};
+        const fallback = normalizePayload(tableName, null);
         cache.set(tableName, fallback);
         return fallback;
     }
     const result = database.read(tableName, "/");
     if (!result.success) {
         log.warn(`[ReferenceData] Failed to load table ${tableName}: ${result.errorMsg || "READ_ERROR"}`);
-        const fallback = {};
+        const fallback = normalizePayload(tableName, null);
         cache.set(tableName, fallback);
         return fallback;
     }

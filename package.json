@@ -45,6 +45,8 @@
     "test:frontier-3640684": "node scripts/Tests/run-port-3640684-tests.js",
     "test:frontier-3693609": "node scripts/Tests/run-port-3693609-tests.js",
     "test:frontier-3693609-stage": "node scripts/Tests/run-stage-3693609-tests.js",
+    "test:frontier-chemistry-3712181": "node scripts/Tests/run-isolated-tests.js --test-concurrency=1 server/tests/frontierDigitalChemistry3712181Plan.test.js server/tests/frontierDigitalChemistry3712181Jobs.test.js server/tests/frontierDigitalChemistry3712181Assembly.test.js server/tests/frontierDigitalChemistry3712181Creation.test.js server/tests/frontierDigitalChemistry3712181Variants.test.js",
+    "test:frontier-repair-3712181": "node scripts/Tests/run-isolated-tests.js --test-concurrency=1 server/tests/frontierRemoteRepair3712181.test.js",
     "test:frontier-voxel-mining": "node scripts/Tests/run-voxel-mining-tests.js",
     "test:frontier-static": "node scripts/Tests/run-frontier-static-tests.js",
     "test:isolated": "node scripts/Tests/run-isolated-tests.js",

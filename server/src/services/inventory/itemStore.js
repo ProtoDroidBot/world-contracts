@@ -1230,6 +1230,9 @@ function getPackagedVolumeForType(typeID, metadata = null) {
 }
 function getUnitVolumeForPackagingState(metadata, singleton) {
     const resolvedMetadata = metadata || {};
+    if (resolvedMetadata.quantityKind === "continuous" && resolvedMetadata.defaultMaterialDensity > 0) {
+        return 1 / resolvedMetadata.defaultMaterialDensity;
+    }
     if (toNumber(singleton, 0) === 0) {
         return getPackagedVolumeForType(resolvedMetadata.typeID, resolvedMetadata);
     }
@@ -1240,13 +1243,30 @@ function getInventoryItemUnitVolume(item) {
         return 0;
     }
     const metadata = getItemMetadata(item.typeID, item.itemName);
+    if (item.chemistryVariant)
+        return chemistryVariantVolume(metadata, item.chemistryVariant);
     const volume = getUnitVolumeForPackagingState(metadata, item.singleton);
     if (volume > 0) {
         return volume;
     }
     return toFiniteNumber(item.volume, 0);
 }
-function buildInventoryItem({ itemID, typeID, ownerID, locationID, flagID = ITEM_FLAGS.HANGAR, itemName = null, quantity = null, stacksize = null, singleton = null, customInfo = "", spaceState = null, conditionState = null, moduleState = undefined, createdAtMs = null, expiresAtMs = null, launcherID = null, dunRotation = null, spaceRadius = null, clientCustomInfo = undefined, mobileDepotState = null, stackOriginID = null, fighterState = null, assemblyCustodyReceipts = null, assemblyLogisticsReceipts = null, }) {
+// The client asks invbroker for a neotype's real quantity. Its inventory row
+// represents a single physical stack even when that stack contains a fraction.
+function chemistryVariantVolume(metadata, variant) {
+    if (metadata.quantityKind === "continuous") {
+        const density = variant.properties?.[4] || metadata.fallbackDensity;
+        if (density > 0)
+            return variant.quantity / density;
+    }
+    return variant.quantity * getPackagedVolumeForType(metadata.typeID, metadata);
+}
+function chemistryUnits(quantity, scale) {
+    const units = Math.round(quantity * scale);
+    return Number.isFinite(quantity) && Number.isSafeInteger(units) && units > 0 &&
+        Math.abs(units / scale - quantity) < 1e-9 ? units : 0;
+}
+function buildInventoryItem({ itemID, typeID, ownerID, locationID, flagID = ITEM_FLAGS.HANGAR, itemName = null, quantity = null, stacksize = null, singleton = null, customInfo = "", spaceState = null, conditionState = null, moduleState = undefined, createdAtMs = null, expiresAtMs = null, launcherID = null, dunRotation = null, spaceRadius = null, clientCustomInfo = undefined, chemistryVariant = null, mobileDepotState = null, stackOriginID = null, fighterState = null, assemblyCustodyReceipts = null, assemblyLogisticsReceipts = null, }) {
     const metadata = getItemMetadata(typeID, itemName);
     const defaultSingleton = shouldItemDefaultToSingleton(metadata) ? 1 : 0;
     const rawSingleton = singleton === null || singleton === undefined
@@ -1298,6 +1318,10 @@ function buildInventoryItem({ itemID, typeID, ownerID, locationID, flagID = ITEM
     }
     if (clientCustomInfo !== undefined) {
         item.clientCustomInfo = cloneValue(clientCustomInfo);
+    }
+    if (chemistryVariant && normalizedSingleton === 1) {
+        item.chemistryVariant = cloneValue(chemistryVariant);
+        item.volume = chemistryVariantVolume(metadata, chemistryVariant);
     }
     if (mobileDepotState && typeof mobileDepotState === "object" && !Array.isArray(mobileDepotState)) {
         item.mobileDepotState = cloneValue(mobileDepotState);
@@ -1377,6 +1401,7 @@ function normalizeInventoryItem(rawItem, defaults = {}) {
         ownerID: rawItem.ownerID ?? defaults.ownerID ?? 0,
         locationID: rawItem.locationID ?? defaults.locationID ?? 0,
         flagID: rawItem.flagID ?? defaults.flagID ?? ITEM_FLAGS.HANGAR,
+        chemistryVariant: rawItem.chemistryVariant ?? defaults.chemistryVariant,
         itemName: rawItem.itemName ?? rawItem.shipName ?? defaults.itemName ?? null,
         quantity: rawItem.quantity ?? defaults.quantity ?? null,
         stacksize: rawItem.stacksize ?? defaults.stacksize ?? null,
@@ -2139,6 +2164,17 @@ function validateGrantEntries(entries) {
         }
         if (!normalizePositiveSafeInteger(entry.quantity, null)) {
             return { success: false, errorMsg: "ITEM_QUANTITY_OUT_OF_RANGE" };
+        }
+        const variant = entry.chemistryVariant ?? entry.options?.chemistryVariant;
+        if (variant != null) {
+            const kind = metadata.quantityKind;
+            if (!(entry.singleton ?? entry.options?.singleton) || entry.quantity !== 1 ||
+                !["discrete", "continuous"].includes(kind) ||
+                !chemistryUnits(variant.quantity, kind === "continuous" ? 10000 : 1) ||
+                !variant.properties || typeof variant.properties !== "object" || Array.isArray(variant.properties) ||
+                Object.entries(variant.properties).some(([id, value]) => !/^\d+$/.test(id) || !Number.isFinite(value))) {
+                return { success: false, errorMsg: "INVALID_CHEMISTRY_VARIANT" };
+            }
         }
     }
     return null;
@@ -3467,27 +3503,37 @@ function stageItemMoveToLocation(items, characters, itemId, destinationLocationI
             errorMsg: "FREE_STATION_FUEL_SUPPLY_RESERVED",
         };
     }
-    const availableQuantity = currentItem.singleton === 1
-        ? 1
-        : normalizePositiveInteger(currentItem.stacksize, 1);
-    const moveQuantity = quantity === null || quantity === undefined
-        ? availableQuantity
+    const moveOptions = options && typeof options === "object" ? options : {};
+    // A crafted batch is one inventory singleton with its count and properties
+    // in chemistryVariant. Fitting takes one physical module out of that batch.
+    const fittingVariant = moveOptions.treatDestinationAsFitting === true &&
+        currentItem.categoryID === 7 && currentItem.singleton === 1 &&
+        Number.isSafeInteger(currentItem.chemistryVariant?.quantity) && currentItem.chemistryVariant.quantity > 1
+        ? currentItem.chemistryVariant : null;
+    const availableQuantity = fittingVariant?.quantity ??
+        (currentItem.singleton === 1 ? 1 : normalizePositiveInteger(currentItem.stacksize, 1));
+    const moveQuantity = quantity == null
+        ? (fittingVariant ? 1 : availableQuantity)
         : normalizePositiveInteger(quantity, 1);
-    if (moveQuantity > availableQuantity) {
+    if (moveQuantity > availableQuantity || (fittingVariant && moveQuantity !== 1)) {
         return {
             success: false,
             errorMsg: "INSUFFICIENT_ITEMS",
         };
     }
-    const moveOptions = options && typeof options === "object" ? options : {};
     const changes = [];
     const createdItemIDs = [];
     let movedItemID = numericItemId;
     let remainderItemID = null;
-    const movingWholeItem = currentItem.singleton === 1 || moveQuantity === availableQuantity;
+    const movingWholeItem = moveQuantity === availableQuantity;
     const fittingDestination = isFittingFlag(destinationFlagID) ||
         moveOptions.treatDestinationAsFitting === true;
     const movedBase = buildMovedItemState(currentItem, destinationLocationID, destinationFlagID);
+    const remainderVariant = fittingVariant
+        ? { ...fittingVariant, quantity: availableQuantity - 1 } : null;
+    if (fittingVariant) {
+        movedBase.chemistryVariant = { ...fittingVariant, quantity: 1 };
+    }
     const affectsFitting = fittingDestination ||
         isFittingFlag(toNumber(currentItem.flagID, 0)) ||
         moveOptions.affectsFitting === true;
@@ -3595,7 +3641,8 @@ function stageItemMoveToLocation(items, characters, itemId, destinationLocationI
             itemID: nextItemID(currentItem.ownerID, items, characters[String(currentItem.ownerID)]),
             quantity: availableQuantity - moveQuantity,
             stacksize: availableQuantity - moveQuantity,
-            singleton: 0,
+            singleton: fittingVariant ? 1 : 0,
+            chemistryVariant: remainderVariant,
             stackOriginID: toNumber(currentItem.stackOriginID, 0) > 0
                 ? toNumber(currentItem.stackOriginID, 0)
                 : currentItem.itemID,
@@ -3614,6 +3661,7 @@ function stageItemMoveToLocation(items, characters, itemId, destinationLocationI
             quantity: null,
             stacksize: 1,
             singleton: 1,
+            chemistryVariant: movedBase.chemistryVariant,
         });
         const movedItem = buildInventoryItem({
             ...movedBase,
@@ -3640,7 +3688,8 @@ function stageItemMoveToLocation(items, characters, itemId, destinationLocationI
             ...currentItem,
             quantity: availableQuantity - moveQuantity,
             stacksize: availableQuantity - moveQuantity,
-            singleton: 0,
+            singleton: fittingVariant ? 1 : 0,
+            chemistryVariant: remainderVariant,
         });
         items[String(updatedSource.itemID)] = updatedSource;
         changes.push({
@@ -4184,30 +4233,49 @@ function applyInventoryTransactionWithAtomicRows(request, additionalRows = []) {
         sourceLocations.has(Number(source.locationID)) && sourceFlags.has(Number(source.flagID)) && !isFreeStationFuelSupplyItem(source);
     for (const entry of consumptions) {
         const itemID = Number(entry.itemID), quantity = Number(entry.quantity);
-        if (!Number.isSafeInteger(itemID) || itemID <= 0 || touched.has(itemID) || !Number.isSafeInteger(quantity) || quantity <= 0)
+        if (!Number.isSafeInteger(itemID) || itemID <= 0 || touched.has(itemID) || !Number.isFinite(quantity) || quantity <= 0)
             return fail("INVALID_CONSUME_REQUEST");
         const source = normalizeInventoryItem(items[String(itemID)]);
         if (!authorizedSource(source))
             return fail("SOURCE_ITEM_NOT_ACCESSIBLE");
-        if (Number(source.singleton) !== 0 && !(entry.allowSingleton === true && quantity === 1 && Number(entry.typeID) === Number(source.typeID)))
+        const variantDebit = entry.chemistryDebit;
+        if (!variantDebit && !Number.isSafeInteger(quantity))
+            return fail("INVALID_CONSUME_REQUEST");
+        if (!variantDebit && Number(source.singleton) !== 0 && !(entry.allowSingleton === true && quantity === 1 && Number(entry.typeID) === Number(source.typeID)))
             return fail("SINGLETON_CONSUMPTION_DENIED");
         const expected = { ...(entry.expected || {}), ...(entry.typeID != null ? { typeID: entry.typeID } : {}) };
         for (const field of ["ownerID", "locationID", "flagID", "typeID"]) {
             if (expected[field] != null && Number(expected[field]) !== Number(source[field]))
                 return fail("SOURCE_ITEM_CHANGED");
         }
-        const available = Number(source.stacksize ?? source.quantity);
-        if (!Number.isSafeInteger(available) || quantity > available)
+        const available = Number(variantDebit && source.chemistryVariant ? source.chemistryVariant.quantity : source.stacksize ?? source.quantity);
+        let remainder = available - quantity;
+        if (variantDebit) {
+            const kind = getItemMetadata(source.typeID).quantityKind;
+            if (kind !== "continuous" && kind !== "discrete")
+                return fail("INVALID_CONSUME_REQUEST");
+            const scale = kind === "continuous" ? 10000 : 1;
+            const stock = chemistryUnits(available, scale), debit = chemistryUnits(quantity, scale);
+            if (!debit || !stock || debit > stock)
+                return fail("INSUFFICIENT_ITEMS");
+            if (available !== variantDebit.availableQuantity || Number(source.typeID) !== entry.typeID ||
+                (source.chemistryVariant && !require("node:util").isDeepStrictEqual(source.chemistryVariant.properties, variantDebit.properties)))
+                return fail("SOURCE_ITEM_CHANGED");
+            remainder = (stock - debit) / scale;
+        }
+        else if (!Number.isSafeInteger(available) || quantity > available)
             return fail("INSUFFICIENT_ITEMS");
         touched.add(itemID);
         changedIDs.add(String(itemID));
         consumed.push({ itemID, typeID: source.typeID, quantity, ownerID: source.ownerID, locationID: source.locationID, flagID: source.flagID });
-        if (quantity === available) {
+        if (remainder === 0) {
             delete items[String(itemID)];
             changes.push({ removed: true, previousData: cloneValue(source), item: null });
         }
         else {
-            const next = buildInventoryItem({ ...source, quantity: available - quantity, stacksize: available - quantity });
+            const next = variantDebit
+                ? buildInventoryItem({ ...source, singleton: 1, chemistryVariant: { quantity: remainder, properties: variantDebit.properties } })
+                : buildInventoryItem({ ...source, quantity: remainder, stacksize: remainder });
             items[String(itemID)] = next;
             changes.push({ removed: false, previousData: cloneValue(source), previousState: captureItemState(source), item: cloneValue(next) });
         }

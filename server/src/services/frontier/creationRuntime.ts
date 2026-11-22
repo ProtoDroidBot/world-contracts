@@ -1,6 +1,7 @@
 const path = require("path");
 const config = require("../../config");
 const { usesFrontier3693609WireProfile } = require("../../space/destiny/stream/frontier3693609WireProfile");
+const { getRemoteRepair3712181Data } = require("./remoteRepair3712181Static");
 
 const log = require(path.join(__dirname, "../../utils/logger"));
 
@@ -402,8 +403,8 @@ function normalizeCreationState(value, options: Record<string, any> = {}) {
   if (templateTypeID <= 0) {
     return null;
   }
-  const target369 = Number(require("../../config").clientBuild) === 3693609;
-  const normalizePartID = raw => target369
+  const structured = require("./creationCompatibility").usesStructuredCreationLayout();
+  const normalizePartID = raw => structured
     ? (raw !== null && raw !== undefined && Number.isSafeInteger(Number(raw)) && Number(raw) >= 0 ? Number(raw) : -1)
     : toInt(raw, 0);
 
@@ -429,7 +430,7 @@ function normalizeCreationState(value, options: Record<string, any> = {}) {
       z: toFiniteNumber(placement && placement.z, 0),
       rotation: normalizeRotation(placement && placement.rotation, 3),
     }))
-    .filter((placement) => placement.itemID > 0 && placement.partID >= (target369 ? 0 : 1));
+    .filter((placement) => placement.itemID > 0 && placement.partID >= (structured ? 0 : 1));
 
   const hardpoints = (Array.isArray(value.hardpoints) ? value.hardpoints : [])
     .map((hardpoint) => ({
@@ -445,7 +446,7 @@ function normalizeCreationState(value, options: Record<string, any> = {}) {
         ? toInt(hardpoint.attachedItemID, 0) || null
         : null,
     }))
-    .filter((hardpoint) => hardpoint.interiorItemID > 0 && hardpoint.partID >= (target369 ? 0 : 1));
+    .filter((hardpoint) => hardpoint.interiorItemID > 0 && hardpoint.partID >= (structured ? 0 : 1));
 
   return {
     version: CREATION_STATE_VERSION,
@@ -533,9 +534,8 @@ function buildCreationSeedGrants(template) {
       individualItems: true,
       singleton: 1,
       ...(getTypeDogmaEffects(entry.typeID).has(CREATION_ONLINE_EFFECT_ID)
-        ? { moduleState: { online: entry.kind === "exterior" && usesFrontier3693609WireProfile({
-            compatibilityProfile: config.clientCompatibilityProfile, clientBuild: config.clientBuild,
-          }) } } : {}),
+        ? { moduleState: { online: entry.kind === "exterior" &&
+            (uses3693609ExteriorPower() || is3712181RemoteRepairer(entry.typeID)) } } : {}),
     },
   }));
 }
@@ -685,7 +685,7 @@ function ensureCreationState(item, characterID) {
     if (!reconciliation.success) {
       return reconciliation;
     }
-    const exteriorRepair = repair3693609AttachedExteriorOnlineState(canonicalItem, characterID, existing);
+    const exteriorRepair = restoreAttachedExteriorOnlineState(canonicalItem, characterID, existing);
     if (!exteriorRepair.success) {
       return exteriorRepair;
     }
@@ -751,10 +751,26 @@ function ensureCreationState(item, characterID) {
   };
 }
 
-function get3693609AttachedExteriorParents(item, characterID, state) {
+function uses3693609ExteriorPower() {
+  return usesFrontier3693609WireProfile({
+    compatibilityProfile: config.clientCompatibilityProfile, clientBuild: config.clientBuild,
+  });
+}
+
+function is3712181RemoteRepairer(typeID) {
+  return toInt(typeID, 0) === getRemoteRepair3712181Data()?.typeID;
+}
+
+function tracksExteriorPower(state) {
+  const repairTypeID = getRemoteRepair3712181Data()?.typeID;
+  return uses3693609ExteriorPower() ||
+    (repairTypeID != null && state?.modules?.some(module => module.typeID === repairTypeID));
+}
+
+function getAttachedExteriorParents(item, characterID, state) {
   const parents = new Map<number, any>();
-  if (!usesFrontier3693609WireProfile({ compatibilityProfile: config.clientCompatibilityProfile,
-    clientBuild: config.clientBuild })) return parents;
+  if (!tracksExteriorPower(state)) return parents;
+  const repairTypeID = getRemoteRepair3712181Data()?.typeID;
   const shipID = toInt(item?.itemID, 0), ownerID = toInt(characterID, 0);
   const modules = new Map<number, any>((state?.modules || []).map(module => [module.itemID, module]));
   const candidates = new Map<number, any[]>();
@@ -776,6 +792,7 @@ function get3693609AttachedExteriorParents(item, characterID, state) {
   };
   for (const [childID, points] of candidates) {
     if (points.length !== 1) continue;
+    if (repairTypeID != null && modules.get(childID)?.typeID !== repairTypeID) continue;
     const point = points[0], parentID = toInt(point.interiorItemID, 0);
     if (parentID === childID || interiorIDs.has(childID) ||
       providerSlots.get(`${parentID}:${point.hardpointIndex}`) !== 1 ||
@@ -797,16 +814,14 @@ function get3693609AttachedExteriorParents(item, characterID, state) {
   return parents;
 }
 
-function repair3693609AttachedExteriorOnlineState(item, characterID, state) {
+function restoreAttachedExteriorOnlineState(item, characterID, state) {
   const previous: any[] = [];
-  for (const childID of get3693609AttachedExteriorParents(item, characterID, state).keys()) {
+  for (const childID of getAttachedExteriorParents(item, characterID, state).keys()) {
     const child = findItemById(childID);
     if (!getTypeDogmaEffects(child.typeID).has(CREATION_ONLINE_EFFECT_ID) ||
       child.moduleState?.online !== false) continue;
-    // Inferred local server policy from exact native contracts: QA fitting
-    // deliberately skips exterior online RPCs and management forbids them.
-    // Repair only valid owned attachments seeded inaccessible by our former
-    // all-off rule. Parent power is separately required in effective context.
+    // The client controls power through the receiver. Restore the enabled bit
+    // on valid attachments installed before the server modeled that dependency.
     const result = updateInventoryItem(childID, row => ({ ...row,
       moduleState: { ...(row.moduleState || {}), online: true } }));
     if (!result.success) {
@@ -1121,6 +1136,8 @@ function buildHardpoint(change, creationID, attachedItemID = null) {
 function stageCreationChanges(state, template, creationID, characterID, changes, options: Record<string, any> = {}) {
   const next = cloneValue(state);
   const inventoryActions: any[] = [];
+  const draftAttachments = new Map<number, any>();
+  let nextTemporaryID = Number.MAX_SAFE_INTEGER;
   const allowedOwnerIDs = new Set([
     characterID,
     ...(Array.isArray(options.allowedOwnerIDs) ? options.allowedOwnerIDs : []),
@@ -1131,7 +1148,9 @@ function stageCreationChanges(state, template, creationID, characterID, changes,
     const op = String(change.op || "").trim().toLowerCase();
     const itemID = toInt(change.itemID, 0);
     const interiorItemID = toInt(change.interiorItemID, 0);
-    const attachedItemID = toInt(change.attachedItemID, 0);
+    const draftItemID = Number(change.attachedItemID);
+    const pendingAttachment = draftAttachments.get(draftItemID);
+    let attachedItemID = pendingAttachment?.stateItemID ?? toInt(change.attachedItemID, 0);
 
     if (op === "add") {
       const typeID = toInt(change.typeID, 0);
@@ -1233,6 +1252,12 @@ function stageCreationChanges(state, template, creationID, characterID, changes,
 
     if (op === "attach") {
       const typeID = toInt(change.typeID, 0);
+      const repairer = is3712181RemoteRepairer(typeID);
+      const splitDraftUnit = repairer && change.sourceItemID != null;
+      if (splitDraftUnit && (pendingAttachment || !Number.isSafeInteger(draftItemID) || draftItemID >= 0 ||
+        !Number.isSafeInteger(Number(change.sourceItemID)) || Number(change.sourceItemID) <= 0)) {
+        return { diagnostic: buildDiagnostic("item_unavailable", change) };
+      }
       const target = findHardpoint(next, interiorItemID, toInt(change.hardpointIndex, 0));
       const exteriorDefinition = getCreationModule(typeID);
       const interiorModule = next.modules
@@ -1247,7 +1272,7 @@ function stageCreationChanges(state, template, creationID, characterID, changes,
         ? exteriorDefinition.placement.compatible_hardpoints
         : [];
       const source = validateOwnedSourceItem(
-        attachedItemID,
+        splitDraftUnit ? Number(change.sourceItemID) : attachedItemID,
         typeID,
         characterID,
         change,
@@ -1258,6 +1283,26 @@ function stageCreationChanges(state, template, creationID, characterID, changes,
           diagnostic: source.diagnostic || buildDiagnostic("invalid_placement", change),
         };
       }
+      if (repairer) {
+        const sourceItem = source.item;
+        const available = Number(sourceItem.chemistryVariant?.quantity ??
+          (sourceItem.singleton === 1 ? 1 : sourceItem.stacksize));
+        const reserved = inventoryActions.filter(action => action.fitToCreation && action.item.itemID === sourceItem.itemID);
+        if (target.attachedItemID != null || !Number.isSafeInteger(available) || reserved.length >= available ||
+          sourceItem.ownerID !== characterID || sourceItem.locationID !== creationID ||
+          sourceItem.flagID !== ITEM_FLAGS.CARGO_HOLD || Number(change.sourceLocationID) !== creationID ||
+          Number(change.sourceFlagID) !== ITEM_FLAGS.CARGO_HOLD) {
+          return { diagnostic: buildDiagnostic("item_unavailable", change) };
+        }
+        if (splitDraftUnit) {
+          // Layout validation uses positive IDs. The inventory transaction replaces
+          // this local ID with the physical singleton allocated for the split.
+          while (findItemById(nextTemporaryID) || next.modules.some(module => module.itemID === nextTemporaryID)) {
+            nextTemporaryID--;
+          }
+          attachedItemID = nextTemporaryID--;
+        }
+      }
       target.attachedItemID = attachedItemID;
       next.modules = next.modules.filter((module) => module.itemID !== attachedItemID);
       next.modules.push({
@@ -1265,24 +1310,42 @@ function stageCreationChanges(state, template, creationID, characterID, changes,
         typeID,
         abilities: getCreationModuleAbilities(typeID),
       });
-      inventoryActions.push({
+      const attachmentAction = {
         item: source.item,
         locationID: creationID,
         flagID: CREATION_FITTING_FLAG_ID,
         fitToCreation: true,
-      });
+        ...(splitDraftUnit ? { stateItemID: attachedItemID, preserveMovedItemID: false } : {}),
+      };
+      if (splitDraftUnit) {
+        draftAttachments.set(draftItemID, attachmentAction);
+        // If a draft also fits the original item ID, split its other units first
+        // so that the cargo stack remains available until its final move.
+        const originalMove = inventoryActions.findIndex(action => action.fitToCreation &&
+          action.item.itemID === source.item.itemID && action.preserveMovedItemID !== false);
+        if (originalMove >= 0) {
+          inventoryActions.splice(originalMove, 0, attachmentAction);
+          continue;
+        }
+      }
+      inventoryActions.push(attachmentAction);
       continue;
     }
 
     if (op === "detach") {
       const target = next.hardpoints
         .find((hardpoint) => hardpoint.attachedItemID === attachedItemID);
-      const item = findItemById(attachedItemID);
+      const item = pendingAttachment?.item ?? findItemById(attachedItemID);
       if (!target || !item || !allowedOwnerIDs.has(toInt(item.ownerID, 0))) {
         return { diagnostic: buildDiagnostic("item_unavailable", change) };
       }
       target.attachedItemID = null;
       next.modules = next.modules.filter((module) => module.itemID !== attachedItemID);
+      if (pendingAttachment) {
+        inventoryActions.splice(inventoryActions.indexOf(pendingAttachment), 1);
+        draftAttachments.delete(draftItemID);
+        continue;
+      }
       inventoryActions.push({
         item,
         locationID: toPositiveIntOr(change.destLocationID, creationID),
@@ -1295,7 +1358,7 @@ function stageCreationChanges(state, template, creationID, characterID, changes,
       const source = next.hardpoints
         .find((hardpoint) => hardpoint.attachedItemID === attachedItemID);
       const target = findHardpoint(next, interiorItemID, toInt(change.hardpointIndex, 0));
-      if (!source || !target) {
+      if (!source || !target || (pendingAttachment && target !== source && target.attachedItemID != null)) {
         return { diagnostic: buildDiagnostic("invalid_placement", change) };
       }
       source.attachedItemID = null;
@@ -1385,8 +1448,15 @@ function syncInventoryChangesForSession(session, changes) {
       );
     const hasOnlineEffect = getTypeDogmaEffects(toInt(change.item.typeID, 0))
       .has(CREATION_ONLINE_EFFECT_ID);
-    const onlineOnInstall =
+    let onlineOnInstall =
       installedCreationModule && hasOnlineEffect && isCreationModuleOnline(change.item);
+    if (installedCreationModule && is3712181RemoteRepairer(change.item.typeID)) {
+      const hull = findItemById(change.item.locationID);
+      const state = readCreationState(hull);
+      const receiver = getAttachedExteriorParents(hull, change.item.ownerID, state).get(change.item.itemID);
+      onlineOnInstall = state?.poweredOff === false && isCreationModuleOnline(receiver) &&
+        isCreationModuleOnline(findItemById(change.item.itemID));
+    }
     const now = session && session._space &&
       typeof session._space.simFileTime === "bigint"
       ? session._space.simFileTime
@@ -1475,6 +1545,11 @@ function commitCreationStateTransition(
   session,
   event: Record<string, any> = {},
 ) {
+  // A move between receivers changes effective power even if the same item
+  // stays fitted throughout the transaction.
+  const repairTypeID = getRemoteRepair3712181Data()?.typeID;
+  const beforeOnline = repairTypeID != null && ensured.data.state.modules.some(module => module.typeID === repairTypeID)
+    ? snapshotCreationEffectiveOnline(ensured.data.item, characterID, ensured.data.state) : null;
   const capacityItemIDMap = new Map<number, number>();
   for (const action of Array.isArray(inventoryActions) ? inventoryActions : []) {
     capacityItemIDMap.set(
@@ -1552,6 +1627,8 @@ function commitCreationStateTransition(
     if (action.fitToCreation === true) {
       const repairingLegacyFittedStack =
         toInt(currentSource.flagID, 0) === CREATION_FITTING_FLAG_ID;
+      const enabledByAttachment = is3712181RemoteRepairer(currentSource.typeID) &&
+        nextState.hardpoints.some(point => point.attachedItemID === stateItemID);
       moveRequests.push({
         itemID: currentSource.itemID,
         destinationLocationID: action.locationID,
@@ -1570,9 +1647,7 @@ function commitCreationStateTransition(
               ...movedItem,
               moduleState: {
                 ...(movedItem.moduleState || {}),
-                online: repairingLegacyFittedStack
-                  ? isCreationModuleOnline(currentSource)
-                  : false,
+                online: enabledByAttachment || (repairingLegacyFittedStack && isCreationModuleOnline(currentSource)),
               },
             };
           },
@@ -1659,6 +1734,13 @@ function commitCreationStateTransition(
   }
 
   syncInventoryChangesForSession(session, commitResult.data.changes);
+  if (beforeOnline) {
+    const serverTime = typeof session?._space?.simFileTime === "bigint"
+      ? session._space.simFileTime : currentFileTime();
+    const events = buildCreationEffectiveOnlineEvents(characterID, item.itemID, beforeOnline,
+      snapshotCreationEffectiveOnline(commitResult.data.item, characterID, committedState), serverTime);
+    if (events.length > 0) sendOnMultiEvent(session, events, serverTime);
+  }
   notifyCreationStateChanged({
     reason: String(event.reason || "draft_commit"),
     session,
@@ -1867,9 +1949,8 @@ function setCreationPowerState(item, characterID, poweredOff, session = null) {
   if (!ensured.success) {
     return ensured;
   }
-  const beforeOnline = usesFrontier3693609WireProfile({
-    compatibilityProfile: config.clientCompatibilityProfile, clientBuild: config.clientBuild,
-  }) ? snapshotCreationEffectiveOnline(ensured.data.item, characterID, ensured.data.state) : null;
+  const beforeOnline = tracksExteriorPower(ensured.data.state)
+    ? snapshotCreationEffectiveOnline(ensured.data.item, characterID, ensured.data.state) : null;
   const state = { ...ensured.data.state, poweredOff: poweredOff === true };
   const updateResult = updateShipItem(item.itemID, (currentItem) => ({
     ...currentItem,
@@ -2031,7 +2112,8 @@ function buildCreationEffectiveModuleItems(item, characterID, state) {
   const shipID = toInt(item && item.itemID, 0);
   const ownerID = toInt(characterID, 0);
   const poweredOff = state.poweredOff === true;
-  const exteriorParents = get3693609AttachedExteriorParents(item, characterID, state);
+  const exteriorParents = getAttachedExteriorParents(item, characterID, state);
+  const legacyExteriorPower = uses3693609ExteriorPower();
   return state.modules
     .map((module) => {
       const source = findItemById(module.itemID);
@@ -2043,6 +2125,8 @@ function buildCreationEffectiveModuleItems(item, characterID, state) {
       ) {
         return null;
       }
+      const needsParent = is3712181RemoteRepairer(source.typeID) || (legacyExteriorPower &&
+        Array.isArray(getCreationModule(source.typeID)?.placement?.compatible_hardpoints));
       return {
         ...source,
         moduleState: {
@@ -2050,12 +2134,8 @@ function buildCreationEffectiveModuleItems(item, characterID, state) {
           online:
             toInt(source.typeID, 0) === TYPE_BLACKSTART_CELL
               ? isCreationModuleOnline(source)
-              : !poweredOff && isCreationModuleOnline(source) && (
-                  !usesFrontier3693609WireProfile({ compatibilityProfile: config.clientCompatibilityProfile,
-                    clientBuild: config.clientBuild }) ||
-                  !Array.isArray(getCreationModule(source.typeID)?.placement?.compatible_hardpoints) ||
-                  (exteriorParents.has(source.itemID) && isCreationModuleOnline(exteriorParents.get(source.itemID)))
-                ),
+              : !poweredOff && isCreationModuleOnline(source) &&
+                (!needsParent || isCreationModuleOnline(exteriorParents.get(source.itemID))),
         },
       };
     })
@@ -2195,15 +2275,13 @@ function setCreationModuleOnlineState(
   }
 
   const previousOnline = isCreationModuleOnline(moduleItem);
-  if (get3693609AttachedExteriorParents(ensured.data.item, characterID, ensured.data.state).has(numericModuleItemID)) {
-    // Exact native management forbids toggling an attached exterior directly;
-    // its provider is the control point. Reject rather than acknowledge an
-    // offline command which the dependent-child repair would immediately undo.
+  if (is3712181RemoteRepairer(moduleItem.typeID) ||
+    getAttachedExteriorParents(ensured.data.item, characterID, ensured.data.state).has(numericModuleItemID)) {
+    // The native management UI toggles exterior power through the receiver.
     return { success: false as const, errorMsg: "CREATION_MODULE_ABILITY_NOT_FOUND" };
   }
-  const beforeEffectiveOnline = usesFrontier3693609WireProfile({
-    compatibilityProfile: config.clientCompatibilityProfile, clientBuild: config.clientBuild,
-  }) ? snapshotCreationEffectiveOnline(ensured.data.item, characterID, ensured.data.state) : null;
+  const beforeEffectiveOnline = tracksExteriorPower(ensured.data.state)
+    ? snapshotCreationEffectiveOnline(ensured.data.item, characterID, ensured.data.state) : null;
   const nextOnline = online === true;
   const previousCapacitorCapacity = resolveCreationCapacitorCapacity(
     ensured.data.state,

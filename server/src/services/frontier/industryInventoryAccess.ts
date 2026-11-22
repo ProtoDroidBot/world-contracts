@@ -38,7 +38,8 @@ function getShipStorageCapacity(characterID, ship, flagID) {
   return specialHolds.getSpecialShipHoldCapacity(resources, ship.typeID, flagID, getShipBaseAttributeValue);
 }
 
-function resolveIndustryInventory(session, inventoryID, requestedFlagID, options: Record<string, any> = {}) {
+function resolveIndustryInventory(session, inventoryID, requestedFlagID, options: Record<string, any> = {},
+  cargoTransferRange = containers.MAX_CARGO_CONTAINER_TRANSFER_DISTANCE_METERS) {
   const characterID = integer(session?.characterID || session?.charid);
   const systemID = integer(session?._space?.systemID || session?.solarsystemid2 || session?.solarsystemid);
   const shipID = integer(session?._space?.shipID || session?.shipid || session?.shipID);
@@ -158,7 +159,7 @@ function resolveIndustryInventory(session, inventoryID, requestedFlagID, options
     const scene = spaceRuntime.getSceneForSession(session);
     if (!shipEntity || !targetEntity || !canEntitiesInteractLocally(shipEntity, targetEntity)) return fail("ACCESS_DENIED");
     const distance = scene?.getCommandTimeEntitySurfaceDistance?.(shipEntity, targetEntity);
-    if (!Number.isFinite(distance) || distance > containers.MAX_CARGO_CONTAINER_TRANSFER_DISTANCE_METERS) return fail("FACILITY_OUT_OF_RANGE");
+    if (!Number.isFinite(distance) || distance > cargoTransferRange) return fail("FACILITY_OUT_OF_RANGE");
     if (isDepot) {
       const access = mobileDepots.validateMobileDepotCargoAccess(session, item);
       if (!access.success) return fail("ACCESS_DENIED");

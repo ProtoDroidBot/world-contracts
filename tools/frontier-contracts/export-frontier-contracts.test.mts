@@ -108,8 +108,9 @@ test("CLI extraction failure leaves the previous owned snapshot available", t =>
     }
     export function selectBuild(candidates) { return candidates[0]; }
   `);
+  fs.writeFileSync(path.join(path.dirname(exporter), "contract-python.mjs"),
+    "export function resolveContractPython() { return {}; }\n");
   fs.writeFileSync(path.join(library, "frontier-python.mjs"), `
-    export function resolveFrontierPython() { return {}; }
     export function buildPythonInvocation() {
       return { command: process.execPath, env: process.env,
         args: ['-e', 'console.error("injected extraction failure"); process.exit(1)'] };
@@ -119,6 +120,7 @@ test("CLI extraction failure leaves the previous owned snapshot available", t =>
     "--out", output, "--force"], { encoding: "utf8" });
   assert.equal(result.status, 1);
   assert.match(result.stderr, /injected extraction failure/);
+  assert.deepEqual(fs.readdirSync(root).filter(name => name.startsWith("snapshot.tmp-")), []);
   assert.equal(fs.readFileSync(path.join(output, "contracts.pb"), "utf8"), "previous-verified-snapshot");
   assert.equal(JSON.parse(fs.readFileSync(path.join(output, "frontier-contract-manifest.json"), "utf8")).format,
     "evejs-frontier-contracts-v1");

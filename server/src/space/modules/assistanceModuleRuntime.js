@@ -678,6 +678,9 @@ function buildNormalizedConditionState(targetEntity, callbacks = {}) {
         };
 }
 function commitHealthRepair({ scene, targetEntity, previousConditionState, callbacks = {}, nowMs, } = {}) {
+    if (callbacks.persistDynamicEntity) {
+        callbacks.persistDynamicEntity(targetEntity);
+    }
     const healthResult = callbacks.buildShipHealthTransitionResult &&
         callbacks.buildShipHealthTransitionResult(targetEntity, previousConditionState);
     if (targetEntity.session && healthResult && callbacks.notifyShipHealthAttributesToSession) {
@@ -686,9 +689,36 @@ function commitHealthRepair({ scene, targetEntity, previousConditionState, callb
     if (callbacks.broadcastDamageStateChange) {
         callbacks.broadcastDamageStateChange(scene, targetEntity, nowMs);
     }
-    if (callbacks.persistDynamicEntity) {
-        callbacks.persistDynamicEntity(targetEntity);
+}
+function repairHullCondition(targetEntity, previousState, structureHP, amount, callbacks) {
+    if (!(structureHP > 0 && amount > 0))
+        return 0;
+    const damage = clamp(toFiniteNumber(previousState.damage, 0), 0, 1);
+    const restoredHP = Math.min(amount, damage * structureHP);
+    if (restoredHP <= 0)
+        return 0;
+    const next = { ...previousState, damage: Math.max(0, damage - restoredHP / structureHP) };
+    targetEntity.conditionState = callbacks.normalizeShipConditionState
+        ? callbacks.normalizeShipConditionState(next) : next;
+    return restoredHP;
+}
+// Held repair beams resolve their target by intersection each cycle. The
+// conventional assistance activation path requires a target lock.
+function applyRemoteHullRepair(scene, sourceEntity, targetEntity, requestedHP, nowMs, callbacks) {
+    if (!scene || !sourceEntity || targetEntity?.kind !== "ship" || sourceEntity.itemID === targetEntity.itemID ||
+        scene.getEntityByID(targetEntity.itemID) !== targetEntity ||
+        !canEntitiesInteractLocally(sourceEntity, targetEntity) || !Number.isFinite(requestedHP) || requestedHP <= 0) {
+        return 0;
     }
+    const previousConditionState = buildNormalizedConditionState(targetEntity, callbacks);
+    if (previousConditionState.damage >= 1)
+        return 0;
+    const amount = requestedHP * resolveRemoteAssistanceMultiplier(targetEntity, ATTRIBUTE_REMOTE_REPAIR_IMPEDANCE);
+    const structureHP = callbacks.getEntityMaxHealthLayers(targetEntity).structure;
+    const restored = repairHullCondition(targetEntity, previousConditionState, structureHP, amount, callbacks);
+    if (restored > 0)
+        commitHealthRepair({ scene, targetEntity, previousConditionState, callbacks, nowMs });
+    return restored;
 }
 function executeAssistanceModuleCycle({ scene, session, entity, effectState, nowMs, callbacks = {}, } = {}) {
     if (!scene || !entity || !effectState) {
@@ -848,19 +878,7 @@ function executeAssistanceModuleCycle({ scene, session, entity, effectState, now
         const structureHP = Math.max(0, toFiniteNumber(targetEntity && targetEntity.structureHP, 0));
         const hullRepairAmount = Math.max(0, toFiniteNumber(effectState.assistanceHullRepairAmount, 0)) * Math.max(assistanceMultiplier, 0);
         const previousConditionState = buildNormalizedConditionState(targetEntity, callbacks);
-        if (structureHP > 0 && hullRepairAmount > 0) {
-            const currentStructureDamageRatio = clamp(toFiniteNumber(previousConditionState && previousConditionState.damage, 0), 0, 1);
-            const nextStructureDamageRatio = Math.max(0, currentStructureDamageRatio - (hullRepairAmount / structureHP));
-            targetEntity.conditionState = callbacks.normalizeShipConditionState
-                ? callbacks.normalizeShipConditionState({
-                    ...previousConditionState,
-                    damage: nextStructureDamageRatio,
-                })
-                : {
-                    ...previousConditionState,
-                    damage: nextStructureDamageRatio,
-                };
-        }
+        repairHullCondition(targetEntity, previousConditionState, structureHP, hullRepairAmount, callbacks);
         commitHealthRepair({
             scene,
             targetEntity,
@@ -895,6 +913,7 @@ function executeAssistanceModuleCycle({ scene, session, entity, effectState, now
     };
 }
 module.exports = {
+    applyRemoteHullRepair,
     resolveAssistanceDefinition,
     resolveAssistanceModuleActivation,
     executeAssistanceModuleCycle,

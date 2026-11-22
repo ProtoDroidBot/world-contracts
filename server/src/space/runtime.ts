@@ -68,6 +68,7 @@ const {
 const {
   updateShipItem,
   updateInventoryItem,
+  consumeInventoryItemsAndUpdateItem,
   removeInventoryItem,
   listContainerItems,
   listSystemSpaceItems,
@@ -4779,6 +4780,7 @@ function buildLocalCycleRuntimeCallbacks(fallbackCharacterID = 0) {
 
 function buildAssistanceModuleRuntimeCallbacks() {
   return {
+    getEntityMaxHealthLayers,
     isEntityLockedTarget,
     getEntitySurfaceDistance,
     getEntityCapacitorAmount,
@@ -49307,6 +49309,36 @@ runtimeExports.smartTurretInterop = {
 // the skill-shot service intentionally does not call the target-lock-gated
 // generic module activation path.
 runtimeExports.skillShotInterop = {
+  resolveGenericModuleAttributeOverrides,
+  consumeRemoteRepairResources(entity, moduleItem, chargeItem, capNeed, nowMs) {
+    const previousCharge = getEntityCapacitorAmount(entity);
+    if (!(entity.capacitorCapacity > 0) || previousCharge + 1e-6 < capNeed) {
+      return { success: false, errorMsg: "NOT_ENOUGH_CAPACITOR" };
+    }
+    const nextRatio = clamp((previousCharge - capNeed) / entity.capacitorCapacity, 0, 1);
+    const result = consumeInventoryItemsAndUpdateItem([{
+      itemID: chargeItem.itemID,
+      quantity: 1,
+      expected: { ownerID: moduleItem.ownerID, locationID: moduleItem.itemID, flagID: chargeItem.flagID, typeID: chargeItem.typeID },
+    }], entity.itemID, ship => ({
+      ...ship, conditionState: { ...ship.conditionState, charge: nextRatio },
+    }));
+    if (!result.success) return result;
+    setEntityCapacitorRatio(entity, nextRatio);
+    try {
+      const chargeChanges = result.data.changes.filter(change => change.previousData?.itemID === chargeItem.itemID);
+      getCharacterStateService().emitItemsChangedBatchForSession(entity.session, chargeChanges);
+      notifyCapacitorChangeToSession(entity.session, entity, nowMs, previousCharge);
+    } catch (error) {
+      log.warn(`[RemoteRepair] Failed to publish paid cycle for module ${moduleItem.itemID}: ${error.message}`);
+    }
+    return { success: true };
+  },
+  applyRemoteHullRepair(scene, sourceEntity, targetEntity, requestedHP, nowMs) {
+    return assistanceModuleRuntime.applyRemoteHullRepair(
+      scene, sourceEntity, targetEntity, requestedHP, nowMs, buildAssistanceModuleRuntimeCallbacks(),
+    );
+  },
   getEntityRuntimeShipItem,
   getEntityRuntimeFittedItems,
   getEntityRuntimeModuleItem,

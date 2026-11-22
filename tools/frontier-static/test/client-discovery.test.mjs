@@ -10,15 +10,15 @@ function writeFile(filePath, contents = "fixture") {
     fs.mkdirSync(path.dirname(filePath), { recursive: true });
     fs.writeFileSync(filePath, contents);
 }
-function populateBuild(buildRoot, { build, platform, sync = build, blueName = platform === "windows" ? "blue.pyd" : "blue.so", } = {}) {
+function populateBuild(buildRoot, { build, platform, sync = build, blueName = platform === "windows" ? "blue.pyd" : "blue.so", codename = "cycle-6", } = {}) {
     writeFile(path.join(buildRoot, "start.ini"), [
         "[main]",
         "version = 20.04",
         `build = ${build}`,
-        "codename = cycle-6",
+        `codename = ${codename}`,
         "region = ccp",
         `sync = ${sync}`,
-        "branch = //frontier/cycle-6",
+        `branch = //frontier/${codename}`,
         "appname = FRONTIER",
         "",
     ].join("\n"));
@@ -66,6 +66,7 @@ test("discovers the Windows channel layout and records exact metadata", (t) => {
     assert.equal(selected.metadata.region, "ccp");
     assert.equal(selected.nativeBlueName, "blue.pyd");
     assert.equal(selected.buildRoot, fs.realpathSync.native(buildRoot));
+    assert.equal(selected.files.mapObjects, fs.realpathSync.native(path.join(buildRoot, "bin64/staticdata/mapObjects.db")));
     assert.equal(selected.resFilesRoot, fs.realpathSync.native(path.join(root, "ResFiles")));
 });
 test("accepts an explicit Windows build directory with sibling ResFiles", (t) => {
@@ -88,6 +89,38 @@ test("preserves discovery of the existing macOS SharedCache app layout", (t) => 
     assert.equal(selected.layout, "macos-app");
     assert.equal(selected.nativeBlueName, "blue.so");
     assert.equal(selected.buildRoot, fs.realpathSync.native(buildRoot));
+});
+test("selects the 3712181 channel and its sibling cache without packaged system geography", t => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "frontier-3712181-"));
+    t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+    fs.mkdirSync(path.join(root, "ResFiles"));
+    const install = path.join(root, "EF-3712181", "EVE Frontier");
+    const channel = makeWindowsFixture(install, "stillness", 3712181, { codename: "cycle-7" });
+    makeWindowsFixture(install, "utopia", 3366068);
+    writeFile(path.join(install, "index_stillness.txt"), "app:/start.ini,00/start,digest,1,1");
+    fs.unlinkSync(path.join(channel, "bin64/staticdata/mapObjects.db"));
+    for (const clientRoot of [install, channel]) {
+        const candidates = discoverFrontierClients({ clientRoot });
+        const client = selectBuild(candidates, 3712181);
+        assert.equal(client.channel, "stillness");
+        assert.equal(client.metadata.sync, 3712181);
+        assert.equal(client.metadata.branch, "//frontier/cycle-7");
+        assert.equal(client.resFilesRoot, fs.realpathSync.native(path.join(install, "ResFiles")));
+        assert.equal(Object.hasOwn(client.files, "mapObjects"), false);
+        assert.equal(client.files.collisionBundle, fs.realpathSync.native(path.join(channel, "bin64/bundle.collision")));
+        assert.throws(() => selectBuild(candidates, 3693609), /is not installed/);
+    }
+    fs.rmdirSync(path.join(install, "ResFiles"));
+    assert.throws(() => discoverFrontierClients({ clientRoot: channel }), /No ResFiles tree for indexed Frontier channel/);
+    assert.throws(() => selectBuild(discoverFrontierClients({ clientRoot: install }), 3712181), /is not installed/);
+});
+test("omits the collision path when discovering a client without that asset", t => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "frontier-no-collision-"));
+    t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+    const channel = makeWindowsFixture(root, "nebula", 2703993);
+    fs.unlinkSync(path.join(channel, "bin64/bundle.collision"));
+    const client = selectBuild(discoverFrontierClients({ clientRoot: channel }), 2703993);
+    assert.equal(Object.hasOwn(client.files, "collisionBundle"), false);
 });
 test("selects a unique newest build and rejects an equal-highest ambiguity", (t) => {
     const firstRoot = fs.mkdtempSync(path.join(os.tmpdir(), "frontier-first-"));

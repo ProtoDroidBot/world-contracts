@@ -1,0 +1,240 @@
+"use strict";
+
+const TABLE = "digitalChemistryState";
+const PREFIX = "3712181:";
+const FILETIME_EPOCH = 116444736000000000n;
+const RUNNING = 1, DISCONTINUING = 2, COMPLETING = 3, STOPPED = 4;
+const {
+  preparePlan, recipesAtFacility, getChemistryMaterialFacts, isNeotype, quantityKind, roundDiscrete, floorToRealUnits,
+} = require("./digitalChemistry3712181Plan");
+
+function fail(code: string): never {
+  throw Object.assign(new Error(code), { code });
+}
+function timeStamp(ms: number): string {
+  return (FILETIME_EPOCH + BigInt(Math.round(ms)) * 10000n).toString();
+}
+function wallTime(stamp: string): number {
+  return Number((BigInt(stamp) - FILETIME_EPOCH) / 10000n);
+}
+
+function createDigitalChemistry3712181Runtime(options: Record<string, any> = {}) {
+  const catalog = options.catalog || require("./data/chemistry3712181.json");
+  const repo = options.repo || require("../../gameStore/tableRepository")
+    .createTableRepository("service:frontier-economy", { strict: true });
+  const inventory = options.inventory || require("../inventory/itemStore");
+  const now = options.now || Date.now;
+  const timers = new Map<number, ReturnType<typeof setTimeout>>();
+  const facilityKey = (facilityID: number) => PREFIX + "facility:" + facilityID;
+  if (repo.ensureTable(TABLE)?.success === false) fail("CHEMISTRY_STORE_UNAVAILABLE");
+
+  function read(key: string) {
+    const result = repo.read(TABLE, "/" + key);
+    if (!result.success && result.errorMsg !== "ENTRY_NOT_FOUND") fail("CHEMISTRY_STORE_UNAVAILABLE");
+    return result.data ?? null;
+  }
+  const write = (key, value) => repo.prepareAtomicRowWrite(TABLE, key, value);
+  function checkCommit(result) {
+    if (!result?.success) fail(result?.errorMsg || "CHEMISTRY_STORE_UNAVAILABLE");
+  }
+  function cancelTimer(facilityID) {
+    clearTimeout(timers.get(facilityID));
+    timers.delete(facilityID);
+  }
+  function publish(operation: () => void) {
+    // Changes are already committed. Reconnect and get_facility_job recover
+    // their authoritative state if a client disconnects during notification.
+    try { operation(); }
+    catch (err) { require("../../utils/logger").warn("[DigitalChemistry] notification failed: " + err.message); }
+  }
+  function expired(job) {
+    if (options.onExpired) return options.onExpired(job);
+    for (const session of require("../chat/sessionRegistry").getSessions()) {
+      if (Number(session.characterID || session.charid) === job.character_id) {
+        session.sendNotification("OnRecipeJobTimerExpiredNotice", "clientID", [job.recipe_job_id]);
+      }
+    }
+  }
+  function advance(job) {
+    if (!job || (job.state !== RUNNING && job.state !== DISCONTINUING) || wallTime(job.end_time) > now()) return job;
+    const next = { ...job, state: COMPLETING };
+    checkCommit(repo.commitAtomicRowWrites([write(facilityKey(job.facility_id), next)]));
+    cancelTimer(job.facility_id);
+    publish(() => expired(next));
+    return next;
+  }
+  function arm(job, retryDelay = 0) {
+    if (options.timers === false || (job.state !== RUNNING && job.state !== DISCONTINUING)) return;
+    cancelTimer(job.facility_id);
+    const delay = Math.min(0x7fffffff, Math.max(retryDelay, 1, wallTime(job.end_time) - now()));
+    const timer = setTimeout(() => {
+      timers.delete(job.facility_id);
+      try {
+        const current = read(facilityKey(job.facility_id));
+        if (current?.recipe_job_id === job.recipe_job_id) arm(advance(current));
+      } catch (err) {
+        require("../../utils/logger").warn("[DigitalChemistry] retrying job timer: " + err.message);
+        arm(job, 1000);
+      }
+    }, delay);
+    timer.unref();
+    timers.set(job.facility_id, timer);
+  }
+  if (options.timers !== false) {
+    for (const [key, job] of Object.entries<any>(read("") || {})) {
+      if (key.startsWith(PREFIX + "facility:") && job) arm(job);
+    }
+  }
+
+  function sendInventory(session, changes) {
+    if (!changes?.length) return;
+    // OnItemsChanged applies one previous-value dictionary to every row.
+    // Selected stacks can have different old quantities, flags and locations.
+    for (const change of changes) {
+      publish(() => (options.onInventoryChanged || require("../character/characterState").emitItemsChangedBatchForSession)(session, [change]));
+    }
+  }
+  function forFacility(session, facilityID, creationID = null) {
+    const resolve = options.resolveAccess || require("./digitalChemistry3712181Access").resolveChemistryAccess;
+    const access = resolve(session, facilityID, creationID);
+    const key = facilityKey(access.facilityID);
+    function currentJob() {
+      const job = advance(read(key));
+      if (job && job.character_id !== access.characterID) {
+        if (job.state === STOPPED) return null;
+        fail("DigitalChemistryFacilityError_FacilityBusy");
+      }
+      return job;
+    }
+    function resolveItem(itemID) {
+      const item = inventory.findItemById(itemID);
+      if (!item) fail("DigitalChemistryInputError_ItemNotFound");
+      if (!access.canReadItem(item)) fail("DigitalChemistryInputError_AccessDenied");
+      return { item };
+    }
+    function prepare(recipeID, inputs, multiplier) {
+      return preparePlan(catalog, { recipeID, facilityTypeID: access.facilityTypeID, inputs, multiplier, resolveItem });
+    }
+    function start(recipeID, inputs, multiplier = null, destinationID = null, destinationFlagID = null) {
+      const previous = currentJob();
+      if (previous && previous.state !== STOPPED) fail("DigitalChemistryFacilityError_FacilityBusy");
+      const { plan, consumptions } = prepare(recipeID, inputs, multiplier);
+      if (destinationID != null || destinationFlagID != null) {
+        access.validateDestination(destinationID, destinationFlagID, Object.values(plan.outputs));
+      }
+      const sequenceKey = PREFIX + "sequence";
+      const jobID = read(sequenceKey)?.nextID ?? 1;
+      if (!Number.isSafeInteger(jobID) || jobID <= 0 || !Number.isSafeInteger(jobID + 1)) fail("INVALID_JOB_SEQUENCE");
+      const startMs = now(), endMs = startMs + plan.duration * 1000;
+      if (!Number.isSafeInteger(Math.round(endMs)) || endMs < startMs) fail("DigitalChemistryJobError_DurationTooLong");
+      const job = {
+        recipe_job_id: jobID, recipe_id: plan.recipe_id, character_id: access.characterID,
+        location_id: access.locationID, facility_id: access.facilityID,
+        destination_id: destinationID == null ? null : Number(destinationID),
+        destination_flag_id: destinationFlagID == null ? null : Number(destinationFlagID),
+        multiplier: plan.multiplier, run_seconds: plan.duration / plan.multiplier,
+        start_time: timeStamp(startMs), end_time: timeStamp(endMs),
+        state: RUNNING, frozen_plan: plan, completed_time: null, discontinued_time: null,
+        runs_produced: null, minted_item_ids: null, refunded_item_ids: null,
+      };
+      const debits = consumptions.map(entry => {
+        const item = resolveItem(entry.itemID).item;
+        const facts = getChemistryMaterialFacts(catalog, item);
+        return { itemID: item.itemID, typeID: entry.typeID, quantity: entry.quantity,
+          expected: { ...entry.expected, ownerID: item.ownerID },
+          ...(facts ? { chemistryDebit: { availableQuantity: facts.quantity, properties: facts.properties } } : {}) };
+      });
+      const result = inventory.applyInventoryTransactionWithAtomicRows({ ...access, consumptions: debits },
+        [write(sequenceKey, { nextID: jobID + 1 }), write(key, job)]);
+      checkCommit(result);
+      arm(job);
+      sendInventory(session, result.data.changes);
+      return structuredClone(job);
+    }
+    function discontinue() {
+      const job = currentJob();
+      if (!job || job.state === STOPPED) fail("DigitalChemistryJobError_JobNotFound");
+      if (job.state !== RUNNING) return structuredClone(job);
+      const at = now();
+      // A paid run in progress finishes. The rest of the batch is available
+      // for refund together with the produced outputs at withdrawal.
+      const startMs = wallTime(job.start_time), runMs = job.run_seconds * 1000;
+      const runs = Math.min(job.multiplier, Math.floor(Math.max(0, at - startMs) / runMs) + 1);
+      const next = { ...job, state: DISCONTINUING, runs_produced: runs,
+        discontinued_time: timeStamp(at), end_time: timeStamp(startMs + runs * runMs) };
+      checkCommit(repo.commitAtomicRowWrites([write(key, next)]));
+      arm(next);
+      return structuredClone(next);
+    }
+    function readyJob() {
+      const job = currentJob();
+      if (!job || job.state === STOPPED) fail("DigitalChemistryJobError_NothingToComplete");
+      if (job.state !== COMPLETING) fail("DigitalChemistryJobError_TimerNotReached");
+      return job;
+    }
+    function complete(destinationID, flagID, deliveryAccess = access) {
+      const job = readyJob();
+      const fraction = job.runs_produced == null ? 1 : job.runs_produced / job.multiplier;
+      const deliveries = [];
+      function deliverSlot(index, typeID, properties, rawQuantity, refund) {
+        const continuous = quantityKind(catalog, typeID) === "continuous";
+        const quantity = continuous ? floorToRealUnits(rawQuantity) :
+          refund ? Math.floor(rawQuantity + 1e-6) : roundDiscrete(rawQuantity);
+        if (quantity > 0) deliveries.push({ index, typeID, properties, quantity, refund });
+      }
+      for (const [index, slot] of Object.entries<any>(job.frozen_plan.outputs)) {
+        deliverSlot(index, slot.type_id, slot.properties, slot.quantity * fraction, false);
+      }
+      if (fraction < 1) {
+        for (const [index, slot] of Object.entries<any>(job.frozen_plan.inputs)) {
+          deliverSlot(index, slot.type_id, slot.properties, slot.consumed * (1 - fraction), true);
+        }
+      }
+      deliveryAccess.validateDestination(destinationID, flagID, deliveries);
+      // The action bar reads ammunition stacksize directly. Focused Repair
+      // Charges have one fixed property (mass 1), recoverable by GetVariantDetails.
+      const grants = deliveries.map(output => output.typeID !== 98325 && isNeotype(catalog, output.typeID)
+        ? { typeID: output.typeID, quantity: 1, singleton: true, chemistryVariant: { quantity: output.quantity, properties: output.properties } }
+        : { typeID: output.typeID, quantity: output.quantity, forceNewStack: true });
+      let stopped;
+      const result = inventory.applyInventoryTransactionWithAtomicRows({ ...deliveryAccess,
+        destinationLocationID: Number(destinationID), destinationFlagID: Number(flagID), grants }, staged => {
+        if (staged.grantedItems.length !== deliveries.length) fail("CHEMISTRY_OUTPUT_STACK_LIMIT");
+        const minted = {}, refunded = {};
+        deliveries.forEach((delivery, index) => {
+          (delivery.refund ? refunded : minted)[delivery.index] = staged.grantedItems[index].itemID;
+        });
+        stopped = { ...job, destination_id: Number(destinationID), destination_flag_id: Number(flagID), state: STOPPED,
+          completed_time: timeStamp(now()), minted_item_ids: minted, refunded_item_ids: refunded };
+        return [write(key, stopped)];
+      });
+      checkCommit(result);
+      sendInventory(session, result.data.changes);
+      publish(() => {
+        if (options.onCompleted) return options.onCompleted(session, stopped);
+        const native = require("./digitalChemistryService").nativeChemistry3712181Value;
+        session.sendNotification("OnRecipeJobCompletedNotice", "clientID", [native(stopped), native(stopped.minted_item_ids)]);
+      });
+      return structuredClone(stopped);
+    }
+    function jettison() {
+      readyJob();
+      const withCan = options.withJettison || require("./digitalChemistry3712181Access").withChemistryJettison;
+      return withCan(session, access, complete);
+    }
+    return {
+      listRecipes: () => recipesAtFacility(catalog, access.facilityTypeID)
+        .map(recipe => ({ recipe_id: recipe.recipe_id, name: recipe.name })),
+      preview: (recipeID, inputs, multiplier = null) => prepare(recipeID, inputs, multiplier).plan,
+      getFacilityJob: () => { const job = currentJob(); return !job || job.state === STOPPED ? null : structuredClone(job); },
+      start, discontinue, complete, jettison,
+    };
+  }
+  return { forFacility };
+}
+
+let singleton;
+function getDigitalChemistry3712181Runtime() {
+  return singleton ??= createDigitalChemistry3712181Runtime();
+}
+module.exports = { createDigitalChemistry3712181Runtime, getDigitalChemistry3712181Runtime };
