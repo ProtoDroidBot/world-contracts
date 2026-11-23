@@ -12,10 +12,6 @@ const {
   recordScenePlayerActivity,
   getSceneIdleLifecycleState,
 } = require("../src/space/sceneIdleLifecycle");
-const {
-  resolveCollisionSafeScenePosition,
-} = require("../src/space/npc/npcWarpOrigins");
-
 function memoryRepository(initial: any = {}) {
   let value = structuredClone(initial);
   return {
@@ -361,28 +357,6 @@ test("durable Network Node energy holds reserve power until their configured exp
   }).created, false);
   clock += 3_600_000;
   assert.equal(holds.getNetworkNodeHeldEnergy(50), 0);
-});
-
-test("resume placement keeps clear positions and moves entities out of collision volumes", () => {
-  const scene = {
-    staticEntities: [{ itemID: 10, position: { x: 0, y: 0, z: 0 }, radius: 5_000 }],
-    dynamicEntities: new Map(),
-  };
-  const safe = resolveCollisionSafeScenePosition(scene, {
-    position: { x: 20_000, y: 0, z: 0 },
-    direction: { x: 1, y: 0, z: 0 },
-    radius: 100,
-  }, { entityRadiusMeters: 100, clearanceMeters: 100 });
-  assert.equal(safe.relocated, false);
-
-  const blocked = resolveCollisionSafeScenePosition(scene, {
-    position: { x: 0, y: 0, z: 0 },
-    direction: { x: 1, y: 0, z: 0 },
-    radius: 100,
-  }, { entityRadiusMeters: 100, clearanceMeters: 100 });
-  assert.equal(blocked.relocated, true);
-  assert.equal(blocked.clearanceSatisfied, true);
-  assert.ok(Math.hypot(blocked.position.x, blocked.position.y, blocked.position.z) >= 5_200);
 });
 
 test("range validation rejects unreachable systems before creating a job", () => {

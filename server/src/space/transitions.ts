@@ -97,6 +97,10 @@ const {
   buildSlimItemObject,
 } = require(path.join(__dirname, "./destiny/index.js"));
 const {
+  buildSetBallPositionPayload,
+  buildStopPayload,
+} = require(path.join(__dirname, "./destiny/stream/actions.js"));
+const {
   buildPlayerEgoScopeMetadata,
   canEntitiesInteractLocally,
 } = require(path.join(
@@ -1535,9 +1539,7 @@ function toInt(value, fallback = 0) {
   return Number.isFinite(numeric) ? Math.trunc(numeric) : fallback;
 }
 
-const SHIP_DESTRUCTION_EJECT_WARP_LANDING_BYPASS = Symbol(
-  "shipDestructionEjectWarpLandingBypass",
-);
+const SHIP_DESTRUCTION_EJECT = Symbol("shipDestructionEject");
 
 function isPilotWarpLandingPending(session) {
   return Boolean(
@@ -2313,7 +2315,6 @@ function undockSession(session, options: Record<PropertyKey, any> = {}) {
       speedFraction: 1,
       pendingUndockMovement: false,
       undockBootstrapMovementPrime: true,
-      skipLegacyStationNormalization: true,
       broadcast: true,
       emitSimClockRebase: false,
       deferInitialBallparkStateUntilBind:
@@ -2665,7 +2666,6 @@ function restoreSpaceSession(session) {
       activeShip.spaceState.systemID ||
       session.solarsystemid ||
       session.solarsystemid2,
-    restoreSavedPosition: true,
     pendingUndockMovement: false,
     broadcast: true,
     emitSimClockRebase: false,
@@ -2769,7 +2769,7 @@ function ejectSession(session, options: Record<PropertyKey, any> = {}) {
     };
   }
   if (
-    options[SHIP_DESTRUCTION_EJECT_WARP_LANDING_BYPASS] !== true &&
+    options[SHIP_DESTRUCTION_EJECT] !== true &&
     isPilotWarpLandingPending(session)
   ) {
     return buildWarpLandingPendingResult();
@@ -2906,6 +2906,7 @@ function ejectSession(session, options: Record<PropertyKey, any> = {}) {
       };
     }
 
+    const existingCapsule = scene.getEntityByID(capsuleResult.data.itemID);
     const capsuleMoveResult = moveShipToSpace(
       capsuleResult.data.itemID,
       currentSystemID,
@@ -2950,6 +2951,11 @@ function ejectSession(session, options: Record<PropertyKey, any> = {}) {
 
     const capsuleEntity = spaceRuntime.attachSession(session, capsuleMoveResult.data, {
       systemID: currentSystemID,
+      useShipItemSpawnState: true,
+      // The combat destruction handoff removes this hull after capsule attach.
+      ignoredCollisionEntity: options[SHIP_DESTRUCTION_EJECT] === true
+        ? abandonedShipEntity
+        : null,
       pendingUndockMovement: false,
       spawnStopped: true,
       broadcast: false,
@@ -3147,6 +3153,9 @@ function ejectSession(session, options: Record<PropertyKey, any> = {}) {
       }
     }
 
+    if (capsuleEntity === existingCapsule) {
+      scene.broadcastBallRefresh([capsuleEntity], session);
+    }
     log.info(
       `[SpaceTransition] Ejected ${session.characterName || session.characterID} from ship=${activeShip.itemID} into capsule=${capsuleMoveResult.data.itemID} system=${currentSystemID}`,
     );
@@ -3167,7 +3176,7 @@ function ejectSession(session, options: Record<PropertyKey, any> = {}) {
 function ejectSessionForShipDestruction(session, options: Record<PropertyKey, any> = {}) {
   return ejectSession(session, {
     ...options,
-    [SHIP_DESTRUCTION_EJECT_WARP_LANDING_BYPASS]: true,
+    [SHIP_DESTRUCTION_EJECT]: true,
   });
 }
 
@@ -3406,12 +3415,18 @@ function boardSpaceShip(session, shipID) {
       return applyResult;
     }
 
+    const positionBeforeAttach = cloneVector(targetEntity.position);
     const boardedEntity = spaceRuntime.attachSessionToExistingEntity(
       session,
       targetShip,
       targetEntity,
       {
         systemID: currentSystemID,
+        respectCollisionBubble: true,
+        // A legacy capsule stays in the scene until the handoff is delivered.
+        ignoredCollisionEntity: shouldConsumePreviousCapsule
+          ? abandonedCurrentEntity
+          : null,
         pendingUndockMovement: false,
         broadcast: false,
         emitSimClockRebase: false,
@@ -3612,6 +3627,20 @@ function boardSpaceShip(session, shipID) {
         };
       }
       previousCapsuleConsumed = true;
+    }
+
+    // The in-place ego handoff carries no position. Send a separate movement
+    // correction when boarding had to move the new ego out of a collider.
+    if (distance(boardedEntity.position, positionBeforeAttach) > 0) {
+      const stamp = resolveSameSceneEgoAddBallsStamp(scene, session);
+      const updates = [{
+        stamp,
+        payload: buildSetBallPositionPayload(targetShipID, boardedEntity.position),
+      }];
+      if (boardedEntity.mode === "STOP") {
+        updates.push({ stamp, payload: buildStopPayload(targetShipID) });
+      }
+      scene.sendMovementUpdatesToSession(session, updates);
     }
 
     scene.broadcastSlimItemChanges([boardedEntity]);
@@ -4392,6 +4421,7 @@ function jumpSessionToSolarSystem(session, solarSystemID, options: Record<Proper
 
     spaceRuntime.attachSession(session, moveResult.data, {
       systemID: targetSolarSystemID,
+      useShipItemSpawnState: true,
       beyonceBound: false,
       pendingUndockMovement: false,
       spawnStopped: true,
@@ -4702,6 +4732,7 @@ function jumpSessionToShipCloneBay(session, targetShipID) {
 
     spaceRuntime.attachSession(session, moveResult.data, {
       systemID: targetSystemID,
+      useShipItemSpawnState: true,
       beyonceBound: false,
       pendingUndockMovement: false,
       spawnStopped: true,

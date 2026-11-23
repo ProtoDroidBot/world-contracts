@@ -4,7 +4,7 @@
  *
  * All tables are loaded into memory at startup. Reads are served
  * instantly from the cache. Writes update the cache immediately and
- * schedule a debounced flush to disk so hot write paths stay cheap while the
+ * schedule a batched flush to disk so hot write paths stay cheap while the
  * on-disk JSON files are still written through a safer recovery-friendly path.
  *
  * The public API (read / write / remove) is unchanged — every
@@ -156,7 +156,7 @@ function resolveDataDir() {
 }
 
 const DATA_DIR = resolveDataDir();
-const FLUSH_DELAY_MS = 2000; // debounce: flush 2s after last write
+const FLUSH_DELAY_MS = 2000; // Batch writes for 2s from the first dirty write.
 const RECOVERABLE_EMPTY_TABLES = new Set([
   "npcRuntimeState",
   "npcControlState",
@@ -729,7 +729,7 @@ function preloadAll() {
   );
 }
 
-// ── Debounced async flush ───────────────────────────────────────────
+// ── Batched async flush ─────────────────────────────────────────────
 
 function advanceFlushBaseline(table, upserts: any[] = [], deletes: any[] = []) {
   let baseline = flushBaselines[table];
@@ -782,7 +782,7 @@ function handlePersistenceWorkerAcknowledged(operation) {
   lastCompletedPersistenceOperationId.set(operation.table, operation.operationId);
 
   // Mutations made after this batch was captured kept their dirty-row keys.
-  // Once the acknowledged baseline is current, let their normal debounce run.
+  // Once the acknowledged baseline is current, schedule their next batch.
   if (
     dirty.has(operation.table) &&
     !flushTimers[operation.table] &&
@@ -905,7 +905,7 @@ function flushSqliteTable(table, options: Record<string, any> = {}) {
     // and diff every one against the baseline. We re-serialize every row because
     // a root write("/") can't tell write() which entity changed — the diff finds
     // it. The disk write (the expensive part) is already minimal; this is CPU
-    // only, on a 2s debounce.
+    // only, once per batch.
     const rows = sqliteStore.explodeToRows(table, snapshot);
     const present = new Set();
     for (const rowKey of Object.keys(rows)) {
@@ -1035,10 +1035,7 @@ function markRowDirty(table, segments) {
 function scheduleFlush(table) {
   dirty.add(table);
 
-  if (flushTimers[table]) {
-    clearTimeout(flushTimers[table]);
-  }
-
+  if (flushTimers[table]) return;
   flushTimers[table] = setTimeout(() => {
     flushTable(table);
   }, FLUSH_DELAY_MS);

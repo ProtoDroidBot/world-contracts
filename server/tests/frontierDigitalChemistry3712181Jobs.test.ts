@@ -37,12 +37,12 @@ test("3712181 assembly jobs debit variant stocks atomically, survive reopen, and
   database.flushAllSync();
   inventory.resetInventoryStoreForTests();
 
-  let at = 1700000000000, capacity = 1e12;
+  let at = 1700000000000, capacity = 1e12, laneCount = 1;
   const completed = [], ready = [];
   const options = { repo, inventory, catalog, now: () => at, timers: false,
     resolveAccess(session, facilityID) {
       assert.equal(facilityID, install);
-      return { characterID: session.characterID, facilityID, facilityTypeID: 87119, locationID: ship,
+      return { characterID: session.characterID, facilityID, facilityTypeID: 87119, locationID: ship, laneCount,
         canReadItem: item => item.ownerID === session.characterID && item.locationID === ship && item.flagID === 5,
         sourceLocationIDs: [ship], sourceFlagIDs: [5], accessibleLocationIDs: [ship], getDestinationCapacity: () => capacity,
         validateDestination(id, flag) { if (id !== ship || flag !== 5) throw new Error("DigitalChemistryJobError_DestinationRefused"); } };
@@ -83,8 +83,19 @@ test("3712181 assembly jobs debit variant stocks atomically, survive reopen, and
   const second = createDigitalChemistry3712181Runtime(options), reopened = open(second);
   assert.equal(reopened.getFacilityJob().state, 3);
   assert.deepEqual(ready, [job.recipe_job_id]);
-  capacity = 0;
-  assert.throws(() => reopened.complete(ship, 5), /CARGO/);
+  const service = new DigitalChemistryService(second);
+  const occupied = inventory.listContainerItems(actor, ship, 5).reduce((volume, item) =>
+    volume + inventory.getInventoryItemUnitVolume(item) * (item.singleton ? 1 : item.stacksize), 0);
+  capacity = occupied + 1.25;
+  let cargoWarning;
+  assert.throws(() => service.Handle_complete([install, ship, 5], session), error => {
+    const [reason, details] = error.machoErrorResponse.payload.header[1];
+    assert.equal(reason, "DigitalChemistryJobError_DestinationFull");
+    assert.deepEqual(Object.fromEntries(error.machoErrorResponse.payload.header[2].entries).dict, details);
+    cargoWarning = Object.fromEntries(details.entries);
+    assert.equal(cargoWarning.free, 1.25);
+    return true;
+  });
   assert.equal(reopened.getFacilityJob().state, 3);
   assert.deepEqual(completed, []);
   capacity = 1e12;
@@ -97,11 +108,13 @@ test("3712181 assembly jobs debit variant stocks atomically, survive reopen, and
   assert.deepEqual(produced.chemistryVariant.properties, plan.outputs[0].properties);
   assert.equal(inventory.findItemById(withdrawn.refunded_item_ids[0]).chemistryVariant.quantity, 400);
   assert.equal(inventory.findItemById(withdrawn.refunded_item_ids[1]).chemistryVariant.quantity, 212);
+  const deliveredVolume = [produced.itemID, ...Object.values(withdrawn.refunded_item_ids)].reduce<number>((volume, id) =>
+    volume + inventory.getInventoryItemUnitVolume(inventory.findItemById(id)), 0);
+  assert.ok(Math.abs(cargoWarning.required - deliveredVolume) < 1e-6);
   assert.equal(reopened.getFacilityJob(), null);
   assert.throws(() => reopened.complete(ship, 5), /NothingToComplete/);
   assert.deepEqual(completed, [job.recipe_job_id]);
 
-  const service = new DigitalChemistryService(second);
   const args = [install, 52, { type: "dict", entries: [[0, { type: "list", items: [material] }], [1, { type: "list", items: [feedstock] }]] }, 1];
   const started = service.Handle_start(args, session);
   const fields = Object.fromEntries(started.entries);
@@ -138,4 +151,88 @@ test("3712181 assembly jobs debit variant stocks atomically, survive reopen, and
   assert.equal(repairCharge.stacksize, 100);
   const { getChemistryMaterialFacts } = require("../src/services/frontier/digitalChemistry3712181Plan");
   assert.deepEqual(getChemistryMaterialFacts(catalog, repairCharge).properties, { 142: 1 });
+
+  // A plain native call still occupies the original lane-1 row. Other lanes
+  // independently debit the same live stock and share the durable job sequence.
+  laneCount = 3;
+  const laneMaterial = 299971224, laneFeedstock = 299971225;
+  seed(laneMaterial, 88335, 600, ship);
+  seed(laneFeedstock, 83839, 318, ship);
+  database.flushAllSync();
+  inventory.resetInventoryStoreForTests();
+  const laneInputs = { 0: [laneMaterial], 1: [laneFeedstock] };
+  const lane1 = Object.fromEntries(service.Handle_start([install, 52, laneInputs, 1], session).entries);
+  const lane2 = Object.fromEntries(service.Handle_start([install, 52, laneInputs, 2, 2], session).entries);
+  assert.equal(lane2.recipe_job_id, lane1.recipe_job_id + 1);
+  assert.equal(repo.read("digitalChemistryState", `/3712181:facility:${install}`).data.recipe_job_id, lane1.recipe_job_id);
+  assert.equal(repo.read("digitalChemistryState", `/3712181:facility:${install}:lane:2`).data.recipe_job_id, lane2.recipe_job_id);
+  assert.throws(() => service.Handle_start([install, 52, laneInputs, 1, 3], session));
+  assert.throws(() => service.Handle_get_facility_job([install, 2.5], session), /InvalidJobLane/);
+  assert.throws(() => service.Handle_get_facility_job([install, true], session), /InvalidJobLane/);
+  assert.throws(() => open(second, { ...session, characterID: actor + 1 }).start(52, laneInputs, 1), /FacilityBusy/);
+  assert.equal(second.forFacility(session, install, ship).getJobLanes().filter(lane => lane.enabled).length, 1);
+
+  const listLanes = () => service.Handle_get_job_lanes([install], session).items.map(entry => Object.fromEntries(entry.entries));
+  const readJob = lane => Object.fromEntries(service.Handle_get_facility_job([install, lane], session).entries);
+  assert.deepEqual(listLanes().map(lane => [lane.lane_id, lane.occupied]), [[1, true], [2, true], [3, false]]);
+  assert.equal(readJob(1).recipe_job_id, lane1.recipe_job_id);
+  assert.equal(readJob(2).recipe_job_id, lane2.recipe_job_id);
+  at += 16000;
+  assert.equal(readJob(1).state, 1);
+  assert.equal(readJob(1).end_time, lane1.end_time);
+  assert.equal(Object.fromEntries(listLanes()[0].job.entries).state, 1);
+  assert.equal(readJob(2).state, 1);
+  assert.deepEqual(second.getActiveJob(install), { laneID: 1, jobID: lane1.recipe_job_id, state: 3 });
+  assert.equal(Object.fromEntries(service.Handle_complete([install, ship, 5], session).entries).state, 4);
+
+  laneCount = 1;
+  const restarted = createDigitalChemistry3712181Runtime(options);
+  const resumed = restarted.forFacility(session, install, null, 2);
+  assert.deepEqual(listLanes().map(lane => [lane.lane_id, lane.enabled, lane.occupied]), [[1, true, false], [2, false, true]]);
+  assert.deepEqual(restarted.getActiveJob(install), { laneID: 2, jobID: lane2.recipe_job_id, state: 1 });
+  assert.equal(resumed.discontinue().state, 2);
+  at += 16000;
+  const readyLane2 = readJob(2);
+  assert.equal(readyLane2.recipe_job_id, lane2.recipe_job_id);
+  assert.equal(readyLane2.state, 2);
+  assert.equal(readyLane2.end_time, lane2.end_time);
+  assert.equal(Object.fromEntries(listLanes()[1].job.entries).state, 2);
+  assert.deepEqual(restarted.getActiveJob(install), { laneID: 2, jobID: lane2.recipe_job_id, state: 3 });
+  assert.equal(Object.fromEntries(service.Handle_complete([install, ship, 5, 2], session).entries).state, 4);
+  assert.equal(restarted.getActiveJob(install), null);
+  assert.deepEqual(listLanes().map(lane => lane.lane_id), [1]);
+  assert.throws(() => service.Handle_start([install, 52, laneInputs, 1, 2], session), /InvalidJobLane/);
+  assert.throws(() => service.Handle_complete([install, ship, 5, 2], session), /NothingToComplete/);
+});
+
+test("3712181 restart re-arms each persisted chemistry lane timer independently", async () => {
+  const at = 1700000000000;
+  const end = (116444736000000000n + BigInt(at) * 10000n).toString();
+  const facilityID = 299971229;
+  const legacyKey = `3712181:facility:${facilityID}`;
+  const lane2Key = `${legacyKey}:lane:2`;
+  const jobs = {
+    [legacyKey]: { recipe_job_id: 31, facility_id: facilityID, state: 1, end_time: end },
+    [lane2Key]: { recipe_job_id: 32, facility_id: facilityID, state: 2, end_time: end },
+  };
+  const repo = {
+    ensureTable: () => ({ success: true }),
+    read: (_table, path) => ({ success: true, data: path === "/" ? jobs : jobs[path.slice(1)] }),
+    prepareAtomicRowWrite: (_table, key, data) => ({ key, data }),
+    commitAtomicRowWrites: rows => {
+      for (const { key, data } of rows) jobs[key] = data;
+      return { success: true };
+    },
+  };
+  const notices = [];
+  await new Promise<void>((resolve, reject) => {
+    const timeout = setTimeout(() => reject(new Error("Both chemistry lane timers must expire")), 2000);
+    createDigitalChemistry3712181Runtime({ repo, inventory: {}, now: () => at, onExpired(job) {
+      notices.push(job.recipe_job_id);
+      if (notices.length === 2) { clearTimeout(timeout); resolve(); }
+    } });
+  });
+  assert.deepEqual(notices.sort(), [31, 32]);
+  assert.equal(jobs[legacyKey].state, 3);
+  assert.equal(jobs[lane2Key].state, 3);
 });

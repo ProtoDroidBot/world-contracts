@@ -202,7 +202,7 @@ function partReference(template, partID) {
   return template && template.parts && template.parts[String(partID)];
 }
 
-function partGraphicID(template, partID, structuredLayout = false) {
+function getCreationPartCatalogID(template, partID, structuredLayout = usesStructuredCreationLayout()) {
   const reference = partReference(template, partID);
   if (structuredLayout) return toPositiveInteger(reference && reference.type_id);
   return toPositiveInteger(reference && (reference.graphic_id ?? reference.graphicID));
@@ -436,7 +436,7 @@ function validateCreationLayout(
     }
 
     const partID = structuredLayout ? (placement.partID == null ? -1 : toNonNegativeInteger(placement.partID)) : toPositiveInteger(placement.partID);
-    const graphicID = partGraphicID(template, partID, structuredLayout);
+    const graphicID = getCreationPartCatalogID(template, partID, structuredLayout);
     const part = graphicID > 0 ? resolvers.getPart(graphicID) : null;
     if (!part) {
       diagnostics.push(blocker("invalid_part", itemID, {
@@ -573,7 +573,7 @@ function validateCreationLayout(
     seenProviderSlots.set(providerSlot, hardpointListIndex);
 
     const partID = structuredLayout ? (hardpoint?.partID == null ? -1 : toNonNegativeInteger(hardpoint.partID)) : toPositiveInteger(hardpoint && hardpoint.partID);
-    const graphicID = partGraphicID(template, partID, structuredLayout);
+    const graphicID = getCreationPartCatalogID(template, partID, structuredLayout);
     const part = graphicID > 0 ? resolvers.getPart(graphicID) : null;
     if (!part) {
       diagnostics.push(blocker("invalid_part", interiorItemID, {
@@ -777,6 +777,7 @@ function validateCreationTemplateLayout(
 }
 
 module.exports = {
+  getCreationPartCatalogID,
   isInteriorCreationModule(definition, options = {}) { return isInteriorModule(definition, usesStructuredCreationLayout(options)); },
   moduleCells369,
   rotate369Cells,

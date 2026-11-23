@@ -952,13 +952,18 @@ function scheduleConstruction(itemID, session = null) {
     !item ||
     !state ||
     state.assemblyStatus !== ASSEMBLY_STATUS_UNDER_CONSTRUCTION ||
-    state.completeAtMs <= 0 ||
     completionTimers.has(numericItemID)
   ) {
     return false;
   }
-  // Older saves kept the activation countdown on the depot. Convert it now;
-  // completeConstruction carries its existing deadline onto the assembly.
+  if (state.completeAtMs <= 0 && (
+    readNpcConstructionMetadata(item) ||
+    Object.keys(state.constructionCost).length === 0 ||
+    !hasRequiredMaterials(state.constructionCost, aggregateContainerItems(item.ownerID, numericItemID))
+  )) {
+    return false;
+  }
+  // Resume a fully funded player site or carry a legacy countdown to the assembly.
   const timer = setTimeout(() => {
     completionTimers.delete(numericItemID);
     completeConstruction(numericItemID, { session });
@@ -2473,6 +2478,7 @@ function buildDeployable(session, assemblyTypeID, rawPosition, rawRotation) {
     siteMetadata,
     {
       customInfo: writeConstructionState(null, state),
+      durable: true,
       dunRotation,
       mode: "STOP",
       position,
@@ -2489,7 +2495,11 @@ function buildDeployable(session, assemblyTypeID, rawPosition, rawRotation) {
     { broadcast: true },
   );
   if (!spawnResult.success) {
-    itemStore.removeInventoryItem(siteItem.itemID, { removeContents: true });
+    const removal = itemStore.removeInventoryItem(siteItem.itemID, { removeContents: true, durable: true });
+    if (!removal.success) {
+      log.error(`[FrontierDeployment] Site ${siteItem.itemID} could not be removed after a presentation failure: ${removal.errorMsg}`);
+      return removal;
+    }
     return spawnResult;
   }
 
@@ -3672,35 +3682,29 @@ function depositItems(session, itemID, inventoryID, rawQuantities) {
   }
 
   const depositedBefore = aggregateContainerItems(characterID, item.itemID);
-  const sourceQuantities = aggregateContainerItems(characterID, sourceLocationID);
   for (const [typeID, quantity] of Object.entries(requested)) {
     const required = toInt(state.constructionCost[typeID], 0);
     const outstanding = Math.max(0, required - toInt(depositedBefore[typeID], 0));
     if (required <= 0 || quantity > outstanding) {
       return { success: false as const, errorMsg: "INVALID_CONSTRUCTION_MATERIAL" };
     }
-    if (toInt(sourceQuantities[typeID], 0) < quantity) {
-      return { success: false as const, errorMsg: "INSUFFICIENT_CONSTRUCTION_MATERIAL" };
-    }
   }
 
-  const changes: any[] = [];
-  for (const [typeID, quantity] of Object.entries(requested)) {
-    const moveResult = itemStore.moveItemTypeFromCharacterLocation(
-      characterID,
-      sourceLocationID,
-      null,
-      item.itemID,
-      0,
-      toInt(typeID, 0),
-      quantity,
-    );
-    if (!moveResult.success) {
-      return moveResult;
-    }
-    changes.push(...((moveResult.data && moveResult.data.changes) || []));
+  const materialPlan = buildConstructionMaterialConsumption(sourceLocationID, requested, characterID);
+  if (!materialPlan) {
+    return { success: false as const, errorMsg: "INSUFFICIENT_CONSTRUCTION_MATERIAL" };
   }
-  syncChanges(session, changes);
+  const moveResult = itemStore.moveItemsToLocations(
+    materialPlan.map(({ itemID, quantity }) => ({
+      itemID,
+      quantity,
+      destinationLocationID: item.itemID,
+      destinationFlagID: 0,
+    })),
+    { durable: true },
+  );
+  if (!moveResult.success) return moveResult;
+  syncChanges(session, moveResult.data.changes);
 
   const depositedAfter = aggregateContainerItems(characterID, item.itemID);
   if (hasRequiredMaterials(state.constructionCost, depositedAfter)) {
@@ -3792,7 +3796,7 @@ function completeConstruction(itemID, options: Record<string, any> = {}) {
       itemName: assemblyMetadata.name || currentItem.itemName,
       typeID: state.assemblyTypeID,
     }),
-    { flush: options.flush === true },
+    { flush: true },
   );
   if (!updateResult.success) {
     return updateResult;
@@ -4105,7 +4109,8 @@ function validateDismantleAssembly(session, itemID) {
   const industryProduction = require("./industryProduction");
   if (
     industryProduction.invalidStoredProduction(item) ||
-    industryProduction.hasActiveProduction(item)
+    industryProduction.hasActiveProduction(item) ||
+    require("./digitalChemistry3712181Runtime").getActiveDigitalChemistryJobForFacility(item)
   ) {
     return { success: false as const, errorMsg: "ASSEMBLY_OCCUPIED" };
   }
@@ -4765,7 +4770,8 @@ function adminRemoveAssembly(session, itemID) {
   // still occupy the facility until the run completes and they are withdrawn.
   const industryProduction = require("./industryProduction");
   if (industryProduction.invalidStoredProduction(item) ||
-      industryProduction.hasActiveProduction(item)) {
+      industryProduction.hasActiveProduction(item) ||
+      require("./digitalChemistry3712181Runtime").getActiveDigitalChemistryJobForFacility(item)) {
     return { success: false as const, errorMsg: "ASSEMBLY_OCCUPIED" };
   }
   const inboundGate = listAssemblies().find(
@@ -4898,9 +4904,7 @@ function hydrateConstructionEntityFromInventoryItem(entity, item) {
     delete entity.activate_comp_durationSeconds;
     delete entity.activationState;
     delete entity.targetSolarsystemID;
-    if (state.completeAtMs > 0) {
-      scheduleConstruction(item.itemID);
-    }
+    scheduleConstruction(item.itemID);
     return entity;
   }
 
@@ -4936,10 +4940,7 @@ function listMyAssemblies(session) {
       continue;
     }
     scheduleAssemblyActivation(item.itemID, session);
-    if (
-      state.assemblyStatus === ASSEMBLY_STATUS_UNDER_CONSTRUCTION &&
-      state.completeAtMs > 0
-    ) {
+    if (state.assemblyStatus === ASSEMBLY_STATUS_UNDER_CONSTRUCTION) {
       scheduleConstruction(item.itemID, session);
     }
     const position = normalizeWorldVector(item.spaceState && item.spaceState.position);

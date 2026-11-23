@@ -399,6 +399,26 @@ test("login overlap recovery clears both solids when local corrections oscillate
   assert.equal(findEntityOverlapRecoveryPosition({ ...ship, position: recovered }, scene), null);
 });
 
+test("boarding overlap recovery respects the current grid and a capsule pending removal", () => {
+  const position = { x: 0, y: 0, z: 0 };
+  const ship = buildShip({ radius: 30, position, bubbleID: 1 });
+  const capsule = buildShip({ itemID: 2001, radius: 2, position, bubbleID: 1 });
+  const outOfGridShip = buildShip({ itemID: 2002, radius: 40, position, bubbleID: 2 });
+  const scene = { dynamicEntities: new Map([
+    [ship.itemID, ship],
+    [capsule.itemID, capsule],
+    [outOfGridShip.itemID, outOfGridShip],
+  ]) };
+
+  const recovered = findEntityOverlapRecoveryPosition(ship, scene, { ignoreBubble: false });
+  const distance = Math.abs(recovered.x);
+  assert.ok(distance > 32 && distance < 33);
+  assert.equal(findEntityOverlapRecoveryPosition(ship, scene, {
+    ignoreBubble: false,
+    ignoredEntity: capsule,
+  }), null);
+});
+
 test("server swept-sphere collision prevents tunneling through an object", () => {
   const ship = buildShip();
   const obstacle = {

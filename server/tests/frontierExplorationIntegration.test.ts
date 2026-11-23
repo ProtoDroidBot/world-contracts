@@ -358,7 +358,7 @@ for (const clientBuild of [3640684, 3693609, 3712181]) test(`actual ${clientBuil
   assert.deepEqual(listeners.map(value => value.writes.length), [1, 0, 0, 0], "stale streams cannot receive the next account's knowledge");
 });
 
-test("3712181 authenticates the native wallet report and rejects unsupported events", async t => {
+test("3712181 acknowledges authenticated telemetry and routes wallet reports on the same stream", async t => {
   const { runtime } = fixture(t);
   const sessions = [{ userid: 42, characterID: 123, solarsystemid2: A, socket: { remoteAddress: "127.0.0.1", destroyed: false } }];
   const reported = [];
@@ -369,24 +369,29 @@ test("3712181 authenticates the native wallet report and rejects unsupported eve
   t.after(() => { gateway._testing.resetGatewayState(); gateway._testing.gatewayServiceRegistry.services[0].dispose(); });
   const Event = gateway._testing.PROTO_ROOT.lookupType("eve_public.Event");
   const walletReport = "type.googleapis.com/eve_public.wallet.api.Reported";
+  const fpsReport = "type.googleapis.com/eve_public.app.evefrontier.fps.api.Reported";
+  const windowOpened = "type.googleapis.com/eve_public.app.eveonline.generic_ui.window.analytics.Opened";
+  const featureExposed = "type.googleapis.com/eve_public.featureflags.api.Exposed";
   const cases = [
-    { type: walletReport, character: 123, status: "0" },
-    { type: walletReport, character: 999, status: "16" },
-    { type: "type.googleapis.com/eve_public.auth.zklogin.SomeEvent", character: 123, status: "12" },
+    { types: [fpsReport, windowOpened, featureExposed, walletReport], character: 123, status: "0" },
+    { types: [fpsReport], character: 999, status: "16" },
+    { types: [walletReport], character: 999, status: "16" },
+    { types: [`${windowOpened}Unknown`], character: 123, status: "12" },
+    { types: ["type.googleapis.com/eve_public.auth.zklogin.SomeEvent"], character: 123, status: "12" },
   ];
-  for (const { type, character, status } of cases) {
+  for (const { types, character, status } of cases) {
     const stream = new OfflineStream("127.0.0.1");
     gateway.handleGatewayStream(stream, { ":path": "/eve_public.gateway.Events/Publish" });
     const done = once(stream, "finished");
-    const payload = Event.encode(Event.fromObject({
+    const frames = types.map(type => gateway.createGrpcFrame(Event.encode(Event.fromObject({
       authoritative_context: { identity: { character: { sequential: character } } },
       payload: { type_url: type, value: Buffer.alloc(0) },
-    })).finish();
-    stream.emit("data", gateway.createGrpcFrame(payload));
+    })).finish()));
+    stream.emit("data", Buffer.concat(frames));
     stream.emit("end");
     await done;
     assert.equal((stream as any)[Symbol.for("evejs.publicGateway.grpcTrailers")]["grpc-status"], status);
-    assert.equal(stream.writes.length, status === "0" ? 1 : 0);
+    assert.deepEqual(stream.writes, status === "0" ? types.map(() => gateway.createGrpcFrame(Buffer.alloc(0))) : []);
   }
   assert.deepEqual(reported, [[walletReport, 42, 123]]);
 });
@@ -398,12 +403,13 @@ test("3693609 event envelopes authenticate but unsupported domains cannot mutate
   const gateway = isolatedPublicGateway(runtime, sessions, () => { domainCalls++; return { success: true }; }, 3693609);
   t.after(() => { gateway._testing.resetGatewayState(); gateway._testing.gatewayServiceRegistry.services[0].dispose(); });
   const Event = gateway._testing.PROTO_ROOT.lookupType("eve_public.Event");
-  const event = character => Buffer.from(Event.encode(Event.fromObject({
+  const event = (character, type = "eve_public.auth.zklogin.SomeEvent") => Buffer.from(Event.encode(Event.fromObject({
     authoritative_context: { identity: { character: { sequential: character } } },
-    payload: { type_url: "type.googleapis.com/eve_public.auth.zklogin.SomeEvent", value: Buffer.alloc(0) },
+    payload: { type_url: `type.googleapis.com/${type}`, value: Buffer.alloc(0) },
   })).finish());
   const cases: Array<[Buffer, string, string]> = [
     [event(123), "127.0.0.1", "12"], [event(999), "127.0.0.1", "16"],
+    [event(123, "eve_public.app.evefrontier.fps.api.Reported"), "127.0.0.1", "12"],
     [event(123), "192.168.1.2", "16"], [Buffer.from([0xff]), "127.0.0.1", "3"],
   ];
   for (const [payload, peer, status] of cases) {

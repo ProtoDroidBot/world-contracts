@@ -119,7 +119,8 @@ test("invalid recipes, quantities, conflicting identities and duplicate rows fai
   assert.throws(() => industryU64("18446744073709551616", "ID"));
 });
 
-function chainFixture(industryPackageId?: string, industryTypeOrigin?: string, industryRegistryId?: string) {
+function chainFixture(industryPackageId?: string, industryTypeOrigin?: string, industryRegistryId?: string,
+  laneStateTypeOrigin = industryPackageId) {
   const world = { packageId: address(80), objectRegistryId: address(81), adminAclId: address(82), energyConfigId: address(83), fuelConfigId: address(84) };
   const current = { facility: facility(), fields: null as any, productionField: null as any,
     laneProductionField: null as any, laneStateField: null as any,
@@ -135,25 +136,34 @@ function chainFixture(industryPackageId?: string, industryTypeOrigin?: string, i
   const nativeJson = (value: any): any => Array.isArray(value) ? value.map(nativeJson)
     : value && typeof value === "object" ? value.fields ? nativeJson(value.fields)
       : Object.fromEntries(Object.entries(value).map(([key, entry]) => [key, nativeJson(entry)])) : value;
-  const objects = { getObject: async ({ objectId, include }: any): Promise<any> => {
-    assert.deepEqual(include, { json: true });
-    const field = objectId === deriveSuiIndustryLaneStateId(industryId)
-      ? ["LaneStateRecord", current.laneStateField]
-      : objectId === deriveSuiIndustryLaneProductionId(industryId)
-        ? ["LaneProductionRecord", current.laneProductionField]
-        : objectId === deriveSuiIndustryProductionId(industryId)
-          ? ["ProductionRecord", current.productionField] : null;
-    const json = field ? field[1] : current.fields;
-    if (!json) throw new ObjectError("NOT_FOUND", "Object not found", { reason: "notFound", objectId });
-    return { object: {
-      objectId, json: nativeJson(json),
-      owner: field ? { $kind: "ObjectOwner", ObjectOwner: industryId }
-        : { $kind: "Shared", Shared: { initialSharedVersion: "1" } },
-      type: normalizeStructTag(field
-        ? `0x2::dynamic_field::Field<u8,${industryPackageId || world.packageId}::smart_industry::${field[0]}>`
-        : `${industryTypeOrigin || industryPackageId || world.packageId}::smart_industry::SmartIndustry`),
-    } };
-  } };
+  const objects = {
+    getMoveFunction: async (request: any) => {
+      assert.deepEqual(request, { packageId: industryPackageId || world.packageId,
+        moduleName: "smart_industry", name: "new_lane_state" });
+      return { function: { returns: [{ reference: null, body: { $kind: "datatype", datatype: {
+        typeName: `${laneStateTypeOrigin || world.packageId}::smart_industry::LaneState`, typeParameters: [],
+      } } }] } };
+    },
+    getObject: async ({ objectId, include }: any): Promise<any> => {
+      assert.deepEqual(include, { json: true });
+      const field = objectId === deriveSuiIndustryLaneStateId(industryId)
+        ? ["LaneStateRecord", current.laneStateField]
+        : objectId === deriveSuiIndustryLaneProductionId(industryId)
+          ? ["LaneProductionRecord", current.laneProductionField]
+          : objectId === deriveSuiIndustryProductionId(industryId)
+            ? ["ProductionRecord", current.productionField] : null;
+      const json = field ? field[1] : current.fields;
+      if (!json) throw new ObjectError("NOT_FOUND", "Object not found", { reason: "notFound", objectId });
+      return { object: {
+        objectId, json: nativeJson(json),
+        owner: field ? { $kind: "ObjectOwner", ObjectOwner: industryId }
+          : { $kind: "Shared", Shared: { initialSharedVersion: "1" } },
+        type: normalizeStructTag(field
+          ? `0x2::dynamic_field::Field<u8,${industryPackageId || world.packageId}::smart_industry::${field[0]}>`
+          : `${industryTypeOrigin || industryPackageId || world.packageId}::smart_industry::SmartIndustry`),
+      } };
+    },
+  };
   const chain = { deriveId: () => assemblyID, readAssembly: async () => ({ online: current.online }) };
   const adapter = () => createSuiIndustryChain({ client: objects as any, world, chain, tenant: "dev", industryPackageId, industryTypeOrigin, industryRegistryId, now: () => 1700000000000,
     assertSnapshotCurrent(expected) { current.checks++; assert.deepEqual(expected, current.facility, "stale snapshot"); },
@@ -231,9 +241,38 @@ test("Smart Industry creates a sidecar, verifies it and deduplicates across adap
   assert.ok(f.current.checks >= 3);
   const result = await f.adapter().status(f.current.facility, f.assembly);
   assert.equal(result.synchronized, true);
+  assert.equal(result.chainLanes?.length, 4);
   assert.equal(result.industryObjectID, deriveSuiIndustryId(f.world, f.assemblyID));
   await f.adapter().sync(f.current.facility, f.assembly);
   assert.equal(f.current.executions.length, 1);
+});
+
+test("Industry configured for one lane creates and syncs through the same ABI", async () => {
+  const config = require("../src/config");
+  const previousCounts = config.frontierSmartIndustryJobLaneCountByTypeID;
+  let f: ReturnType<typeof chainFixture>;
+  try {
+    config.frontierSmartIndustryJobLaneCountByTypeID = { ...previousCounts, 87119: 1 };
+    f = chainFixture();
+  } finally {
+    config.frontierSmartIndustryJobLaneCountByTypeID = previousCounts;
+  }
+  const adapter = f.adapter();
+  await adapter.sync(f.current.facility, f.assembly);
+  f.current.facility.status = 1;
+  f.current.online = false;
+  await adapter.sync(f.current.facility, f.assembly);
+
+  assert.deepEqual(f.current.executions.map(({ data }) => data.commands.at(-1).MoveCall.function),
+    ["create_with_lane_states", "sync_with_lane_states"]);
+  for (const { data } of f.current.executions) {
+    const lanes = data.commands.at(-2).MakeMoveVec;
+    assert.equal(lanes.type, `${f.world.packageId}::smart_industry::LaneState`);
+    assert.equal(lanes.elements.length, 1);
+  }
+  const status = await adapter.status(f.current.facility, f.assembly);
+  assert.equal(status.synchronized, true);
+  assert.deepEqual(status.chainLanes?.map(lane => lane.lane_id), ["1"]);
 });
 
 test("NPC Industry creation and subsequent lane sync retain the NPC gas-payer identity", async () => {
@@ -265,15 +304,15 @@ test("inventory, blueprint clearing and status changes replace snapshots with re
 });
 
 test("upgraded Industry modules retain the original Assembly and sidecar type origin", async () => {
-  const f = chainFixture(address(90), address(89), address(88));
+  const f = chainFixture(address(90), address(89), address(88), address(91));
   await f.adapter().sync(f.current.facility, f.assembly);
   const calls = f.current.executions[0].data.commands.filter((c: any) => c.MoveCall).map((c: any) => c.MoveCall);
   assert.ok(calls.every((call: any) => call.package === address(90)));
   const vectors = f.current.executions[0].data.commands.filter((c: any) => c.MakeMoveVec).map((c: any) => c.MakeMoveVec);
-  const typedVectors = vectors.filter((vector: any) => vector.type !== null);
-  assert.ok(typedVectors.length > 0);
-  assert.ok(typedVectors.every((vector: any) => vector.type.startsWith(`${address(89)}::smart_industry::`)));
-  assert.equal(vectors.filter((vector: any) => vector.type === null).length, 1);
+  const laneVector = vectors.at(-1);
+  assert.ok(vectors.slice(0, -1).every((vector: any) => vector.type.startsWith(`${address(89)}::smart_industry::`)));
+  assert.equal(laneVector.type, `${address(91)}::smart_industry::LaneState`);
+  assert.equal(laneVector.elements.length, 4);
   const status = await f.adapter().status(f.current.facility, f.assembly);
   assert.equal(status.assemblyObjectID, f.assemblyID);
   assert.equal(status.industryObjectID, deriveSuiIndustryId(f.world, f.assemblyID, address(89), address(88)));

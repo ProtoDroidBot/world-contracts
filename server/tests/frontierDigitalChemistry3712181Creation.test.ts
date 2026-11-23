@@ -72,6 +72,10 @@ test("a fitted Stillness processor advertises, previews, starts and withdraws th
   assert.throws(() => invoke("complete", destination),
     e => e.machoErrorResponse?.payload.header[1][0] === "DigitalChemistryJobError_TimerNotReached");
   now += preview.duration * 1000;
+  const ready = invoke("list_jobs").job;
+  assert.equal(ready.recipe_job_id, started.recipe_job_id);
+  assert.equal(ready.state, 1);
+  assert.equal(ready.end_time, started.end_time);
   const completed = invoke("complete", destination).completed;
   assert.equal(completed.state, 4);
   const stock = inventory.findItemById(completed.minted_item_ids[0]);

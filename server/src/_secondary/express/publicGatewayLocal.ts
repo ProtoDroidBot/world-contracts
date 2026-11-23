@@ -76,6 +76,53 @@ const GRPC_RESPONSE_HEADERS: Record<string, any> = {
 };
 const EMPTY_PAYLOAD = Buffer.alloc(0);
 const PUBLIC_GATEWAY_ORIGIN = "EveJS Elysian local gateway";
+// Stillness publishes these client metrics through the same stream as wallet reports.
+const STILLNESS_CLIENT_TELEMETRY_TYPES = new Set([
+  "eve_public.app.evefrontier.fps.api.Reported",
+  "eve_public.app.evefrontier.galaxymap.ui.orbital.PanelOpened",
+  "eve_public.app.evefrontier.galaxymap.ui.scale.Transitioned",
+  "eve_public.app.evefrontier.ship.api.Collided",
+  "eve_public.app.evefrontier.ship.ui.flight.analytics.Accelerated",
+  "eve_public.app.evefrontier.ship.ui.flight.analytics.AimflightDisengaged",
+  "eve_public.app.evefrontier.ship.ui.flight.analytics.AimflightEngaged",
+  "eve_public.app.evefrontier.ship.ui.flight.analytics.Braked",
+  "eve_public.app.evefrontier.ship.ui.flight.analytics.Decelerated",
+  "eve_public.app.evefrontier.ship.ui.flight.analytics.FullSpeedSet",
+  "eve_public.app.evefrontier.ship.ui.flight.analytics.Pitched",
+  "eve_public.app.evefrontier.ship.ui.flight.analytics.Rolled",
+  "eve_public.app.evefrontier.ship.ui.flight.analytics.Stopped",
+  "eve_public.app.evefrontier.ship.ui.flight.analytics.Strafed",
+  "eve_public.app.evefrontier.ship.ui.flight.analytics.Yawed",
+  "eve_public.app.evefrontier.ship.ui.throttle.Closed",
+  "eve_public.app.evefrontier.ship.ui.throttle.Opened",
+  "eve_public.app.eveonline.fleet.analytics.AppliedToJoin",
+  "eve_public.app.eveonline.fleet.analytics.Created",
+  "eve_public.app.eveonline.generic_ui.button.analytics.Clicked",
+  "eve_public.app.eveonline.generic_ui.tab.Selected",
+  "eve_public.app.eveonline.generic_ui.video.Looped",
+  "eve_public.app.eveonline.generic_ui.video.Seeked",
+  "eve_public.app.eveonline.generic_ui.video.Started",
+  "eve_public.app.eveonline.generic_ui.video.Stopped",
+  "eve_public.app.eveonline.generic_ui.view.Activated",
+  "eve_public.app.eveonline.generic_ui.view.Deactivated",
+  "eve_public.app.eveonline.generic_ui.window.analytics.Closed",
+  "eve_public.app.eveonline.generic_ui.window.analytics.Focused",
+  "eve_public.app.eveonline.generic_ui.window.analytics.Opened",
+  "eve_public.app.eveonline.generic_ui.window.analytics.Unfocused",
+  "eve_public.app.eveonline.login.UserInformationGathered",
+  "eve_public.app.eveonline.newscarousel.ui.Acknowledged",
+  "eve_public.app.eveonline.newscarousel.ui.AutoPopupToggled",
+  "eve_public.app.eveonline.newscarousel.ui.Displayed",
+  "eve_public.app.eveonline.nodegraph.action.datapoint.Triggered",
+  "eve_public.app.eveonline.skill.plan.certified.analytics.AllSkillbooksBought",
+  "eve_public.app.eveonline.skill.plan.certified.analytics.Clicked",
+  "eve_public.app.eveonline.skill.plan.certified.analytics.OmegaButtonClicked",
+  "eve_public.app.eveonline.skill.plan.certified.analytics.Tracked",
+  "eve_public.app.eveonline.skill.plan.certified.analytics.TrainingStarted",
+  "eve_public.client.Connected",
+  "eve_public.featureflags.api.Exposed",
+  "eve_public.JourneyLinked",
+]);
 
 function getCharacterStateService() {
   return require(path.join(__dirname, "../../services/character/characterState"));
@@ -2413,8 +2460,9 @@ function handleEventsPublishStream(stream) {
   const transport = getGatewayTransportContext(stream);
   let pending = Promise.resolve();
   const parseChunk = createGrpcFrameParser(payload => {
+    let eventType = "";
     pending = pending.then(async () => {
-      if (stream.destroyed || stream.closed) return;
+      if (stream.destroyed || stream.closed || stream.writableEnded) return;
       if (!usesAuditedSharedGatewayContracts()) {
         stream.write(createGrpcFrame(EMPTY_PAYLOAD));
         return;
@@ -2424,24 +2472,30 @@ function handleEventsPublishStream(stream) {
       catch (_) { throw Object.assign(new Error("INVALID_EVENT_ENVELOPE"), { grpcStatus: "3" }); }
       const identity = resolveExplorationIdentity(envelope, transport, sessionRegistry.getSessions());
       if (!identity) throw Object.assign(new Error("AUTHENTICATION_REQUIRED"), { grpcStatus: "16" });
-      identity.session = identity.characterID ? sessionRegistry.findSessionByCharacterID(identity.characterID) : null;
-      const isStillnessWalletReport = Number(config.clientBuild) === 3712181 &&
-        extractTypeName(envelope.payload?.type_url) === "eve_public.wallet.api.Reported";
-      if (!isStillnessWalletReport && !hasServerBuildFeature(config.clientBuild, "economy")) {
-        throw Object.assign(new Error("EVENT_NOT_SUPPORTED"), { grpcStatus: "12" });
+      eventType = extractTypeName(envelope.payload?.type_url);
+      const isStillness = Number(config.clientBuild) === 3712181;
+      if (!(isStillness && STILLNESS_CLIENT_TELEMETRY_TYPES.has(eventType))) {
+        const isStillnessWalletReport = isStillness && eventType === "eve_public.wallet.api.Reported";
+        let result;
+        if (isStillnessWalletReport || hasServerBuildFeature(config.clientBuild, "economy")) {
+          identity.session = identity.characterID ? sessionRegistry.findSessionByCharacterID(identity.characterID) : null;
+          result = await require("./gatewayServices/frontierEconomyGatewayService").routeGatewayEvent(envelope, identity);
+        }
+        if (!result) throw Object.assign(new Error("EVENT_NOT_SUPPORTED"), { grpcStatus: "12" });
+        if (!result.success) throw Object.assign(new Error(result.errorMsg || "EVENT_REJECTED"), { grpcStatus: result.statusCode === 403 ? "7" : "3" });
       }
-      const result = await require("./gatewayServices/frontierEconomyGatewayService").routeGatewayEvent(envelope, identity);
-      if (!result) throw Object.assign(new Error("EVENT_NOT_SUPPORTED"), { grpcStatus: "12" });
-      if (!result.success) throw Object.assign(new Error(result.errorMsg || "EVENT_REJECTED"), { grpcStatus: result.statusCode === 403 ? "7" : "3" });
-      if (!stream.destroyed && !stream.closed) stream.write(createGrpcFrame(EMPTY_PAYLOAD));
+      if (!stream.destroyed && !stream.closed && !stream.writableEnded) stream.write(createGrpcFrame(EMPTY_PAYLOAD));
     }).catch(error => {
-      log.warn(`[PublicGatewayLocal] Events.Publish rejected: ${error.message}`);
+      const typeLabel = eventType ? ` type=${JSON.stringify(eventType.slice(0, 200))}` : "";
+      log.warn(`[PublicGatewayLocal] Events.Publish rejected: ${error.message}${typeLabel}`);
       stream[GRPC_TRAILERS_PROPERTY] = { "grpc-status": error.grpcStatus || "13", "grpc-message": encodeURIComponent(error.message) };
       finalizeGrpcStream(stream);
     });
   });
   stream.on("data", parseChunk);
-  stream.on("end", () => { void pending.then(() => finalizeGrpcStream(stream)); });
+  stream.on("end", () => { void pending.then(() => {
+    if (!stream.writableEnded) finalizeGrpcStream(stream);
+  }); });
   stream.on("error", error => log.warn(`[PublicGatewayLocal] Events.Publish error: ${error.message}`));
 }
 

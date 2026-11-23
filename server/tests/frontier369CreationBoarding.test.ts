@@ -21,7 +21,9 @@ const characterState = require("../src/services/character/characterState");
 const creation = require("../src/services/frontier/creationRuntime");
 const staticCreation = require("../src/services/frontier/creationStaticData");
 const runtime = require("../src/space/runtime");
+const { getEntityCollisionRadius } = require("../src/space/destiny/simulation/collisions");
 const transitions = require("../src/space/transitions");
+const worldData = require("../src/space/worldData");
 const CreationService = require("../src/services/frontier/creationService");
 
 function fixture(t, clientBuild = 3693609) {
@@ -40,7 +42,9 @@ function fixture(t, clientBuild = 3693609) {
     solarSystemID: SYSTEM, stationID: null,
   }, { transient: true }).success, true);
   function create(typeID, ownerID = OWNER, x = 100) {
-    const result = inventory.createSpaceItemForCharacter(ownerID, SYSTEM, typeID, { position: { x, y: 0, z: 0 } });
+    // Keep the fixture outside the real system's star when using generated data.
+    const position = { x, y: 200_000_000_000, z: 300_000_000_000 };
+    const result = inventory.createSpaceItemForCharacter(ownerID, SYSTEM, typeID, { position });
     assert.equal(result.success, true, result.errorMsg); return result.data;
   }
   const capsule = create(670, OWNER, 0), hull = create(97520), second = create(97520, OWNER, 200), third = create(97520, OWNER, 300);
@@ -60,7 +64,7 @@ function fixture(t, clientBuild = 3693609) {
   runtime.scenes.set(SYSTEM, scene);
   const oldEntity = scene.attachSession(session, capsule, { broadcast: false, initialStateSent: true,
     initialBallparkVisualsSent: true, initialBallparkClockSynced: true, beyonceBound: true,
-    emitSimClockRebase: false, spawnAsteroidBeltRats: false, skipLegacyStationNormalization: true });
+    emitSimClockRebase: false, spawnAsteroidBeltRats: false });
   assert.ok(oldEntity);
   session._space.visibleDynamicEntityIDs = new Set([hull.itemID, second.itemID, third.itemID]);
   t.after(() => {
@@ -128,6 +132,157 @@ function assertNativeCreationBoarding(t, clientBuild) {
 for (const clientBuild of [3693609, 3712181]) {
   test(`${clientBuild} native take_command hands off the ship and preserves capsule cargo`, t => {
     assertNativeCreationBoarding(t, clientBuild);
+  });
+}
+
+test("3712181 Reiver boarding preserves both ships' positions beside a nonphysical marker", t => {
+  const targetPosition = { x: 100_000_000_000, y: 200_000_000_000, z: 300_000_000_000 };
+  const shipSeparation = 90;
+  const capsulePosition = { ...targetPosition, x: targetPosition.x - shipSeparation };
+  const anchorPosition = { ...targetPosition, z: targetPosition.z - 101_500 };
+  t.mock.method(worldData, "getStationsForSystem", () => [{
+    stationID: 64000001,
+    solarSystemID: SYSTEM,
+    stationTypeID: 85226,
+    stationName: "Keep",
+    position: anchorPosition,
+    radius: 33_811,
+  }]);
+  t.mock.method(worldData, "getCelestialsForSystem", () => [{
+    itemID: 412000001,
+    solarSystemID: SYSTEM,
+    typeID: 88163,
+    kind: "lagrangePoint",
+    itemName: "P1 L1",
+    position: anchorPosition,
+    radius: 105_000,
+  }]);
+
+  const f = fixture(t, 3712181);
+  const target = f.scene.getEntityByID(f.hull.itemID);
+  for (const [entity, position] of [[target, targetPosition], [f.oldEntity, capsulePosition]]) {
+    const ship = inventory.findShipItemById(entity.itemID);
+    const moved = inventory.moveShipToSpace(entity.itemID, SYSTEM, {
+      ...ship.spaceState,
+      position,
+      targetPoint: position,
+    });
+    assert.equal(moved.success, true, moved.errorMsg);
+    entity.position = { ...position };
+    entity.targetPoint = { ...position };
+    f.scene.reconcileEntityPublicGrid(entity);
+    f.scene.reconcileEntityBubble(entity);
+  }
+  assert.ok(target.radius + f.oldEntity.radius < shipSeparation);
+
+  assert.equal(f.service.Handle_take_command([f.hull.itemID], f.session), true);
+  assert.equal(f.scene.getShipEntityForSession(f.session), target);
+  assert.deepEqual(target.position, targetPosition);
+  assert.deepEqual(inventory.findShipItemById(f.hull.itemID).spaceState.position, targetPosition);
+  assert.equal(f.oldEntity.session, null);
+  assert.deepEqual(f.oldEntity.position, capsulePosition);
+});
+
+test("3712181 Reiver boarding sends the pilot the position that clears a solid overlap", t => {
+  const f = fixture(t, 3712181);
+  const target = f.scene.getEntityByID(f.hull.itemID);
+  const targetRadius = getEntityCollisionRadius(target);
+  const obstacleRadius = 50;
+  assert.ok(targetRadius > 0);
+  const obstaclePosition = {
+    ...target.position,
+    x: target.position.x + obstacleRadius + targetRadius / 2,
+  };
+  assert.equal(f.scene.addStaticEntity({
+    kind: "station",
+    itemID: 912000001,
+    position: obstaclePosition,
+    radius: obstacleRadius,
+  }), true);
+
+  assert.equal(f.service.Handle_take_command([f.hull.itemID], f.session), true);
+  assert.equal(f.scene.getShipEntityForSession(f.session), target);
+  const { x, y, z } = target.position;
+  assert.ok(Math.hypot(x - obstaclePosition.x, y - obstaclePosition.y, z - obstaclePosition.z) >=
+    obstacleRadius + targetRadius);
+  assert.deepEqual(inventory.findShipItemById(f.hull.itemID).spaceState.position, target.position);
+
+  const correction = f.notices.filter(([name]) => name === "DoDestinyUpdate")
+    .flatMap(([, , payload]) => payload[0].items.map(([, action]) => action))
+    .find(([name, args]) => name === "SetBallPosition" && Number(args[0]) === f.hull.itemID);
+  assert.ok(correction, "the boarding pilot received a position correction");
+  assert.deepEqual(correction[1].slice(1).map(coordinate => coordinate.value), [x, y, z]);
+});
+
+for (const { behavior, destroyed, reuseLiveCapsule } of [
+  { behavior: "manual eject clears the surviving hull", destroyed: false, reuseLiveCapsule: false },
+  { behavior: "destruction eject stays at the destroyed hull", destroyed: true, reuseLiveCapsule: false },
+  { behavior: "manual eject relocates an existing capsule to the departing hull", destroyed: false, reuseLiveCapsule: true },
+]) {
+  test(`3712181 ${behavior}`, t => {
+    const f = fixture(t, 3712181);
+    assert.equal(f.service.Handle_take_command([f.hull.itemID], f.session), true);
+    const hull = f.scene.getShipEntityForSession(f.session);
+    const departurePosition = { ...hull.position };
+    if (reuseLiveCapsule) {
+      const stalePosition = { ...departurePosition, x: departurePosition.x + 6000 };
+      const capsule = f.scene.getEntityByID(f.capsule.itemID);
+      assert.equal(capsule.session, null);
+      capsule.position = { ...stalePosition };
+      capsule.targetPoint = { ...stalePosition };
+      capsule.airNpeOwnerCharacterID = OWNER;
+      capsule.airNpeInstanceID = 912000003;
+      f.scene.reconcileEntityPublicGrid(capsule);
+      f.scene.reconcileEntityBubble(capsule);
+      const savedCapsule = inventory.findShipItemById(capsule.itemID);
+      assert.equal(inventory.moveShipToSpace(capsule.itemID, SYSTEM, {
+        ...savedCapsule.spaceState,
+        position: stalePosition,
+        targetPoint: stalePosition,
+      }).success, true);
+    } else {
+      assert.equal(f.scene.removeDynamicEntity(f.capsule.itemID, { broadcast: false }).success, true);
+    }
+    assert.equal(f.scene.addStaticEntity(runtime._testing.buildStaticCelestialEntityForTesting({
+      itemID: 912000002,
+      typeID: 88163,
+      kind: "lagrangePoint",
+      radius: 105_000,
+      position: departurePosition,
+    })), true);
+
+    const result = destroyed
+      ? transitions.ejectSessionForShipDestruction(f.session, {
+          sendAbandonedShipSlimToVictim: false,
+          refreshAbandonedShipViewForVictim: false,
+          syncAllSessionsVisibilityAfterSwap: false,
+          sendEjectSpecialFx: false,
+          beforeSameSceneShipSwapNotificationPlanFlush({ scene, abandonedShipEntity }) {
+            assert.equal(scene.getEntityByID(hull.itemID), abandonedShipEntity);
+            return scene.removeDynamicEntity(hull.itemID, { broadcast: false });
+          },
+        })
+      : transitions.ejectSession(f.session);
+    assert.equal(result.success, true, result.errorMsg);
+
+    const capsule = f.scene.getShipEntityForSession(f.session);
+    assert.equal(capsule.itemID, f.capsule.itemID);
+    assert.equal(capsule.airNpeInstanceID, undefined);
+    assert.deepEqual(inventory.findShipItemById(capsule.itemID).spaceState.position, capsule.position);
+    if (destroyed) {
+      assert.deepEqual(capsule.position, departurePosition);
+      assert.equal(f.scene.getEntityByID(hull.itemID), null);
+    } else {
+      const separation = Math.hypot(
+        capsule.position.x - departurePosition.x,
+        capsule.position.y - departurePosition.y,
+        capsule.position.z - departurePosition.z,
+      );
+      assert.ok(separation >= hull.radius + capsule.radius);
+      assert.ok(separation < hull.radius + capsule.radius + 10,
+        `capsule should spawn next to the departing hull, got ${separation} m`);
+      assert.equal(f.scene.getEntityByID(hull.itemID), hull);
+    }
   });
 }
 

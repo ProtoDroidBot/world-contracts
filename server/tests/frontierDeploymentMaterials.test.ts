@@ -2,7 +2,9 @@
 
 /** Run through scripts/Tests/run-isolated-tests.js against a disposable game store. */
 const assert = require("node:assert/strict");
+const { spawnSync } = require("node:child_process");
 const test = require("node:test");
+const Database = require("better-sqlite3");
 const database = require("../src/gameStore");
 const reference = require("../src/services/_shared/referenceData");
 const originalReadStaticRows = reference.readStaticRows;
@@ -256,6 +258,10 @@ test("placement does not consume required types from other ship holds", t => {
 
 test("construction-site assemblies retain their deposit-then-construct workflow and publish consumed materials", t => {
   const f = fixture(t);
+  const sqlite = new Database(database._sqliteDbPath, { readonly: true });
+  t.after(() => sqlite.close());
+  const readSaved = sqlite.prepare("SELECT json FROM items WHERE key = ?");
+  const readSavedContents = sqlite.prepare("SELECT json FROM items WHERE json_extract(json, '$.locationID') = ?");
   const result = f.place(ASSEMBLY_TYPE_ID);
   assert.equal(result.success, true, result.errorMsg);
   assert.equal(result.data.item.typeID, SITE_TYPE_ID);
@@ -266,8 +272,58 @@ test("construction-site assemblies retain their deposit-then-construct workflow 
   assert.deepEqual(quantities(f.ship.itemID, CARGO_FLAG), { [MATERIAL_A]: 9, [MATERIAL_B]: 7 });
 
   const siteID = result.data.item.itemID;
+  const savedSite = JSON.parse(readSaved.get(String(siteID)).json);
+  assert.equal(savedSite.typeID, SITE_TYPE_ID);
+  assert.deepEqual(savedSite.spaceState.position, result.data.item.spaceState.position);
+  assert.equal(deployment.readConstructionState(savedSite).assemblyStatus,
+    deployment.ASSEMBLY_STATUS_UNDER_CONSTRUCTION);
+  const partial = deployment.depositItems(f.session, siteID, f.ship.itemID, { [MATERIAL_A]: 2 });
+  assert.equal(partial.success, true, partial.errorMsg);
+  const depositedRows = readSavedContents.all(siteID).map(row => JSON.parse(row.json));
+  assert.deepEqual(depositedRows.map(row => [row.typeID, row.stacksize]), [[MATERIAL_A, 2]]);
+  const savedCargo = readSavedContents.all(f.ship.itemID).map(row => JSON.parse(row.json));
+  assert.equal(savedCargo.find(row => row.typeID === MATERIAL_A).stacksize, 7);
+
+  // Reload through the game services before the depositing process can flush
+  // on shutdown. This also checks that the saved site can be found in space.
+  const reload = spawnSync(process.execPath, [
+    "--require", require.resolve("./helpers/isolatedGameStore"),
+    "-e",
+    `
+      const assert = require("node:assert/strict");
+      const itemStore = require("./server/src/services/inventory/itemStore");
+      const deployment = require("./server/src/services/frontier/deploymentRuntime");
+      const { siteID, shipID, siteTypeID, ownerID, systemID, materialID, position } = JSON.parse(process.argv[1]);
+      const session = { characterID: ownerID, solarsystemid2: systemID, shipid: shipID };
+      const site = itemStore.listSystemSpaceItems(systemID).find(item => item.itemID === siteID);
+      assert.ok(site);
+      assert.equal(site.typeID, siteTypeID);
+      assert.deepEqual(site.spaceState.position, position);
+      const state = deployment.readConstructionState(site);
+      assert.equal(state.assemblyStatus, deployment.ASSEMBLY_STATUS_UNDER_CONSTRUCTION);
+      assert.equal(state.completeAtMs, 0);
+      assert.deepEqual(deployment.getDepositedItemsByType(session, siteID).data, { [materialID]: 2 });
+      const cargo = itemStore.listContainerItems(ownerID, shipID, 5).find(item => item.typeID === materialID);
+      assert.equal(cargo.stacksize, 7);
+      process.exit(0);
+    `,
+    JSON.stringify({
+      siteID,
+      shipID: f.ship.itemID,
+      siteTypeID: SITE_TYPE_ID,
+      ownerID: OWNER_ID,
+      systemID: SYSTEM_ID,
+      materialID: MATERIAL_A,
+      position: savedSite.spaceState.position,
+    }),
+  ], { encoding: "utf8", timeout: 20_000 });
+  assert.equal(reload.status, 0, reload.error?.message || reload.stderr || reload.stdout);
+
   f.notifications.length = 0;
-  const deposited = deployment.depositItems(f.session, siteID, f.ship.itemID, COST);
+  const deposited = deployment.depositItems(f.session, siteID, f.ship.itemID, {
+    [MATERIAL_A]: COST[MATERIAL_A] - 2,
+    [MATERIAL_B]: COST[MATERIAL_B],
+  });
   assert.equal(deposited.success, true, deposited.errorMsg);
   assert.deepEqual(quantities(f.ship.itemID, CARGO_FLAG), { [MATERIAL_A]: 3, [MATERIAL_B]: 3 });
   const complete = deployment.completeConstruction(siteID, { force: true, session: f.session });
@@ -275,6 +331,8 @@ test("construction-site assemblies retain their deposit-then-construct workflow 
   assert.equal(complete.data.alreadyComplete, true);
   assert.equal(complete.data.item.typeID, ASSEMBLY_TYPE_ID);
   assert.equal(deployment.isAssemblyActivationPending(complete.data.item), true);
+  assert.equal(JSON.parse(readSaved.get(String(siteID)).json).typeID, ASSEMBLY_TYPE_ID);
+  assert.deepEqual(readSavedContents.all(siteID), []);
   const updates = inventoryUpdates(f.notifications);
   for (const typeID of [MATERIAL_A, MATERIAL_B]) {
     const removed = updates.find(row => row.typeID === typeID && row.locationID === 6);

@@ -207,3 +207,28 @@ preview tokens, client service forwarding and signals, presenter state, and
 exact archive upgrade/idempotence. The restart test also caught and fixed a
 cache-aliasing bug in the preset store: records are now cloned before mutation
 so the game-store equality guard cannot suppress their durable write.
+
+## Build 3712181
+
+Open **Presets** in the 3D Creation fitting window to save the committed
+fitting, rename or delete a preset, preview the components and placement, and
+apply the preview. Finish or discard a pending fitting draft before saving,
+previewing, or applying. Applying a preset refreshes the native 3D scene via
+`OnCreationChanged`.
+
+The preview lists individual module changes. **Added** is green, **Removed**
+is red, and **Modified** is yellow. Modified rows show what changed in the
+module's position, rotation, or mount. The summary lists missing components
+separately.
+
+The 3D fitting scene uses the same colors for holographic borders during a
+preview. Red outlines the current location of a removed module. Green and
+yellow outline proposed locations. Choose **Show Interior** to see borders
+inside the hull.
+
+While holding an interior module, use **Ctrl + wheel** to rotate around X,
+**Alt + wheel** for Y, and **Shift + wheel** for Z. These are the native
+placement controls. The server reads the editor's nested XYZ position and
+rotation, resolves hardpoints from the target part catalog, and stores the
+orientation with the preset. Use the existing Windows stage patch command to
+upgrade a stopped 3712181 client. [Windows staging](FRONTIER_BUILD_3712181_PORT_PLAN.md#verification-and-rollout)

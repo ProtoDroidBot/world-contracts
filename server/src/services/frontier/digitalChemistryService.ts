@@ -4,12 +4,19 @@ const { buildDict, buildList } = require("../_shared/serviceHelpers");
 const { MachoWrappedException, buildWrappedObjectPayload } = require("../../common/machoErrors");
 const { getDigitalChemistryRuntime } = require("./digitalChemistryRuntime");
 const { getDigitalChemistry3712181Runtime } = require("./digitalChemistry3712181Runtime");
+const TARGET_LANE_ARITIES = { getFacilityJob: 0, discontinue: 0, jettison: 0, preview: 3, start: 3, complete: 2 };
 function native(value, key = "", target = false) {
   if (value == null) return null;
   if (["start_time", "end_time", "completed_time", "discontinued_time"].includes(key)) return BigInt(value);
   if (Array.isArray(value)) return buildList(value.map(entry => native(entry, "", target)));
   if (typeof value === "object") return buildDict(Object.entries(value).map(([k, v]) => {
     const numericKey = /^[0-9]+$/.test(k) ? Number(k) : k;
+    if (target && k === "state" && v === 3 && Number.isSafeInteger(value.recipe_job_id)) {
+      // The 3712181 controller hides COMPLETING jobs. It offers Withdraw for
+      // an in-flight job at its end time, so keep the previous visible state
+      // until the server has actually delivered the outputs.
+      return [numericKey, value.discontinued_time == null ? 1 : 2];
+    }
     if (target && typeof v === "number" && (k === "quantity" || k === "consumed" || k === "remainder")) {
       // outputs_for_runs distinguishes discrete integers from Python floats,
       // including continuous outputs whose current quantity is a whole number.
@@ -34,7 +41,10 @@ function reasonFor(error) {
 }
 function throwChemistryError(error) {
   const reason = reasonFor(error);
-  const details = buildDict([]);
+  const { required, free } = error?.details ?? {};
+  const details = buildDict(reason === "DigitalChemistryJobError_DestinationFull" &&
+    Number.isFinite(required) && required >= 0 && Number.isFinite(free) && free >= 0
+    ? [["required", required], ["free", free]] : []);
   const payload = buildWrappedObjectPayload("frontier.digitalchemistry.common.errors.DigitalChemistryError",
     [reason, details], { msg: reason, dict: details });
   throw Object.assign(new MachoWrappedException(payload, reason), { isClientVisible: true });
@@ -57,10 +67,12 @@ class DigitalChemistryService extends BaseService {
       if (this.targetBuild()) {
         if (action === "getJobs") return null;
         const [facilityID, ...parameters] = args;
+        const laneArity = TARGET_LANE_ARITIES[action];
+        const acceptsLane = laneArity !== undefined;
+        if (parameters.length > (acceptsLane ? laneArity + 1 : 0)) throw new Error("DigitalChemistryError_Generic");
+        const laneID = acceptsLane && parameters.length === laneArity + 1 ? parameters.pop() : 1;
         const runtime = this.runtime || getDigitalChemistry3712181Runtime();
-        const facility = runtime.forFacility(session, facilityID);
-        const arities = { listRecipes: 0, getFacilityJob: 0, discontinue: 0, jettison: 0, preview: 3, start: 3, complete: 2 };
-        if (parameters.length > arities[action]) throw new Error("DigitalChemistryError_Generic");
+        const facility = runtime.forFacility(session, facilityID, null, laneID);
         return native(facility[action](...parameters), "", true);
       }
       const runtime = this.runtime || getDigitalChemistryRuntime();
@@ -73,6 +85,7 @@ class DigitalChemistryService extends BaseService {
   Handle_preview(args, session) { return this.invoke("preview", args, session); }
   Handle_start(args, session) { return this.invoke("start", args, session); }
   Handle_get_jobs(args, session) { return this.invoke("getJobs", [], session); }
+  Handle_get_job_lanes(args, session) { return this.invoke("getJobLanes", args, session); }
   Handle_discontinue(args, session) { return this.invoke("discontinue", args, session); }
   Handle_get_facility_job(args, session) { return this.invoke("getFacilityJob", args, session); }
   Handle_complete(args, session) { return this.invoke("complete", args, session); }

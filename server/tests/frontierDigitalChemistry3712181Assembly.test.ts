@@ -87,7 +87,10 @@ test("deployed Mini Printer enforces owner, online and range checks and jettison
   entities.get(printer).position.x = 5001;
   assert.throws(() => service.Handle_jettison([printer], session), /FacilityError_OutOfRange/);
   entities.get(printer).position.x = 100;
-  assert.equal(Object.fromEntries(service.Handle_get_facility_job([printer], session).entries).state, 3);
+  const ready = Object.fromEntries(service.Handle_get_facility_job([printer], session).entries);
+  assert.equal(ready.state, 1);
+  assert.equal(ready.end_time, job.end_time);
+  assert.equal(runtime.getActiveJob(printer).state, 3);
   assert.deepEqual(cans(), [inputCan]);
 
   const canID = service.Handle_jettison([printer], session);

@@ -3,6 +3,7 @@ const { createHash, randomUUID } = require("crypto");
 
 const config = require(path.join(__dirname, "../../config"));
 const itemStore = require(path.join(__dirname, "../inventory/itemStore"));
+const { usesStructuredCreationLayout } = require("./creationCompatibility");
 const {
   commitResolvedCreationState,
   CREATION_FITTING_FLAG_ID,
@@ -11,6 +12,8 @@ const {
   validateCreationModuleRemoval,
 } = require(path.join(__dirname, "./creationRuntime"));
 const {
+  getCreationPartCatalogID,
+  moduleCells369,
   validateCreationLayout,
 } = require(path.join(__dirname, "./creationLayoutValidation"));
 const {
@@ -30,6 +33,7 @@ const {
 
 const PREVIEW_TOKEN_TTL_MS = 60_000;
 const POSITION_TOLERANCE_SQ = 1.0e-6;
+const QUATERNION_TOLERANCE_SQ = 1.0e-8;
 const previewTokens = new Map<string, any>();
 
 function toInt(value, fallback = 0) {
@@ -77,13 +81,8 @@ function diagnostic(code, params: Record<string, any> = {}, moduleItemID = null)
   };
 }
 
-function partGraphicID(template, partID) {
-  const reference = template && template.parts && template.parts[String(partID)];
-  return toInt(reference && (reference.graphic_id ?? reference.graphicID), 0);
-}
-
 function locatorAt(template, partID, locatorSet, locatorIndex) {
-  const part = getCreationPart(partGraphicID(template, partID));
+  const part = getCreationPart(getCreationPartCatalogID(template, partID));
   const locations = part && part.hardpoints && Array.isArray(part.hardpoints[locatorSet])
     ? part.hardpoints[locatorSet]
     : [];
@@ -106,7 +105,7 @@ function locatorAt(template, partID, locatorSet, locatorIndex) {
 
 function matchLocatorIdentity(template, hardpoint) {
   const partID = toInt(hardpoint && hardpoint.partID, 0);
-  const part = getCreationPart(partGraphicID(template, partID));
+  const part = getCreationPart(getCreationPartCatalogID(template, partID));
   const hardpoints = part && part.hardpoints && typeof part.hardpoints === "object"
     ? part.hardpoints
     : {};
@@ -244,9 +243,9 @@ function buildSdeFingerprint(creationTypeID, composition) {
   if (!template) {
     return "";
   }
-  const graphicIDs = Object.values<any>(template.parts || {})
-    .map((part) => toInt(part && (part.graphic_id ?? part.graphicID), 0))
-    .filter((graphicID) => graphicID > 0)
+  const partCatalogIDs = Object.keys(template.parts || {})
+    .map((partID) => getCreationPartCatalogID(template, partID))
+    .filter((partCatalogID) => partCatalogID > 0)
     .sort((left, right) => left - right);
   const hardpointTypes = new Set<string>();
   const modules = collectCompositionTypeIDs(composition).map((typeID) => {
@@ -261,7 +260,7 @@ function buildSdeFingerprint(creationTypeID, composition) {
   return hashValue({
     template,
     modules,
-    parts: graphicIDs.map((graphicID) => [graphicID, getCreationPart(graphicID)]),
+    parts: partCatalogIDs.map((partCatalogID) => [partCatalogID, getCreationPart(partCatalogID)]),
     hardpointTypes: [...hardpointTypes].sort()
       .map((name) => [name, getCreationHardpointType(name)]),
   });
@@ -277,8 +276,12 @@ function summarizeCreationPreset(preset) {
     : [];
   const exteriorModuleCount = hardpoints.filter((hardpoint) =>
     toInt(hardpoint && hardpoint.attachedExteriorTypeID, 0) > 0).length;
+  const structuredLayout = usesStructuredCreationLayout();
   const cellCount = interiorModules.reduce((total, descriptor) => {
     const definition = getCreationModule(toInt(descriptor && descriptor.typeID, 0));
+    if (structuredLayout) {
+      return total + (moduleCells369(definition)?.length ?? 0);
+    }
     const cells = definition && definition.placement &&
       definition.placement.occupancy &&
       Array.isArray(definition.placement.occupancy.cells)
@@ -355,34 +358,42 @@ function saveCreationPreset(item, characterID, name, description = "", options =
       };
 }
 
+function sameEulerAngle(left, right) {
+  return (toFinite(left, 0) - toFinite(right, 0)) % 360 === 0;
+}
+
 function placementMatches(placement, desired) {
   return Boolean(placement) &&
     toInt(placement.partID, 0) === toInt(desired.partID, 0) &&
     toFinite(placement.x, 0) === toFinite(desired.x, 0) &&
     toFinite(placement.y, 0) === toFinite(desired.y, 0) &&
     toFinite(placement.z, 0) === toFinite(desired.z, 0) &&
-    toFinite(placement.rotation && placement.rotation.x, 0) ===
-      toFinite(desired.rotationX, 0) &&
-    toFinite(placement.rotation && placement.rotation.y, 0) ===
-      toFinite(desired.rotationY, 0) &&
-    toFinite(placement.rotation && placement.rotation.z, 0) ===
-      toFinite(desired.rotationZ, 0);
+    sameEulerAngle(placement.rotation?.x, desired.rotationX) &&
+    sameEulerAngle(placement.rotation?.y, desired.rotationY) &&
+    sameEulerAngle(placement.rotation?.z, desired.rotationZ);
 }
 
-function takeCandidate(candidates, usedItemIDs, predicate, exactPredicate = null) {
+function takeCandidate(candidates, usedItemIDs, predicate) {
   const matches = candidates.filter((item) => (
     !usedItemIDs.has(toInt(item && item.itemID, 0)) && predicate(item)
   ));
-  matches.sort((left, right) => {
-    const leftExact = exactPredicate && exactPredicate(left) ? 0 : 1;
-    const rightExact = exactPredicate && exactPredicate(right) ? 0 : 1;
-    return leftExact - rightExact || toInt(left.itemID, 0) - toInt(right.itemID, 0);
-  });
+  matches.sort((left, right) => toInt(left.itemID, 0) - toInt(right.itemID, 0));
   const selected = matches[0] || null;
   if (selected) {
     usedItemIDs.add(toInt(selected.itemID, 0));
   }
   return selected;
+}
+
+function reserveExactFittedItems(descriptors, fittedItems, usedItemIDs, matches) {
+  const reserved = new Map();
+  for (const descriptor of descriptors) {
+    const selected = takeCandidate(fittedItems, usedItemIDs, (item) => matches(item, descriptor));
+    if (selected) {
+      reserved.set(descriptor, selected);
+    }
+  }
+  return reserved;
 }
 
 function takeCargoUnit(
@@ -438,6 +449,117 @@ function countTypes(items, resolver = (entry) => entry && entry.typeID) {
   return [...counts.entries()]
     .sort(([left], [right]) => left - right)
     .map(([typeID, quantity]) => ({ typeID, quantity }));
+}
+
+function describePlacement(point, quaternion = false) {
+  const { x, y, z } = point;
+  const rotation = { x: point.rotation.x, y: point.rotation.y, z: point.rotation.z };
+  return {
+    partID: point.partID,
+    position: { x, y, z },
+    rotation: quaternion ? { ...rotation, w: point.rotation.w } : rotation,
+  };
+}
+
+function describeModulePlacements(state, publicItemIDs) {
+  const placements = new Map();
+  const hardpointsByProvider = new Map();
+  const typesByID = new Map(state.modules.map((module) => [module.itemID, module.typeID]));
+  for (const point of state.hardpoints) {
+    const slot = { hardpointIndex: point.hardpointIndex, ...describePlacement(point, true) };
+    const providerSlots = hardpointsByProvider.get(point.interiorItemID) ?? [];
+    providerSlots.push(slot);
+    hardpointsByProvider.set(point.interiorItemID, providerSlots);
+    if (point.attachedItemID != null) {
+      placements.set(point.attachedItemID, {
+        kind: "exterior",
+        ...slot,
+        providerItemID: publicItemIDs.has(point.interiorItemID) ? point.interiorItemID : null,
+        providerTypeID: typesByID.get(point.interiorItemID) ?? null,
+      });
+    }
+  }
+  for (const point of state.interiorPlacements) {
+    const hardpoints = hardpointsByProvider.get(point.itemID) ?? [];
+    hardpoints.sort((left, right) => left.hardpointIndex - right.hardpointIndex);
+    placements.set(point.itemID, { kind: "interior", ...describePlacement(point), hardpoints });
+  }
+  return placements;
+}
+
+function changedPlacementFields(before, after) {
+  const fields: string[] = [];
+  if (before.partID !== after.partID) {
+    fields.push("part");
+  }
+  const axes = ["x", "y", "z"];
+  const quaternion = before.rotation.w != null && after.rotation.w != null;
+  const displacement = axes.reduce((sum, axis) => sum + (before.position[axis] - after.position[axis]) ** 2, 0);
+  if (displacement > (quaternion ? POSITION_TOLERANCE_SQ : 0)) {
+    fields.push("position");
+  }
+  if (!samePlacementRotation(before.rotation, after.rotation, quaternion)) {
+    fields.push("rotation");
+  }
+  return fields;
+}
+
+function samePlacementRotation(before, after, quaternion) {
+  const axes = ["x", "y", "z"];
+  if (!quaternion) {
+    return axes.every((axis) => sameEulerAngle(before[axis], after[axis]));
+  }
+  axes.push("w");
+  const distance = (sign) => axes.reduce((sum, axis) => sum + (before[axis] - sign * after[axis]) ** 2, 0);
+  // The authored template and locator can differ by a rounding error, and
+  // quaternion q and -q express the same orientation.
+  return Math.min(distance(1), distance(-1)) <= QUATERNION_TOLERANCE_SQ;
+}
+
+function buildModuleChanges(currentState, desiredState, fittedItems, addedItems, removedItems) {
+  const currentItemIDs = new Set(fittedItems.map((candidate) => candidate.itemID));
+  const desiredPublicIDs = new Set(desiredState.modules.filter((module) =>
+    module.itemID === module.sourceItemID).map((module) => module.itemID));
+  const current = describeModulePlacements(currentState, currentItemIDs);
+  const desired = describeModulePlacements(desiredState, desiredPublicIDs);
+  const changes: any[] = [];
+
+  for (const candidate of addedItems) {
+    const after = desired.get(candidate.itemID) ?? null;
+    changes.push({ action: "added", kind: after?.kind ?? null, typeID: candidate.typeID,
+      itemID: desiredPublicIDs.has(candidate.itemID) ? candidate.itemID : null,
+      sourceItemID: candidate.sourceItemID, fields: [], before: null, after });
+  }
+  for (const candidate of removedItems) {
+    const before = current.get(candidate.itemID) ?? null;
+    changes.push({ action: "removed", kind: before?.kind ?? null, typeID: candidate.typeID,
+      itemID: candidate.itemID, sourceItemID: null, fields: [], before, after: null });
+  }
+  for (const module of desiredState.modules) {
+    if (!currentItemIDs.has(module.itemID)) {
+      continue;
+    }
+    const before = current.get(module.itemID);
+    const after = desired.get(module.itemID);
+    if (!before || !after) {
+      continue;
+    }
+    const fields = changedPlacementFields(before, after);
+    if (after.kind === "exterior" && (before.providerItemID !== after.providerItemID ||
+      before.hardpointIndex !== after.hardpointIndex)) {
+      fields.push("slot");
+    }
+    if (after.kind === "interior" && (before.hardpoints.length !== after.hardpoints.length ||
+      before.hardpoints.some((point, index) => point.hardpointIndex !== after.hardpoints[index].hardpointIndex ||
+        changedPlacementFields(point, after.hardpoints[index]).length > 0))) {
+      fields.push("hardpoints");
+    }
+    if (fields.length > 0) {
+      changes.push({ action: "modified", kind: after.kind, typeID: module.typeID,
+        itemID: module.itemID, sourceItemID: null, fields, before, after });
+    }
+  }
+  return changes;
 }
 
 function itemQuantity(item) {
@@ -516,9 +638,6 @@ function buildPresetPlan(item, characterID, preset) {
   }
 
   const currentState = ensured.data.state;
-  const currentModulesByID = new Map(
-    currentState.modules.map((module) => [toInt(module.itemID, 0), module]),
-  );
   const currentPlacementsByID = new Map(
     currentState.interiorPlacements.map((placement) => [toInt(placement.itemID, 0), placement]),
   );
@@ -529,9 +648,13 @@ function buildPresetPlan(item, characterID, preset) {
       currentAttachedByID.set(attachedItemID, hardpoint);
     }
   }
-  const fittedItems = currentState.modules.map((module) =>
-    itemStore.findItemById(toInt(module.itemID, 0)))
-    .filter(Boolean);
+  const fittedItems = currentState.modules.flatMap((module) => {
+    const fitted = itemStore.findItemById(toInt(module.itemID, 0));
+    return fitted && toInt(fitted.ownerID, 0) === toInt(characterID, 0) &&
+      toInt(fitted.locationID, 0) === creationID &&
+      toInt(fitted.flagID, 0) === CREATION_FITTING_FLAG_ID &&
+      toInt(fitted.typeID, 0) === toInt(module.typeID, 0) ? [fitted] : [];
+  });
   const cargoItems = itemStore.listContainerItems(
     characterID,
     creationID,
@@ -553,18 +676,17 @@ function buildPresetPlan(item, characterID, preset) {
 
   const descriptors = [...composition.interiorModules].sort((left, right) =>
     String(left.nodeID).localeCompare(String(right.nodeID), undefined, { numeric: true }));
+  const reservedInteriors = reserveExactFittedItems(descriptors, fittedItems, usedItemIDs,
+    (candidate, descriptor) => toInt(candidate.typeID, 0) === toInt(descriptor.typeID, 0) &&
+      placementMatches(currentPlacementsByID.get(toInt(candidate.itemID, 0)), descriptor));
   for (const descriptor of descriptors) {
     const typeID = toInt(descriptor && descriptor.typeID, 0);
-    const fromFitted = takeCandidate(
+    const fromFitted = reservedInteriors.get(descriptor) ?? takeCandidate(
       fittedItems,
       usedItemIDs,
       (candidate) => (
         toInt(candidate.typeID, 0) === typeID &&
         currentPlacementsByID.has(toInt(candidate.itemID, 0))
-      ),
-      (candidate) => placementMatches(
-        currentPlacementsByID.get(toInt(candidate.itemID, 0)),
-        descriptor,
       ),
     );
     const selected = fromFitted || takeCargoUnit(
@@ -601,6 +723,7 @@ function buildPresetPlan(item, characterID, preset) {
   }
 
   const desiredHardpoints: any[] = [];
+  const exteriorSlots: any[] = [];
   const hardpointDescriptors = [...composition.hardpoints].sort((left, right) => (
     String(left.providerNodeID).localeCompare(
       String(right.providerNodeID),
@@ -628,43 +751,7 @@ function buildPresetPlan(item, characterID, preset) {
         provider_node_id: descriptor.providerNodeID,
       })] };
     }
-    let attachedItemID = null;
-    const exteriorTypeID = toInt(descriptor.attachedExteriorTypeID, 0);
-    if (exteriorTypeID > 0) {
-      const fromFitted = takeCandidate(
-        fittedItems,
-        usedItemIDs,
-        (candidate) => (
-          toInt(candidate.typeID, 0) === exteriorTypeID &&
-          currentAttachedByID.has(toInt(candidate.itemID, 0))
-        ),
-        (candidate) => {
-          const current = currentAttachedByID.get(toInt(candidate.itemID, 0));
-          return toInt(current && current.interiorItemID, 0) === toInt(provider.itemID, 0) &&
-            toInt(current && current.hardpointIndex, -1) ===
-              toInt(descriptor.providerIndex, -2);
-        },
-      );
-      const selected = fromFitted || takeCargoUnit(
-        cargoItems,
-        cargoRemainingByItemID,
-        usedItemIDs,
-        exteriorTypeID,
-        virtualSequence,
-      );
-      if (!selected) {
-        missingTypeIDs.push(exteriorTypeID);
-      } else {
-        attachedItemID = selected.itemID;
-        selectedUnits.push(selected);
-        desiredModules.push({
-          itemID: selected.itemID,
-          sourceItemID: toInt(selected.sourceItemID, toInt(selected.itemID, 0)),
-          typeID: exteriorTypeID,
-        });
-      }
-    }
-    desiredHardpoints.push({
+    const hardpoint = {
       interiorItemID: provider.itemID,
       hardpointIndex: Math.max(0, toInt(descriptor.providerIndex, 0)),
       creationID,
@@ -678,7 +765,39 @@ function buildPresetPlan(item, characterID, preset) {
         z: locator.rotation[2],
         w: locator.rotation[3],
       },
-      attachedItemID,
+      attachedItemID: null,
+    };
+    desiredHardpoints.push(hardpoint);
+    const exteriorTypeID = toInt(descriptor.attachedExteriorTypeID, 0);
+    if (exteriorTypeID > 0) {
+      exteriorSlots.push({ hardpoint, typeID: exteriorTypeID });
+    }
+  }
+
+  const reservedExteriors = reserveExactFittedItems(exteriorSlots, fittedItems, usedItemIDs,
+    (candidate, { hardpoint, typeID }) => {
+      const current = currentAttachedByID.get(toInt(candidate.itemID, 0));
+      return toInt(candidate.typeID, 0) === typeID && current &&
+        current.interiorItemID === hardpoint.interiorItemID && current.hardpointIndex === hardpoint.hardpointIndex;
+    });
+  for (const slot of exteriorSlots) {
+    const { hardpoint, typeID } = slot;
+    const fromFitted = reservedExteriors.get(slot) ?? takeCandidate(
+      fittedItems,
+      usedItemIDs,
+      (candidate) => toInt(candidate.typeID, 0) === typeID && currentAttachedByID.has(toInt(candidate.itemID, 0)),
+    );
+    const selected = fromFitted || takeCargoUnit(cargoItems, cargoRemainingByItemID, usedItemIDs, typeID, virtualSequence);
+    if (!selected) {
+      missingTypeIDs.push(typeID);
+      continue;
+    }
+    hardpoint.attachedItemID = selected.itemID;
+    selectedUnits.push(selected);
+    desiredModules.push({
+      itemID: selected.itemID,
+      sourceItemID: toInt(selected.sourceItemID, toInt(selected.itemID, 0)),
+      typeID,
     });
   }
 
@@ -769,6 +888,9 @@ function buildPresetPlan(item, characterID, preset) {
       additions: countTypes(addedItems),
       removals: countTypes(removedItems),
       missing: countTypes(missingTypeIDs, (typeID) => typeID),
+      ...(missingTypeIDs.length === 0 ? {
+        moduleChanges: buildModuleChanges(currentState, desiredState, fittedItems, addedItems, removedItems),
+      } : {}),
       selectedItemIDs: [...usedItemIDs].sort((left, right) => left - right),
       moduleSources: Object.fromEntries(desiredModules
         .map((module) => [String(module.itemID), module.sourceItemID])),

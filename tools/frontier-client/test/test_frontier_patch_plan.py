@@ -29,6 +29,8 @@ KEYS_350 = ["docking", "features", "industryStorage", "mapViewLifecycle", "fitti
 SCRIPT_KEYS = dict(zip(CHECK_350, KEYS_350))
 SCRIPT_KEYS[core.STATION_CACHE_PATCHER] = "stationCache"
 SCRIPT_KEYS[core.DAPP_CONFIG_PATCHER] = "dappConfig"
+SCRIPT_KEYS[core.CREATION_PRESETS_PATCHER] = "creationPresets"
+SCRIPT_KEYS[core.CHEMISTRY_LANES_PATCHER] = "chemistryLanes"
 
 
 class PatchPlanTests(unittest.TestCase):
@@ -59,12 +61,24 @@ class PatchPlanTests(unittest.TestCase):
                 self.assertEqual(checks, BASE_CHECKS + BASE_CHECKS)
                 self.assertTrue(all(call.args[2] == build for call in run.call_args_list))
 
-    def test_3712181_alone_adds_station_cache_and_dapp_config(self):
-        states, writes = dict.fromkeys(["docking", "features", "stationCache", "dappConfig"], "source"), []
+    def test_3712181_adds_its_four_adapters_to_the_base_patches(self):
+        states = dict.fromkeys(["docking", "features", "stationCache", "dappConfig",
+                                "creationPresets", "chemistryLanes"], "source")
+        writes = []
         with mock.patch.object(core, "run_python_patcher", side_effect=self.dispatch(states, writes)) as run:
             self.assertEqual(core.patch_code_archive(ARCHIVE, 3712181), dict.fromkeys(states, "patched"))
-        self.assertEqual(writes, [*BASE_CHECKS, core.STATION_CACHE_PATCHER, core.DAPP_CONFIG_PATCHER])
+        self.assertEqual(writes, [*BASE_CHECKS, core.STATION_CACHE_PATCHER, core.DAPP_CONFIG_PATCHER,
+                                  core.CREATION_PRESETS_PATCHER, core.CHEMISTRY_LANES_PATCHER])
         self.assertEqual([call.args[0] for call in run.call_args_list if call.kwargs["check"]], writes + writes)
+
+    def test_3712181_refuses_unrecognized_chemistry_state_before_any_writers(self):
+        states = core.expected_code_states(3712181, "source")
+        states["chemistryLanes"] = "partial"
+        writes = []
+        with mock.patch.object(core, "run_python_patcher", side_effect=self.dispatch(states, writes)):
+            with self.assertRaisesRegex(core.FrontierWindowsError, "Unexpected Digital Chemistry lanes state"):
+                core.patch_code_archive(ARCHIVE, 3712181)
+        self.assertEqual(writes, [])
 
     def test_3502403_preserves_every_adapter_and_distinct_check_and_write_orders(self):
         states, writes = dict.fromkeys(KEYS_350, "source"), []

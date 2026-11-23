@@ -745,7 +745,10 @@ function createLocalSecureResponder(httpsPort, bindHost) {
     if (Number(req.httpVersionMajor || 0) >= 2) {
       const grpcTrailers = req.stream && req.stream[GRPC_TRAILERS_PROPERTY];
       if (grpcTrailers && typeof res.addTrailers === "function") {
-        res.addTrailers(grpcTrailers);
+        // The gateway may set the final status after processing the request body.
+        req.stream.prependOnceListener("wantTrailers", () => {
+          res.addTrailers(req.stream[GRPC_TRAILERS_PROPERTY]);
+        });
       }
       return;
     }

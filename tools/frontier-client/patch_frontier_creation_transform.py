@@ -48,6 +48,11 @@ PREVIOUS_WRAPPER_SHA256 = {
     "creation_preset_view_adapter.py": {
         "c12b64acca01686d1b85f5b8bc9e00addee14db3239938f84d03f8fb503609da",
     },
+    "creation_preset_view_3712181_adapter.py": {
+        "53d3e8015145fed5d5150fe0c0e3d5a3d0c2a2f73ed0b0633ab7d4391524522b",
+        "00922dc9bb950e2b5a5cc7ddf6ef04ce8248686451db82b67dd4fbb31df39424",
+        "6eb99984924e10d35139bab59970793d574772bc378fa64eb342e865557ad9bd",
+    },
 }
 
 
@@ -55,10 +60,10 @@ class CreationTransformPatchError(RuntimeError):
     pass
 
 
-def patched_member(member, adapter_path, installer, source_sentinel, adapter_sentinel):
+def patched_member(member, adapter_path, installer, source_sentinel, adapter_sentinel, *, support_sources=()):
     original = marshal.loads(member[16:])
     adapter = compile(
-        adapter_path.read_text(encoding="utf-8"),
+        "\n".join(path.read_text(encoding="utf-8") for path in (*support_sources, adapter_path)),
         f"evejs/{adapter_path.name}",
         "exec",
         dont_inherit=True,
@@ -81,7 +86,7 @@ def patched_member(member, adapter_path, installer, source_sentinel, adapter_sen
     return member[:16] + marshal.dumps(wrapper.replace(co_consts=constants))
 
 
-def inspect_member(member, module_config):
+def inspect_member(member, module_config, *, support_sources=()):
     expected, adapter_path, installer, source_sentinel, adapter_sentinel = module_config
     if len(member) < 16 or member[:4] != importlib.util.MAGIC_NUMBER:
         raise CreationTransformPatchError("Unexpected Python bytecode header")
@@ -101,6 +106,7 @@ def inspect_member(member, module_config):
             if patched_member(
                 originals[0], adapter_path, installer,
                 source_sentinel, adapter_sentinel,
+                support_sources=support_sources,
             ) == member:
                 return "patched", originals[0]
             if digest in PREVIOUS_WRAPPER_SHA256.get(adapter_path.name, ()):

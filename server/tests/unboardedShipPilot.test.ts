@@ -133,7 +133,7 @@ test("explicit runtime boarding transfers the sole pilot and retains private inv
   scene.dynamicEntities.set(target.itemID, target);
   runtime._testing.clearSessionStateFromShipEntityForTesting(previous);
   const boarded = scene.attachSessionToExistingEntity(f.session, f.hull, target,
-    { broadcast: false, emitSimClockRebase: false, spawnAsteroidBeltRats: false, skipLegacyStationNormalization: true });
+    { broadcast: false, emitSimClockRebase: false, spawnAsteroidBeltRats: false });
   assert.equal(boarded, target);
   assert.equal(target.session, f.session);
   assert.equal(target.characterID, OWNER);

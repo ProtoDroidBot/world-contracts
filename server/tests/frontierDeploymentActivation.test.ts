@@ -147,6 +147,8 @@ function fixture(t) {
       }
     }
     if (createdCharacter) database.remove("characters", String(OWNER_ID));
+    // Drain pending writes before this fixture's mock timer queue is reset.
+    assert.equal(database.flushAllSync().success, true);
     if (previousScene) spaceRuntime.scenes.set(SYSTEM_ID, previousScene);
     else spaceRuntime.scenes.delete(SYSTEM_ID);
   });
@@ -389,6 +391,32 @@ test("the last construction deposit replaces the site immediately and starts the
   assert.equal(f.state(siteID).assemblyStatus, deployment.ASSEMBLY_STATUS_OFFLINE);
   assert.equal(deployment.isAssemblyActivationPending(f.item(siteID)), false);
   assert.deepEqual(f.entities.get(siteID).component_activate, [true, null]);
+});
+
+test("a fully funded player site resumes completion when its scene loads", t => {
+  const f = fixture(t);
+  const placed = f.place(ASSEMBLY_TYPE_ID);
+  assert.equal(placed.success, true, placed.errorMsg);
+  const siteID = placed.data.item.itemID;
+  const cargo = itemStore.listContainerItems(OWNER_ID, f.ship.itemID, 5);
+  const moved = itemStore.moveItemsToLocations(
+    Object.entries(COST).map(([typeID, quantity]) => ({
+      itemID: cargo.find(item => item.typeID === Number(typeID)).itemID,
+      quantity,
+      destinationLocationID: siteID,
+      destinationFlagID: 0,
+    })),
+    { durable: true },
+  );
+  assert.equal(moved.success, true, moved.errorMsg);
+  assert.equal(f.state(siteID).completeAtMs, 0);
+  assert.equal(f.item(siteID).typeID, SITE_TYPE_ID);
+
+  deployment.hydrateConstructionEntityFromInventoryItem({}, f.item(siteID));
+  f.tick(1);
+  assert.equal(f.item(siteID).typeID, ASSEMBLY_TYPE_ID);
+  assert.deepEqual(itemStore.listContainerItems(OWNER_ID, siteID, null), []);
+  assertActivating(f, siteID, f.state(siteID).completedAtMs + DURATION_MS);
 });
 
 test("early completion attempts preserve the deadline and completion is applied exactly once", t => {

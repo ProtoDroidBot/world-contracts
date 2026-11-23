@@ -1,7 +1,8 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
 /**
- * Frontier's module-less directional scanner Macho service.
+ * Frontier's Macho service for module-less directional scans and own-ship HUD
+ * signature readouts.
  *
  * Client build 3502403 calls exactly:
  *   RemoteSvc("scanningService").directional_scan(
@@ -20,10 +21,11 @@ const path = require("path");
 const BaseService = require(path.join(__dirname, "../baseService"));
 const log = require(path.join(__dirname, "../../utils/logger"));
 const { throwWrappedUserError } = require(path.join(__dirname, "../../common/machoErrors"));
-const { unwrapMarshalValue, } = require(path.join(__dirname, "../_shared/serviceHelpers"));
+const { buildMarshalReal, buildObjectEx1, unwrapMarshalValue, } = require(path.join(__dirname, "../_shared/serviceHelpers"));
 const scanningRuntime = require(path.join(__dirname, "./scanningRuntime"));
 const temperatureRuntime = require(path.join(__dirname, "./temperatureRuntime"));
 const { buildScanResponse, } = require(path.join(__dirname, "./scanningAbilityHandlers"));
+const OWN_SIGNATURE_MODULE = "frontier.signatures_and_scanning.common.own_signature";
 function toInt(value, fallback = 0) {
     const numeric = Number(value);
     return Number.isFinite(numeric) ? Math.trunc(numeric) : fallback;
@@ -100,6 +102,27 @@ class ScanningService extends BaseService {
         this._performDirectionalScan =
             dependencies.performDirectionalScan || scanningRuntime.performDirectionalScan;
         this._buildScanResponse = dependencies.buildScanResponse || buildScanResponse;
+    }
+    Handle_get_own_signature_readout(_args, session) {
+        const shipID = resolveActiveShipID(session);
+        if (!session?._space || shipID <= 0) {
+            return null;
+        }
+        const entity = this._spaceRuntime.getEntity(session, shipID);
+        if (entity?.kind !== "ship") {
+            return null;
+        }
+        const scene = this._spaceRuntime.getSceneForSession(session);
+        const nowMs = scene?.getCurrentSimTimeMs?.() ?? Date.now();
+        const channels = scanningRuntime.buildOwnSignatureChannels(entity, scanningRuntime.resolveEntityEmSignatureMultiplier(entity, nowMs), temperatureRuntime.resolveEntityThermalSignatureMultiplier(entity, nowMs)).map((channel) => buildObjectEx1(`${OWN_SIGNATURE_MODULE}.ChannelReadout`, [
+            channel.signatureType,
+            buildMarshalReal(channel.signal),
+            buildMarshalReal(channel.spottedRange),
+            buildMarshalReal(channel.identifiedRange),
+            buildMarshalReal(channel.observerStrength),
+            buildMarshalReal(channel.traceRange),
+        ]));
+        return buildObjectEx1(`${OWN_SIGNATURE_MODULE}.OwnSignatureReadout`, [channels]);
     }
     Handle_directional_scan(_args, session, kwargs) {
         const request = this._normalizeScanRequest(unwrapMarshalValue(kwargs) || {});

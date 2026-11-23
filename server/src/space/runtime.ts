@@ -429,9 +429,6 @@ const {
   summarizeNpcCombatModule,
 } = require(path.join(__dirname, "./npc/npcCombatDebug"));
 const {
-  resolveCollisionSafeScenePosition,
-} = require(path.join(__dirname, "./npc/npcWarpOrigins"));
-const {
   buildStartupPresenceSummary,
   getSceneActivityState,
 } = require(path.join(__dirname, "./npc/npcSceneActivity"));
@@ -1088,7 +1085,6 @@ const CLOAK_RENDER_EFFECT_DURATION_MS = 6000;
 const CLOAK_ACTIVATION_DBUFF_COLLECTION_ID = 2113;
 const DECLOAK_PROBE_EXEMPT_GROUP_IDS = new Set([479, 492, 548, 972, 4088]);
 const STATION_DOCK_ACCEPT_DELAY_MS = 4000;
-const LEGACY_STATION_NORMALIZATION_RADIUS = 100000;
 const MOVEMENT_DEBUG_PATH = path.join(__dirname, "../../logs/space-movement-debug.log");
 const DESTINY_DEBUG_PATH = path.join(__dirname, "../../logs/space-destiny-debug.log");
 const MISSILE_DEBUG_PATH = path.join(__dirname, "../../logs/space-missile-debug.log");
@@ -8225,88 +8221,23 @@ function buildDockingDebugState(entity, station, maxDistance = DEFAULT_STATION_D
   };
 }
 
-function snapShipToStationPerimeter(entity, station) {
-  const desiredDistance = Math.max(
-    DEFAULT_STATION_UNDOCK_DISTANCE,
-    getStationConfiguredUndockDistance(station),
-    getStationInteractionRadius(station) + entity.radius + 500,
-  );
-  const approachDirection = normalizeVector(
-    subtractVectors(entity.position, station.position),
-    cloneVector(station.undockDirection, DEFAULT_RIGHT),
-  );
-
-  entity.position = addVectors(
-    cloneVector(station.position),
-    scaleVector(approachDirection, desiredDistance),
-  );
-  entity.targetPoint = cloneVector(station.position);
-}
-
-function getLegacyStationNormalizationTarget(entity) {
-  if (!entity || entity.kind !== "ship") {
-    return null;
-  }
-
-  if (
-    entity.targetEntityID &&
-    (entity.mode === "FOLLOW" || entity.mode === "GOTO")
-  ) {
-    const trackedStation = worldData.getStationByID(entity.targetEntityID);
-    if (trackedStation && canShipDockAtStation(entity, trackedStation)) {
-      return trackedStation;
-    }
-  }
-
-  if (
-    entity.mode !== "STOP" ||
-    toFiniteNumber(entity.speedFraction, 0) > 0 ||
-    magnitude(entity.velocity) > 1
-  ) {
-    return null;
-  }
-
-  let closestStation = null;
-  let closestDistance = Number.POSITIVE_INFINITY;
-  for (const station of worldData.getStationsForSystem(entity.systemID)) {
-    const stationDistance = getShipDockingDistanceToStation(entity, station);
-    if (stationDistance < closestDistance) {
-      closestDistance = stationDistance;
-      closestStation = station;
-    }
-  }
-
-  return closestDistance <= LEGACY_STATION_NORMALIZATION_RADIUS ? closestStation : null;
-}
-
-function normalizeLegacyStationState(entity) {
-  if (
-    !entity ||
-    entity.kind !== "ship"
-  ) {
-    return false;
-  }
-
-  const station = getLegacyStationNormalizationTarget(entity);
-  if (!station) {
-    return false;
-  }
-
-  snapShipToStationPerimeter(entity, station);
-  return true;
-}
-
-function findShipAttachRelocation(scene, entity, options: Record<string, any>) {
-  if (options.restoreSavedPosition === true) {
-    return findEntityOverlapRecoveryPosition(entity, scene);
-  }
-
-  const resumeClearance = resolveCollisionSafeScenePosition(scene, entity, {
-    entityRadiusMeters: entity.radius,
-    clearanceMeters: 100,
-    excludeEntityIDs: [entity.itemID],
+function initializeAttachedShipPlacement(scene, entity, options: Record<string, any>) {
+  const clearPosition = findEntityOverlapRecoveryPosition(entity, scene, {
+    ignoredEntity: options.ignoredCollisionEntity,
+    ignoreBubble: options.respectCollisionBubble !== true,
   });
-  return resumeClearance.relocated === true ? resumeClearance.position : null;
+  if (clearPosition) {
+    entity.position = clearPosition;
+    log.info(
+      `[SpaceRuntime] Cleared solid overlap for ship=${entity.itemID} in system=${scene.systemID}`,
+    );
+  }
+
+  if (options.undockDirection && !options.spawnStopped) {
+    buildUndockMovement(entity, options.undockDirection, options.speedFraction ?? 1);
+  } else if (options.spawnStopped || clearPosition) {
+    resetEntityMotion(entity);
+  }
 }
 
 function logWarpDebug(event, entity, extra: Record<string, any> = {}) {
@@ -39037,32 +38968,7 @@ class SolarSystemScene {
       shipEntity.pendingWarp = null;
       shipEntity.targetEntityID = null;
     }
-    if (
-      options.restoreSavedPosition !== true &&
-      options.skipLegacyStationNormalization !== true
-    ) {
-      normalizeLegacyStationState(shipEntity);
-    }
-    if (options.spawnStopped) {
-      resetEntityMotion(shipEntity);
-    } else if (options.undockDirection) {
-      buildUndockMovement(
-        shipEntity,
-        options.undockDirection,
-        options.speedFraction ?? 1,
-      );
-    }
-
-    const resumePosition = findShipAttachRelocation(this, shipEntity, options);
-    if (resumePosition) {
-      shipEntity.position = cloneVector(resumePosition);
-      shipEntity.targetPoint = cloneVector(resumePosition);
-      resetEntityMotion(shipEntity);
-      log.info(
-        `[SpaceRuntime] Relocated ship=${shipEntity.itemID} to a collision-safe resume ` +
-          `position in system=${this.systemID}`,
-      );
-    }
+    initializeAttachedShipPlacement(this, shipEntity, options);
 
     ensureEntityTargetingState(shipEntity);
     const attachedSceneCurrentSimTimeMs = this.getCurrentSimTimeMs();
@@ -39304,22 +39210,33 @@ class SolarSystemScene {
       return null;
     }
 
-    if (Object.hasOwn(options, "inheritedPlayerEgoScopeState")) {
-      const inheritedPlayerEgoScopeState =
-        options.inheritedPlayerEgoScopeState;
+    const spawnState = options.useShipItemSpawnState === true ? shipItem.spaceState : null;
+    if (spawnState) {
+      delete entity.airNpeOwnerCharacterID;
+      delete entity.airNpeOperationID;
+      delete entity.airNpeInstanceID;
+    }
+    if (spawnState || Object.hasOwn(options, "inheritedPlayerEgoScopeState")) {
+      const scopeState = spawnState || options.inheritedPlayerEgoScopeState;
       replaceRuntimeDungeonTrackingState(
         entity,
-        inheritedPlayerEgoScopeState,
+        scopeState,
       );
       applyRuntimeEntityScopeMetadata(
         entity,
-        inheritedPlayerEgoScopeState,
+        scopeState,
       );
       clearPlayerShipGenericDungeonScope(entity, { playerOwned: true });
     }
     applySessionStateToShipEntity(entity, session, shipItem);
     ensureEntityTargetingState(entity);
-    if (
+    if (spawnState) {
+      // A reused ball may still be at its former location. The transition has
+      // already written the new spawn point into the ship item.
+      entity.position = cloneVector(spawnState.position);
+      entity.direction = normalizeVector(spawnState.direction, entity.direction);
+      resetEntityMotion(entity);
+    } else if (
       entity.mode === "WARP" &&
       entity.warpState &&
       !entity.pendingWarp
@@ -39332,31 +39249,7 @@ class SolarSystemScene {
       entity.pendingWarp = null;
       entity.targetEntityID = null;
     }
-    if (
-      options.restoreSavedPosition !== true &&
-      options.skipLegacyStationNormalization !== true
-    ) {
-      normalizeLegacyStationState(entity);
-    }
-    if (options.spawnStopped) {
-      resetEntityMotion(entity);
-    } else if (options.undockDirection) {
-      buildUndockMovement(
-        entity,
-        options.undockDirection,
-        options.speedFraction ?? 1,
-      );
-    }
-    const resumePosition = findShipAttachRelocation(this, entity, options);
-    if (resumePosition) {
-      entity.position = cloneVector(resumePosition);
-      entity.targetPoint = cloneVector(resumePosition);
-      resetEntityMotion(entity);
-      log.info(
-        `[SpaceRuntime] Relocated boarded ship=${entity.itemID} to a collision-safe ` +
-          `resume position in system=${this.systemID}`,
-      );
-    }
+    initializeAttachedShipPlacement(this, entity, options);
     forgetEntityFromNativeSubwarpPlans(this, entity);
 
     session._space = {
@@ -47697,6 +47590,16 @@ class SpaceRuntime {
     });
     applyRuntimeEntityScopeMetadata(entity, options.entityScopeMetadata);
     clearPlayerShipGenericDungeonScope(entity);
+    if (
+      typeof options.prepareEntity === "function" &&
+      entity.itemID &&
+      !scene.dynamicEntities.has(entity.itemID)
+    ) {
+      const preparation = options.prepareEntity(entity, scene);
+      if (preparation?.success === false) {
+        return preparation;
+      }
+    }
     return scene.spawnDynamicEntity(entity, options);
   }
 

@@ -228,6 +228,25 @@ test("a paid run on a non-legacy lane blocks Smart Assembly removal with empty e
   assert.equal(production.getProduction(itemStore.findItemById(FACILITY), 2).state, "RUNNING");
 });
 
+test("a paid Chemistry lane awaiting withdrawal blocks owner and admin dismantling", t => {
+  const f = fixture(t, 0);
+  ok(itemStore.updateInventoryItem(FACILITY, item => {
+    const info = JSON.parse(item.customInfo);
+    info.evejsFrontierConstruction.assemblyStatus = 1;
+    return { ...item, customInfo: JSON.stringify(info) };
+  }));
+  const chemistry = require("../src/services/frontier/digitalChemistry3712181Runtime");
+  t.mock.method(chemistry, "getActiveDigitalChemistryJobForFacility", item => {
+    assert.equal(item.itemID, FACILITY);
+    return { laneID: 2, jobID: 42, state: 3 };
+  });
+  const { MAX_ACCOUNT_ROLE } = require("../src/services/account/accountRoleProfiles");
+  const { adminRemoveAssembly, dismantleAssembly } = require("../src/services/frontier/deploymentRuntime");
+  assert.equal(dismantleAssembly(f.session, FACILITY).errorMsg, "ASSEMBLY_OCCUPIED");
+  assert.equal(adminRemoveAssembly({ ...f.session, accountRole: MAX_ACCOUNT_ROLE }, FACILITY).errorMsg, "ASSEMBLY_OCCUPIED");
+  assert.ok(itemStore.findItemById(FACILITY));
+});
+
 test("the dApp start endpoint commits real escrow, notifies the game and tracks background production", async t => {
   const f = fixture(t);
   const { createSmartIndustryApi } = require("../src/_secondary/express/smartIndustryEndpoints");

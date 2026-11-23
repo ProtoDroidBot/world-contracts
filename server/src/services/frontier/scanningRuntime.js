@@ -461,6 +461,40 @@ function buildSignatureResultsForTarget({ baseSignature, distanceMeters, multipl
         noise,
     ]));
 }
+function buildOwnSignatureChannels(entity, emSignatureMultiplier, thermalSignatureMultiplier) {
+    const baseSignature = resolveBaseSignature(entity.typeID);
+    const observerStrength = PASSIVE_SCAN_MULTIPLIER_LOG10_REFERENCE;
+    const { detectionRangeMeters, resolutionRangeMeters, resolutionSnrThreshold, } = resolveScanningConfig();
+    const signatures = buildSignatureResultsForTarget({
+        baseSignature,
+        distanceMeters: 0,
+        multipliers: [
+            [SIGNATURE_TYPE_GRAVIMETRIC, 1],
+            [SIGNATURE_TYPE_ELECTROMAGNETIC, 1],
+            [SIGNATURE_TYPE_THERMAL, 1],
+        ],
+        massKg: entity.mass,
+        emSignatureMultiplier,
+        thermalSignatureMultiplier,
+    });
+    // Estimate unoccluded ranges for a neutral observer using the local scan
+    // model's signature and distance noise. It has no identification hysteresis.
+    return signatures.map(([signatureType, signal]) => {
+        const rangeAtUnitSnr = signal * MAXIMUM_SCAN_DISTANCE_METERS;
+        const spottedRange = Math.min(detectionRangeMeters, rangeAtUnitSnr / resolutionSnrThreshold);
+        return {
+            // The own-ship HUD uses BASE for its gravimetric row.
+            signatureType: signatureType === SIGNATURE_TYPE_GRAVIMETRIC
+                ? SIGNATURE_TYPE_BASE
+                : signatureType,
+            signal,
+            spottedRange,
+            identifiedRange: Math.min(spottedRange, resolutionRangeMeters),
+            observerStrength,
+            traceRange: Math.min(detectionRangeMeters, Math.max(rangeAtUnitSnr, spottedRange)),
+        };
+    });
+}
 function isResolved(signatureResults, threshold = RESOLVE_SNR_THRESHOLD) {
     const resolvedThreshold = Math.max(Number.EPSILON, toFiniteNumber(threshold, RESOLVE_SNR_THRESHOLD));
     return signatureResults.some(([, signature, noise]) => calculateSnr(signature, noise) >= resolvedThreshold);
@@ -969,6 +1003,7 @@ module.exports = {
     MODULE_ACTIVITY_EM_DECAY_MS,
     WEAPON_ACTIVITY_EM_BONUS,
     WEAPON_ACTIVITY_EM_DECAY_MS,
+    buildOwnSignatureChannels,
     buildScanId,
     buildSignatureResultsForTarget,
     calculateScanRevealDelayMs,

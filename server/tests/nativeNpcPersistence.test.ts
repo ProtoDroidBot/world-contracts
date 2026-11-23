@@ -8,6 +8,7 @@ const nativeNpcStore = require("../src/space/npc/nativeNpcStore");
 const nativeNpcService = require("../src/space/npc/nativeNpcService");
 const npcRuntimePersistence = require("../src/space/npc/npcRuntimePersistence");
 const npcRegistry = require("../src/space/npc/npcRegistry");
+const worldData = require("../src/space/worldData");
 const config = require("../src/config");
 const database = require("../src/gameStore");
 
@@ -95,13 +96,14 @@ test("disabled startup rule leaves its durable NPC stored but dormant", (t) => {
   }), { success: true, data: [] });
 });
 
-test("durable NPC rehydration keeps its ID, fittings, properties, and manual order", (t) => {
+function setupNpcRehydration(t, options: Record<string, any> = {}) {
   const previousProfile = config.clientCompatibilityProfile;
   config.clientCompatibilityProfile = "classic";
   const entityID = 980000000125;
   const fitted = [{ itemID: 980100000125, typeID: 12345, flagID: 27 }];
   const entityRecord = {
     entityID, systemID: 30000004, transient: false, nativeNpc: true,
+    npcPilotRequested: false, npcCharacterID: 1_500_000_125,
     typeID: 72207, groupID: 759, categoryID: 11, itemName: "Restored NPC",
     npcEntityType: "npc", radius: 100, position: { x: 100, y: 200, z: 300 },
     velocity: { x: 4, y: 5, z: 6 }, direction: { x: 1, y: 0, z: 0 },
@@ -130,30 +132,121 @@ test("durable NPC rehydration keeps its ID, fittings, properties, and manual ord
   t.mock.method(npcRuntimePersistence, "initializeNpcRuntimePersistence", () => ({}));
   t.mock.method(npcRuntimePersistence, "isNpcEntityQuarantined", () => false);
   t.mock.method(npcRuntimePersistence, "acquireSpawnLease", () => ({ success: true, data: { token: "test" } }));
-  t.mock.method(require("../src/space/npc/npcWarpOrigins"), "resolveCollisionSafeScenePosition", (_scene, target) => ({ relocated: false, position: target.position }));
+  const releaseLease = t.mock.method(npcRuntimePersistence, "releaseSpawnLease", () => true);
+  const savedRecords: any[] = [];
+  const publishedEntities: any[] = [];
+  const scene = {
+    systemID: 30000004,
+    getEntityByID: () => null,
+    staticEntities: options.staticEntities || [],
+    dynamicEntities: new Map(),
+  };
+  t.mock.method(nativeNpcStore, "upsertNativeEntity", (record) => {
+    assert.equal(publishedEntities.length, 0, "recover the saved pose before publishing the ship");
+    savedRecords.push(record);
+    return options.saveResult || { success: true };
+  });
   t.mock.method(require("../src/services/frontier/iffAbilityHandlers"), "scheduleIffVerdicts", () => false);
-  t.mock.method(spaceRuntime, "spawnDynamicShip", (_systemID, spec) => ({
-    success: true, data: { entity: { ...spec, kind: "ship", position: spec.spaceState.position } },
-  }));
+  t.mock.method(spaceRuntime, "spawnDynamicShip", (_systemID, spec, spawnOptions) => {
+    const entity = { ...spec, ...spec.spaceState, kind: "ship", collisionRadius: 25 };
+    const preparation = spawnOptions.prepareEntity(entity, scene);
+    if (preparation?.success === false) return preparation;
+    publishedEntities.push(entity);
+    return { success: true, data: { entity } };
+  });
   t.after(() => {
     npcRegistry.unregisterController(entityID);
     config.clientCompatibilityProfile = previousProfile;
   });
-  const scene = { systemID: 30000004, getEntityByID: () => null };
   const result = nativeNpcService.materializeStoredNativeController(scene, entityID, { broadcast: false });
+  return { entityRecord, fitted, manualOrder, publishedEntities, releaseLease, result, savedRecords };
+}
+
+test("durable NPC rehydration keeps its pose, fittings, and manual order beside nonblocking objects", (t) => {
+  const position = { x: 100, y: 200, z: 300 };
+  const { entityRecord, fitted, manualOrder, result, savedRecords } = setupNpcRehydration(t, {
+    staticEntities: [
+      { itemID: 42, kind: "lagrangePoint", position, radius: 105_000, nonPhysicalCollision: true },
+      {
+        itemID: 43,
+        kind: "station",
+        position,
+        radius: 500,
+        collisionProfile: {
+          boundingRadius: 500,
+          balls: [{ center: { x: 95, y: 0, z: 0 }, radius: 70 }],
+        },
+      },
+    ],
+  });
   assert.equal(result.success, true, result.errorMsg);
-  assert.equal(result.data.entity.itemID, entityID);
+  assert.equal(result.data.entity.itemID, entityRecord.entityID);
   assert.deepEqual(result.data.entity.fittedItems, fitted);
   assert.deepEqual(result.data.entity.conditionState, entityRecord.conditionState);
-  assert.deepEqual(result.data.entity.spaceState.position, entityRecord.position);
+  assert.deepEqual(result.data.entity.position, entityRecord.position);
+  assert.deepEqual(result.data.entity.targetPoint, entityRecord.targetPoint);
+  assert.deepEqual(result.data.entity.velocity, entityRecord.velocity);
+  assert.equal(result.data.entity.mode, entityRecord.mode);
+  assert.equal(result.data.entity.speedFraction, entityRecord.speedFraction);
   assert.equal(result.data.entity.targetEntityID, entityRecord.targetEntityID);
   assert.deepEqual(result.data.controller.manualOrder, manualOrder);
   assert.equal(result.data.controller.returningHome, true);
+  assert.equal(savedRecords.length, 0);
+});
+
+const overlappingNpcStation = {
+  itemID: 43,
+  kind: "station",
+  position: { x: 50, y: 200, z: 300 },
+  radius: 50,
+};
+
+test("durable NPC rehydration recovers genuine penetration using the runtime ship radius", (t) => {
+  const { result, savedRecords } = setupNpcRehydration(t, {
+    staticEntities: [overlappingNpcStation],
+  });
+  assert.equal(result.success, true, result.errorMsg);
+  assert.equal(savedRecords.length, 1);
+  const { entity } = result.data;
+  assert.deepEqual(entity.position, { x: 125.01, y: 200, z: 300 });
+  assert.deepEqual(entity.targetPoint, entity.position);
+  assert.deepEqual(entity.velocity, { x: 0, y: 0, z: 0 });
+  assert.equal(entity.mode, "STOP");
+  assert.equal(entity.speedFraction, 0);
+  assert.equal(entity.targetEntityID, null);
+  assert.deepEqual(savedRecords[0].position, entity.position);
+  assert.deepEqual(savedRecords[0].targetPoint, entity.targetPoint);
+  assert.deepEqual(savedRecords[0].velocity, entity.velocity);
+  assert.equal(savedRecords[0].mode, entity.mode);
+});
+
+test("failed NPC overlap recovery persistence releases the lease before any publication", (t) => {
+  const { entityRecord, publishedEntities, releaseLease, result, savedRecords } = setupNpcRehydration(t, {
+    staticEntities: [overlappingNpcStation],
+    saveResult: { success: false, errorMsg: "CHECKPOINT_WRITE_FAILED" },
+  });
+  assert.deepEqual(result, { success: false, errorMsg: "CHECKPOINT_WRITE_FAILED" });
+  assert.equal(savedRecords.length, 1);
+  assert.equal(publishedEntities.length, 0);
+  assert.equal(npcRegistry.getControllerByEntityID(entityRecord.entityID), null);
+  assert.deepEqual(releaseLease.mock.calls.map((call) => call.arguments), [
+    [entityRecord.npcCharacterID, "test"],
+  ]);
 });
 
 test("async scene bootstrap restores a durable NPC when authored startup is skipped", async (t) => {
   const systemID = 39_999_995;
   const entityID = 980000000995;
+  const markerID = 412000009;
+  const position = { x: 100, y: 200, z: 300 };
+  const getCelestialsForSystem = worldData.getCelestialsForSystem;
+  t.mock.method(worldData, "getCelestialsForSystem", (id) => id === systemID ? [{
+    itemID: markerID,
+    typeID: 88163,
+    kind: "lagrangePoint",
+    position,
+    radius: 105_000,
+  }] : getCelestialsForSystem(id));
   const tables = ["npcRuntimeState", "npcEntities", "npcRuntimeControllers"];
   const originals = tables.map((table) => [table, structuredClone(database.read(table, "/").data || {})]);
   const previousSkip = process.env.EVEJS_SKIP_NPC_STARTUP;
@@ -177,9 +270,9 @@ test("async scene bootstrap restores a durable NPC when authored startup is skip
     entityID, systemID, nativeNpc: true, transient: false,
     npcPilotRequested: false, typeID: 72207, groupID: 759, categoryID: 11,
     itemName: "Restarted NPC", npcEntityType: "npc", radius: 100,
-    position: { x: 100, y: 200, z: 300 },
+    position,
     velocity: { x: 0, y: 0, z: 0 }, direction: { x: 1, y: 0, z: 0 },
-    targetPoint: { x: 100, y: 200, z: 300 }, mode: "STOP",
+    targetPoint: position, mode: "STOP",
     conditionState: { shieldCharge: 0.4, armorDamage: 0.2, damage: 0.1 },
   }, { durable: true }).success, true);
   assert.equal(nativeNpcStore.upsertNativeController({
@@ -200,6 +293,8 @@ test("async scene bootstrap restores a durable NPC when authored startup is skip
   });
   assert.equal(scene._bootstrapReady, true);
   assert.equal(scene._npcStartupInitialized, true);
-  assert.equal(scene.getEntityByID(entityID)?.itemID, entityID);
+  assert.equal(scene.getEntityByID(markerID)?.nonPhysicalCollision, true);
+  assert.deepEqual(scene.getEntityByID(entityID)?.position, position);
+  assert.deepEqual(nativeNpcStore.getNativeEntity(entityID).position, position);
   assert.equal(npcRegistry.getControllerByEntityID(entityID)?.manualOrder?.type, "hold");
 });

@@ -38,3 +38,24 @@ test("failed shutdown hooks still run later hooks and exit unsuccessfully", () =
   assert.match(result.stdout, /npc-checkpoint/);
   assert.match(result.stderr + result.stdout, /player save failed/);
 });
+
+test("continuous inventory writes cannot postpone the first durable batch", () => {
+  const result = runShutdownScript(`
+    const assert = require('node:assert/strict');
+    const Sqlite = require('./server/node_modules/better-sqlite3');
+    const store = require('./server/src/gameStore');
+    const key = 'continuous-write-probe';
+    const write = () => store.write('items', key, { wroteAt: Date.now() });
+    write();
+    const timer = setInterval(write, 100);
+    setTimeout(() => {
+      clearInterval(timer);
+      const sqlite = new Sqlite(store._sqliteDbPath, { readonly: true });
+      assert.ok(sqlite.prepare('SELECT json FROM items WHERE key = ?').get(key));
+      sqlite.close();
+      store.remove('items', key);
+      store.flushTableSync('items');
+    }, 3200);
+  `);
+  assert.equal(result.status, 0, result.stderr);
+});

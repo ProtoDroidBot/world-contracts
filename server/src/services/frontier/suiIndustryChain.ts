@@ -81,7 +81,8 @@ export function appendIndustryLaneStates(
   tx: Transaction,
   packageId: string,
   lanes: IndustryLaneState[],
-  typeOrigin = packageId,
+  typeOrigin: string,
+  laneStateType: string,
 ) {
   if (!Array.isArray(lanes) || lanes.length === 0 || lanes.length > 16) {
     throw new Error("Smart Industry lane states are invalid");
@@ -100,11 +101,7 @@ export function appendIndustryLaneStates(
     ] });
   });
   if (lanes[0].lane_id !== "1") throw new Error("Smart Industry lane one is required");
-  // LaneState may have been introduced by an upgraded package, so its type
-  // origin need not match the older Snapshot/ItemStack type origin. Every
-  // vector is non-empty; let the PTB infer the element type from the
-  // new_lane_state results instead of encoding a potentially stale origin.
-  return tx.makeMoveVec({ elements });
+  return tx.makeMoveVec({ type: laneStateType, elements });
 }
 /** The typed dynamic field is owned by this sidecar. Revision binds both RPC reads. */
 async function readProduction(client: Pick<SuiGrpcClient, "getObject">, industryId: string, revision: string, allowStaleRevision = false) {
@@ -320,7 +317,7 @@ function readSnapshot(raw: any): IndustrySnapshot {
 }
 
 export function createSuiIndustryChain(options: {
-  client: Pick<SuiGrpcClient, "getObject">; world: SuiAssemblyWorld; tenant: string;
+  client: Pick<SuiGrpcClient, "getObject" | "getMoveFunction">; world: SuiAssemblyWorld; tenant: string;
   chain: { deriveId(itemId: string): string; readAssembly(assembly: AssemblySnapshot): Promise<any> };
   execute(label: string, tx: Transaction, ownerId?: number, assertCurrent?: () => void,
     gasPayerOwnerId?: number): Promise<unknown>;
@@ -335,6 +332,22 @@ export function createSuiIndustryChain(options: {
   const registryId = normalizeSuiAddress(options.industryRegistryId || world.objectRegistryId);
   if (!isValidSuiAddress(packageId) || !isValidSuiAddress(typeOrigin) || !isValidSuiAddress(registryId)) {
     throw new Error("Invalid Smart Industry package, type origin or registry");
+  }
+  let laneStateType: string | undefined;
+  async function resolveLaneStateType() {
+    if (laneStateType) return laneStateType;
+    // An upgrade can introduce LaneState at a different address than Snapshot.
+    const { function: { returns } } = await client.getMoveFunction({
+      packageId, moduleName: "smart_industry", name: "new_lane_state",
+    });
+    const [result] = returns;
+    const datatype = result?.body.$kind === "datatype" ? result.body.datatype : null;
+    if (returns.length !== 1 || result.reference !== null || !datatype || datatype.typeParameters.length ||
+        !/^0x[0-9a-f]{64}::smart_industry::LaneState$/.test(datatype.typeName)) {
+      throw new Error("Smart Industry new_lane_state has an unexpected return type");
+    }
+    laneStateType = datatype.typeName;
+    return laneStateType;
   }
   async function read(facility: IndustryFacilitySnapshot, assembly: AssemblySnapshot, repairProduction = false) {
     if (assembly.itemId !== facility.itemId || assembly.kind !== "assembly" || assembly.typeId !== facility.typeId ||
@@ -395,7 +408,7 @@ export function createSuiIndustryChain(options: {
     const observed = previous.state && now <= BigInt(previous.state.observedAtMs) ? BigInt(previous.state.observedAtMs) + 1n : now;
     if (observed > now + 30_000n) throw new Error("Smart Industry observation is ahead of the local clock");
     const tx = new Transaction();
-    const lanes = appendIndustryLaneStates(tx, packageId, facilityLaneStates(facility), typeOrigin);
+    const lanes = appendIndustryLaneStates(tx, packageId, facilityLaneStates(facility), typeOrigin, await resolveLaneStateType());
     tx.moveCall({ target: `${packageId}::smart_industry::${previous.state ? "sync_with_lane_states" : "create_with_lane_states"}`,
       arguments: [tx.object(previous.state ? previous.industryObjectID : registryId),
         tx.object(previous.assemblyObjectID), tx.object(world.adminAclId),

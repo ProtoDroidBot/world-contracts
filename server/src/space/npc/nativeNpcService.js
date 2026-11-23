@@ -3,6 +3,7 @@ Object.defineProperty(exports, "__esModule", { value: true });
 const path = require("path");
 const log = require(path.join(__dirname, "../../utils/logger"));
 const spaceRuntime = require(path.join(__dirname, "../runtime"));
+const { findEntityOverlapRecoveryPosition, } = require(path.join(__dirname, "../destiny/simulation/collisions"));
 const { resolveItemByTypeID, } = require(path.join(__dirname, "../../services/inventory/itemTypeRegistry"));
 const { normalizeModuleState, getTypeAttributeValue, typeHasEffectName, } = require(path.join(__dirname, "../../services/fitting/liveFittingState"));
 const { selectAutoFitFlagForNpcModuleType, isNpcChargeCompatibleWithModule, resolveNpcPropulsionEffectName, NPC_ENABLE_FITTED_PROPULSION_MODULES, } = require(path.join(__dirname, "./npcCapabilityResolver"));
@@ -887,46 +888,41 @@ function materializeNativeRuntimeEntity(scene, entityRecord, controllerRecord, d
             },
         };
     }
-    const resumeClearance = require(path.join(__dirname, "./npcWarpOrigins"))
-        .resolveCollisionSafeScenePosition(scene, {
-        position: entityRecord.position,
-        direction: entityRecord.direction,
-        radius: entityRecord.radius,
-    }, {
-        entityRadiusMeters: entityRecord.radius,
-        clearanceMeters: 100,
-        excludeEntityIDs: [entityRecord.entityID],
-    });
-    if (resumeClearance.relocated === true) {
-        entityRecord = {
-            ...entityRecord,
-            position: cloneVector(resumeClearance.position),
-            targetPoint: cloneVector(resumeClearance.position),
-            velocity: { x: 0, y: 0, z: 0 },
-            mode: "STOP",
-            speedFraction: 0,
-        };
-        const saved = nativeNpcStore.upsertNativeEntity(entityRecord, {
-            transient: entityRecord.transient === true,
-        });
-        if (!saved || saved.success !== true) {
-            if (spawnLease) {
-                npcRuntimePersistence.releaseSpawnLease(entityRecord.npcCharacterID, spawnLease.token);
-            }
-            return {
-                success: false,
-                errorMsg: saved && saved.errorMsg || "NPC_RESUME_POSITION_PERSIST_FAILED",
-            };
-        }
-        log.info(`[NativeNpc] Relocated virtualized NPC ${entityRecord.entityID} to a collision-safe ` +
-            `resume position in system ${scene.systemID}`);
-    }
     const spawnResult = spaceRuntime.spawnDynamicShip(scene.systemID, buildNativeRuntimeShipSpec(entityRecord, definition), {
         allowPendingBootstrap: true,
         persistSpaceState: false,
         broadcast: options.broadcast !== false,
         excludedSession: options.excludedSession || null,
         entityScopeMetadata,
+        prepareEntity(entity, targetScene) {
+            const position = findEntityOverlapRecoveryPosition(entity, targetScene);
+            if (!position)
+                return;
+            const stoppedMotion = {
+                position,
+                targetPoint: cloneVector(position),
+                velocity: { x: 0, y: 0, z: 0 },
+                mode: "STOP",
+                speedFraction: 0,
+                targetEntityID: null,
+                followRange: 0,
+                orbitDistance: 0,
+            };
+            const relocatedRecord = { ...entityRecord, ...stoppedMotion };
+            const saved = nativeNpcStore.upsertNativeEntity(relocatedRecord, {
+                transient: entityRecord.transient === true,
+            });
+            if (!saved || saved.success !== true) {
+                return {
+                    success: false,
+                    errorMsg: saved && saved.errorMsg || "NPC_RESUME_POSITION_PERSIST_FAILED",
+                };
+            }
+            entityRecord = relocatedRecord;
+            Object.assign(entity, stoppedMotion);
+            log.info(`[NativeNpc] Recovered overlapping NPC ${entityRecord.entityID} ` +
+                `before materializing in system ${targetScene.systemID}`);
+        },
     });
     if (!spawnResult.success || !spawnResult.data || !spawnResult.data.entity) {
         if (spawnLease) {

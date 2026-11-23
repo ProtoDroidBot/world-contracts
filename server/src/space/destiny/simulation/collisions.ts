@@ -1262,15 +1262,22 @@ function findSweptEntityCollision(
   };
 }
 
-function findEntityOverlapRecoveryPosition(entity, scene): Vector3 | null {
+function findEntityOverlapRecoveryPosition(
+  entity,
+  scene,
+  options: { ignoredEntity?: any; ignoreBubble?: boolean } = {},
+): Vector3 | null {
   if (!isEntityCollisionMover(entity)) {
     return null;
   }
 
   // A returning ship's bubble membership can still refer to its previous grid.
+  const collisionOptions = { ignoreBubble: options.ignoreBubble !== false };
   const radius = getEntityCollisionRadius(entity);
   const candidates = getSceneCollisionCandidates(scene)
-    .filter((candidate) => canEntitiesCollide(entity, candidate, { ignoreBubble: true }))
+    .filter((candidate) =>
+      candidate !== options.ignoredEntity &&
+      canEntitiesCollide(entity, candidate, collisionOptions))
     .map((candidate) => ({
       candidate,
       radiusSquared: (radius + getEntityCollisionBroadphaseRadius(candidate)) ** 2,

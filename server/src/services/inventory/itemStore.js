@@ -347,6 +347,16 @@ function writeItems(data, options = {}) {
     }
     return false;
 }
+function commitStagedInventoryRows(items, changes) {
+    if (!restorePendingLogisticsRollback()) {
+        return { success: false, errorMsg: "PERSISTENCE_FLUSH_ERROR" };
+    }
+    const itemIDs = new Set(changes.map(change => String(change.removed ? change.previousData.itemID : change.item.itemID)));
+    const commit = repo.commitAtomicRowWrites([...itemIDs].map(id => repo.prepareAtomicRowWrite(ITEMS_TABLE, id, items[id])));
+    if (commit.success)
+        useLogisticsRollbackSnapshot(repo.read(ITEMS_TABLE, "/").data);
+    return commit;
+}
 function getItemMutationVersion() {
     return itemMutationVersion;
 }
@@ -2529,12 +2539,12 @@ function createSpaceItemForCharacter(charId, solarSystemId, itemType, options = 
             errorMsg: "SOLAR_SYSTEM_NOT_FOUND",
         };
     }
-    const createResult = grantItemToCharacterLocation(charId, normalizedSystemId, 0, itemType, 1, {
+    const grantOptions = {
         ...options,
         singleton: 1,
         createdAtMs: options.createdAtMs ?? Date.now(),
         expiresAtMs: options.expiresAtMs ?? null,
-        spaceRadius: (resolveSpawnedSpaceItemRadius(itemType, options) || null),
+        spaceRadius: resolveSpawnedSpaceItemRadius(itemType, options) || null,
         spaceState: normalizeSpaceState({
             ...options,
             systemID: normalizedSystemId,
@@ -2550,7 +2560,16 @@ function createSpaceItemForCharacter(charId, solarSystemId, itemType, options = 
             orbitNormal: options.orbitNormal,
             orbitSign: options.orbitSign,
         }),
-    });
+    };
+    const createResult = options.durable === true
+        ? applyInventoryTransactionWithAtomicRows({
+            characterID: charId,
+            destinationLocationID: normalizedSystemId,
+            destinationFlagID: 0,
+            accessibleLocationIDs: [normalizedSystemId],
+            grants: [{ ...grantOptions, itemType, quantity: 1 }],
+        })
+        : grantItemToCharacterLocation(charId, normalizedSystemId, 0, itemType, 1, grantOptions);
     if (!createResult.success) {
         return createResult;
     }
@@ -2846,7 +2865,7 @@ function removeInventoryItem(itemId, options = {}) {
             errorMsg: "ITEM_NOT_FOUND",
         };
     }
-    const items = readItems();
+    const items = options.durable === true ? { ...readItems() } : readItems();
     const rootItem = normalizeInventoryItem(items[String(numericItemId)]);
     if (!rootItem) {
         return {
@@ -2894,7 +2913,12 @@ function removeInventoryItem(itemId, options = {}) {
         removedItems.push(cloneValue(currentItem));
         removedIDs.push(removalID);
     }
-    if (!writeItems(items, { indexDelta: { removedIDs } })) {
+    if (options.durable === true) {
+        const commit = commitStagedInventoryRows(items, changes);
+        if (!commit.success)
+            return commit;
+    }
+    else if (!writeItems(items, { indexDelta: { removedIDs } })) {
         return {
             success: false,
             errorMsg: "WRITE_ERROR",
@@ -3766,7 +3790,7 @@ function moveItemToLocation(itemId, destinationLocationId, destinationFlagId, qu
  * failed request cannot leave the first half of a multi-stack transaction in
  * its destination.
  */
-function moveItemsToLocations(moveRequests) {
+function moveItemsToLocations(moveRequests, options = {}) {
     ensureMigrated();
     const requests = Array.isArray(moveRequests) ? moveRequests : [];
     if (requests.length === 0) {
@@ -3801,11 +3825,16 @@ function moveItemsToLocations(moveRequests) {
         moves.push(stageResult.data);
         changes.push(...stageResult.data.changes);
     }
+    if (options.durable === true) {
+        const commit = commitStagedInventoryRows(items, changes);
+        if (!commit.success)
+            return commit;
+    }
+    else if (!writeItems(items, { indexDelta: indexDeltaFromChanges(changes) })) {
+        return { success: false, errorMsg: "WRITE_ERROR" };
+    }
     if (affectsFitting) {
         bumpDogmaInvalidationVersion();
-    }
-    if (!writeItems(items, { indexDelta: indexDeltaFromChanges(changes) })) {
-        return { success: false, errorMsg: "WRITE_ERROR" };
     }
     notifyInsuranceInventoryMutationChanges(changes, "moveItemsToLocations");
     return {
@@ -4097,10 +4126,12 @@ function consumeInventoryItemsAndUpdateItem(consumptionRequests, itemId, updater
     }
     items[String(targetItemID)] = updatedTarget;
     changes.push({ removed: false, previousData: cloneValue(target), item: cloneValue(updatedTarget) });
-    if (!writeItems(items, {
-        indexDelta: indexDeltaFromChanges(changes),
-        ...(options.flush === true ? { flush: true } : {}),
-    })) {
+    if (options.flush === true) {
+        const commit = commitStagedInventoryRows(items, changes);
+        if (!commit.success)
+            return commit;
+    }
+    else if (!writeItems(items, { indexDelta: indexDeltaFromChanges(changes) })) {
         return { success: false, errorMsg: "WRITE_ERROR" };
     }
     notifyInsuranceInventoryMutationChanges(changes, "consumeInventoryItemsAndUpdateItem");
@@ -4352,6 +4383,18 @@ function applyInventoryTransactionWithAtomicRows(request, additionalRows = []) {
     // Stack merges have no `created` marker but still increase destination volume.
     if (grants.length)
         destinations.set(`${request.destinationLocationID}:${request.destinationFlagID}`, { locationID: Number(request.destinationLocationID), flagID: Number(request.destinationFlagID) });
+    function occupiedVolume(stock, { locationID, flagID }) {
+        let used = 0;
+        for (const item of Object.values(stock)) {
+            if (Number(item.locationID) !== locationID || Number(item.flagID) !== flagID)
+                continue;
+            const volume = getInventoryItemUnitVolume(item), quantity = Number(item.singleton) > 0 ? 1 : Number(item.quantity ?? item.stacksize);
+            if (!Number.isFinite(volume) || volume < 0 || !Number.isSafeInteger(quantity) || quantity <= 0)
+                return null;
+            used += volume * quantity;
+        }
+        return used;
+    }
     for (const destination of destinations.values()) {
         const container = items[String(destination.locationID)];
         if (!container)
@@ -4367,16 +4410,19 @@ function applyInventoryTransactionWithAtomicRows(request, additionalRows = []) {
         }
         if (!Number.isFinite(capacity) || capacity < 0)
             return fail("INVALID_CAPACITY");
-        let used = 0;
-        for (const item of Object.values(items))
-            if (Number(item.locationID) === destination.locationID && Number(item.flagID) === destination.flagID) {
-                const volume = getInventoryItemUnitVolume(item), quantity = Number(item.singleton) > 0 ? 1 : Number(item.quantity ?? item.stacksize);
-                if (!Number.isFinite(volume) || volume < 0 || !Number.isSafeInteger(quantity) || quantity <= 0)
-                    return fail("INVALID_DESTINATION_STOCK");
-                used += volume * quantity;
-            }
-        if (!Number.isFinite(used) || used > capacity + 1e-6)
-            return fail("NOT_ENOUGH_CARGO_SPACE");
+        const used = occupiedVolume(items, destination);
+        if (used === null)
+            return fail("INVALID_DESTINATION_STOCK");
+        if (!Number.isFinite(used) || used > capacity + 1e-6) {
+            const rejected = fail("NOT_ENOUGH_CARGO_SPACE");
+            const previousUsed = occupiedVolume(previousItems, destination);
+            if (previousUsed === null || !Number.isFinite(previousUsed) || !Number.isFinite(used))
+                return rejected;
+            return { ...rejected, params: {
+                    required: Math.max(0, used - previousUsed),
+                    free: Math.max(0, capacity - previousUsed),
+                } };
+        }
     }
     const result = { items: grantedItems, grantedItems, consumed, changes };
     let rows;

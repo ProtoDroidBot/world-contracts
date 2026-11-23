@@ -1,7 +1,7 @@
 const catalog = require("./data/chemistry3712181.json");
 const industry = require("./industryRuntime");
 const { resolveIndustryInventory, isIndustryInventoryItemAllowed } = require("./industryInventoryAccess");
-const { readConstructionState, ASSEMBLY_STATUS_ONLINE } = require("./deploymentRuntime");
+const { readConstructionState, isPortableAssemblyType, ASSEMBLY_STATUS_ONLINE } = require("./deploymentRuntime");
 const inventory = require("../inventory/itemStore");
 const jettison = require("../ship/jettisonRuntime");
 const { MAX_CARGO_CONTAINER_TRANSFER_DISTANCE_METERS } = require("../ship/cargoContainerRuntime");
@@ -56,6 +56,7 @@ function resolveChemistryAccess(session, facilityID, creationID = null) {
   }
   return {
     characterID, facilityID: facility.itemID, facilityTypeID: facility.typeID,
+    laneCount: fitted || isPortableAssemblyType(facility.typeID) ? 1 : industry.configuredLaneCountForType(facility.typeID),
     locationID: anchorID, shipID: ship.itemID,
     get sourceLocationIDs() { return [...locations]; },
     get sourceFlagIDs() { return [...flags]; },

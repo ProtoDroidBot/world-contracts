@@ -7,7 +7,7 @@ Object.defineProperty(exports, "__esModule", { value: true });
  */
 const assert = require("node:assert/strict");
 const test = require("node:test");
-const { marshalEncode, } = require("../src/network/tcp/utils/marshal");
+const { marshalDecodeExact, marshalEncode, } = require("../src/network/tcp/utils/marshal");
 const { currentFileTime, unwrapMarshalValue, } = require("../src/services/_shared/serviceHelpers");
 const creationRuntime = require("../src/services/frontier/creationRuntime");
 const { rotateCreationCellOffset, validateCreationLayout, } = require("../src/services/frontier/creationLayoutValidation");
@@ -2606,6 +2606,50 @@ test("MachoNet advertises the build 3502403 module-less scanning service", () =>
     const serviceInfo = new Map(new MachoNetService().getServiceInfoDict().entries);
     assert.equal(serviceInfo.has("scanningService"), true);
     assert.equal(serviceInfo.get("scanningService"), null);
+});
+test("build 3712181 scans the active ship's live signatures for the HUD readout", () => {
+    const session = { _space: { shipID: SHIP_ID } };
+    const nowMs = 10_000;
+    const ship = {
+        kind: "ship",
+        typeID: TYPE_SIGNATURE_TARGET,
+        mass: scanningRuntime.GRAVIMETRIC_REFERENCE_MASS_KG * 2.5,
+        passiveDerivedState: { attributes: { 6094: 150, 5765: 885 } },
+        scannerEmissionState: { lastModuleActivityAtMs: nowMs },
+    };
+    const service = new ScanningService({
+        spaceRuntime: {
+            getEntity(activeSession, itemID) {
+                assert.equal(activeSession, session);
+                return itemID === SHIP_ID ? ship : null;
+            },
+            getSceneForSession() {
+                return { getCurrentSimTimeMs: () => nowMs };
+            },
+        },
+    });
+    const profile = { compatibilityProfile: "frontier" };
+    const reply = service.callMethod("get_own_signature_readout", [123], session);
+    const decoded = marshalDecodeExact(marshalEncode(reply, profile), profile);
+    const moduleName = "frontier.signatures_and_scanning.common.own_signature";
+    assert.equal(decoded.type, "objectex1");
+    assert.equal(decoded.header[0].value, `${moduleName}.OwnSignatureReadout`);
+    const [channels] = decoded.header[1];
+    assert.equal(channels.length, 3);
+    for (const channel of channels) {
+        assert.equal(channel.type, "objectex1");
+        assert.equal(channel.header[0].value, `${moduleName}.ChannelReadout`);
+        const [, , spotted, identified, strength, trace] = channel.header[1];
+        assert.ok(trace >= spotted && spotted >= identified && identified > 0);
+        assert.ok(strength > 0);
+    }
+    assert.deepEqual(channels.map((channel) => channel.header[1].slice(0, 2)), [
+        [1, 0.005], [3, 0.004], [4, 0.006],
+    ]);
+    assert.equal(service.callMethod("get_own_signature_readout", [], { shipid: SHIP_ID }), null);
+    assert.equal(new ScanningService({
+        spaceRuntime: { getEntity: () => null },
+    }).callMethod("get_own_signature_readout", [], session), null);
 });
 test("module-less scanningService rejects malformed or docked requests as UserError", () => {
     const service = new ScanningService({

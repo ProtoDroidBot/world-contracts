@@ -38,6 +38,8 @@ DOCKING_PATCHER = SCRIPT_DIR / "patch_frontier_docking.py"
 FEATURE_PATCHER = SCRIPT_DIR / "patch_frontier_features.py"
 STATION_CACHE_PATCHER = SCRIPT_DIR / "patch_3712181_station_cache.py"
 DAPP_CONFIG_PATCHER = SCRIPT_DIR / "patch_3712181_dapp_config.py"
+CREATION_PRESETS_PATCHER = SCRIPT_DIR / "patch_3712181_creation_presets.py"
+CHEMISTRY_LANES_PATCHER = SCRIPT_DIR / "patch_3712181_chemistry_lanes.py"
 INDUSTRY_STORAGE_PATCHER = SCRIPT_DIR / "patch_frontier_industry_storage.py"
 MAP_VIEW_PATCHER = SCRIPT_DIR / "patch_frontier_map_view.py"
 FITTING_COMPATIBILITY_PATCHER = SCRIPT_DIR / "patch_frontier_fitting.py"
@@ -753,6 +755,10 @@ CODE_PATCH_ADAPTERS = {
                                     partial_error="code.ccp contains a partial Frontier feature patch."),
     "stationCache": _code_patch_adapter("stationCache", STATION_CACHE_PATCHER, "station cache", ("source", "patched")),
     "dappConfig": _code_patch_adapter("dappConfig", DAPP_CONFIG_PATCHER, "dApp configuration", ("source", "patched")),
+    "creationPresets": _code_patch_adapter("creationPresets", CREATION_PRESETS_PATCHER, "Creation Presets",
+        ("source", "patched", "outdated"), ("source", "outdated")),
+    "chemistryLanes": _code_patch_adapter("chemistryLanes", CHEMISTRY_LANES_PATCHER, "Digital Chemistry lanes",
+        ("source", "patched")),
     "industryStorage": _code_patch_adapter("industryStorage", INDUSTRY_STORAGE_PATCHER, "Industry storage adapter",
         ("source", "patched", "outdated", "partial"), ("source", "outdated"),
         partial_error="code.ccp contains a partial Industry storage adapter."),
@@ -777,7 +783,7 @@ CODE_PATCH_ADAPTERS = {
 }
 
 _BASE_CODE_PATCHES = ("docking", "features")
-_3712181_UPGRADE_PATCHES = ("stationCache", "dappConfig")
+_3712181_UPGRADE_PATCHES = ("stationCache", "dappConfig", "creationPresets", "chemistryLanes")
 _3712181_CODE_PATCHES = (*_BASE_CODE_PATCHES, *_3712181_UPGRADE_PATCHES)
 _3502403_CHECK_PATCHES = (*_BASE_CODE_PATCHES, "industryStorage", "mapViewLifecycle", "fittingCompatibility",
     "inventoryView", "collisionVfx", "asteroidVisualScale", "creationTransform", "dungeonPropHologram", "physicsGun", "turretTracking")
@@ -1585,8 +1591,8 @@ def check_stage(
         expected_states["turretTracking"] = "outdated"
     if allow_3712181_upgrade_sources and build == 3712181:
         for key in _3712181_UPGRADE_PATCHES:
-            if code_states[key] == "source":
-                expected_states[key] = "source"
+            if code_states[key] in CODE_PATCH_ADAPTERS[key]["writeStates"]:
+                expected_states[key] = code_states[key]
     if code_states != expected_states:
         raise FrontierWindowsError(f"code.ccp patch state is not fully enabled: {code_states}")
     verify_placebo(paths["commonIni"])
@@ -1637,7 +1643,7 @@ def check_stage(
         receipt = marker.get(f"{key}Upgrade")
         if receipt is None:
             continue
-        if build != 3712181 or code_states[key] != "patched" or not isinstance(receipt, dict):
+        if build != 3712181 or code_states[key] not in {"patched", "outdated"} or not isinstance(receipt, dict):
             raise FrontierWindowsError(f"Invalid {CODE_PATCH_ADAPTERS[key]['label']} upgrade receipt.")
         if receipt not in checked_upgrades:
             verify_backup(stage_root, receipt, [paths["code"], paths["manifest"], marker_path])
@@ -2102,17 +2108,18 @@ def upgrade_industry_storage_stage(stage_root: Path, **check_options) -> dict:
 
 
 def upgrade_3712181_stage(stage_root: Path, **check_options) -> dict:
-    """Apply missing adapters to an existing, fully verified 3712181 stage."""
+    """Apply missing or superseded adapters to a verified 3712181 stage."""
     stage_root = stage_root.resolve()
     marker_path, marker = load_stage(stage_root)
     if int(marker["build"]) != 3712181 or marker.get("patchState") != "complete":
         raise FrontierWindowsError("Client upgrade requires a completed build-3712181 stage.")
     marker_hash = sha256_file(marker_path)
     report = check_stage(stage_root, allow_3712181_upgrade_sources=True, **check_options)
-    upgrades = [key for key in _3712181_UPGRADE_PATCHES if report["codeStates"][key] == "source"]
+    upgrades = [key for key in _3712181_UPGRADE_PATCHES
+                if report["codeStates"][key] in CODE_PATCH_ADAPTERS[key]["writeStates"]]
     if not upgrades:
         return report
-    operation = "3712181 client configuration"
+    operation = "3712181 client adapter upgrade"
     assert_stage_stopped(stage_root, operation)
     paths = stage_paths(stage_root, marker)
     touched = [paths["code"], paths["manifest"], marker_path]

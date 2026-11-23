@@ -11,6 +11,9 @@ const {
 } = require("../src/space/destiny/simulation/warpTargets");
 const transitions = require("../src/space/transitions");
 const worldData = require("../src/space/worldData");
+const database = require("../src/gameStore");
+const inventory = require("../src/services/inventory/itemStore");
+const runtime = require("../src/space/runtime");
 const {
   resolveStargatePhysicalRadius,
 } = require("../src/space/stargateRadius");
@@ -167,4 +170,78 @@ test("default cross-system arrival clears the complete stargate and hull", () =>
     actualOffset >= requiredOffset - 1,
     `arrival offset ${actualOffset}m must clear required ${requiredOffset}m`,
   );
+});
+
+test("cross-system arrival retains its station offset inside a nonphysical Lagrange marker", t => {
+  const characterID = 990371218;
+  const sourceSystemID = 30000004;
+  const destinationSystemID = 30000005;
+  const stationID = 64000009;
+  const stationPosition = { x: 100_000_000_000, y: 0, z: 0 };
+  const station = {
+    stationID,
+    solarSystemID: destinationSystemID,
+    stationTypeID: 85226,
+    stationName: "Keep",
+    position: stationPosition,
+    radius: 33_811,
+  };
+  const previousScene = runtime.scenes.get(destinationSystemID);
+  let shipID = 0;
+  t.after(() => {
+    if (previousScene) runtime.scenes.set(destinationSystemID, previousScene);
+    else runtime.scenes.delete(destinationSystemID);
+    if (shipID) inventory.removeInventoryItem(shipID, { removeContents: true });
+    database.remove("characters", String(characterID));
+  });
+  t.mock.method(worldData, "getStargatesForSystem", () => []);
+  t.mock.method(worldData, "getStationsForSystem", systemID => systemID === destinationSystemID ? [station] : []);
+  t.mock.method(worldData, "getCelestialsForSystem", systemID => systemID === destinationSystemID ? [{
+    itemID: 412000001,
+    solarSystemID: destinationSystemID,
+    typeID: 88163,
+    kind: "lagrangePoint",
+    position: stationPosition,
+    radius: 105_000,
+  }] : []);
+  runtime.scenes.set(destinationSystemID, new runtime._testing.SolarSystemScene(destinationSystemID));
+
+  assert.equal(database.write("characters", String(characterID), {
+    characterID,
+    accountId: 1,
+    characterName: "Arrival fixture",
+    corporationID: 1000442,
+    solarSystemID: sourceSystemID,
+  }, { transient: true }).success, true);
+  const ship = inventory.createSpaceItemForCharacter(characterID, sourceSystemID, 670, {
+    position: { x: 100, y: 0, z: 0 },
+  });
+  assert.equal(ship.success, true, ship.errorMsg);
+  shipID = ship.data.itemID;
+  assert.equal(inventory.setActiveShipForCharacter(characterID, shipID).success, true);
+  const session = {
+    characterID,
+    charid: characterID,
+    accountID: 1,
+    clientID: characterID,
+    corporationID: 1000442,
+    shipID,
+    shipid: shipID,
+    solarsystemid: sourceSystemID,
+    solarsystemid2: sourceSystemID,
+    compatibilityProfile: "frontier",
+    socket: { destroyed: false },
+    sendNotification() { return true; },
+    sendSessionChange() { return true; },
+  };
+
+  const result = transitions.jumpSessionToSolarSystem(session, destinationSystemID, {
+    countsTowardJumpGoal: false,
+  });
+  assert.equal(result.success, true, result.errorMsg);
+  assert.equal(result.data.spawnState.anchorID, stationID);
+  const entity = runtime.getSceneForSession(session).getShipEntityForSession(session);
+  const intendedPosition = { ...stationPosition, x: stationPosition.x + station.radius + entity.radius + 5000 };
+  assert.deepEqual(entity.position, intendedPosition);
+  assert.deepEqual(inventory.findShipItemById(shipID).spaceState.position, intendedPosition);
 });

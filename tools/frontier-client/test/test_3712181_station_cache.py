@@ -75,8 +75,15 @@ class StationCacheTest(unittest.TestCase):
 class StageUpgradeTest(unittest.TestCase):
     def test_existing_stage_upgrade_verifies_or_restores_all_three_files(self):
         workspace = Path(__file__).resolve().parents[3]
-        for station_patched, fail_verification in [(False, False), (True, False), (True, True)]:
-            with (self.subTest(station_patched=station_patched, fail_verification=fail_verification),
+        for station_patched, dapp_patched, presets_state, chemistry_patched, fail_verification in [
+            (False, False, "source", False, False), (True, False, "source", True, False),
+            (True, True, "source", True, False), (True, True, "source", True, True),
+            (True, True, "outdated", True, False), (True, True, "outdated", True, True),
+            (True, True, "patched", False, False), (True, True, "patched", False, True),
+        ]:
+            with (self.subTest(station_patched=station_patched, dapp_patched=dapp_patched,
+                               presets_state=presets_state, chemistry_patched=chemistry_patched,
+                               fail_verification=fail_verification),
                   contextlib.ExitStack() as mocks):
                 scratch = Path(mocks.enter_context(tempfile.TemporaryDirectory(dir=workspace)))
                 source = scratch / "retail"
@@ -99,24 +106,40 @@ class StageUpgradeTest(unittest.TestCase):
                 if station_patched:
                     backup, hashes = windows.backup_transaction_files(stage, touched)
                     marker["stationCacheUpgrade"] = {"clientPatchBackup": str(backup), "prePatchHashes": hashes}
+                    if dapp_patched:
+                        marker["dappConfigUpgrade"] = marker["stationCacheUpgrade"]
+                    if presets_state != "source":
+                        marker["creationPresetsUpgrade"] = marker["stationCacheUpgrade"]
+                    if chemistry_patched:
+                        marker["chemistryLanesUpgrade"] = marker["stationCacheUpgrade"]
                     windows.write_json_atomic(paths["marker"], marker)
                 old_marker = paths["marker"].read_bytes()
-                expected_writes = [windows.DAPP_CONFIG_PATCHER]
-                if not station_patched:
-                    expected_writes.insert(0, windows.STATION_CACHE_PATCHER)
+                initial_states = {
+                    "stationCache": "patched" if station_patched else "source",
+                    "dappConfig": "patched" if dapp_patched else "source",
+                    "creationPresets": presets_state,
+                    "chemistryLanes": "patched" if chemistry_patched else "source",
+                }
+                expected_writers = {
+                    key: script for key, script in [
+                        ("stationCache", windows.STATION_CACHE_PATCHER),
+                        ("dappConfig", windows.DAPP_CONFIG_PATCHER),
+                        ("creationPresets", windows.CREATION_PRESETS_PATCHER),
+                        ("chemistryLanes", windows.CHEMISTRY_LANES_PATCHER),
+                    ] if initial_states[key] != "patched"
+                }
                 writes = []
 
                 def check_stage(root, *, allow_3712181_upgrade_sources=False, **check_options):
                     if allow_3712181_upgrade_sources:
                         return {
-                            "codeStates": {"stationCache": "patched" if station_patched else "source",
-                                           "dappConfig": "source"},
+                            "codeStates": initial_states,
                             "codeCcpSha256": marker["currentHashes"]["code.ccp"],
                             "manifestSha256": marker["currentHashes"]["manifest.dat"],
                         }
                     if fail_verification:
                         raise windows.FrontierWindowsError("injected post-write verification failure")
-                    return {"codeStates": {"stationCache": "patched", "dappConfig": "patched"}, "valid": True}
+                    return {"codeStates": dict.fromkeys(initial_states, "patched"), "valid": True}
 
                 def patch_candidate(script, archive, build, *, check):
                     self.assertEqual((build, check), (3712181, False))
@@ -148,16 +171,19 @@ class StageUpgradeTest(unittest.TestCase):
                     self.assertEqual(paths["code"].read_bytes(), b"patched code")
                     self.assertEqual(paths["manifest"].read_bytes(), b"updated manifest")
                     updated = windows.read_json(paths["marker"])
-                    receipt = updated["dappConfigUpgrade"]
+                    receipt = updated[f"{next(iter(expected_writers))}Upgrade"]
                     self.assertEqual(len(windows.verify_backup(stage, receipt, touched)), 3)
-                    if station_patched:
-                        self.assertEqual(updated["stationCacheUpgrade"], marker["stationCacheUpgrade"])
-                        self.assertNotEqual(updated["stationCacheUpgrade"], receipt)
-                    else:
-                        self.assertEqual(updated["stationCacheUpgrade"], receipt)
+                    for key, state in initial_states.items():
+                        receipt_key = f"{key}Upgrade"
+                        if state == "patched":
+                            self.assertEqual(updated[receipt_key], marker[receipt_key])
+                            self.assertNotEqual(updated[receipt_key], receipt)
+                        else:
+                            self.assertEqual(updated[receipt_key], receipt)
+                            self.assertNotEqual(updated[receipt_key], marker.get(receipt_key))
                     for key in ["code", "manifest"]:
                         self.assertEqual(updated["currentHashes"][paths[key].name], windows.sha256_file(paths[key]))
-                self.assertEqual(writes, expected_writes)
+                self.assertEqual(writes, list(expected_writers.values()))
                 self.assertEqual(stopped.call_count, 2)
 
 

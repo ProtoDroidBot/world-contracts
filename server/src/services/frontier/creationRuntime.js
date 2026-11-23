@@ -3,6 +3,7 @@ Object.defineProperty(exports, "__esModule", { value: true });
 const path = require("path");
 const config = require("../../config");
 const { usesFrontier3693609WireProfile } = require("../../space/destiny/stream/frontier3693609WireProfile");
+const { usesStructuredCreationLayout } = require("./creationCompatibility");
 const { getRemoteRepair3712181Data } = require("./remoteRepair3712181Static");
 const log = require(path.join(__dirname, "../../utils/logger"));
 const { ITEM_FLAGS, SHIP_CATEGORY_ID, findItemById, grantItemsToCharacterLocation, listContainerItems, moveItemToLocation, moveItemsToLocationsAndUpdateItem, removeInventoryItem, updateInventoryItem, updateShipItem, } = require(path.join(__dirname, "../inventory/itemStore"));
@@ -286,7 +287,7 @@ function normalizeCreationState(value, options = {}) {
     if (templateTypeID <= 0) {
         return null;
     }
-    const structured = require("./creationCompatibility").usesStructuredCreationLayout();
+    const structured = usesStructuredCreationLayout();
     const normalizePartID = raw => structured
         ? (raw !== null && raw !== undefined && Number.isSafeInteger(Number(raw)) && Number(raw) >= 0 ? Number(raw) : -1)
         : toInt(raw, 0);
@@ -695,6 +696,13 @@ function validatePart(template, partID) {
     return Boolean(template && template.parts && template.parts[String(partID)]);
 }
 function validateCreationModuleRemoval(item, change) {
+    const chemistryJob = require("./digitalChemistry3712181Runtime").getActiveDigitalChemistryJobForFacility(item);
+    if (chemistryJob) {
+        return buildDiagnostic("invalid_post_commit_state", change, {
+            reason: "INDUSTRY_JOB_ACTIVE",
+            ...chemistryJob,
+        });
+    }
     const industryBlueprints = require(path.join(__dirname, "./industryBlueprints"));
     if (!industryBlueprints.isIndustryFacilityType(toInt(item && item.typeID, 0))) {
         return null;
@@ -890,6 +898,24 @@ function buildHardpoint(change, creationID, attachedItemID = null) {
         attachedItemID,
     };
 }
+function normalizeStructuredDraftPlacement(change, hardpoint) {
+    const { position, rotation } = change;
+    if (!Number.isSafeInteger(change.partID) || change.partID < 0 || !position || !rotation ||
+        ![position.x, position.y, position.z, rotation.x, rotation.y, rotation.z].every(Number.isFinite) ||
+        (hardpoint && !Number.isFinite(rotation.w))) {
+        return null;
+    }
+    return {
+        ...change,
+        x: position.x,
+        y: position.y,
+        z: position.z,
+        rotationX: rotation.x,
+        rotationY: rotation.y,
+        rotationZ: rotation.z,
+        rotationW: rotation.w,
+    };
+}
 function stageCreationChanges(state, template, creationID, characterID, changes, options = {}) {
     const next = cloneValue(state);
     const inventoryActions = [];
@@ -899,9 +925,16 @@ function stageCreationChanges(state, template, creationID, characterID, changes,
         characterID,
         ...(Array.isArray(options.allowedOwnerIDs) ? options.allowedOwnerIDs : []),
     ].map((id) => toInt(id, 0)).filter(Boolean));
+    const structuredLayout = usesStructuredCreationLayout();
     for (const rawChange of changes) {
-        const change = rawChange && typeof rawChange === "object" ? rawChange : {};
-        const op = String(change.op || "").trim().toLowerCase();
+        const submitted = rawChange && typeof rawChange === "object" ? rawChange : {};
+        const op = String(submitted.op || "").trim().toLowerCase();
+        const nestedPlacement = structuredLayout && ["add", "move", "place"].includes(op) &&
+            (Object.hasOwn(submitted, "position") || Object.hasOwn(submitted, "rotation"));
+        const change = nestedPlacement ? normalizeStructuredDraftPlacement(submitted, op === "place") : submitted;
+        if (!change) {
+            return { diagnostic: buildDiagnostic("invalid_placement", submitted, { reason: "INVALID_3D_PLACEMENT" }) };
+        }
         const itemID = toInt(change.itemID, 0);
         const interiorItemID = toInt(change.interiorItemID, 0);
         const draftItemID = Number(change.attachedItemID);

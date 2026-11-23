@@ -133,13 +133,22 @@ test("production native lifecycle journals a temporary NPC, registers active AI 
   config.clientCompatibilityProfile = "classic";
   itemTypes._setEntriesForTests([...types.values()].map(type => ({ ...type, radius: 100, mass: 1000 })));
   const entities = new Map();
-  const scene = { systemID: 39999994, getEntityByID: id => entities.get(id), getCurrentSimTimeMs: () => 10000 };
+  const scene = {
+    systemID: 39999994,
+    getEntityByID: (id) => entities.get(id),
+    getCurrentSimTimeMs: () => 10000,
+    dynamicEntities: entities,
+    staticEntities: [{
+      itemID: 412000001, kind: "lagrangePoint", position: site.position,
+      radius: 105_000, nonPhysicalCollision: true,
+    }],
+  };
   t.mock.method(policyRuntime, "isNpcRecordActive", record => record.temporaryLandscapeRevision === profileRevision);
-  t.mock.method(require("../src/space/npc/npcWarpOrigins"), "resolveCollisionSafeScenePosition",
-    (_scene, target) => ({ relocated: false, position: target.position }));
   t.mock.method(require("../src/services/frontier/iffAbilityHandlers"), "scheduleIffVerdicts", () => false);
-  t.mock.method(space, "spawnDynamicShip", (_id, spec) => {
-    const entity = { ...spec, kind: "ship", position: spec.spaceState.position };
+  t.mock.method(space, "spawnDynamicShip", (_id, spec, spawnOptions) => {
+    const entity = { ...spec, ...spec.spaceState, kind: "ship" };
+    const preparation = spawnOptions.prepareEntity(entity, scene);
+    if (preparation?.success === false) return preparation;
     entities.set(entity.itemID, entity);
     return { success: true, data: { entity } };
   });
@@ -155,6 +164,9 @@ test("production native lifecycle journals a temporary NPC, registers active AI 
     const database = require("../src/gameStore"); database._closeSqliteForTests(); database._shutdownPersistenceWorkerForTests();
   });
   const stored = store.getNativeEntity(id), controller = registry.getControllerByEntityID(id);
+  const authoredPosition = { x: 110, y: 220, z: 330 };
+  assert.deepEqual(stored.position, authoredPosition);
+  assert.deepEqual(entities.get(id).position, authoredPosition);
   assert.equal(stored.typeID, 83566); assert.equal(stored.npcPilotRequested, false);
   assert.equal(stored.bounty, 0); assert.equal(stored.lootTableID, null);
   assert.equal(stored.temporaryLandscapeRevision, profileRevision); assert.equal(stored.landscapePolicyKey, spec.key);

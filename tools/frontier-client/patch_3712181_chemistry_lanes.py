@@ -1,0 +1,110 @@
+#!/usr/bin/env python3
+"""Install the Digital Chemistry lane selector into the verified 3712181 archive."""
+
+import argparse
+import hashlib
+import importlib.util
+import marshal
+from pathlib import Path
+import sys
+import types
+import zipfile
+
+from patch_frontier_features import rewrite_archive
+
+
+BUILD = 3712181
+ADAPTER = Path(__file__).with_name("chemistry_lanes_adapter.py")
+MEMBERS = {
+    "frontier/digitalchemistry/client/facility.pyc": (
+        "facility", "b1f669d7119620f92978aadfb727cef54fc769e399d3fa0a8e3b20c1a3e00944",
+    ),
+    "frontier/digitalchemistry/client/ui/page.pyc": (
+        "page", "6b2c49ac4a64d1d4f51c76b0d64a78da9b240519ae09dbd410f8c26bab3be873",
+    ),
+}
+SOURCE_SENTINEL = b"EVEJS_3712181_CHEMISTRY_LANES_ORIGINAL_V1"
+ADAPTER_SENTINEL = b"EVEJS_3712181_CHEMISTRY_LANES_ADAPTER_V1"
+
+
+def patched_member(source, member):
+    original = marshal.loads(source[16:])
+    adapter = compile(ADAPTER.read_text(encoding="utf-8"), "evejs/chemistry_lanes_adapter.py",
+                      "exec", dont_inherit=True)
+    wrapper = compile(
+        "import marshal as _evejs_chemistry_marshal\n"
+        "exec(_evejs_chemistry_marshal.loads(b'EVEJS_3712181_CHEMISTRY_LANES_ORIGINAL_V1'[16:]))\n"
+        "exec(_evejs_chemistry_marshal.loads(b'EVEJS_3712181_CHEMISTRY_LANES_ADAPTER_V1'))\n"
+        f"_evejs_install_chemistry_lanes(globals(), {member!r})\n"
+        "del _evejs_chemistry_marshal\n",
+        original.co_filename, "exec", dont_inherit=True,
+    )
+    replacements = {SOURCE_SENTINEL: source, ADAPTER_SENTINEL: marshal.dumps(adapter)}
+    constants = tuple(replacements.get(value, value) for value in wrapper.co_consts)
+    return source[:16] + marshal.dumps(wrapper.replace(co_consts=constants))
+
+
+def _inspect_member(data, member, expected):
+    if len(data) < 16 or data[:4] != importlib.util.MAGIC_NUMBER:
+        raise ValueError("Unexpected Digital Chemistry bytecode header")
+    if hashlib.sha256(data).hexdigest() == expected:
+        return "source", data
+    wrapper = marshal.loads(data[16:])
+    if isinstance(wrapper, types.CodeType):
+        originals = [value for value in wrapper.co_consts if isinstance(value, bytes)
+                     and hashlib.sha256(value).hexdigest() == expected]
+        if len(originals) == 1 and patched_member(originals[0], member) == data:
+            return "patched", originals[0]
+    raise ValueError("Digital Chemistry module differs from the exact 3712181 source and patch")
+
+
+def _inspect_archive(archive, build):
+    if build != BUILD or sys.version_info[:2] != (3, 12):
+        raise ValueError("Digital Chemistry lanes require build 3712181 and Python 3.12")
+    members = {}
+    with zipfile.ZipFile(archive) as source:
+        for name, (member, expected) in MEMBERS.items():
+            entries = [entry for entry in source.infolist() if entry.filename == name]
+            if len(entries) != 1:
+                raise ValueError(f"Expected exactly one {name}")
+            members[name] = _inspect_member(source.read(entries[0]), member, expected)
+    states = {state for state, _ in members.values()}
+    if len(states) != 1:
+        raise ValueError("Digital Chemistry lane adapter is only partially installed")
+    return states.pop(), members
+
+
+def inspect_archive(archive, build=BUILD):
+    return _inspect_archive(archive, build)[0]
+
+
+def patch_archive(archive, build=BUILD):
+    state, originals = _inspect_archive(archive, build)
+    if state == "source":
+        rewrite_archive(archive, {
+            name: patched_member(source, MEMBERS[name][0])
+            for name, (_, source) in originals.items()
+        })
+    if inspect_archive(archive, build) != "patched":
+        raise ValueError("Digital Chemistry lane patch verification failed")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--archive", type=Path, required=True)
+    parser.add_argument("--build", type=int, choices=[BUILD], required=True)
+    parser.add_argument("--check", action="store_true")
+    args = parser.parse_args()
+    if args.check:
+        print(inspect_archive(args.archive, args.build))
+    else:
+        patch_archive(args.archive, args.build)
+        print("patched")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, ValueError, EOFError, TypeError, zipfile.BadZipFile) as error:
+        print(f"[evejs-frontier] {error}", file=sys.stderr)
+        raise SystemExit(1)

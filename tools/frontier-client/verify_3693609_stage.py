@@ -46,6 +46,10 @@ EXPECTED_PATCHED_MEMBERS = {
         "frontier/beta.pyc": "a14e82c5335a19406752d4bdf50831af491702763c6ccd935aabd33094b9c379",
         "frontier/shell/common/const.pyc": "8f6716d828aa3bbb8787610ad919ed3bcfbfb74cd3a05819c3af893b27d65499",
         "eve/common/script/sys/eveCfg.pyc": "1a6e1815cc0a0c58805949e116698ed1c852e23636ce4cbd1ba64a50ad37b255",
+        "frontier/smart_assemblies/client/smart_assembly_svc.pyc": "3d1e7fa87b64998b794a17e3034416baa96ddd0a665da38f81a05bd77e79bfc2",
+        "frontier/creation/client/management/view.pyc": "92388c4fc30172f260cc8f34b40ce3de52d02cbdc187c5aa2ad5d3cf7e2b94b5",
+        "frontier/digitalchemistry/client/facility.pyc": "772cebadc80b6c89e2096bb530b7d049f3b373e7827f569acccc43c0ed0bd26b",
+        "frontier/digitalchemistry/client/ui/page.pyc": "699661afab5358566c63b2136e7beb4dc981d6324c63a23d1e4013c4b553c5ca",
     },
 }
 MUTATED_FILES = frozenset(("code.ccp", "manifest.dat", "bin64/blue.pyd",
@@ -197,6 +201,13 @@ def compare_archive_occurrences(source_path, staged_path, expected_members=EXPEC
         return {"occurrences": len(original), "changed": changed,
                 "unchangedOccurrences": len(original) - len(changed),
                 "duplicateOccurrencesPreserved": True}
+
+
+def verify_archive(source, stage, expected_hashes, build):
+    report = compare_archive_occurrences(source, stage, expected_hashes)
+    require({row["member"]: row["targetSha256"] for row in report["changed"]}
+            == expected_hashes, f"Patched archive member bytes differ from audited {build} outputs")
+    return report
 
 
 def verify_optional_xmpp_port(source_path, staged_path, stage, marker):
@@ -487,14 +498,14 @@ def exercise_disposable_copies(source, profile, workspace):
         windows.patch_blue_atomic(blue, profile)
         windows.patch_code_archive(archive, build)
         require(first == {"blue": digest(blue), "archive": digest(archive)}, "Repeated patch changed disposable files")
-        compare_archive_occurrences(source / "code.ccp", archive)
+        verify_archive(source / "code.ccp", archive, EXPECTED_PATCHED_MEMBERS[build], build)
         verify_native(source / "bin64/blue.pyd", blue, profile)
         altered = bytearray((source / "bin64/blue.pyd").read_bytes())
         altered[-100] ^= 1
         require(windows.inspect_blue_bytes(bytes(altered), profile) not in ("source", "target"),
                 "Altered native source was accepted")
         try:
-            windows._resolve_code_patch_plan(3693610)
+            windows._resolve_code_patch_plan(0)
         except windows.FrontierWindowsError:
             pass
         else:
@@ -585,9 +596,7 @@ def verify(client_root, stage, evidence_path, node, ca, xmpp, gateway, exercise=
         expected_hashes[xmpp_port["member"]] = xmpp_port["sha256"]
     if strafe_input and strafe_input["disabled"]:
         expected_hashes[strafe_input["member"]] = strafe_input["sha256"]
-    archive = compare_archive_occurrences(source / "code.ccp", stage / "code.ccp", expected_hashes.keys())
-    require({row["member"]: row["targetSha256"] for row in archive["changed"]}
-            == expected_hashes, f"Patched archive member bytes differ from audited {build} outputs")
+    archive = verify_archive(source / "code.ccp", stage / "code.ccp", expected_hashes, build)
     manifest = verify_manifest(source / "manifest.dat", stage / "manifest.dat", stage, profile["manifestTargets"])
     boot = configparser.ConfigParser()
     boot.read(stage / "common.ini")
