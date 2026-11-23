@@ -2,7 +2,7 @@
 Object.defineProperty(exports, "__esModule", { value: true });
 const { createHash } = require("node:crypto");
 const { serialize } = require("node:v8");
-const { usesFrontier3693609WireProfile } = require("../stream/frontier3693609WireProfile");
+const { usesFrontierNativeDestinyWireProfile } = require("../stream/frontier3693609WireProfile");
 const { DESTINY_CONTRACTS, } = require("../authority/destinyContracts");
 const { entityIDsEqual, normalizeEntityID, requireEntityID, } = require("../identity/entityID");
 const { createDestinyDeliveryTransaction, isDestinyDeliveryTransactionGenerationCurrent, } = require("./deliveryTransaction");
@@ -180,7 +180,7 @@ function buildSameSceneShipHandoffSendOptions(baseOptions = {}, details = {}) {
         authoredStamp: normalizeDestinyStamp(details.stamp),
         previousEntityID: requireEntityID(details.previousEntityID, "sameSceneShipHandoff.previousEntityID"),
         boardedEntityID: requireEntityID(details.boardedEntityID, "sameSceneShipHandoff.boardedEntityID"),
-        wireProfile: usesFrontier3693609WireProfile(details)
+        wireProfile: usesFrontierNativeDestinyWireProfile(details)
             ? FRONTIER_3693609_HANDOFF_PROFILE
             : "legacy-slim",
     };

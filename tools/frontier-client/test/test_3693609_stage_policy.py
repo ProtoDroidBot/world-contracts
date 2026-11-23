@@ -82,6 +82,26 @@ class ExactStagePolicyTests(unittest.TestCase):
             windows.verify_profile_sources(self.stage, self.marker, self.profile)
         self.assertEqual(windows.sha256_file(self.source / "code.ccp"), before)
 
+    def test_3712181_named_stage_can_share_a_parent_with_the_retail_installation(self):
+        stage_base = self.source.parent.resolve()
+        stage = stage_base / "EF-Staging-3712181"
+        stage.mkdir()
+        marker = {**self.marker, "format": windows.STAGE_FORMAT, "platform": "windows",
+                  "build": 3712181, "stagePath": str(stage), "stagingBase": str(stage_base)}
+        marker_path = stage / windows.STAGE_MARKER_NAME
+        windows.write_json_atomic(marker_path, marker)
+        self.assertEqual(windows.load_stage(stage), (marker_path, marker))
+
+        wrong_build = {**marker, "build": 3693609}
+        windows.write_json_atomic(marker_path, wrong_build)
+        with self.assertRaisesRegex(windows.FrontierWindowsError, "build-numbered path"):
+            windows.load_stage(stage)
+
+        overlaps_source = {**marker, "sourceRoot": str(stage)}
+        windows.write_json_atomic(marker_path, overlaps_source)
+        with self.assertRaisesRegex(windows.FrontierWindowsError, "overlaps staging"):
+            windows.load_stage(stage)
+
 
 if __name__ == "__main__":
     unittest.main()

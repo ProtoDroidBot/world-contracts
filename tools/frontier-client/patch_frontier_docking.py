@@ -18,6 +18,15 @@ import zipfile
 MODULE_NAME = "menucheckers/celestialCheckers.pyc"
 DEFAULT_CLIENT_BUILD = 3502403
 BUILD_PROFILES = {
+    # This older branch has native docking predicates and no disabling flag.
+    # Its archive identity is recorded for provenance; member/code identities
+    # remain authoritative after other independently verified archive patches.
+    2703993: {
+        "mode": "native-enabled",
+        "source_archive_sha256": "c31d2d4ba8edbd1e15297623dbb6856b6f515376e20b2286da98c20ecda271a9",
+        "source_member_sha256": "d7312451a7df2ca69cf75b0ca927e020f17855c96194859b225afb6e6470cb0b",
+        "source_code_sha256": "6fd1817d00417957cad19967ac5d20be51179cbadc3ef3b4625a050582ce2925",
+    },
     3450341: {
         "source_member_sha256": "cbdd5ede870cc365456144fe1ddade1994f4c01ece2f6e10db40dadd0854e6e2",
         "source_code_sha256": "e19c523167bf7b386b38b2c8fb164ef1c6037b64e996d3229aaff3351f2bdce6",
@@ -63,6 +72,26 @@ BUILD_PROFILES = {
     },
 }
 
+
+# Independently derived from the supplied 3640684 module; only DOCKING_DISABLED changes.
+BUILD_PROFILES[3640684] = {'source_member_sha256': '646bd0470cee781c05c2d33c39d8480e32679f8ef7549668ba7f5466ae8a783e', 'source_code_sha256': '92e465215bf814686ac51194b2fd52328aa875f993f0dfab4a9049a8eb20643d', 'patched_member_sha256': '309580295967af0648ccc9e3c802e531882e2db2c5f2bd4958e19c972f50c74f', 'patched_code_sha256': 'c3128b99284963cf18edb987e439047626cb059d93f735bf6e8f2624b884bf1b'}
+
+# Actual target DOCKING_DISABLED=True is the sole reference to its True
+# constant. Preserve the target predicates/functions and change that one
+# assignment only; no earlier build's member hash or bytecode is reused.
+BUILD_PROFILES[3693609] = {
+    "source_member_sha256": "604f4776e2da3330e5a51e174f5af8ba0c1aba1b4c4b4e5fb4ecd3cb92659109",
+    "source_code_sha256": "6a55768bb219da14e9782825349e088db957e60562b5a4f4c44090294d411960",
+    "patched_member_sha256": "1a55f9a9a935d6b6908a1ea4f8761c8f0b4014a95341a3a30b0d2737e197fd64",
+    "patched_code_sha256": "0805b5927cc13ff3689b3875cfa501990b404f7ab0ca8e49e196ff37a156d48e",
+}
+
+# 3712181 retained the audited code and shipped a different bytecode header.
+BUILD_PROFILES[3712181] = {
+    **BUILD_PROFILES[3693609],
+    "source_member_sha256": "a29445ea8a139c517132507abd4c00245b84b16562886770e0717c783727d45a",
+    "patched_member_sha256": "f89df6b07aa62fed629dbc5f6885db37a551a57b926b26b9e61657d0faab7c75",
+}
 
 class DockingPatchError(RuntimeError):
     pass
@@ -177,9 +206,17 @@ def resolve_build_profile(client_build):
 
 
 def inspect_state(member, code, profile):
-    instruction = find_docking_constant(code)
     member_digest = sha256_bytes(member)
     code_digest = code_sha256(code)
+    if profile.get("mode") == "native-enabled":
+        if (member_digest == profile["source_member_sha256"]
+                and code_digest == profile["source_code_sha256"]):
+            return "native"
+        raise DockingPatchError(
+            "celestialCheckers.pyc is not the exact native-enabled source "
+            f"(member_sha256={member_digest}, code_sha256={code_digest})."
+        )
+    instruction = find_docking_constant(code)
     if (
         instruction.argval is True
         and member_digest == profile["source_member_sha256"]
@@ -205,6 +242,8 @@ def inspect_state(member, code, profile):
 
 
 def build_patched_member(member, code, profile):
+    if profile.get("mode") == "native-enabled":
+        raise DockingPatchError("The native-enabled docking profile requires no bytecode rewrite.")
     instruction = find_docking_constant(code)
     if instruction.argval is not True:
         raise DockingPatchError("Station docking is not in the source-disabled state.")
@@ -271,6 +310,9 @@ def main():
     member, code = load_module(archive_path)
     state = inspect_state(member, code, profile)
     if args.check:
+        print(state)
+        return 0
+    if state == "native":
         print(state)
         return 0
     if state == "source":

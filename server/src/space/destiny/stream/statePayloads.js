@@ -9,7 +9,7 @@ const { encodeEntityBall: defaultEncodeEntityBall, } = require("./ballEncoding")
 const { toInt32, } = require("./primitives");
 const { normalizeCrDataDictionaryForProfile, usesCrDataBallMetadata, usesCrDataSetState, usesFrontierStateStreamPreamble, } = require("./statePayloadCompatibility");
 const FRONTIER_STATE_PHYSICS_DEFAULTS = [1, 0, 1];
-const { FRONTIER_3693609_STATE_HEADER_BYTES, usesFrontier3693609WireProfile, writeFrontier3693609StateExtension, } = require("./frontier3693609WireProfile");
+const { FRONTIER_3693609_STATE_HEADER_BYTES, usesFrontierNativeDestinyWireProfile, writeFrontier3693609StateExtension, } = require("./frontier3693609WireProfile");
 function normalizeStateStamp(stamp) {
     return toInt32(stamp, 0) >>> 0;
 }
@@ -26,8 +26,8 @@ function isDestinyBallPayloadEntity(entity) {
 }
 function encodeStateHeader(packetType, stamp, deps = {}) {
     const useFrontierPreamble = usesFrontierStateStreamPreamble(deps.compatibilityProfile);
-    const target3693609 = usesFrontier3693609WireProfile(deps);
-    const buffer = Buffer.alloc(target3693609 ? FRONTIER_3693609_STATE_HEADER_BYTES : useFrontierPreamble ? 41 : 5);
+    const extendedFrontierHeader = usesFrontierNativeDestinyWireProfile(deps);
+    const buffer = Buffer.alloc(extendedFrontierHeader ? FRONTIER_3693609_STATE_HEADER_BYTES : useFrontierPreamble ? 41 : 5);
     buffer.writeUInt8(toInt32(packetType, 0) & 0xff, 0);
     buffer.writeUInt32LE(normalizeStateStamp(stamp), 1);
     if (useFrontierPreamble) {
@@ -36,7 +36,7 @@ function encodeStateHeader(packetType, stamp, deps = {}) {
         FRONTIER_STATE_PHYSICS_DEFAULTS.forEach((value, index) => {
             buffer.writeDoubleLE(value, 17 + (index * 8));
         });
-        if (target3693609)
+        if (extendedFrontierHeader)
             writeFrontier3693609StateExtension(buffer);
     }
     return buffer;

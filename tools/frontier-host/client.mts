@@ -22,6 +22,9 @@ Stage options:
   --clean                Recreate only a verified, owned stage
   --no-patch             Copy without applying client patches
 
+Build 3712181 stages to clientbuilds/EF-Staging-3712181 by default on Windows
+and uses a copied resource cache.
+
 Windows stage/patch/check option:
   --skip-root-trust      Verify staged files without importing the CA into Windows
                          Launch still requires the Windows CA trust check

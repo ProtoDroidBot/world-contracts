@@ -17,7 +17,9 @@ function defersUndockBallparkStateUntilBeyonceBind(compatibilityProfile) {
     return isFrontierProfile(compatibilityProfile);
 }
 function requiresInitialBallparkBind(compatibilityProfile, clientBuild) {
-    return isFrontierProfile(compatibilityProfile) && Number(clientBuild) === 3693609;
+    // Both clients call GetFormations before assigning their local ballpark.
+    const build = Number(clientBuild);
+    return isFrontierProfile(compatibilityProfile) && (build === 3693609 || build === 3712181);
 }
 module.exports = {
     buildDestinyConfigurationSettings,

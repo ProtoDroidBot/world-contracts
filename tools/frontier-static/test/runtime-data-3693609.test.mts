@@ -87,7 +87,11 @@ test("inherited world authorities are explicitly empty while target definitions 
 });
 
 test("CLI requires explicit immutable inputs and fresh destinations", () => {
-  assert.equal(parseArgs(["--world", "world with spaces", "--catalog", "catalog", "--snapshot", "snapshot", "--out", "generated"]).world, path.resolve("world with spaces"));
+  const inputs = ["--world", "world with spaces", "--catalog", "catalog", "--snapshot", "snapshot", "--out", "generated"];
+  assert.equal(parseArgs(inputs).world, path.resolve("world with spaces"));
+  assert.equal(parseArgs(inputs).targetBuild, 3693609);
+  assert.equal(parseArgs([...inputs, "--build", "3712181"]).targetBuild, 3712181);
+  assert.throws(() => parseArgs([...inputs, "--build", "3640684"]), /Unsupported exact donor target/);
   for (const args of [[], ["--world", "--catalog"], ["--world", "w", "--build", "3640684"], ["--world", "w", "--world", "other"], ["--force"]]) assert.throws(() => parseArgs(args));
 });
 

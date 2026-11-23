@@ -199,7 +199,7 @@ function getEntityIdentityText(entity) {
   return String(value ?? "");
 }
 
-function canEntitiesCollide(movingEntity, candidate) {
+function canEntitiesCollide(movingEntity, candidate, options?: { ignoreBubble?: boolean }) {
   if (
     !isEntityCollisionEnabled(candidate) ||
     candidate === movingEntity ||
@@ -232,6 +232,9 @@ function canEntitiesCollide(movingEntity, candidate) {
     return false;
   }
 
+  if (options?.ignoreBubble === true) {
+    return true;
+  }
   const movingBubbleID = Number(movingEntity && movingEntity.bubbleID);
   const candidateBubbleID = Number(candidate && candidate.bubbleID);
   return !(
@@ -499,6 +502,13 @@ function chooseEarlierIntersection(current, candidate) {
     return candidate;
   }
   return current;
+}
+
+function chooseDeeperOverlap(current, candidate) {
+  return candidate?.startedOverlapping &&
+    candidate.penetrationDepth > (current?.penetrationDepth ?? 0)
+    ? candidate
+    : current;
 }
 
 function findSweptSphereAgainstBox(start, end, radius, box) {
@@ -1113,6 +1123,9 @@ function findSweptEntityCollision(
   }
 
   let earliest = null;
+  const chooseCollision = options.penetratingOnly === true
+    ? chooseDeeperOverlap
+    : chooseEarlierIntersection;
   let primitiveIndex = 0;
   for (const ball of profile.balls || []) {
     const center = transformProfilePoint(
@@ -1128,7 +1141,7 @@ function findSweptEntityCollision(
       center,
       movingRadius + shapeRadius,
     );
-    earliest = chooseEarlierIntersection(earliest, collision && {
+    earliest = chooseCollision(earliest, collision && {
       ...collision,
       combinedRadius: movingRadius + shapeRadius,
       primitiveIndex,
@@ -1154,7 +1167,7 @@ function findSweptEntityCollision(
       movingRadius,
       worldBox,
     );
-    earliest = chooseEarlierIntersection(earliest, collision && {
+    earliest = chooseCollision(earliest, collision && {
       ...collision,
       combinedRadius: movingRadius,
       primitiveIndex,
@@ -1186,7 +1199,7 @@ function findSweptEntityCollision(
       capsuleEnd,
       movingRadius + shapeRadius,
     );
-    earliest = chooseEarlierIntersection(earliest, collision && {
+    earliest = chooseCollision(earliest, collision && {
       ...collision,
       combinedRadius: movingRadius + shapeRadius,
       primitiveIndex,
@@ -1247,6 +1260,84 @@ function findSweptEntityCollision(
       scaleVector(earliest.normal, correctionDistance),
     ),
   };
+}
+
+function findEntityOverlapRecoveryPosition(entity, scene): Vector3 | null {
+  if (!isEntityCollisionMover(entity)) {
+    return null;
+  }
+
+  // A returning ship's bubble membership can still refer to its previous grid.
+  const radius = getEntityCollisionRadius(entity);
+  const candidates = getSceneCollisionCandidates(scene)
+    .filter((candidate) => canEntitiesCollide(entity, candidate, { ignoreBubble: true }))
+    .map((candidate) => ({
+      candidate,
+      radiusSquared: (radius + getEntityCollisionBroadphaseRadius(candidate)) ** 2,
+    }));
+  const findOverlap = (position: Vector3) => {
+    let overlap = null;
+    for (const { candidate, radiusSquared } of candidates) {
+      if (magnitudeSquared(subtractVectors(position, candidate.position)) >= radiusSquared) {
+        continue;
+      }
+      const collision = findSweptEntityCollision(
+        entity,
+        candidate,
+        position,
+        position,
+        candidate.position,
+        candidate.position,
+        { penetratingOnly: true },
+      );
+      overlap = chooseDeeperOverlap(overlap, collision);
+    }
+    return overlap;
+  };
+
+  const originalPosition = entity.position;
+  const originalOverlap = findOverlap(originalPosition);
+  if (!originalOverlap) {
+    return null;
+  }
+
+  let position = originalPosition;
+  let overlap = originalOverlap;
+  for (let attempt = 0; attempt < 8; attempt += 1) {
+    const correction = overlap.penetrationDepth + COLLISION_EPSILON_METERS;
+    position = addVectors(position, scaleVector(overlap.normal, correction));
+    overlap = findOverlap(position);
+    if (!overlap) {
+      return position;
+    }
+  }
+
+  // Local corrections can oscillate between neighbouring solids. Search from
+  // the saved point by stepping beyond each overlapping collider's bounds.
+  let closestClearPosition = null;
+  let closestClearDistance = Number.POSITIVE_INFINITY;
+  for (const axis of ["x", "y", "z"] as const) {
+    for (const sign of [1, -1]) {
+      overlap = originalOverlap;
+      for (let attempt = 0; attempt < candidates.length; attempt += 1) {
+        const obstacle = overlap.candidate;
+        const boundary = obstacle.position[axis] + sign * (
+          getEntityCollisionBroadphaseRadius(obstacle) + radius + COLLISION_EPSILON_METERS
+        );
+        const distance = Math.abs(boundary - originalPosition[axis]);
+        if (distance >= closestClearDistance) break;
+
+        position = { ...originalPosition, [axis]: boundary };
+        overlap = findOverlap(position);
+        if (!overlap) {
+          closestClearPosition = position;
+          closestClearDistance = distance;
+          break;
+        }
+      }
+    }
+  }
+  return closestClearPosition;
 }
 
 function resolveEntityMovementCollision(
@@ -1383,6 +1474,7 @@ module.exports = {
   COLLISION_EPSILON_METERS,
   buildCollisionImpactSnapshot,
   canEntitiesCollide,
+  findEntityOverlapRecoveryPosition,
   findLineSegmentSphereIntersection,
   findSweptEntityCollision,
   findSweptPointAgainstCapsule,

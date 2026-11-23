@@ -5,13 +5,13 @@ const test = require("node:test");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
-const profile = require("../src/services/frontier/explorationWorld3693609Profile.json");
+const profile3693609 = require("../src/services/frontier/explorationWorld3693609Profile.json");
 const { createExplorationWorld, calculateExplorationWorldRevision, createTemporaryExplorationWorld, getConfiguredExplorationWorld } = require("../src/services/frontier/explorationWorld");
 
 function seal(raw) { raw.contentRevision = calculateExplorationWorldRevision(raw); return raw; }
-function fixture() {
+function fixture(target = 3693609, profile = profile3693609) {
   return seal({
-    format: "evejs-frontier-exploration-world-v1", targetBuild: 3693609,
+    format: "evejs-frontier-exploration-world-v1", targetBuild: target,
     conversionPolicyRevision: profile.conversionPolicyRevision, conversionPolicy: structuredClone(profile.conversionPolicy),
     contentRevisionAlgorithm: "sha256-typed-f64-v1",
     source: { ...structuredClone(profile.source), label: profile.label, profile: profile.id,
@@ -47,6 +47,19 @@ test("3693609 accepts only its independently pinned 3551616 world composition", 
   assert.doesNotMatch(world.versionString, /3572727|3640684/);
   assert.equal(world.stations.get(64000001).name, "Donor Keep");
   assert.equal(world.makeDelta([30000001], true, 1).systems[0].planets[0].hostCelestialId, 40000001);
+});
+
+test("3712181 requires its own catalog proof and recovered donor fingerprint", () => {
+  const target = require("../src/services/frontier/explorationWorld3712181Profile.json");
+  const raw = fixture(3712181, target);
+  const world = createExplorationWorld(raw);
+  assert.equal(world.sourceProfile, "3551616-fsd-for-3712181-v1");
+  assert.match(world.versionString, /canonical-3551616-for-3712181/);
+  assert.throws(() => createExplorationWorld(fixture(3712181)), /exact 3551616/);
+  const changed = fixture(3712181, target);
+  changed.source.recoveredWorld.sha256 = "0".repeat(64);
+  assert.throws(() => createExplorationWorld(seal(changed)), /recovered donor world/);
+  assert.throws(() => createTemporaryExplorationWorld(raw, {}), /unverified landscape/);
 });
 
 test("3693609 rejects wrong build, source, catalog proof, geometry policy and unknown target types", () => {

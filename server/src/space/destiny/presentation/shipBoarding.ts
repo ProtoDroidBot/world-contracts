@@ -1,7 +1,7 @@
 "use strict";
 
 const { deserialize, serialize } = require("node:v8");
-const { usesFrontier3693609WireProfile } = require("../stream/frontier3693609WireProfile");
+const { usesFrontierNativeDestinyWireProfile } = require("../stream/frontier3693609WireProfile");
 
 const {
   advanceDestinyStamp,
@@ -128,8 +128,7 @@ function slimItemChangePayloads(entityID, slimItem) {
 function buildPlan(stamp, payloads, options: Record<string, any> = {}) {
   const includesFollowingRemoval =
     options.followingRemovalEntityID !== undefined;
-  const frontier3693609 = usesFrontier3693609WireProfile(options);
-  const requiresCapability = includesFollowingRemoval || frontier3693609;
+  const requiresCapability = includesFollowingRemoval || usesFrontierNativeDestinyWireProfile(options);
   let authoredPayloads = payloads;
   if (requiresCapability) {
     try {

@@ -7,7 +7,7 @@ const vm = require("node:vm");
 const test = require("node:test");
 const { encodeEntityBall, encodeFrontierFreeBall, encodeFrontierRigidBall } = require("../src/space/destiny/stream/ballEncoding");
 const { buildSetStateBuffer, buildAddBallsStateBuffer, encodeStateHeader, restampEncodedStateBuffer } = require("../src/space/destiny/stream/statePayloads");
-const { FRONTIER_3693609_NATIVE_SHA256, usesFrontier3693609WireProfile } = require("../src/space/destiny/stream/frontier3693609WireProfile");
+const { FRONTIER_3693609_NATIVE_SHA256, usesFrontier3693609WireProfile, usesFrontierNativeDestinyWireProfile } = require("../src/space/destiny/stream/frontier3693609WireProfile");
 const target = { compatibilityProfile: "frontier", clientBuild: 3693609, simFileTime: 134389651277720000n, tickIntervalMs: 1000 };
 const station = { itemID: 64000001, kind: "station", typeID: 85226, radius: 33811,
   position: { x: 442225030434.5094, y: 25474265999.004036, z: -239758521911.4637 } };
@@ -88,6 +88,19 @@ test("SetState and AddBalls put multiple complete records after the extended tar
     assert.equal(bytes[236], 2);
     assert.deepEqual(bytes.subarray(141, 228), encodeEntityBall(station, target));
     assert.deepEqual(bytes.subarray(228), encodeEntityBall(ego, target));
+  }
+});
+
+test("3712181 uses the same native state stream while 3693609-specific behavior stays gated", () => {
+  const profile = { ...target, clientBuild: 3712181 };
+  assert.equal(usesFrontier3693609WireProfile(profile), false);
+  assert.equal(usesFrontierNativeDestinyWireProfile(profile), true);
+  assert.equal(usesFrontierNativeDestinyWireProfile({ ...profile, clientBuild: 3712182 }), false);
+  assert.equal(usesFrontierNativeDestinyWireProfile({ ...profile, compatibilityProfile: "tranquility" }), false);
+  const ship = { ...ego, mode: "FOLLOW", targetEntityID: station.itemID, followRange: 1200,
+    angularVelocity: { x: 0.125, y: 0.25, z: 0.5 }, brakeForce: 2.5 };
+  for (const build of [buildSetStateBuffer, buildAddBallsStateBuffer]) {
+    assert.deepEqual(build(1794491688, [station, ship], profile), build(1794491688, [station, ship], target));
   }
 });
 

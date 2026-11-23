@@ -131,6 +131,39 @@ function Get-FrontierSha256 {
     return (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()
 }
 
+function Get-FrontierTrustedCaCount {
+    param([Parameter(Mandatory)] [string]$Thumbprint)
+    # Each fresh store handle sees an import performed immediately before this call.
+    $store = [Security.Cryptography.X509Certificates.X509Store]::new(
+        [Security.Cryptography.X509Certificates.StoreName]::Root,
+        [Security.Cryptography.X509Certificates.StoreLocation]::CurrentUser
+    )
+    try {
+        $store.Open([Security.Cryptography.X509Certificates.OpenFlags]::ReadOnly)
+        return $store.Certificates.Find(
+            [Security.Cryptography.X509Certificates.X509FindType]::FindByThumbprint,
+            $Thumbprint,
+            $false
+        ).Count
+    }
+    finally { $store.Dispose() }
+}
+
+function Get-FrontierDefaultStageRoot {
+    param([string]$RepoRoot, [int]$Build)
+    switch ($Build) {
+        3712181 { Join-Path $RepoRoot 'clientbuilds\EF-Staging-3712181' }
+        3693609 { Join-Path $RepoRoot '_local\frontier-client-stage\3693609' }
+        default { Join-Path $env:LOCALAPPDATA "EveJS-Frontier\windows\staged-client\$Build" }
+    }
+}
+
+function Test-FrontierStageName {
+    param([string]$StageRoot, [int]$Build)
+    $name = [IO.Path]::GetFileName($StageRoot.TrimEnd('\', '/'))
+    return $name -eq [string]$Build -or ($Build -eq 3712181 -and $name -eq 'EF-Staging-3712181')
+}
+
 function Test-FrontierSamePath {
     param(
         [Parameter(Mandatory)] [string]$Left,
@@ -177,7 +210,7 @@ function Read-FrontierStageMarker {
         throw "Frontier stage marker format is unsupported: $markerPath"
     }
     $build = [int]$marker.build
-    if ($build -le 0 -or [IO.Path]::GetFileName($resolvedStage) -ne [string]$build) {
+    if ($build -le 0 -or -not (Test-FrontierStageName $resolvedStage $build)) {
         throw 'Frontier stage is not a marker-owned, build-numbered path.'
     }
     $base = [IO.Path]::GetFullPath([string]$marker.stagingBase)
@@ -258,7 +291,7 @@ function Read-FrontierClientProcessMarker {
 
     if ($marker.format -ne 'evejs-frontier-client-process-v1' -or
         $markerBuild -ne $Build -or
-        [IO.Path]::GetFileName($markerStage.TrimEnd('\', '/')) -ne [string]$Build -or
+        -not (Test-FrontierStageName $markerStage $Build) -or
         -not (Test-FrontierSamePath $markerExefile (Join-Path $markerStage 'bin64\exefile.exe')) -or
         $markerPid -le 0 -or
         $markerStartTicks -le 0) {
@@ -460,6 +493,9 @@ Export-ModuleMember -Function @(
     'Get-FrontierPython312Path',
     'Invoke-FrontierDiscovery',
     'Get-FrontierSha256',
+    'Get-FrontierTrustedCaCount',
+    'Get-FrontierDefaultStageRoot',
+    'Test-FrontierStageName',
     'Test-FrontierSamePath',
     'Test-FrontierContainedPath',
     'Read-FrontierStageMarker',

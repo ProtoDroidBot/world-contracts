@@ -35,7 +35,11 @@ IDENTITY = {"appname": "FRONTIER", "version": "20.04",
 def local_windows_module():
     spec = importlib.util.spec_from_file_location("frontier_windows_client", HERE / "frontier_windows_client.py")
     value = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(value)
+    sys.path.insert(0, str(HERE))
+    try:
+        spec.loader.exec_module(value)
+    finally:
+        sys.path.pop(0)
     return value
 
 

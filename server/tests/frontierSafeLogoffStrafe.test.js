@@ -3,7 +3,7 @@ Object.defineProperty(exports, "__esModule", { value: true });
 const assert = require("node:assert/strict");
 const test = require("node:test");
 const { buildGlobalConfigEntries, } = require("../src/services/machoNet/globalConfig");
-const { clearCharacterFromSession, getActiveShipRecord, } = require("../src/services/character/characterState");
+const { clearCharacterFromSession, getActiveShipRecord, writeCharacterRecord, } = require("../src/services/character/characterState");
 const { persistCharacterLogoffState, } = require("../src/services/_shared/sessionDisconnect");
 const { getEmergencyWarpReturnState, } = require("../src/services/_shared/emergencyWarpRuntime");
 const { SAFE_LOGOFF_ABORT_LABELS, SAFE_LOGOFF_CONDITION_LABELS, beginSafeLogoff, cancelSafeLogoff, consumeSafeLogoffCompletion, evaluateSafeLogoffConditions, getSafeLogoffCompletion, getSafeLogoffState, markSafeLogoffCompletion, resetSafeLogoffRuntimeForTests, toFileTime, } = require("../src/services/ship/safeLogoffRuntime");
@@ -14,6 +14,8 @@ const { getPayloadPrimaryEntityID, } = require("../src/space/destiny/protocol/pa
 const { isDestinyPayload, } = require("../src/space/destiny/protocol/payloads");
 const spaceRuntime = require("../src/space/runtime");
 const itemStore = require("../src/services/inventory/itemStore");
+const { restoreSpaceSession } = require("../src/space/transitions");
+const worldData = require("../src/space/worldData");
 const CREATION_SHIP_TYPE_ID = 95276;
 const PERSISTENCE_TEST_SYSTEM_ID = 30000004;
 function createVectorHelpers() {
@@ -474,6 +476,101 @@ test("conventional hull damage and position also survive disconnect/reconnect", 
     assert.equal(resumed.conditionState.shieldCharge, 0.21);
     assert.equal(resumed.conditionState.armorDamage, 0.33);
     assert.equal(resumed.conditionState.damage, 0.12);
+});
+test("in-space login preserves position near a station and a nonphysical Lagrange point", (t) => {
+    const characterID = 140000099;
+    const systemID = PERSISTENCE_TEST_SYSTEM_ID;
+    const previousScene = spaceRuntime.scenes.get(systemID);
+    const anchorPosition = { x: 100_000_000_000, y: 200_000_000_000, z: 300_000_000_000 };
+    const savedPosition = { ...anchorPosition, z: anchorPosition.z + 101_500 };
+    t.mock.method(worldData, "getStationsForSystem", () => [{
+            stationID: 64000001,
+            solarSystemID: systemID,
+            stationTypeID: 85226,
+            stationName: "Keep",
+            position: anchorPosition,
+            radius: 33_811,
+        }]);
+    t.mock.method(worldData, "getCelestialsForSystem", () => [{
+            itemID: 412000001,
+            solarSystemID: systemID,
+            typeID: 88163,
+            kind: "lagrangePoint",
+            itemName: "P1 L1",
+            position: anchorPosition,
+            radius: 105_000,
+        }]);
+    const character = writeCharacterRecord(characterID, {
+        characterID,
+        characterName: "Space Login Test",
+        corporationID: 1000442,
+        solarSystemID: systemID,
+        shipID: 0,
+        shipTypeID: 0,
+        suppressActiveShipProvisioning: true,
+    });
+    assert.equal(character.success, true, character.errorMsg);
+    const grant = itemStore.grantItemToCharacterLocation(characterID, systemID, 0, 670, 1, {
+        individualItems: true,
+        singleton: 1,
+        spaceState: {
+            systemID,
+            offlinePersistent: true,
+            position: savedPosition,
+            direction: { x: -0.7, y: 0.7, z: -0.1 },
+            mode: "STOP",
+        },
+    });
+    assert.equal(grant.success, true, grant.errorMsg);
+    const shipID = Number(grant.data.items[0].itemID);
+    t.after(() => {
+        itemStore.removeInventoryItem(shipID, { removeContents: true });
+        if (previousScene) {
+            spaceRuntime.scenes.set(systemID, previousScene);
+        }
+        else {
+            spaceRuntime.scenes.delete(systemID);
+        }
+    });
+    assert.equal(itemStore.setActiveShipForCharacter(characterID, shipID).success, true);
+    const scene = new spaceRuntime._testing.SolarSystemScene(systemID);
+    spaceRuntime.scenes.set(systemID, scene);
+    const session = {
+        characterID,
+        clientID: 93_003,
+        solarsystemid2: systemID,
+        socket: { destroyed: false },
+        sendNotification() { return true; },
+    };
+    const offlineEntity = scene.getEntityByID(shipID);
+    assert.ok(offlineEntity);
+    assert.deepEqual(offlineEntity.position, savedPosition);
+    assert.equal(restoreSpaceSession(session), true);
+    assert.equal(scene.getShipEntityForSession(session), offlineEntity);
+    assert.deepEqual(offlineEntity.position, savedPosition);
+    assert.deepEqual(itemStore.findShipItemById(shipID).spaceState.position, savedPosition);
+    markSafeLogoffCompletion(session, { characterID, shipID, completedAtMs: Date.now() });
+    assert.equal(persistCharacterLogoffState(session).success, true);
+    scene.detachSession(session, { broadcast: false, lifecycleReason: "safe_logoff" });
+    assert.equal(scene.getEntityByID(shipID), null);
+    const nextSession = { ...session, clientID: 93_004 };
+    assert.equal(restoreSpaceSession(nextSession), true);
+    assert.deepEqual(scene.getShipEntityForSession(nextSession).position, savedPosition);
+    assert.deepEqual(itemStore.findShipItemById(shipID).spaceState.position, savedPosition);
+    scene.detachSession(nextSession, { broadcast: false, preserveShipInSpace: true });
+    const obstacleRadius = 500;
+    assert.equal(scene.addStaticEntity({
+        kind: "dungeonProp",
+        itemID: 912000001,
+        position: savedPosition,
+        radius: obstacleRadius,
+    }), true);
+    const blockedSession = { ...nextSession, clientID: 93_005 };
+    assert.equal(restoreSpaceSession(blockedSession), true);
+    const relocatedShip = scene.getShipEntityForSession(blockedSession);
+    const clearance = Math.hypot(relocatedShip.position.x - savedPosition.x, relocatedShip.position.y - savedPosition.y, relocatedShip.position.z - savedPosition.z);
+    assert.ok(clearance >= obstacleRadius + relocatedShip.radius);
+    assert.deepEqual(itemStore.findShipItemById(shipID).spaceState.position, relocatedShip.position);
 });
 test("Safe Logoff revalidation aborts when the pilot starts moving", () => {
     resetSafeLogoffRuntimeForTests();

@@ -27,6 +27,8 @@ KEYS_350 = ["docking", "features", "industryStorage", "mapViewLifecycle", "fitti
             "inventoryView", "collisionVfx", "asteroidVisualScale", "creationTransform",
             "dungeonPropHologram", "physicsGun", "turretTracking"]
 SCRIPT_KEYS = dict(zip(CHECK_350, KEYS_350))
+SCRIPT_KEYS[core.STATION_CACHE_PATCHER] = "stationCache"
+SCRIPT_KEYS[core.DAPP_CONFIG_PATCHER] = "dappConfig"
 
 
 class PatchPlanTests(unittest.TestCase):
@@ -43,7 +45,7 @@ class PatchPlanTests(unittest.TestCase):
         return run
 
     def test_registered_plans_have_exact_docking_and_feature_profiles(self):
-        self.assertEqual(set(core.CODE_PATCH_PLANS), {2703993, 3467658, 3474408, 3488090, 3502403, 3640684, 3693609})
+        self.assertEqual(set(core.CODE_PATCH_PLANS), {2703993, 3467658, 3474408, 3488090, 3502403, 3640684, 3693609, 3712181})
         self.assertEqual(set(core.CODE_PATCH_PLANS), set(docking.BUILD_PROFILES) & set(features.BUILD_PROFILES))
 
     def test_registered_modern_base_builds_select_only_their_two_adapters(self):
@@ -56,6 +58,13 @@ class PatchPlanTests(unittest.TestCase):
                 checks = [call.args[0] for call in run.call_args_list if call.kwargs["check"]]
                 self.assertEqual(checks, BASE_CHECKS + BASE_CHECKS)
                 self.assertTrue(all(call.args[2] == build for call in run.call_args_list))
+
+    def test_3712181_alone_adds_station_cache_and_dapp_config(self):
+        states, writes = dict.fromkeys(["docking", "features", "stationCache", "dappConfig"], "source"), []
+        with mock.patch.object(core, "run_python_patcher", side_effect=self.dispatch(states, writes)) as run:
+            self.assertEqual(core.patch_code_archive(ARCHIVE, 3712181), dict.fromkeys(states, "patched"))
+        self.assertEqual(writes, [*BASE_CHECKS, core.STATION_CACHE_PATCHER, core.DAPP_CONFIG_PATCHER])
+        self.assertEqual([call.args[0] for call in run.call_args_list if call.kwargs["check"]], writes + writes)
 
     def test_3502403_preserves_every_adapter_and_distinct_check_and_write_orders(self):
         states, writes = dict.fromkeys(KEYS_350, "source"), []

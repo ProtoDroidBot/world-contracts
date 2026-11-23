@@ -1,0 +1,135 @@
+{
+  "format": "evejs-frontier-windows-pe-patch-v1",
+  "name": "blue.pyd",
+  "build": 3712181,
+  "platform": "windows",
+  "description": "Exact 3712181 manifest result normalization derived from its unique failure-string reference, PE unwind bounds, call/test/jns and caller result/error consumers. Negative verifier errors retain their original path.",
+  "architecture": {
+    "machine": "AMD64",
+    "machineHex": "0x8664",
+    "peFormat": "PE32+",
+    "imageBaseHex": "0x180000000"
+  },
+  "clientIdentity": {
+    "appname": "FRONTIER",
+    "build": 3712181,
+    "sync": 3712181,
+    "version": "20.04",
+    "codename": "cycle-7",
+    "branch": "//frontier/cycle-7",
+    "region": "ccp"
+  },
+  "sourceChannel": "stillness",
+  "sourceFiles": {
+    "start.ini": {
+      "size": 310,
+      "sha256": "c8948344e85f254d8ebfaac6be2452cef0dd7df2e61defcc46434edec8a68b73"
+    },
+    "code.ccp": {
+      "size": 118286257,
+      "sha256": "d76a534b1a1f953ffe21aa078467f8ae1434ab29ef4efb5b7971b92065c3c228"
+    },
+    "manifest.dat": {
+      "size": 35236,
+      "sha256": "a9de7953160d20fa7cfdceddec61ff5f9550715d24a4ae562fceadac2fb3d0fa"
+    },
+    "resfileindex.txt": {
+      "size": 8198895,
+      "sha256": "f67c0390847c1136a4ffa153d388d763985d4c2a1fffceb33aa0e6f11f3842b8"
+    },
+    "bin64/blue.pyd": {
+      "size": 6690992,
+      "sha256": "40383b6e6e4a9a69b44052160d86737b3365ea6d2dad236296c72e51e8be9d8b"
+    },
+    "bin64/exefile.exe": {
+      "size": 744112,
+      "sha256": "ac0a8365e57c2e6c897f929ac8f8aae0092a160fc15041872f466ead8c108e6d"
+    },
+    "bin64/cacert.pem": {
+      "size": 288740,
+      "sha256": "54abc073292ab1b3ea95361d7e9fbc0fdf3c2b74777f0a4e2b6ec26670f0a453"
+    },
+    "bin64/packages/certifi/cacert.pem": {
+      "size": 288740,
+      "sha256": "54abc073292ab1b3ea95361d7e9fbc0fdf3c2b74777f0a4e2b6ec26670f0a453"
+    },
+    "bin64/_destiny.pyd": {
+      "size": 24363184,
+      "sha256": "1162fa4430662a67fd14aa6c9eecdd861a571a5bf202b3f0bb20c935ee33e46f"
+    },
+    "bin64/bundle.collision": {
+      "size": 58289472,
+      "sha256": "46efc59bf7c39206e00547413f6e5d6c78846e009b437eb87379b02df4190c20"
+    },
+    "bin64/python312.dll": {
+      "size": 7921328,
+      "sha256": "5783905f522871a9b2c0493da5a41d7fcaf0c0af0319c90d79106f586962d37a"
+    },
+    "resfileindex_Windows.txt": {
+      "size": 569397,
+      "sha256": "cdf3022d4f64c63b0b809298e2c40b77192f906020ea555eb800d24761655903"
+    },
+    "resfileindex_prefetch.txt": {
+      "size": 6580202,
+      "sha256": "5fbb0103cfd490665884bcd5757410c98fa4f6cd5e856467b988bdcc32a31d1e"
+    }
+  },
+  "isolation": {
+    "requireCopiedResources": true
+  },
+  "source": {
+    "size": 6690992,
+    "sha256": "40383b6e6e4a9a69b44052160d86737b3365ea6d2dad236296c72e51e8be9d8b",
+    "authenticode": {
+      "state": "present-not-trust-validated",
+      "securityDirectoryOffsetHex": "0x65f000",
+      "securityDirectorySizeHex": "0x28b0",
+      "certificateRevisionHex": "0x200",
+      "certificateTypeHex": "0x2",
+      "certificateOverlayEndsAtEof": true
+    }
+  },
+  "target": {
+    "size": 6680576,
+    "sha256": "8d17dba6c0f7317e0a241eb89cb90032fda5ea847452a7b18dafd79b5f45823c",
+    "peChecksumHex": "0x661db5",
+    "authenticode": {
+      "state": "stripped-after-content-mutation",
+      "securityDirectoryOffset": 0,
+      "securityDirectorySize": 0
+    }
+  },
+  "patches": [
+    {
+      "fileOffset": 1868225,
+      "fileOffsetHex": "0x1c81c1",
+      "rvaHex": "0x1c8dc1",
+      "description": "Normalize only nonnegative verifier results to true; preserve the negative-result error path and result-byte store.",
+      "beforeHex": "0f95c0",
+      "afterHex": "b00190",
+      "contextBeforeHex": "482bc84883e9084883f91f0f87a00000004883c227488bc8e842492b0090eb63",
+      "contextAfterHex": "418804240f57c00f1145d04c896de048c745e80f000000c645d000488d55d048"
+    }
+  ],
+  "verifierEvidence": {
+    "verifySignatureFunctionRva": "0x1c8bd0-0x1c8e59",
+    "unpackManifestFunctionRva": "0x1cdcb0-0x1cea70",
+    "unpackManifestCallRva": "0x1ce942",
+    "invalidSignatureStringRva": "0x587ce8",
+    "uniquePatchedInstructionSequence": "0f95c041880424",
+    "uniquePatchedInstructionSequenceOccurrences": 1,
+    "semantics": "The source-derived wrapper tests the signature-verification callee's eax and branches jns directly to setne al. The negative path constructs its original error string and jumps past normalization. UnpackManifest rejects either a nonempty returned error string or false output byte before constructing its invalid-signature error."
+  },
+  "resourceCache": {
+    "logicalPath": "app:/bin64/blue.pyd",
+    "cachePath": "5b/5baa6098ac19f0c6_d7f734c50a2d93e46e691ce4ec35a184",
+    "sourceMd5": "d7f734c50a2d93e46e691ce4ec35a184"
+  },
+  "manifestTargets": [
+    "root:\\code.ccp",
+    "root:/bin64/packages/certifi\\cacert.pem",
+    "root:/bin64\\blue.pyd",
+    "root:/bin64\\cacert.pem",
+    "root:/bin64\\exefile.exe"
+  ]
+}

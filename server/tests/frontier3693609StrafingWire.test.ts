@@ -63,11 +63,12 @@ test("nested canonical PackagedAction buffers translate strafe while retaining s
   assert.notEqual(translate("DoDestinyUpdate", notification(frontierPackage), target)[0].items[0][1][1], frontierPackage[1]);
 });
 
-test("only exact3693609 Frontier Destiny notifications translate; historical and unrelated wire bytes stay identical", () => {
+test("only Frontier builds with the native tuple contract translate Destiny notifications", () => {
   const source = notification(strafe());
   const before = marshalEncode(source, { compatibilityProfile: "frontier" });
   for (const options of [{}, { ...target, clientBuild: 3640684 }, { ...target, clientBuild: 3693608 },
-    { ...target, clientBuild: 3693610 }, { ...target, compatibilityProfile: "tranquility" }]) {
+    { ...target, clientBuild: 3693610 }, { ...target, clientBuild: 3712182 },
+    { ...target, compatibilityProfile: "tranquility" }]) {
     assert.equal(translate("DoDestinyUpdate", source, options), source);
     assert.deepEqual(marshalEncode(source, { compatibilityProfile: "frontier" }), before);
   }
@@ -131,7 +132,7 @@ function sessionHarness() {
     send: (name, payload) => loaded.exports.prototype.sendNotification.call(session, name, "clientID", payload) };
 }
 
-test("actual session marshal boundary sends native2arg strafe while canonical logging and identity remain4arg", () => {
+test("the session marshal boundary sends the native strafe tuple while preserving canonical logging and identity", () => {
   const h = sessionHarness();
   const canonical = strafe();
   const source = notification(canonical);
@@ -144,9 +145,12 @@ test("actual session marshal boundary sends native2arg strafe while canonical lo
   assert.equal(getPayloadPrimaryEntityID(source[0].items[0][1]), ID);
   assert.equal(source[0].items[0][1][1].length, 4);
   assert.equal(h.captures[0].payload[0].items[0][1][1].length, 2, "wire-shape capture sees actual native arguments");
+  h.config.clientBuild = 3712181;
+  h.send("DoDestinyUpdate", source);
+  assert.deepEqual(h.sends.at(-1).inner, h.sends[0].inner);
   h.config.clientBuild = 3640684;
   h.send("DoDestinyUpdate", source);
-  const historical = marshalDecodeExact(h.sends[1].inner, { compatibilityProfile: "frontier" });
+  const historical = marshalDecodeExact(h.sends.at(-1).inner, { compatibilityProfile: "frontier" });
   assert.equal(items(historical[1][1][0])[0][1][1].length, 4);
   h.config.clientBuild = 3693609;
   const before = h.sends.length;

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Independently verify an isolated 3693609 Windows stage without launching it.
+"""Independently verify an isolated Stillness Windows stage without launching it.
 
 The retail installation and completed stage are read-only inputs. Optional patch
 probes operate only on separate disposable native/archive copies. TLS signatures
@@ -38,6 +38,15 @@ EXPECTED_PATCHED_MEMBER_SHA256 = {
     "menucheckers/celestialCheckers.pyc": "1a55f9a9a935d6b6908a1ea4f8761c8f0b4014a95341a3a30b0d2737e197fd64",
     "frontier/beta.pyc": "2a14b5de8ad749b14336e276a859338cf3d43ae7c923c660c140be04b1dcef00",
     "frontier/shell/common/const.pyc": "4c14687cc93afeaf333909efd24859a075e4111e3aa8b76b949ac268a6108785",
+}
+EXPECTED_PATCHED_MEMBERS = {
+    3693609: EXPECTED_PATCHED_MEMBER_SHA256,
+    3712181: {
+        "menucheckers/celestialCheckers.pyc": "f89df6b07aa62fed629dbc5f6885db37a551a57b926b26b9e61657d0faab7c75",
+        "frontier/beta.pyc": "a14e82c5335a19406752d4bdf50831af491702763c6ccd935aabd33094b9c379",
+        "frontier/shell/common/const.pyc": "8f6716d828aa3bbb8787610ad919ed3bcfbfb74cd3a05819c3af893b27d65499",
+        "eve/common/script/sys/eveCfg.pyc": "1a6e1815cc0a0c58805949e116698ed1c852e23636ce4cbd1ba64a50ad37b255",
+    },
 }
 MUTATED_FILES = frozenset(("code.ccp", "manifest.dat", "bin64/blue.pyd",
                            "bin64/cacert.pem", "bin64/packages/certifi/cacert.pem"))
@@ -144,7 +153,7 @@ def compare_cache(source, staged, index_paths=(), progress=False):
             count += 1
             total += original.stat().st_size
             if progress and count % 10000 == 0:
-                print(f"[verify-3693609] Compared {count} isolated cache files ({total} source bytes)", file=sys.stderr, flush=True)
+                print(f"[verify-stage] Compared {count} isolated cache files ({total} source bytes)", file=sys.stderr, flush=True)
     staged_names = set()
     for directory, folders, files in os.walk(staged, followlinks=False):
         for name in folders:
@@ -444,7 +453,11 @@ console.log(JSON.stringify({valid:true,method:'Node native X509 issuer checks, s
 def verifier_module():
     spec = importlib.util.spec_from_file_location("stage_patch_implementation", HERE / "frontier_windows_client.py")
     module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+    sys.path.insert(0, str(HERE))
+    try:
+        spec.loader.exec_module(module)
+    finally:
+        sys.path.pop(0)
     return module
 
 
@@ -460,18 +473,19 @@ def verify_exefile_signature(exefile):
 
 def exercise_disposable_copies(source, profile, workspace):
     windows = verifier_module()
+    build = profile["build"]
     workspace.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix="stage-3693609-probe-", dir=workspace) as temporary:
+    with tempfile.TemporaryDirectory(prefix=f"stage-{build}-probe-", dir=workspace) as temporary:
         root = Path(temporary)
         blue, archive = root / "blue.pyd", root / "code.ccp"
         shutil.copy2(source / "bin64/blue.pyd", blue)
         shutil.copy2(source / "code.ccp", archive)
         original = {"blue": digest(blue), "archive": digest(archive)}
         windows.patch_blue_atomic(blue, profile)
-        windows.patch_code_archive(archive, BUILD)
+        windows.patch_code_archive(archive, build)
         first = {"blue": digest(blue), "archive": digest(archive)}
         windows.patch_blue_atomic(blue, profile)
-        windows.patch_code_archive(archive, BUILD)
+        windows.patch_code_archive(archive, build)
         require(first == {"blue": digest(blue), "archive": digest(archive)}, "Repeated patch changed disposable files")
         compare_archive_occurrences(source / "code.ccp", archive)
         verify_native(source / "bin64/blue.pyd", blue, profile)
@@ -493,7 +507,7 @@ def exercise_disposable_copies(source, profile, workspace):
             "scope": "Disposable native/archive copies only; completed stage read-only"}
 
 
-def verify(client_root, stage, evidence_path, node, ca, xmpp, gateway, exercise=False):
+def verify(client_root, stage, evidence_path, node, ca, xmpp, gateway, exercise=False, *, build=BUILD):
     require(sys.version_info[:2] == (3, 12), "CPython 3.12 exactly is required")
     source = client_root / "stillness" if (client_root / "stillness/start.ini").is_file() else client_root
     source, stage = source.absolute(), stage.absolute()
@@ -503,7 +517,7 @@ def verify(client_root, stage, evidence_path, node, ca, xmpp, gateway, exercise=
         for name in [*folders, *files]:
             no_reparse(Path(directory) / name)
     evidence = json.loads(evidence_path.read_text(encoding="utf-8"))
-    require(evidence["source"]["identity"]["build"] == str(BUILD), "Wrong source evidence build")
+    require(evidence["source"]["identity"]["build"] == str(build), "Wrong source evidence build")
     before = {}
     for relative, receipt in evidence["files"].items():
         original = source / relative
@@ -511,8 +525,9 @@ def verify(client_root, stage, evidence_path, node, ca, xmpp, gateway, exercise=
                 f"Retail file differs from pinned evidence: {relative}")
         before[relative] = digest(original)
     marker = json.loads((stage / ".evejs-frontier-stage.json").read_text(encoding="utf-8"))
+    stage_names = {str(build), f"EF-Staging-{build}"} if build == 3712181 else {str(build)}
     require(marker["format"] == "evejs-frontier-stage-v2" and marker["platform"] == "windows"
-            and int(marker["build"]) == BUILD and stage.name == str(BUILD), "Wrong stage identity")
+            and int(marker["build"]) == build and stage.name in stage_names, "Wrong stage identity")
     require(Path(marker["stagePath"]).absolute() == stage and Path(marker["stagingBase"]).absolute() == stage.parent,
             "Stage ownership paths differ")
     require(Path(marker["sourceRoot"]).absolute() == source and marker.get("sourceSync") is None,
@@ -559,20 +574,20 @@ def verify(client_root, stage, evidence_path, node, ca, xmpp, gateway, exercise=
             installed_count += 1
             installed_bytes += original.stat().st_size
     require(installed_names == set(app_receipts), "Installed source inventory differs from pinned launcher index")
-    profile_path = HERE / "blue-pyd.3693609.patch.json"
+    profile_path = HERE / f"blue-pyd.{build}.patch.json"
     profile = json.loads(profile_path.read_text(encoding="utf-8"))
-    require(profile["build"] == BUILD, "Wrong native profile")
+    require(profile["build"] == build, "Wrong native profile")
     native = verify_native(source / "bin64/blue.pyd", stage / "bin64/blue.pyd", profile)
     xmpp_port = verify_optional_xmpp_port(source / "code.ccp", stage / "code.ccp", stage, marker)
     strafe_input = verify_optional_strafe_input(source / "code.ccp", stage / "code.ccp", stage, marker)
-    expected_hashes = dict(EXPECTED_PATCHED_MEMBER_SHA256)
+    expected_hashes = dict(EXPECTED_PATCHED_MEMBERS[build])
     if xmpp_port and xmpp_port["port"] != 5222:
         expected_hashes[xmpp_port["member"]] = xmpp_port["sha256"]
     if strafe_input and strafe_input["disabled"]:
         expected_hashes[strafe_input["member"]] = strafe_input["sha256"]
     archive = compare_archive_occurrences(source / "code.ccp", stage / "code.ccp", expected_hashes.keys())
     require({row["member"]: row["targetSha256"] for row in archive["changed"]}
-            == expected_hashes, "Patched archive member bytes differ from audited 3693609 outputs")
+            == expected_hashes, f"Patched archive member bytes differ from audited {build} outputs")
     manifest = verify_manifest(source / "manifest.dat", stage / "manifest.dat", stage, profile["manifestTargets"])
     boot = configparser.ConfigParser()
     boot.read(stage / "common.ini")
@@ -588,11 +603,13 @@ def verify(client_root, stage, evidence_path, node, ca, xmpp, gateway, exercise=
         require(not path.is_absolute() and ".." not in path.parts, "Unsafe stage marker hash path")
         require(digest(stage / path) == expected, f"Stage marker hash is stale: {relative}")
     signature = verify_exefile_signature(stage / "bin64/exefile.exe")
-    cache = compare_cache(source.parent / "ResFiles", stage / "ResFiles",
-                          (source / "resfileindex.txt", source.parent / "index_stillness.txt"), progress=True)
-    probes = exercise_disposable_copies(source, profile, REPOSITORY / "_local/frontier-stage-verification/3693609") if exercise else None
+    cache_indexes = [source / "resfileindex.txt", source.parent / "index_stillness.txt"]
+    if build == 3712181:
+        cache_indexes += [source / "resfileindex_Windows.txt", source / "resfileindex_prefetch.txt"]
+    cache = compare_cache(source.parent / "ResFiles", stage / "ResFiles", cache_indexes, progress=True)
+    probes = exercise_disposable_copies(source, profile, REPOSITORY / f"_local/frontier-stage-verification/{build}") if exercise else None
     require(before == {relative: digest(source / relative) for relative in before}, "Retail source changed during verification")
-    return {"format": "evejs-frontier-stage-verification-v1", "build": BUILD,
+    return {"format": "evejs-frontier-stage-verification-v1", "build": build,
             "stage": str(stage), "source": str(source), "sourceManifestSha256": digest(evidence_path),
             "retailUnchanged": True, "sourceFilesPinned": len(before),
             "retailUnchangedScope": "All source-manifest file receipts verified before/after; every installed source file and indexed cache payload matches the pinned launcher/resource indexes.",
@@ -609,9 +626,10 @@ def verify(client_root, stage, evidence_path, node, ca, xmpp, gateway, exercise=
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--client-root", type=Path, required=True)
+    parser.add_argument("--build", type=int, choices=EXPECTED_PATCHED_MEMBERS, default=BUILD)
     parser.add_argument("--stage", type=Path, required=True)
     parser.add_argument("--report", type=Path, required=True)
-    parser.add_argument("--source-manifest", type=Path, default=REPOSITORY / "docs/client-builds/E6C7mc-Stillness-3693609/source-manifest.json")
+    parser.add_argument("--source-manifest", type=Path)
     parser.add_argument("--node", type=Path, default=Path(shutil.which("node") or "node"))
     parser.add_argument("--ca", type=Path, default=REPOSITORY / "server/certs/xmpp-ca-cert.pem")
     parser.add_argument("--xmpp-leaf", type=Path, default=REPOSITORY / "server/certs/xmpp-dev-cert.pem")
@@ -619,8 +637,9 @@ def main():
     parser.add_argument("--exercise-copy-patches", action="store_true")
     args = parser.parse_args()
     report_path = validate_report_path(args.report, args.client_root, args.stage)
-    report = verify(args.client_root, args.stage, args.source_manifest, args.node,
-                    args.ca, args.xmpp_leaf, args.gateway_leaf, args.exercise_copy_patches)
+    source_manifest = args.source_manifest or REPOSITORY / f"docs/client-builds/E6C7mc-Stillness-{args.build}/source-manifest.json"
+    report = verify(args.client_root, args.stage, source_manifest, args.node,
+                    args.ca, args.xmpp_leaf, args.gateway_leaf, args.exercise_copy_patches, build=args.build)
     # Repeat the path/alias checks when publishing: verification may take time
     # while a complete copied resource cache is compared.
     report_path = validate_report_path(report_path, args.client_root, args.stage)

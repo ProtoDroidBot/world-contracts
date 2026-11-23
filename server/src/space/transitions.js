@@ -29,7 +29,7 @@ const { hasDestinyStamp, normalizeDestinyStamp, } = require(path.join(__dirname,
 const { getEntityMapKey, normalizeEntityIDSet, } = require(path.join(__dirname, "./destiny/identity/entityID.js"));
 const { buildSameSceneShipBoardingHandoffPlan, buildSameSceneShipEjectHandoffPlan, resolveSameSceneShipBoardingFollowingRemoval, } = require(path.join(__dirname, "./destiny/presentation/shipBoarding.js"));
 const { bindSameSceneShipHandoffDeliveryScope, createSameSceneShipHandoffDeliveryScope, hasSameSceneShipHandoffCapability, } = require(path.join(__dirname, "./destiny/delivery/sameSceneShipHandoff.js"));
-const { usesFrontier3693609WireProfile } = require("./destiny/stream/frontier3693609WireProfile");
+const { usesFrontierNativeDestinyWireProfile } = require("./destiny/stream/frontier3693609WireProfile");
 const { clearSameSceneDynamicClassification, } = require(path.join(__dirname, "./destiny/visibility/membershipState.js"));
 const { buildPostAttachVisibilityReconciliationOptions, } = require(path.join(__dirname, "./destiny/visibility/controlState.js"));
 const { resolveStargatePhysicalRadius, } = require(path.join(__dirname, "./stargateRadius"));
@@ -1956,6 +1956,7 @@ function restoreSpaceSession(session) {
         systemID: activeShip.spaceState.systemID ||
             session.solarsystemid ||
             session.solarsystemid2,
+        restoreSavedPosition: true,
         pendingUndockMovement: false,
         broadcast: true,
         emitSimClockRebase: false,
@@ -2440,7 +2441,7 @@ function boardSpaceShip(session, shipID) {
         }
         const shouldConsumePreviousCapsule = Number(currentShip.typeID) === CAPSULE_TYPE_ID &&
             Number(targetShip.typeID) !== CAPSULE_TYPE_ID &&
-            !usesFrontier3693609WireProfile({
+            !usesFrontierNativeDestinyWireProfile({
                 compatibilityProfile: session.compatibilityProfile,
                 clientBuild: config.clientBuild,
             });

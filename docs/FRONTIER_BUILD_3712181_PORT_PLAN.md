@@ -53,11 +53,21 @@ Selected SHA-256 values are relative to `clientbuilds/EF-3712181/EVE Frontier`.
 
 1. **Completed — discover, export and register.** The archive inventory is under `_local/frontier-evidence/3712181`. The contract snapshots are under `_local/frontier-contracts/3712181`. The checked-in receipts bind those outputs to the supplied client archive. [Source inspector](../tools/frontier-contracts/inspect_frontier_source.py) · [Target contract receipt](client-builds/E6C7mc-Stillness-3712181/contract-receipt.json)
 
-2. **Prepare a Windows stage.** Use a copied cache and a worktree-owned stage at `_local/frontier-client-stage/3712181`. Bind its marker to the target channel, archive, executable, native modules and source hashes. Reassess the supported local client configuration, certificate trust, docking/feature settings, XMPP port and strafe policy against this build. Make staged changes reversible and preserve certificate and manifest verification. Exit when source files still hash correctly, mismatched inputs reject, repeat staging gives the same result, restore recovers the originals and the staged client trusts the local server. Record native launch separately from file verification.
+2. **Prepared the Windows stage.** `clientbuilds/EF-Staging-3712181` has its own copied cache and a marker bound to the exact client. The stage uses the local game port 26000, TLS gateway 26103 and packaged XMPP port 5222. Windows launch requires the workspace CA in the current user's trusted root store. The bundled certificate files are already staged.
 
-3. **Export target catalogs and compose the world.** Adapt the geography-independent exporter behind `frontier:catalogs-3693609` to select the exact target identity, inputs and output path. The standalone reader in the neighboring 3693609 worktree validated 91 of 108 target `.fsdbinary` tables, 85 with named layouts and six with physical field layouts only. Its 17 unsupported layouts include types, Dogma effects, recipes, inputs, outputs and facilities. The target supplies matching native loader files for all 18 changed `.fsdbinary` tables. Verify the loaders against the target index and export the missing tables, or update the standalone layouts. The other four changed static resources are SQLite caches. Compare normalized rows by ID and recheck localization, fitting requirements, recipe inputs/outputs and Dogma references. [Catalog exporter](../tools/frontier-static/export_frontier_catalogs_3693609.py) · [Standalone reader invocation](../tools/frontier-static/README.md)
+3. **Generated the target catalogs and composed the world.** `frontier:catalogs-3712181` checks the client and its native loader hashes before decoding. The export contains 27 normalized catalogs and 108 complete native tables, plus the target collision bundle. The independent checks covered all 258 outputs. [Catalog exporter](../tools/frontier-static/export_frontier_catalogs_3693609.py)
 
-   Carry forward the selected **3551616 FSD** geography. The target checkout lacks the import, composed world and generated seed. The documented import was also absent in the adjacent 3693609 and main worktrees, and the donor installation was absent at the path in the receipt. Recover the 39-file import and verify it against the receipt, or regenerate it from the exact donor. This blocks the proposed full world and live scene. Discovery, contracts, staging and target catalogs can proceed independently. Build `3551616-fsd-for-3712181-v1` with target metadata. Recheck the 17 used type mappings, positions, parent IDs, reciprocal gates, bootstrap references and radii. Retain dungeon definitions separately from authored site placements. Validate all 24,026 donor systems through the target Universe reader and generate a fresh seed. [Donor receipt](client-builds/Era6Cycle7x-Umb-3551616/import-for-3693609/validation-receipt.json) · [World conversion](FRONTIER_3693609_WORLD.md)
+   Composed `3551616-fsd-for-3712181-v1` with the selected **3551616 FSD** geography recovered from the adjacent `go2frontier/transplant` checkout. The 244,546,107-byte recovered world matches the historical 3693609 world receipt. The composer verifies that receipt, applies all 17 used type mappings against the exact 3712181 catalog, and preserves the donor positions, IDs and topology. The world contains 24,026 systems and 103 stations. The 3712181 world and its build report are under `_local/frontier-worlds/3551616-for-3712181/candidate`. [Historical world receipt](client-builds/E6C7mc-Stillness-3693609/runtime-data-validation-receipt.json) · [World composer](../tools/frontier-static/build-3712181-world.py)
+
+   To repeat the composition from the verified donor world and exact target catalog, use a new output directory or pass `--replace` for the existing outputs.
+
+   ```powershell
+   $candidate = '_local/frontier-worlds/3551616-for-3712181/candidate'
+   & .\_local\frontier-contract-python312\Scripts\python.exe -I -B tools/frontier-static/build-3712181-world.py `
+     --donor-world '../go2frontier/transplant/_local/frontier-worlds/3551616-for-3693609/candidate/world.json' `
+     --catalog _local/frontier-catalogs/3712181 --out "$candidate/world.json" `
+     --report "$candidate/build-report.json" --profile "$candidate/profile.json"
+   ```
 
 4. **Validate transport and the first scene.** Compare complete protobuf descriptors and dependencies, remote call shapes, Macho handshake and Universe FlatBuffers. Verify request, response, error and notice fixtures, ownership checks and reconnect behavior against the target. Admit the shared gateway for 3712181 after those tests pass. Recheck the 3693609 bootstrap ordering from `GetFormations` through ballpark readiness, `AddBalls2` and `SetState` against the new Destiny library. Capture a Windows login showing the ego ship, HUD, imported planet and current-system detail in UR7-5FN. Exercise acceleration, stop and turns, and verify the client/server strafe policy together. [Gateway implementation baseline](FRONTIER_3693609_IMPLEMENTATION.md) · [Native scene and movement baseline](FRONTIER_3693609_NATIVE_VALIDATION.md)
 
@@ -70,7 +80,30 @@ Selected SHA-256 values are relative to `clientbuilds/EF-3712181/EVE Frontier`.
    | Flight, discovery and resources | Check warp speed, fuel/capacitor and arrival clearance, gate travel and docking/refuel. Validate scans, map reveals, voxel extraction and scoop accounting where the world has verified placements. |
    | Progression, structures and chain | Validate shell/crown/medical flows, trade and claims, Smart Assembly ownership, storage, industry, network energy and gate operations. Verify Sui/dApp identity, signing, confirmation and recovery in the selected local world. |
 
-6. **Run acceptance in an isolated runtime.** Put contracts, catalogs and stages under their respective `_local/frontier-{contracts,catalogs,client-stage}/3712181` directories. Give the world, seed, mutable SQLite store, settings and logs their own target paths. Bind runtime ownership to the world and seed hashes and select available loopback ports. Add a focused 3712181 runner, set `EVEJS_FRONTIER_CONTRACT_INDEX` to the target export, and retain the 3693609 runner as a regression check. Run typecheck/build, affected discovery/host/staging tests, target contract and data fixtures, then native Windows acceptance including a second client, disconnect/reconnect, server restart and rollback to the previous profile. Publish the feature results and remaining gaps before considering a default change.
+6. **Run acceptance in an isolated runtime.** The Windows launcher uses the build-specific generated database, composed world and contract index. The client defaults to a build-specific Windows settings profile. Test native login, a second client, disconnect/reconnect, and restart before considering a default change.
+
+## Generated database and Windows stage
+
+The build 3712181 seed is in `_local/frontier-gameStore/3712181`. It uses the
+target catalog and collision bundle with the verified 3551616 geography. The
+independent seed verifier checked all 155 generated files, 24,026 systems,
+670,973 celestial objects, 7,072 gates, and 103 stations. The original client
+Universe readers decoded all 47 detail pages. Verification outputs are in
+`_local/frontier-evidence/3712181`.
+
+From the repository root, regenerate into fresh output directories with the
+following arguments. The command uses the verified catalog and world above.
+
+```powershell
+npm run build:tools
+npm run frontier:seed-3712181 -- --world _local/frontier-worlds/3551616-for-3712181/candidate/world.json `
+  --catalog _local/frontier-catalogs/3712181 --snapshot _local/frontier-sde/3712181 `
+  --out _local/frontier-gameStore/3712181
+```
+
+The exact-build server launcher passed its dry run. The stage verifier checked
+437 installed files, all 52,752 copied cache files, both TLS bundles, and the
+repeat and rollback paths. Native launch and login are pending.
 
 ## Sui world compatibility
 
@@ -98,8 +131,7 @@ requests and authenticated wallet reports. MachoNet sends
 derives the expected local wallet and signs the gameplay transaction format.
 The Docker localnet completed publish, configure, seed, and sync. EveJS created
 and recovered a test character through live Sui gRPC, and the dApp loaded the
-same deployment. Windows login and a native gameplay session remain pending
-with the world data and staging work above.
+same deployment. Native gameplay requires a Windows session with the staged client.
 
 ## Digital Chemistry
 

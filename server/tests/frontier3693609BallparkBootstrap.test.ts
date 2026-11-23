@@ -60,8 +60,8 @@ function destinyActions(notifications) {
     .flatMap(([, payload]) => payload[0].items.map(entry => entry[1][0]));
 }
 
-test("3693609 waits through pre-park GetFormations and nested binds, then sends one complete bootstrap at the native pure bind", async t => {
-  const f = fixture(t);
+async function assertNativeBallparkBootstrap(t, build) {
+  const f = fixture(t, build);
   await f.service.Handle_GetFormations([], f.session);
   assert.equal(f.session._space.beyonceBound, false);
   assert.deepEqual(f.sent, [], "configuration RPC must not send a snapshot that native Michelle drops");
@@ -100,14 +100,21 @@ test("3693609 waits through pre-park GetFormations and nested binds, then sends 
   f.service.Handle_MachoBindObject([SYSTEM_ID, null], f.session);
   assert.equal(destinyActions(f.sent).filter(name => name === "AddBalls2").length, 1);
   assert.equal(destinyActions(f.sent).filter(name => name === "SetState").length, 1);
-});
+}
 
-test("the initial park bind policy is confined to Frontier build 3693609", () => {
-  assert.equal(requiresInitialBallparkBind("frontier", 3693609), true);
-  for (const build of [undefined, 3551616, 3640684, 3693608, 3693610]) {
+for (const build of [3693609, 3712181]) {
+  test(`${build} waits for the native ballpark bind and sends one complete bootstrap`,
+    t => assertNativeBallparkBootstrap(t, build));
+}
+
+test("the initial park bind policy selects only Frontier builds with the verified native ordering", () => {
+  for (const build of [3693609, 3712181]) {
+    assert.equal(requiresInitialBallparkBind("frontier", build), true);
+    assert.equal(requiresInitialBallparkBind("tranquility", build), false);
+  }
+  for (const build of [undefined, 3551616, 3640684, 3693608, 3693610, 3712180, 3712182]) {
     assert.equal(requiresInitialBallparkBind("frontier", build), false);
   }
-  assert.equal(requiresInitialBallparkBind("tranquility", 3693609), false);
 });
 
 test("historical GetFormations retains its bootstrap trigger", async t => {

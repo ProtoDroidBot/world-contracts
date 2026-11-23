@@ -35,9 +35,12 @@ const deployment = require("../src/services/frontier/deploymentRuntime");
 const definitions = require("../src/services/frontier/creationShipBuildRecipes3693609");
 const staticCreation = require("../src/services/frontier/creationStaticData");
 
-function fixture(t) {
-  const oldBuild = config.clientBuild;
-  config.clientBuild = 3693609;
+function fixture(t, clientBuild = 3693609) {
+  const previousConfig = [config.clientBuild, config.clientCompatibilityProfile];
+  config.clientBuild = clientBuild;
+  config.clientCompatibilityProfile = "frontier";
+  // The fixture supplies its own templates and module metadata.
+  t.mock.method(require("../src/services/frontier/remoteRepair3712181Static"), "getRemoteRepair3712181Data", () => null);
   const materialIDs = [...new Set(RECIPES.flatMap(recipe => Object.keys(recipe.cost).map(Number)))];
   const metadata = [
     { typeID: 670, groupID: 29, categoryID: 6, name: "Capsule", volume: 1, radius: 2 },
@@ -77,7 +80,8 @@ function fixture(t) {
     for (const item of itemStore.listOwnedItems(OWNER)) itemStore.removeInventoryItem(item.itemID, { removeContents: true });
     database.remove("characters", String(OWNER));
     registry._setEntriesForTests(); staticCreation.resetCreationStaticDataForTests();
-    config.clientBuild = oldBuild; deployment._testing.clearBuildDefinitionCache();
+    [config.clientBuild, config.clientCompatibilityProfile] = previousConfig;
+    deployment._testing.clearBuildDefinitionCache();
   });
   return { ...state, state, session, capsule: capsule.data, notices, metadata,
     place(recipe = RECIPES[0], x = 1000) {
@@ -110,6 +114,34 @@ test("exact369 native hull recipes place empty owned construction depots without
   config.clientBuild = 3640684;
   assert.equal(definitions.getCreationShipBuildDefinition(97520), null);
   assert.equal(f.place().errorMsg, "ASSEMBLY_TYPE_NOT_SUPPORTED");
+});
+
+test("3712181 deployment RPC places and completes the Reiver with a target build receipt", t => {
+  const f = fixture(t, 3712181);
+  const recipe = RECIPES[0];
+  const DeploymentMgrService = require("../src/services/frontier/deploymentMgrService");
+  const service = new DeploymentMgrService();
+  assert.equal(service.Handle_build_deployable([recipe.typeID, [1000, 0, 0], [0, 0, 0]], f.session), null);
+  const depot = itemStore.listOwnedItems(OWNER).find(item => item.typeID === recipe.site);
+  assert.ok(depot);
+  assert.equal(itemStore.listContainerItems(OWNER, depot.itemID).length, 0);
+  f.fill(depot.itemID, recipe);
+  const completed = deployment.completeConstruction(depot.itemID, { session: f.session });
+  assert.equal(completed.success, true, completed.errorMsg);
+  const ship = itemStore.findItemById(depot.itemID);
+  assert.equal(ship.typeID, recipe.typeID);
+  assert.equal(creation.readCreationState(ship).interiorPlacements[0].partID, 0);
+  assert.equal(JSON.parse(ship.customInfo).evejsFrontierCreationBuild.build, 3712181);
+  assert.deepEqual(deployment.getDepositedItemsByType(f.session, depot.itemID).data, recipe.cost);
+  assert.equal(deployment.completeConstruction(depot.itemID).data.alreadyComplete, true);
+
+  const updated = itemStore.updateInventoryItem(depot.itemID, current => {
+    const info = JSON.parse(current.customInfo);
+    info.evejsFrontierCreationBuild.build = 3693609;
+    return { ...current, customInfo: JSON.stringify(info) };
+  });
+  assert.equal(updated.success, true, updated.errorMsg);
+  assert.equal(deployment.completeConstruction(depot.itemID).data.alreadyComplete, true);
 });
 
 test("completion preserves the depot ID, atomically consumes exact materials and seeds a real Creation ship", t => {

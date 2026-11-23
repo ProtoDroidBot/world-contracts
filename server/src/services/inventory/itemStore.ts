@@ -4970,7 +4970,7 @@ function consumeInventoryItemsAndUpdateItem(
   }
   if (options.initializeCreationForOwner !== undefined) {
     // Narrow owner API: the caller supplies no module rows or IDs. Resolve the
-    // exact369 recipe/template here and stage all children on this private map.
+    // active build's recipe/template here and stage all children on this private map.
     const ownerID = Number(options.initializeCreationForOwner);
     const definition = require("../frontier/creationShipBuildRecipes3693609")
       .getCreationShipBuildDefinition(updatedTarget.typeID);

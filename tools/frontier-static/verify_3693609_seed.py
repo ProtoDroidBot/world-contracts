@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Read-only independent validation of the isolated 3551616/3693609 JSON seed.
+"""Read-only independent validation of a Stillness seed with 3551616 geography.
 
 Uses the standard library, never imports the seed builder or client modules,
 and streams the large generated celestial array. This is an offline data
@@ -19,6 +19,7 @@ TARGET = 3693609
 SOURCE = 3551616
 PROFILE = "3551616-fsd-for-3693609-v1"
 ARCHIVE = "8f2120a476a6b7c4b146d31a732d0eea4b604b4e39ae6705ec03325d3297f512"
+ARCHIVE_BY_BUILD = {TARGET: ARCHIVE, 3712181: "d76a534b1a1f953ffe21aa078467f8ae1434ab29ef4efb5b7971b92065c3c228"}
 LOCAL_TEST_PASSWORD_HASH = "cbb469ea758d56880871dca6613c055b22e9fb60"
 
 
@@ -176,7 +177,7 @@ def validate_celestials(rows, expected, types, groups, revision):
 
 def validate_bootstrap(characters, items, accounts, valid_types, station, bootstrap):
     require(accounts.get("test", {}).get("id") == 1 and accounts["test"].get("passwordhash") == LOCAL_TEST_PASSWORD_HASH,
-            "Local test/test account does not match the exact369 client password contract")
+            "Local test/test account does not match the Stillness client password contract")
     for character_id, row in characters.items():
         require(all(row[key] == station["id"] for key in ("stationID", "homeStationID", "cloneStationID")) and row["solarSystemID"] == station["solarSystemID"], "Foreign bootstrap location")
         require(row["typeID"] in valid_types and row["shipTypeID"] in valid_types and row["factionID"] == row["empireID"] == bootstrap["factionID"] and row["schoolID"] == bootstrap["schoolID"], "Foreign/bootstrap default type or zero field")
@@ -187,16 +188,18 @@ def validate_bootstrap(characters, items, accounts, valid_types, station, bootst
         require(row["typeID"] in valid_types and row["locationID"] == station["id"] and str(row["ownerID"]) in characters, "Foreign bootstrap item")
 
 
-def verify(world_file, catalog, snapshot, generated):
+def verify(world_file, catalog, snapshot, generated, target=TARGET):
+    archive = ARCHIVE_BY_BUILD[target]
+    profile = f"3551616-fsd-for-{target}-v1"
     world_receipt = fingerprint(world_file)
     world, catalogs = read(world_file), read(catalog / "manifest.json")
     catalog_receipt = fingerprint(catalog / "manifest.json")
     snapshot_file, seed_file = snapshot / "composition-manifest.json", generated / "manifest.json"
     snapshot_receipt, seed_receipt = fingerprint(snapshot_file), fingerprint(seed_file)
     composition, seed = read(snapshot_file), read(seed_file)
-    require(world["targetBuild"] == TARGET and world["source"]["build"] == SOURCE and world["source"]["profile"] == PROFILE, "World identity differs")
-    require(catalogs["build"] == TARGET and catalogs["archiveSHA256"] == ARCHIVE and catalogs["format"] == "evejs-frontier-native-catalogs-v1", "Catalog identity differs")
-    require(seed["build"] == TARGET and seed["profile"] == "frontier" and seed["canonicalWorld"]["sourceBuild"] == SOURCE and seed["canonicalWorld"]["sourceProfile"] == PROFILE, "Seed identity differs")
+    require(world["targetBuild"] == target and world["source"]["build"] == SOURCE and world["source"]["profile"] == profile, "World identity differs")
+    require(catalogs["build"] == target and catalogs["archiveSHA256"] == archive and catalogs["format"] == "evejs-frontier-native-catalogs-v1", "Catalog identity differs")
+    require(seed["build"] == target and seed["profile"] == "frontier" and seed["canonicalWorld"]["sourceBuild"] == SOURCE and seed["canonicalWorld"]["sourceProfile"] == profile, "Seed identity differs")
     require(seed["canonicalWorld"]["worldSHA256"] == composition["worldSHA256"] == world_receipt["sha256"], "World provenance differs")
     require(seed["canonicalWorld"]["baseRevision"] == composition["worldRevision"] == world["contentRevision"], "World revision differs")
     require(seed["targetCatalog"]["manifestSHA256"] == composition["catalogManifestSHA256"] == catalog_receipt["sha256"] == world["source"]["targetCatalogProof"]["manifestSHA256"], "Catalog binding differs")
@@ -215,7 +218,7 @@ def verify(world_file, catalog, snapshot, generated):
     for name, receipt in seed["dataFiles"].items():
         check_receipt(generated / "data", name, receipt)
     collision = seed["assets"]["collisionBundle"]
-    require(collision["path"] == "assets/collision/bundle.collision" and collision["sourceBuild"] == TARGET, "Generated collision asset identity differs")
+    require(collision["path"] == "assets/collision/bundle.collision" and collision["sourceBuild"] == target, "Generated collision asset identity differs")
     require(check_receipt(generated, collision["path"], collision) == check_receipt(catalog, catalogs["assets"]["collisionBundle"]["path"], catalogs["assets"]["collisionBundle"]), "Generated collision bytes differ from target")
     types, groups = keyed(snapshot / "types.jsonl"), keyed(snapshot / "groups.jsonl")
     systems, local, gates, stations = world_index(world)
@@ -267,7 +270,7 @@ def verify(world_file, catalog, snapshot, generated):
     # Read the immutable binding files again after every table and asset check.
     require(fingerprint(world_file) == world_receipt and fingerprint(catalog / "manifest.json") == catalog_receipt, "Inputs changed during verification")
     require(fingerprint(snapshot_file) == snapshot_receipt and fingerprint(seed_file) == seed_receipt, "Composition/seed manifest changed during verification")
-    return {"format": "evejs-frontier-seed-validation-v1", "sourceBuild": SOURCE, "targetBuild": TARGET, "sourceProfile": PROFILE,
+    return {"format": "evejs-frontier-seed-validation-v1", "sourceBuild": SOURCE, "targetBuild": target, "sourceProfile": profile,
             "worldRevision": world["contentRevision"], "world": world_receipt, "catalogManifest": catalog_receipt,
             "snapshotManifest": fingerprint(snapshot_file), "generatedManifest": fingerprint(seed_file),
             "verifiedSnapshotFiles": len(composition["files"]), "verifiedDataFiles": len(declared), "verifiedTargetCatalogTables": len(catalogs["catalogFiles"]),
@@ -280,12 +283,13 @@ def verify(world_file, catalog, snapshot, generated):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--build", type=int, choices=ARCHIVE_BY_BUILD, default=TARGET)
     for name in ("world", "catalog", "snapshot", "generated", "report"):
         parser.add_argument("--" + name, type=Path, required=True)
     args = parser.parse_args()
     inputs = [args.world, args.catalog, args.snapshot, args.generated]
     output_guard(args.report, inputs)
-    result = verify(args.world, args.catalog, args.snapshot, args.generated)
+    result = verify(args.world, args.catalog, args.snapshot, args.generated, args.build)
     output_guard(args.report, inputs)
     args.report.parent.mkdir(parents=True, exist_ok=True)
     args.report.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8", newline="\n")

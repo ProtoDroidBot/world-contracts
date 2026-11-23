@@ -56,6 +56,8 @@ $GeneratedRoot = [IO.Path]::GetFullPath(
 $GeneratedData = Join-Path $GeneratedRoot 'data'
 $GeneratedManifest = Join-Path $GeneratedRoot 'manifest.json'
 $GeneratedAssets = Join-Path $GeneratedRoot 'assets'
+$ComposedWorldPath = Join-Path $RepoRoot '_local/frontier-worlds/3551616-for-3712181/candidate/world.json'
+$ComposedContractIndexPath = Join-Path $RepoRoot '_local/frontier-contracts/3712181/frontier-contract-index.json'
 $RuntimeBase = [IO.Path]::GetFullPath(
     (Join-Path $RepoRoot '_local\frontier-runtime')
 )
@@ -430,9 +432,13 @@ function Get-ServerProcessLabel {
 
 function Assert-GeneratedInputs {
     if (-not (Test-Path -LiteralPath $GeneratedData -PathType Container)) {
+        $remedy = if ($Build -eq '3712181') {
+            'Use frontier:seed-3712181 with the catalog and donor world in docs/FRONTIER_BUILD_3712181_PORT_PLAN.md.'
+        }
+        else { "Run: npm run frontier:database -- --snapshot `"$StaticRoot`"" }
         throw (
             "Generated Frontier database is missing: $GeneratedData`n" +
-            "Run: npm run frontier:database -- --snapshot `"$StaticRoot`""
+            $remedy
         )
     }
     if (-not (Test-Path -LiteralPath $GeneratedManifest -PathType Leaf)) {
@@ -440,6 +446,24 @@ function Assert-GeneratedInputs {
     }
     if (-not (Test-Path -LiteralPath $StaticRoot -PathType Container)) {
         throw "Frontier static snapshot is missing: $StaticRoot"
+    }
+    if ($Build -eq '3712181') {
+        $manifest = Get-Content -LiteralPath $GeneratedManifest -Raw | ConvertFrom-Json -AsHashtable
+        $binding = $manifest['canonicalWorld']
+        if ($manifest['build'] -ne 3712181 -or $manifest['profile'] -cne 'frontier' -or
+            $binding -isnot [Collections.IDictionary] -or
+            $binding['sourceProfile'] -cne '3551616-fsd-for-3712181-v1' -or
+            $binding['sourceBuild'] -ne 3551616 -or $binding['targetBuild'] -ne 3712181 -or
+            $binding['worldSHA256'] -cnotmatch '^[0-9a-f]{64}$') {
+            throw "Expected a generated 3712181 seed bound to the 3551616 FSD composition: $GeneratedManifest"
+        }
+        foreach ($file in @($ComposedWorldPath, $ComposedContractIndexPath)) {
+            Assert-NoReparsePathChain -Path $file -Purpose '3712181 data selection'
+            if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw "Required 3712181 artifact is missing: $file" }
+        }
+        if ((Get-FileHash -LiteralPath $ComposedWorldPath -Algorithm SHA256).Hash -ine $binding['worldSHA256']) {
+            throw "The 3712181 database and composed exploration world have different fingerprints: $ComposedWorldPath"
+        }
     }
 }
 
@@ -1029,6 +1053,15 @@ function Get-ServerEnvironment {
     if ($CatalogBuildProfile.Count -eq 1) {
         $environment.EVEJS_CLIENT_BUILD_PROFILE = $LaunchClientBuildProfile
     }
+    if ($Build -eq '3712181') {
+        $environment.EVEJS_EXPLORATION_WORLD_PATH = $ComposedWorldPath
+        $environment.EVEJS_FRONTIER_CONTRACT_INDEX = $ComposedContractIndexPath
+        $environment.EVEJS_SMART_ASSEMBLY_BASE_DAPP_URL = if ($env:EVEJS_SMART_ASSEMBLY_BASE_DAPP_URL) {
+            $env:EVEJS_SMART_ASSEMBLY_BASE_DAPP_URL
+        } else {
+            'https://localhost'
+        }
+    }
     if ($LegacyEvmClientBuild) {
         $environment.EVEJS_LEGACY_EVM_SUI_BRIDGE_PATH = $LegacyEvmBridgeConfigPath
     }
@@ -1237,7 +1270,8 @@ Write-Host '[evejs-frontier] HTTP/bridge: 127.0.0.1:26102'
 Write-Host '[evejs-frontier] Secure public gateway: 127.0.0.1:26103'
 Write-Host '[evejs-frontier] XMPP: 127.0.0.1:5222'
 Write-Host '[evejs-frontier] Monitor: 127.0.0.1:26401'
-Write-Host '[evejs-frontier] Smart Assembly dApp: https://dev.dapps.evefrontier.com (127.0.0.1:443)'
+$dappUrl = $ServerEnvironment['EVEJS_SMART_ASSEMBLY_BASE_DAPP_URL'] ?? 'https://dev.dapps.evefrontier.com'
+Write-Host "[evejs-frontier] Smart Assembly dApp: $dappUrl (local listener 127.0.0.1:443)"
 Write-Host "[evejs-frontier] Sui world config: $SuiWorldConfigPath"
 Write-Host (
     "[evejs-frontier] Profile: Frontier $ClientVersion build $Build, " +

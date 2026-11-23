@@ -2,7 +2,7 @@
 
 const { createHash } = require("node:crypto");
 const { serialize } = require("node:v8");
-const { usesFrontier3693609WireProfile } = require("../stream/frontier3693609WireProfile");
+const { usesFrontierNativeDestinyWireProfile } = require("../stream/frontier3693609WireProfile");
 
 const {
   DESTINY_CONTRACTS,
@@ -292,7 +292,7 @@ function buildSameSceneShipHandoffSendOptions(
       details.boardedEntityID,
       "sameSceneShipHandoff.boardedEntityID",
     ),
-    wireProfile: usesFrontier3693609WireProfile(details)
+    wireProfile: usesFrontierNativeDestinyWireProfile(details)
       ? FRONTIER_3693609_HANDOFF_PROFILE
       : "legacy-slim",
   };

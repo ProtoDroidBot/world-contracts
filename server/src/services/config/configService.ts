@@ -40,7 +40,7 @@ const {
   TABLE,
   readStaticRows,
 } = require(path.join(__dirname, "../_shared/referenceData"));
-const { buildDict, buildKeyVal, buildList } = require(path.join(
+const { buildDict, buildIndexRowset, buildKeyVal, buildList } = require(path.join(
   __dirname,
   "../_shared/serviceHelpers",
 ));
@@ -688,7 +688,27 @@ class ConfigService extends BaseService {
 
   Handle_GetOldStationData(args, session) {
     log.debug("[ConfigService] GetOldStationData");
-    return { type: "list", items: [] };
+    if (Number(config.clientBuild) !== 3712181) return buildList();
+
+    const columns = [
+      "stationID", "stationName", "x", "y", "z", "stationTypeID",
+      "solarSystemID", "orbitID", "ownerID",
+    ];
+    const stations = readStaticRows(TABLE.STATIONS).map(station => {
+      const stationID = Number(station.stationID);
+      return [stationID, [
+        stationID,
+        toClientSafeDisplayName(station.stationName, `Station ${stationID}`),
+        station.position?.x ?? 0,
+        station.position?.y ?? 0,
+        station.position?.z ?? 0,
+        station.stationTypeID,
+        station.solarSystemID,
+        station.orbitID,
+        station.ownerID ?? station.corporationID,
+      ]];
+    });
+    return buildIndexRowset(columns, stations, "stationID");
   }
 
   Handle_GetAverageMarketPrices(args, session) {

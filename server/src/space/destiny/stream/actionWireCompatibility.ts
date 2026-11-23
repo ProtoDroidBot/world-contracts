@@ -4,7 +4,7 @@ const { marshalEncode } = require("../../../network/tcp/utils/marshal");
 const { decodeSerializedActions } = require("../batching/packagedAction");
 const { isDestinyPayload } = require("../protocol/payloads");
 const { getPayloadPrimaryEntityID } = require("../protocol/payloadIdentity");
-const { usesFrontier3693609WireProfile } = require("./frontier3693609WireProfile");
+const { usesFrontierNativeDestinyWireProfile } = require("./frontier3693609WireProfile");
 
 const MAX_PACKAGED_DEPTH = 32;
 const MAX_NOTIFICATION_ACTIONS = 100000;
@@ -18,7 +18,7 @@ function actionName(payload) {
 function strafeComponent(value) {
   const numeric = value && typeof value === "object" && value.type === "real" ? value.value : value;
   if (typeof numeric !== "number" || !Number.isFinite(numeric)) {
-    throw new TypeError("3693609 SetStrafingThrust requires three finite real components");
+    throw new TypeError("Frontier SetStrafingThrust requires three finite real components");
   }
   return { type: "real", value: numeric };
 }
@@ -28,12 +28,12 @@ function strafeComponent(value) {
  * authority, batching, identity extraction and tracing. Translate only the
  * copy handed to the final notification marshal encoder.
  *
- * Exact target source: navigation/client/integration.py _handle_strafe_request
+ * Both targets' navigation/client/integration.py _handle_strafe_request
  * calls SetStrafingThrust(ego.id, thrust); _strafe_to_native_thrust returns a
- * tuple of three scalars. The native 3693609 API rejects flattened XYZ args.
+ * tuple of three scalars. Both native APIs reject flattened XYZ args.
  */
 function translateDestinyNotificationForProfile(notifyType, payloadTuple, options: Record<string, any> = {}) {
-  if (notifyType !== "DoDestinyUpdate" || !usesFrontier3693609WireProfile(options)) return payloadTuple;
+  if (notifyType !== "DoDestinyUpdate" || !usesFrontierNativeDestinyWireProfile(options)) return payloadTuple;
   if (!Array.isArray(payloadTuple) || (payloadTuple.length !== 2 && payloadTuple.length !== 3)) {
     throw new TypeError("Invalid canonical Destiny notification tuple");
   }
@@ -45,7 +45,7 @@ function translateDestinyNotificationForProfile(notifyType, payloadTuple, option
 
   function translateAction(payload, depth) {
     if (++visitedActions > MAX_NOTIFICATION_ACTIONS || depth > MAX_PACKAGED_DEPTH) {
-      throw new RangeError("3693609 Destiny action translation limit exceeded");
+      throw new RangeError("Frontier Destiny action translation limit exceeded");
     }
     const name = actionName(payload);
     if (name === "SetStrafingThrust") {

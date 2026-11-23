@@ -1,10 +1,11 @@
 "use strict";
 
-// Exact369 frontier/base_building/common/build/util.pyc
-// _CREATION_SHIP_BUILD_RECIPES, resolved through exact369 invconst constants.
+// _CREATION_SHIP_BUILD_RECIPES in frontier/base_building/common/build/util.pyc,
+// resolved through inventorycommon/const.pyc. Builds 3693609 and 3712181
+// declare the same hull IDs, depot IDs and material costs.
 // These are Creation construction depots, distinct from smartDeployable assemblies.
 // Evidence: docs/client-builds/E6C7mc-Stillness-3693609/creation-ship-build-evidence.json
-// util SHA256: 7d2b7f1d14fcff19488430f5df1941130ae9e6a6fa3021d43da3525c0f08e1b6
+// 3712181 util SHA256: 0f20f22f02b066ea956751429b6a5af4e3ff0e70f01d3c1150f823eaed6e2f8b
 const RECIPES = Object.freeze({
   97520: Object.freeze({ siteTypeID: 96050, cost: Object.freeze({ 98214: 30, 98376: 3, 98210: 18, 98381: 1 }) }),
   95276: Object.freeze({ siteTypeID: 97511, cost: Object.freeze({ 98214: 300, 98376: 10, 98210: 60, 98381: 2, 98176: 4 }) }),
@@ -12,8 +13,13 @@ const RECIPES = Object.freeze({
   98324: Object.freeze({ siteTypeID: 98461, cost: Object.freeze({ 98214: 1500, 98376: 50, 98210: 300, 98381: 4, 98176: 16, 98185: 20 }) }),
 });
 
+function supportsCreationShipConstruction(clientBuild) {
+  return clientBuild === 3693609 || clientBuild === 3712181;
+}
+
 function getCreationShipBuildDefinition(typeID) {
-  if (Number(require("../../config").clientBuild) !== 3693609) return null;
+  const clientBuild = Number(require("../../config").clientBuild);
+  if (!supportsCreationShipConstruction(clientBuild)) return null;
   const recipe = RECIPES[Number(typeID)];
   if (!recipe) return null;
   const inventory = require("../inventory/itemStore");
@@ -30,6 +36,7 @@ function getCreationShipBuildDefinition(typeID) {
       })) return null;
   return {
     kind: "creation-ship",
+    clientBuild,
     // Existing construction-site state uses assemblyTypeID as its target key.
     // This is never inserted into the assembly definition registry.
     assemblyTypeID: Number(typeID),
@@ -40,4 +47,4 @@ function getCreationShipBuildDefinition(typeID) {
   };
 }
 
-module.exports = { getCreationShipBuildDefinition };
+module.exports = { getCreationShipBuildDefinition, supportsCreationShipConstruction };

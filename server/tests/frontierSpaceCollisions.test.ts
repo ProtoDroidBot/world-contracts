@@ -13,6 +13,7 @@ const {
   getStaticBallFlags,
 } = require("../src/space/destiny/stream/staticBallTail");
 const {
+  findEntityOverlapRecoveryPosition,
   findSweptWeaponOccluder,
   findWeaponLineOccluder,
   resolveEntityMovementCollision,
@@ -351,6 +352,51 @@ test("co-located Lagrange markers do not eject ships from station undock range",
     null,
   );
   assert.deepEqual(ship.position, spawnState.position);
+});
+
+test("login overlap recovery uses solid primitives and ignores tangency", () => {
+  const structure = {
+    itemID: 2001,
+    kind: "structure",
+    radius: 100,
+    position: { x: 0, y: 0, z: 0 },
+    collisionID: -1,
+    collisionProfile: {
+      boundingRadius: 100,
+      balls: [
+        { center: { x: 10, y: 0, z: 0 }, radius: 8 },
+        { center: { x: 20, y: 0, z: 0 }, radius: 5 },
+      ],
+    },
+  };
+  const scene = { staticEntities: [structure] };
+  const ship = buildShip({ radius: 2, position: { x: 30, y: 0, z: 0 } });
+  assert.equal(findEntityOverlapRecoveryPosition(ship, scene), null);
+
+  ship.position = { x: 0, y: 0, z: 0 };
+  assert.equal(findEntityOverlapRecoveryPosition(ship, scene), null);
+
+  // The first ball is tangent here and the second ball has positive penetration.
+  ship.position = { x: 20, y: 0, z: 0 };
+  const recovered = findEntityOverlapRecoveryPosition(ship, scene);
+  assert.ok(recovered.x > 27 && recovered.x < 28);
+  assert.deepEqual(ship.position, { x: 20, y: 0, z: 0 });
+  assert.equal(findEntityOverlapRecoveryPosition({ ...ship, position: recovered }, scene), null);
+});
+
+test("login overlap recovery clears both solids when local corrections oscillate", () => {
+  const ship = buildShip({ radius: 2, position: { x: 0, y: 0, z: 0 } });
+  const staticEntities = [-8, 8].map((x, index) => ({
+    itemID: 2001 + index,
+    kind: "station",
+    position: { x, y: 0, z: 0 },
+    radius: 10,
+  }));
+  const scene = { staticEntities };
+  const recovered = findEntityOverlapRecoveryPosition(ship, scene);
+  assert.ok(recovered);
+  assert.ok(Math.hypot(recovered.x, recovered.y, recovered.z) < 13);
+  assert.equal(findEntityOverlapRecoveryPosition({ ...ship, position: recovered }, scene), null);
 });
 
 test("server swept-sphere collision prevents tunneling through an object", () => {

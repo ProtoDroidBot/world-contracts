@@ -3,6 +3,7 @@ Object.defineProperty(exports, "__esModule", { value: true });
 const path = require("path");
 const BaseService = require(path.join(__dirname, "../baseService"));
 const log = require(path.join(__dirname, "../../utils/logger"));
+const { usesFrontierNativeDestinyWireProfile } = require("../../space/destiny/stream/frontier3693609WireProfile");
 const { throwWrappedObject, } = require(path.join(__dirname, "../../common/machoErrors"));
 const { buildCreationDiagnostic, buildCreationSnapshot, normalizePositiveInteger, resolveSessionCharacterID, } = require(path.join(__dirname, "./creationCompatibility"));
 const { buildDict, buildList, currentFileTime, unwrapMarshalValue, } = require(path.join(__dirname, "../_shared/serviceHelpers"));
@@ -398,9 +399,11 @@ class CreationService extends BaseService {
         const [requestedItemID] = unpackArgs(args);
         const owned = resolveOwnedCreationItem(requestedItemID, session);
         const config = require("../../config");
-        if (Number(config.clientBuild) === 3693609 &&
-            String(config.clientCompatibilityProfile).trim().toLowerCase() === "frontier") {
-            // Exact369 menuFunctions.Board uses take_command as its session-change
+        if (usesFrontierNativeDestinyWireProfile({
+            compatibilityProfile: config.clientCompatibilityProfile,
+            clientBuild: config.clientBuild,
+        })) {
+            // The native Frontier Board menu uses take_command as its session-change
             // callback. An ownership acknowledgement never changes the native ego.
             // Keep all boarding authority (grid, range, occupancy and handoff) in
             // the same transition used by ship.Board.

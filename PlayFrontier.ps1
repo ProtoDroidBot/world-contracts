@@ -60,9 +60,10 @@ function Invoke-WithFrontierClientEnvironment {
 }
 $WindowsRoot = Join-Path $env:LOCALAPPDATA 'EveJS-Frontier\windows'
 if (-not $StagedRoot) {
-    $StagedRoot = if ($Build -eq '3693609') {
-        Join-Path $RepoRoot "_local\frontier-client-stage\$Build"
-    } else { Join-Path $WindowsRoot "staged-client\$Build" }
+    $StagedRoot = Get-FrontierDefaultStageRoot -RepoRoot $RepoRoot -Build ([int]$Build)
+}
+if ($Build -eq '3712181' -and -not $PSBoundParameters.ContainsKey('SettingsProfile')) {
+    $SettingsProfile = 'EveJSFrontier3712181'
 }
 $StagedRoot = [IO.Path]::GetFullPath($StagedRoot)
 $marker = Read-FrontierStageMarker -StageRoot $StagedRoot -ExpectedBuild ([int]$Build)

@@ -72,7 +72,7 @@ bridge configuration automatically for the selected build. The manual
 Stillness 3712181 now has exact client discovery, a verified 949-file protobuf
 export, and a selectable `frontier-3712181` server identity. Digital Chemistry
 supports the target's 205 facility-assigned recipes through ship modules and
-smart assemblies. Windows client staging and native login are pending. [Port status and commands](docs/FRONTIER_BUILD_3712181_PORT_PLAN.md)
+smart assemblies. The 3712181 game database and Windows client stage are prepared. Native login is pending. [Port status and commands](docs/FRONTIER_BUILD_3712181_PORT_PLAN.md)
 
 The [3693609 port plan](docs/FRONTIER_BUILD_3693609_PORT_PLAN.md) covers the supplied
 Stillness cycle-7 client, exact-build staging and protocol work, target catalogs,

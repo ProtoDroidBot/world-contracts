@@ -261,32 +261,46 @@ function Remove-OwnedStage {
     Remove-Item -LiteralPath $StageRoot -Recurse -Force
 }
 
-Assert-NoReparsePathChain -Path $StagingBase
+if ($Build -eq 3712181 -and -not $SourceRoot) {
+    $workspaceClient = Join-Path $RepoRoot 'clientbuilds\EF-3712181\EVE Frontier\stillness'
+    if (Test-Path -LiteralPath $workspaceClient -PathType Container) { $SourceRoot = $workspaceClient }
+}
 $client = Invoke-FrontierDiscovery -RepoRoot $RepoRoot -SourceRoot $SourceRoot -Build $Build
 $Build = [int]$client.metadata.build
-if ($Build -eq 3693609) {
-    if (-not $PSBoundParameters.ContainsKey('StagingBase')) {
-        $StagingBase = [IO.Path]::GetFullPath((Join-Path $RepoRoot '_local\frontier-client-stage'))
-        Assert-NoReparsePathChain -Path $StagingBase
-    }
+$StageRoot = if ($PSBoundParameters.ContainsKey('StagingBase')) {
+    [IO.Path]::GetFullPath((Join-Path $StagingBase ([string]$Build)))
+} else {
+    [IO.Path]::GetFullPath((Get-FrontierDefaultStageRoot -RepoRoot $RepoRoot -Build $Build))
+}
+$StagingBase = Split-Path -Parent $StageRoot
+if ($Build -in @(3693609, 3712181)) {
     if ($PSBoundParameters.ContainsKey('CopyResFiles') -and -not $CopyResFiles) {
-        throw 'Build 3693609 staging requires a copied ResFiles cache for source isolation.'
+        throw "Build $Build staging requires a copied ResFiles cache for source isolation."
     }
     $CopyResFiles = $true
 }
 $SourceBuild = [IO.Path]::GetFullPath([string]$client.buildRoot)
 $SourceResFiles = [IO.Path]::GetFullPath([string]$client.resFilesRoot)
 $NativeBlue = [string]$client.nativeBlueName
-$StageRoot = [IO.Path]::GetFullPath((Join-Path $StagingBase ([string]$Build)))
 $MarkerPath = Join-Path $StageRoot '.evejs-frontier-stage.json'
 Assert-NoReparsePathChain -Path $StageRoot
+foreach ($inputRoot in @($SourceBuild, $SourceResFiles)) {
+    if ((Test-FrontierSamePath $StageRoot $inputRoot) -or
+        (Test-FrontierContainedPath $StageRoot $inputRoot) -or
+        (Test-FrontierContainedPath $inputRoot $StageRoot)) {
+        throw "Stage path overlaps a source input: $StageRoot"
+    }
+}
 $stageExists = Test-Path -LiteralPath $StageRoot
 if ($stageExists -and -not (Test-Path -LiteralPath $StageRoot -PathType Container)) {
     throw "Frontier stage path exists but is not a directory: $StageRoot"
 }
 $existingMarker = $null
 $stageMatchesSelectedSource = $false
-if ($stageExists) {
+$emptyNamedStage = $stageExists -and $Build -eq 3712181 -and
+    [IO.Path]::GetFileName($StageRoot) -eq 'EF-Staging-3712181' -and
+    -not (Get-ChildItem -LiteralPath $StageRoot -Force | Select-Object -First 1)
+if ($stageExists -and -not $emptyNamedStage) {
     $existingMarker = Get-ValidatedStageMarker -StageRoot $StageRoot `
         -ExpectedBuild $Build
     $recordedResFilesTarget = if ($existingMarker.resFiles.mode -eq 'junction') {
@@ -478,10 +492,15 @@ if ($existingMarker) {
         }
         Assert-NoReparsePathChain -Path $StagingBase -RequireLeafDirectory
         Assert-NoReparsePathChain -Path $StageRoot
+        if ($emptyNamedStage -and (Test-Path -LiteralPath $StageRoot -PathType Container)) {
+            # Only the pre-existing empty target can be replaced. The nonrecursive
+            # delete fails if anything has been added to it during the copy.
+            [IO.Directory]::Delete($StageRoot, $false)
+        }
         if (Test-Path -LiteralPath $StageRoot) {
             throw "Refusing to replace a stage path that appeared during initialization: $StageRoot"
         }
-        Move-Item -LiteralPath $initializing -Destination $StageRoot
+        [IO.Directory]::Move($initializing, $StageRoot)
     }
     catch {
         if (Test-Path -LiteralPath $initializing) {

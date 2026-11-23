@@ -9,7 +9,7 @@ const { MINI_GEOMETRY_FLAG_MASK, appendMiniGeometrySections, getEntityMiniGeomet
 const { buildVector, normalizeVector, pushBigInt64, pushDouble, pushFloat, pushInt32, pushUInt8, toFiniteNumber, toInt32, } = require("./primitives");
 const { ENTITY_TYPE, } = require("../../entityConstants");
 const { resolveEntityCollisionPresentation, } = require("../collision/collisionBundle");
-const { usesFrontier3693609WireProfile } = require("./frontier3693609WireProfile");
+const { usesFrontierNativeDestinyWireProfile } = require("./frontier3693609WireProfile");
 const { isCustomStrafingDisabled } = require("../../../services/ship/strafeCompatibility");
 const FREE_MODE_BY_NAME = Object.freeze({
     GOTO: BALL_MODE.GOTO,
@@ -440,7 +440,7 @@ function appendFrontierCommonBallTail(chunks, entity, options = {}) {
 function appendFrontierFreeBallConfiguration(chunks, entity, options = {}) {
     // Native defaults for dynamical orientation and individual warp factors.
     pushFloat(chunks, Math.max(0, toFiniteNumber(entity && entity.maxAngularSpeed, 0)));
-    const angularVelocity = usesFrontier3693609WireProfile(options)
+    const angularVelocity = usesFrontierNativeDestinyWireProfile(options)
         ? buildVector(entity && (entity.newAngularVelocity || entity.angularVelocity))
         : { x: 0, y: 0, z: 0 };
     pushDouble(chunks, angularVelocity.x);
@@ -464,7 +464,7 @@ function appendFrontierModeData(chunks, entity, mode, options = {}) {
         case BALL_MODE.ORBIT: {
             pushBigInt64(chunks, getEntityFollowID(entity));
             pushFloat(chunks, getEntityFollowRange(entity));
-            if (!usesFrontier3693609WireProfile(options)) {
+            if (!usesFrontierNativeDestinyWireProfile(options)) {
                 const targetPoint = getShipTargetPoint(entity);
                 pushDouble(chunks, targetPoint.x);
                 pushDouble(chunks, targetPoint.y);
@@ -494,24 +494,24 @@ function appendFrontierModeData(chunks, entity, mode, options = {}) {
             throw new Error(`Frontier Destiny mode ${mode} is not encoded yet`);
     }
 }
-function requireSupportedFrontier3693609ConvexMesh(entity, options) {
-    if (usesFrontier3693609WireProfile(options) &&
+function requireSupportedFrontierConvexMesh(entity, options) {
+    if (usesFrontierNativeDestinyWireProfile(options) &&
         entity && entity.convexCollisionID !== undefined && entity.convexCollisionID !== null &&
         Number(entity.convexCollisionID) !== 0) {
         // A nonzero native mesh ID adds a second, conditional 32-byte quaternion.
         // Keep the validated zero-mesh bootstrap explicit until that path is ported.
-        throw new RangeError("3693609 convex collision mesh serialization requires convexCollisionID zero");
+        throw new RangeError("Frontier convex collision mesh serialization requires convexCollisionID zero");
     }
 }
 function encodeFrontierRigidBall(entity, options = {}) {
-    requireSupportedFrontier3693609ConvexMesh(entity, options);
+    requireSupportedFrontierConvexMesh(entity, options);
     const chunks = [];
     const position = buildVector(entity && entity.position);
     const mode = getStaticBallMode(entity);
-    if (usesFrontier3693609WireProfile(options) && mode !== BALL_MODE.RIGID) {
+    if (usesFrontierNativeDestinyWireProfile(options) && mode !== BALL_MODE.RIGID) {
         // Native mass/cloak/ownership fields are conditional on non-RIGID mode,
         // independently of IS_FREE. This static encoder implements RIGID only.
-        throw new RangeError("3693609 non-free Destiny entities require RIGID mode");
+        throw new RangeError("Frontier non-free Destiny entities require RIGID mode");
     }
     const miniGeometryFlags = getEntityMiniGeometryFlags(entity);
     pushBigInt64(chunks, requireEntityID(entity && entity.itemID, "Destiny ball itemID"));
@@ -535,7 +535,7 @@ function encodeFrontierRigidBall(entity, options = {}) {
 }
 function encodeFrontierFreeBall(entity, options = {}) {
     const encodedEntity = buildAddBallsBootstrapEntity(entity, options);
-    requireSupportedFrontier3693609ConvexMesh(encodedEntity, options);
+    requireSupportedFrontierConvexMesh(encodedEntity, options);
     const chunks = [];
     const position = buildVector(encodedEntity && encodedEntity.position);
     const velocity = buildVector(encodedEntity && encodedEntity.velocity);
@@ -555,9 +555,9 @@ function encodeFrontierFreeBall(entity, options = {}) {
     pushDouble(chunks, resolveDestinyPhysicalMass(encodedEntity, fallbackMass));
     pushUInt8(chunks, getEntityCloakMode(encodedEntity));
     appendFreeBallOwnershipHeader(chunks, encodedEntity);
-    const target3693609 = usesFrontier3693609WireProfile(options);
-    if (target3693609) {
-        // The exact 3693609 native field registry includes this on free balls too.
+    const usesReplicatedBallFields = usesFrontierNativeDestinyWireProfile(options);
+    if (usesReplicatedBallFields) {
+        // These clients include this field on free balls too.
         pushInt32(chunks, toInt32(encodedEntity.convexCollisionID, 0));
     }
     pushFloat(chunks, toFiniteNumber(encodedEntity.maxVelocity, 0));
@@ -566,7 +566,7 @@ function encodeFrontierFreeBall(entity, options = {}) {
     pushDouble(chunks, velocity.z);
     pushFloat(chunks, toFiniteNumber(encodedEntity.inertia, 1));
     pushFloat(chunks, toFiniteNumber(encodedEntity.speedFraction, 0));
-    if (target3693609) {
+    if (usesReplicatedBallFields) {
         const disabled = isCustomStrafingDisabled(options);
         const thrust = disabled ? { x: 0, y: 0, z: 0 }
             : buildVector(encodedEntity.manualStrafingThrust || encodedEntity.strafingThrust);
@@ -586,7 +586,7 @@ function encodeFrontierFreeBall(entity, options = {}) {
         pushDouble(chunks, angularVelocity.z);
     }
     appendFrontierFreeBallConfiguration(chunks, encodedEntity, options);
-    if (target3693609)
+    if (usesReplicatedBallFields)
         pushFloat(chunks, toFiniteNumber(encodedEntity.brakeForce, 0));
     pushUInt8(chunks, 0xff);
     appendFrontierModeData(chunks, encodedEntity, mode, options);

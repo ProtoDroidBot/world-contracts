@@ -79,6 +79,16 @@ log.line();
 database.preloadAll();
 log.line();
 
+// The 3712181 client requests system detail as it enters the character session.
+// Validate and index its full exploration artifact before accepting connections.
+if (Number(config.clientBuild) === 3712181 && process.env.EVEJS_EXPLORATION_WORLD_PATH) {
+  const { getConfiguredExplorationWorld } = require("./src/services/frontier/explorationWorld");
+  const startedAt = Date.now();
+  const world = getConfiguredExplorationWorld();
+  log.info(`[Exploration] Loaded ${world.systems.size} systems in ${Date.now() - startedAt}ms`);
+  log.line();
+}
+
 // Recreate any canonical fixtures (bootstrap characters, the player
 // corporation 98000000 and its alliance 99000000) that a pruned or
 // regenerated local database may be missing. Idempotent.

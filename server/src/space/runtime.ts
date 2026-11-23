@@ -607,6 +607,7 @@ const {
   createDestinyMovementSimulator,
 } = require(path.join(__dirname, "./destiny/simulation/movement.js"));
 const {
+  findEntityOverlapRecoveryPosition,
   findSweptWeaponOccluder,
   findWeaponLineOccluder,
   isEntityCollisionMover,
@@ -8293,6 +8294,19 @@ function normalizeLegacyStationState(entity) {
 
   snapShipToStationPerimeter(entity, station);
   return true;
+}
+
+function findShipAttachRelocation(scene, entity, options: Record<string, any>) {
+  if (options.restoreSavedPosition === true) {
+    return findEntityOverlapRecoveryPosition(entity, scene);
+  }
+
+  const resumeClearance = resolveCollisionSafeScenePosition(scene, entity, {
+    entityRadiusMeters: entity.radius,
+    clearanceMeters: 100,
+    excludeEntityIDs: [entity.itemID],
+  });
+  return resumeClearance.relocated === true ? resumeClearance.position : null;
 }
 
 function logWarpDebug(event, entity, extra: Record<string, any> = {}) {
@@ -39023,7 +39037,10 @@ class SolarSystemScene {
       shipEntity.pendingWarp = null;
       shipEntity.targetEntityID = null;
     }
-    if (options.skipLegacyStationNormalization !== true) {
+    if (
+      options.restoreSavedPosition !== true &&
+      options.skipLegacyStationNormalization !== true
+    ) {
       normalizeLegacyStationState(shipEntity);
     }
     if (options.spawnStopped) {
@@ -39036,14 +39053,10 @@ class SolarSystemScene {
       );
     }
 
-    const resumeClearance = resolveCollisionSafeScenePosition(this, shipEntity, {
-      entityRadiusMeters: shipEntity.radius,
-      clearanceMeters: 100,
-      excludeEntityIDs: [shipEntity.itemID],
-    });
-    if (resumeClearance.relocated === true) {
-      shipEntity.position = cloneVector(resumeClearance.position);
-      shipEntity.targetPoint = cloneVector(resumeClearance.position);
+    const resumePosition = findShipAttachRelocation(this, shipEntity, options);
+    if (resumePosition) {
+      shipEntity.position = cloneVector(resumePosition);
+      shipEntity.targetPoint = cloneVector(resumePosition);
       resetEntityMotion(shipEntity);
       log.info(
         `[SpaceRuntime] Relocated ship=${shipEntity.itemID} to a collision-safe resume ` +
@@ -39319,7 +39332,10 @@ class SolarSystemScene {
       entity.pendingWarp = null;
       entity.targetEntityID = null;
     }
-    if (options.skipLegacyStationNormalization !== true) {
+    if (
+      options.restoreSavedPosition !== true &&
+      options.skipLegacyStationNormalization !== true
+    ) {
       normalizeLegacyStationState(entity);
     }
     if (options.spawnStopped) {
@@ -39331,14 +39347,10 @@ class SolarSystemScene {
         options.speedFraction ?? 1,
       );
     }
-    const resumeClearance = resolveCollisionSafeScenePosition(this, entity, {
-      entityRadiusMeters: entity.radius,
-      clearanceMeters: 100,
-      excludeEntityIDs: [entity.itemID],
-    });
-    if (resumeClearance.relocated === true) {
-      entity.position = cloneVector(resumeClearance.position);
-      entity.targetPoint = cloneVector(resumeClearance.position);
+    const resumePosition = findShipAttachRelocation(this, entity, options);
+    if (resumePosition) {
+      entity.position = cloneVector(resumePosition);
+      entity.targetPoint = cloneVector(resumePosition);
       resetEntityMotion(entity);
       log.info(
         `[SpaceRuntime] Relocated boarded ship=${entity.itemID} to a collision-safe ` +

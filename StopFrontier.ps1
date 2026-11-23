@@ -50,15 +50,11 @@ $DappEntry = [IO.Path]::GetFullPath((Join-Path $DappRoot 'scripts\serve.mjs'))
 $WindowsRoot = [IO.Path]::GetFullPath(
     (Join-Path $env:LOCALAPPDATA 'EveJS-Frontier\windows')
 )
-$DefaultStageBase = [IO.Path]::GetFullPath((Join-Path $WindowsRoot 'staged-client'))
-if ($Build -eq '3693609') {
-    $DefaultStageBase = [IO.Path]::GetFullPath((Join-Path $RepoRoot '_local\frontier-client-stage'))
-}
 if (-not $StagedRoot) {
-    $StagedRoot = Join-Path $DefaultStageBase $Build
+    $StagedRoot = Get-FrontierDefaultStageRoot -RepoRoot $RepoRoot -Build ([int]$Build)
 }
 $ExpectedStageRoot = [IO.Path]::GetFullPath($StagedRoot)
-if ([IO.Path]::GetFileName($ExpectedStageRoot.TrimEnd('\', '/')) -ne $Build) {
+if (-not (Test-FrontierStageName $ExpectedStageRoot ([int]$Build))) {
     throw "Staged client root is not build-numbered for build ${Build}: $ExpectedStageRoot"
 }
 $ClientPidMarker = [IO.Path]::GetFullPath(

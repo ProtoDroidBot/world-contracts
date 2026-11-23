@@ -3268,11 +3268,12 @@ function completeConstruction(itemID, options = {}) {
 function getCompletedCreationBuildDefinition(item) {
     if (!item || readConstructionState(item))
         return null;
+    const { getCreationShipBuildDefinition, supportsCreationShipConstruction } = require("./creationShipBuildRecipes3693609");
     const receipt = parseCustomInfo(item.customInfo).evejsFrontierCreationBuild;
-    if (receipt?.version !== 1 || receipt.build !== 3693609 ||
+    if (receipt?.version !== 1 || !supportsCreationShipConstruction(receipt.build) ||
         Number(receipt.targetTypeID) !== Number(item.typeID) || !(Number(receipt.completedAtMs) > 0))
         return null;
-    const definition = require("./creationShipBuildRecipes3693609").getCreationShipBuildDefinition(item.typeID);
+    const definition = getCreationShipBuildDefinition(item.typeID);
     if (!definition || Number(receipt.constructionSiteTypeID) !== definition.constructionSiteTypeID ||
         Number(item.categoryID) !== 6 || Number(item.groupID) !== 5128)
         return null;
@@ -3290,7 +3291,7 @@ function completeCreationShipConstruction(item, state, definition, options) {
     const completed = itemStore.consumeInventoryItemsAndUpdateItem(materialPlan, item.itemID, current => {
         const info = parseCustomInfo(current.customInfo);
         delete info[CONSTRUCTION_INFO_KEY];
-        info.evejsFrontierCreationBuild = { version: 1, build: 3693609, targetTypeID: definition.assemblyTypeID,
+        info.evejsFrontierCreationBuild = { version: 1, build: definition.clientBuild, targetTypeID: definition.assemblyTypeID,
             constructionSiteTypeID: definition.constructionSiteTypeID, completedAtMs: Date.now() };
         return { ...current, typeID: definition.assemblyTypeID, itemName: metadata.name,
             spaceRadius: null, customInfo: JSON.stringify(info) };

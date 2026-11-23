@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import configparser
 import datetime
 import hashlib
 import json
@@ -15,7 +16,10 @@ import stat
 import struct
 import subprocess
 import sys
+import tempfile
 import uuid
+import prepare_frontier_xmpp_port_3693609 as xmpp_port_adapter
+import prepare_frontier_strafe_input_3693609 as strafe_input_adapter
 
 
 SCRIPT_DIR = Path(__file__).resolve().parent
@@ -32,6 +36,8 @@ DEFAULT_GATEWAY_LEAF = (
 CERTIFICATE_VERIFIER = SCRIPT_DIR / "verify-frontier-certificates.mjs"
 DOCKING_PATCHER = SCRIPT_DIR / "patch_frontier_docking.py"
 FEATURE_PATCHER = SCRIPT_DIR / "patch_frontier_features.py"
+STATION_CACHE_PATCHER = SCRIPT_DIR / "patch_3712181_station_cache.py"
+DAPP_CONFIG_PATCHER = SCRIPT_DIR / "patch_3712181_dapp_config.py"
 INDUSTRY_STORAGE_PATCHER = SCRIPT_DIR / "patch_frontier_industry_storage.py"
 MAP_VIEW_PATCHER = SCRIPT_DIR / "patch_frontier_map_view.py"
 FITTING_COMPATIBILITY_PATCHER = SCRIPT_DIR / "patch_frontier_fitting.py"
@@ -730,114 +736,103 @@ def run_python_patcher(script: Path, archive: Path, build: int, check: bool) -> 
     return lines[-1]
 
 
+def _code_patch_adapter(key, script, label, states, write_states=("source",),
+                        *, fixed_state=None, partial_error=None):
+    return {"key": key, "script": script, "label": label, "states": frozenset(states),
+            "writeStates": frozenset(write_states), "fixedState": fixed_state,
+            "partialError": partial_error}
+
+
+# Portable dispatch and state policy live here. Exact member hashes and the
+# build-specific changes remain in the individual patcher profiles.
+CODE_PATCH_ADAPTERS = {
+    "docking": _code_patch_adapter("docking", DOCKING_PATCHER, "station-docking", ("source", "patched")),
+    "nativeDocking": _code_patch_adapter("docking", DOCKING_PATCHER, "station-docking", ("native",),
+                                         (), fixed_state="native"),
+    "features": _code_patch_adapter("features", FEATURE_PATCHER, "Frontier-feature", ("source", "patched", "partial"),
+                                    partial_error="code.ccp contains a partial Frontier feature patch."),
+    "stationCache": _code_patch_adapter("stationCache", STATION_CACHE_PATCHER, "station cache", ("source", "patched")),
+    "dappConfig": _code_patch_adapter("dappConfig", DAPP_CONFIG_PATCHER, "dApp configuration", ("source", "patched")),
+    "industryStorage": _code_patch_adapter("industryStorage", INDUSTRY_STORAGE_PATCHER, "Industry storage adapter",
+        ("source", "patched", "outdated", "partial"), ("source", "outdated"),
+        partial_error="code.ccp contains a partial Industry storage adapter."),
+    "mapViewLifecycle": _code_patch_adapter("mapViewLifecycle", MAP_VIEW_PATCHER, "map-view lifecycle", ("source", "patched")),
+    "fittingCompatibility": _code_patch_adapter("fittingCompatibility", FITTING_COMPATIBILITY_PATCHER, "fitting compatibility",
+        ("source", "patched", "outdated"), ("source", "outdated")),
+    "inventoryView": _code_patch_adapter("inventoryView", INVENTORY_VIEW_PATCHER, "inventory-view compatibility",
+        ("source", "patched", "outdated", "partial"), ("source", "outdated"),
+        partial_error="code.ccp contains a partial inventory-view adapter."),
+    "collisionVfx": _code_patch_adapter("collisionVfx", COLLISION_VFX_PATCHER, "collision VFX",
+        ("source", "patched", "outdated"), ("source", "outdated")),
+    "asteroidVisualScale": _code_patch_adapter("asteroidVisualScale", ASTEROID_VISUAL_SCALE_PATCHER, "asteroid visual-scale",
+        ("source", "patched", "outdated"), ("source", "outdated")),
+    "creationTransform": _code_patch_adapter("creationTransform", CREATION_TRANSFORM_PATCHER, "Creation transform",
+        ("source", "patched", "outdated"), ("source", "outdated")),
+    "dungeonPropHologram": _code_patch_adapter("dungeonPropHologram", DUNGEON_PROP_HOLOGRAM_PATCHER, "dungeon hologram",
+        ("source", "patched", "outdated"), ("source", "outdated")),
+    "physicsGun": _code_patch_adapter("physicsGun", PHYSICS_GUN_PATCHER, "Physics Gun",
+        ("source", "patched", "outdated"), ("source", "outdated")),
+    "turretTracking": _code_patch_adapter("turretTracking", TURRET_TRACKING_PATCHER, "turret tracking",
+        ("source", "patched", "outdated"), ("source", "outdated")),
+}
+
+_BASE_CODE_PATCHES = ("docking", "features")
+_3712181_UPGRADE_PATCHES = ("stationCache", "dappConfig")
+_3712181_CODE_PATCHES = (*_BASE_CODE_PATCHES, *_3712181_UPGRADE_PATCHES)
+_3502403_CHECK_PATCHES = (*_BASE_CODE_PATCHES, "industryStorage", "mapViewLifecycle", "fittingCompatibility",
+    "inventoryView", "collisionVfx", "asteroidVisualScale", "creationTransform", "dungeonPropHologram", "physicsGun", "turretTracking")
+_3502403_WRITE_PATCHES = (*_BASE_CODE_PATCHES, "industryStorage", "mapViewLifecycle", "fittingCompatibility",
+    "turretTracking", "inventoryView", "collisionVfx", "asteroidVisualScale", "creationTransform", "dungeonPropHologram", "physicsGun")
+
+# Each entry supplies inspection and mutation order separately. A build is
+# admitted explicitly; branch names and numeric ordering never select patches.
+CODE_PATCH_PLANS = {
+    2703993: (("nativeDocking", "features"), ("features",)),
+    3467658: (_BASE_CODE_PATCHES, _BASE_CODE_PATCHES),
+    3474408: (_BASE_CODE_PATCHES, _BASE_CODE_PATCHES),
+    3488090: (_BASE_CODE_PATCHES, _BASE_CODE_PATCHES),
+    3502403: (_3502403_CHECK_PATCHES, _3502403_WRITE_PATCHES),
+    3640684: (_BASE_CODE_PATCHES, _BASE_CODE_PATCHES),
+    3693609: (_BASE_CODE_PATCHES, _BASE_CODE_PATCHES),
+    3712181: (_3712181_CODE_PATCHES, _3712181_CODE_PATCHES),
+}
+
+
+def _resolve_code_patch_plan(build):
+    if type(build) is not int or build not in CODE_PATCH_PLANS:
+        raise FrontierWindowsError(f"No exact client code patch plan is registered for build {build}.")
+    checks, writes = CODE_PATCH_PLANS[build]
+    return (tuple(CODE_PATCH_ADAPTERS[name] for name in checks),
+            tuple(CODE_PATCH_ADAPTERS[name] for name in writes))
+
+
 def code_patch_states(archive: Path, build: int) -> dict:
-    docking = run_python_patcher(DOCKING_PATCHER, archive, build, check=True)
-    features = run_python_patcher(FEATURE_PATCHER, archive, build, check=True)
-    if docking not in {"source", "patched"}:
-        raise FrontierWindowsError(f"Unexpected station-docking state: {docking}")
-    if features not in {"source", "patched", "partial"}:
-        raise FrontierWindowsError(f"Unexpected Frontier-feature state: {features}")
-    states = {"docking": docking, "features": features}
-    if build == 3502403:
-        industry = run_python_patcher(INDUSTRY_STORAGE_PATCHER, archive, build, check=True)
-        if industry not in {"source", "patched", "outdated", "partial"}:
-            raise FrontierWindowsError(f"Unexpected Industry storage adapter state: {industry}")
-        states["industryStorage"] = industry
-        map_view = run_python_patcher(MAP_VIEW_PATCHER, archive, build, check=True)
-        if map_view not in {"source", "patched"}:
-            raise FrontierWindowsError(f"Unexpected map-view lifecycle state: {map_view}")
-        states["mapViewLifecycle"] = map_view
-        fitting = run_python_patcher(FITTING_COMPATIBILITY_PATCHER, archive, build, check=True)
-        if fitting not in {"source", "patched", "outdated"}:
-            raise FrontierWindowsError(f"Unexpected fitting compatibility state: {fitting}")
-        states["fittingCompatibility"] = fitting
-        inventory_view = run_python_patcher(INVENTORY_VIEW_PATCHER, archive, build, check=True)
-        if inventory_view not in {"source", "patched", "outdated", "partial"}:
-            raise FrontierWindowsError(f"Unexpected inventory-view compatibility state: {inventory_view}")
-        states["inventoryView"] = inventory_view
-        collision_vfx = run_python_patcher(COLLISION_VFX_PATCHER, archive, build, check=True)
-        if collision_vfx not in {"source", "patched", "outdated"}:
-            raise FrontierWindowsError(f"Unexpected collision VFX state: {collision_vfx}")
-        states["collisionVfx"] = collision_vfx
-        asteroid_visual_scale = run_python_patcher(
-            ASTEROID_VISUAL_SCALE_PATCHER, archive, build, check=True)
-        if asteroid_visual_scale not in {"source", "patched", "outdated"}:
-            raise FrontierWindowsError(
-                f"Unexpected asteroid visual-scale state: {asteroid_visual_scale}")
-        states["asteroidVisualScale"] = asteroid_visual_scale
-        creation_transform = run_python_patcher(
-            CREATION_TRANSFORM_PATCHER, archive, build, check=True
-        )
-        if creation_transform not in {"source", "patched", "outdated"}:
-            raise FrontierWindowsError(
-                f"Unexpected Creation transform state: {creation_transform}"
-            )
-        states["creationTransform"] = creation_transform
-        dungeon_hologram = run_python_patcher(
-            DUNGEON_PROP_HOLOGRAM_PATCHER, archive, build, check=True
-        )
-        if dungeon_hologram not in {"source", "patched", "outdated"}:
-            raise FrontierWindowsError(f"Unexpected dungeon hologram state: {dungeon_hologram}")
-        states["dungeonPropHologram"] = dungeon_hologram
-        physics_gun = run_python_patcher(PHYSICS_GUN_PATCHER, archive, build, check=True)
-        if physics_gun not in {"source", "patched", "outdated"}:
-            raise FrontierWindowsError(f"Unexpected Physics Gun state: {physics_gun}")
-        states["physicsGun"] = physics_gun
-        turret_tracking = run_python_patcher(TURRET_TRACKING_PATCHER, archive, build, check=True)
-        if turret_tracking not in {"source", "patched", "outdated"}:
-            raise FrontierWindowsError(f"Unexpected turret tracking state: {turret_tracking}")
-        states["turretTracking"] = turret_tracking
+    checks, _writes = _resolve_code_patch_plan(build)
+    states = {}
+    for adapter in checks:
+        state = run_python_patcher(adapter["script"], archive, build, check=True)
+        if state not in adapter["states"]:
+            raise FrontierWindowsError(f"Unexpected {adapter['label']} state: {state}")
+        states[adapter["key"]] = state
     return states
 
 
 def expected_code_states(build: int, state: str) -> dict:
-    result = {"docking": state, "features": state}
-    if build == 3502403:
-        result["industryStorage"] = state
-        result["mapViewLifecycle"] = state
-        result["fittingCompatibility"] = state
-        result["inventoryView"] = state
-        result["collisionVfx"] = state
-        result["asteroidVisualScale"] = state
-        result["creationTransform"] = state
-        result["dungeonPropHologram"] = state
-        result["physicsGun"] = state
-        result["turretTracking"] = state
-    return result
+    checks, _writes = _resolve_code_patch_plan(build)
+    return {adapter["key"]: adapter["fixedState"] or state for adapter in checks}
 
 
 def patch_code_archive(archive: Path, build: int) -> dict:
+    checks, writes = _resolve_code_patch_plan(build)
     states = code_patch_states(archive, build)
-    if states["features"] == "partial":
-        raise FrontierWindowsError("code.ccp contains a partial Frontier feature patch.")
-    if states.get("industryStorage") == "partial":
-        raise FrontierWindowsError("code.ccp contains a partial Industry storage adapter.")
-    if states.get("inventoryView") == "partial":
-        raise FrontierWindowsError("code.ccp contains a partial inventory-view adapter.")
-    if states["docking"] == "source":
-        run_python_patcher(DOCKING_PATCHER, archive, build, check=False)
-    if states["features"] == "source":
-        run_python_patcher(FEATURE_PATCHER, archive, build, check=False)
-    if states.get("industryStorage") in {"source", "outdated"}:
-        run_python_patcher(INDUSTRY_STORAGE_PATCHER, archive, build, check=False)
-    if states.get("mapViewLifecycle") == "source":
-        run_python_patcher(MAP_VIEW_PATCHER, archive, build, check=False)
-    if states.get("fittingCompatibility") in {"source", "outdated"}:
-        run_python_patcher(FITTING_COMPATIBILITY_PATCHER, archive, build, check=False)
-    if states.get("turretTracking") in {"source", "outdated"}:
-        run_python_patcher(TURRET_TRACKING_PATCHER, archive, build, check=False)
-    if states.get("inventoryView") in {"source", "outdated"}:
-        run_python_patcher(INVENTORY_VIEW_PATCHER, archive, build, check=False)
-    if states.get("collisionVfx") in {"source", "outdated"}:
-        run_python_patcher(COLLISION_VFX_PATCHER, archive, build, check=False)
-    if states.get("asteroidVisualScale") in {"source", "outdated"}:
-        run_python_patcher(ASTEROID_VISUAL_SCALE_PATCHER, archive, build, check=False)
-    if states.get("creationTransform") in {"source", "outdated"}:
-        run_python_patcher(CREATION_TRANSFORM_PATCHER, archive, build, check=False)
-    if states.get("dungeonPropHologram") in {"source", "outdated"}:
-        run_python_patcher(DUNGEON_PROP_HOLOGRAM_PATCHER, archive, build, check=False)
-    if states.get("physicsGun") in {"source", "outdated"}:
-        run_python_patcher(PHYSICS_GUN_PATCHER, archive, build, check=False)
+    # Validate the complete selection before the first writer can mutate it.
+    for adapter in checks:
+        if states[adapter["key"]] == "partial":
+            raise FrontierWindowsError(adapter["partialError"] or
+                                       f"code.ccp contains a partial {adapter['label']} patch.")
+    for adapter in writes:
+        if states[adapter["key"]] in adapter["writeStates"]:
+            run_python_patcher(adapter["script"], archive, build, check=False)
     patched = code_patch_states(archive, build)
     if patched != expected_code_states(build, "patched"):
         raise FrontierWindowsError(f"code.ccp did not reach the exact patched state: {patched}")
@@ -856,7 +851,10 @@ def load_stage(stage_root: Path) -> tuple[Path, dict]:
         build = int(marker["build"])
     except (KeyError, TypeError, ValueError) as error:
         raise FrontierWindowsError("Stage marker has no valid numeric build.") from error
-    if build <= 0 or stage_root.name != str(build):
+    stage_names = {str(build)}
+    if build == 3712181:
+        stage_names.add("EF-Staging-3712181")
+    if build <= 0 or stage_root.name.casefold() not in {name.casefold() for name in stage_names}:
         raise FrontierWindowsError("Stage directory is not the marker-owned build-numbered path.")
     marker_stage = Path(str(marker.get("stagePath", "")))
     staging_base = Path(str(marker.get("stagingBase", "")))
@@ -867,8 +865,11 @@ def load_stage(stage_root: Path) -> tuple[Path, dict]:
     if not is_within(stage_root, staging_base):
         raise FrontierWindowsError("Stage path escapes its recorded staging base.")
     source_root = Path(str(marker.get("sourceRoot", "")))
-    if not source_root.is_dir() or is_within(source_root, staging_base):
+    if not source_root.is_absolute() or not source_root.is_dir():
         raise FrontierWindowsError("Stage marker sourceRoot is invalid or points into staging.")
+    source_root = source_root.resolve(strict=True)
+    if is_within(source_root, stage_root) or is_within(stage_root, source_root):
+        raise FrontierWindowsError("Stage marker sourceRoot overlaps staging.")
     native_name = str(marker.get("nativeBlue", ""))
     if native_name.lower() not in {"blue.dll", "blue.pyd"}:
         raise FrontierWindowsError("Stage marker nativeBlue name is invalid.")
@@ -1132,6 +1133,43 @@ def verify_start_ini(path: Path, build: int) -> None:
         raise FrontierWindowsError("Stage start.ini build does not match the marker.")
     if not app_match or app_match.group(1).strip().upper() != "FRONTIER":
         raise FrontierWindowsError("Stage start.ini is not an EVE Frontier client.")
+
+
+def verify_profile_sources(stage_root: Path, marker: dict, profile: dict) -> None:
+    """Enforce optional exact installation receipts in newer native profiles."""
+    identity = profile.get("clientIdentity")
+    if profile.get("sourceChannel") is not None and marker.get("sourceChannel") != profile["sourceChannel"]:
+        raise FrontierWindowsError("Stage source channel does not match the exact profile.")
+    if identity is not None:
+        metadata = configparser.ConfigParser(interpolation=None, strict=True)
+        try:
+            metadata.read_string((stage_root / "start.ini").read_text(encoding="utf-8-sig"))
+            for key, expected in identity.items():
+                if metadata.get("main", key, fallback=None) != str(expected):
+                    raise FrontierWindowsError(f"Stage start.ini does not match exact profile identity: {key}")
+        except (configparser.Error, UnicodeError) as error:
+            raise FrontierWindowsError(f"Invalid exact-profile start.ini: {error}") from error
+    if profile.get("isolation", {}).get("requireCopiedResources") is True:
+        if marker.get("resFiles", {}).get("mode") != "copy":
+            raise FrontierWindowsError("This exact profile requires an isolated copied ResFiles cache.")
+    if not profile.get("sourceFiles"):
+        return
+    source_root = Path(str(marker["sourceRoot"]))
+    for relative, expected in profile.get("sourceFiles", {}).items():
+        source = safe_relative_path(source_root, relative)
+        staged = safe_relative_path(stage_root, relative)
+        assert_no_reparse_ancestors(source_root, source)
+        assert_no_reparse_ancestors(stage_root, staged)
+        if (not source.is_file() or source.stat().st_size != int(expected["size"])
+                or sha256_file(source) != expected["sha256"]):
+            raise FrontierWindowsError(f"Official client differs from exact profile receipt: {relative}")
+        if staged.is_file() and os.path.samefile(source, staged):
+            raise FrontierWindowsError(f"Stage file shares the source file identity: {relative}")
+        mutable = base_sync_relatives(marker)
+        if (marker.get("patchState") == "unpatched" or relative not in mutable) and (
+                not staged.is_file() or staged.stat().st_size != int(expected["size"])
+                or sha256_file(staged) != expected["sha256"]):
+            raise FrontierWindowsError(f"Stage source file differs from exact profile receipt: {relative}")
 
 
 def retail_hashes(marker: dict) -> dict[str, str]:
@@ -1473,6 +1511,7 @@ def check_stage(
     allow_physics_gun_outdated: bool = False,
     allow_turret_tracking_source: bool = False,
     allow_turret_tracking_outdated: bool = False,
+    allow_3712181_upgrade_sources: bool = False,
 ) -> dict:
     stage_root = stage_root.resolve()
     marker_path, marker = load_stage(stage_root)
@@ -1487,6 +1526,7 @@ def check_stage(
     resolved_profile_path, profile = resolve_profile(
         build, str(marker["nativeBlue"]), profile_path
     )
+    verify_profile_sources(stage_root, marker, profile)
     blue_state = inspect_blue(paths["blue"], profile)
     if blue_state != "target":
         raise FrontierWindowsError(f"Native blue patch state is {blue_state}, not target.")
@@ -1543,6 +1583,10 @@ def check_stage(
     if (allow_turret_tracking_outdated and build == 3502403
             and code_states.get("turretTracking") == "outdated"):
         expected_states["turretTracking"] = "outdated"
+    if allow_3712181_upgrade_sources and build == 3712181:
+        for key in _3712181_UPGRADE_PATCHES:
+            if code_states[key] == "source":
+                expected_states[key] = "source"
     if code_states != expected_states:
         raise FrontierWindowsError(f"code.ccp patch state is not fully enabled: {code_states}")
     verify_placebo(paths["commonIni"])
@@ -1567,6 +1611,8 @@ def check_stage(
     if certificate_report.get("caFingerprintSha256") != ca_fingerprint:
         raise FrontierWindowsError("Certificate verifier CA fingerprint disagrees with the PEM file.")
     retail_after = verify_retail_unchanged(marker, stage_root)
+    xmpp_port = verify_xmpp_port_adapter(stage_root, marker)
+    strafe_input = verify_strafe_input_adapter(stage_root, marker)
     if marker.get("patchState") != "complete":
         raise FrontierWindowsError("Stage marker does not record a complete patch transaction.")
     if int(marker.get("nativeBluePatchBuild", 0)) != build:
@@ -1586,6 +1632,16 @@ def check_stage(
         if str(file_hashes.get(relative, "")).lower() != sha256_file(path):
             raise FrontierWindowsError(f"Stage marker current hash mismatch: {relative}")
     backup_hashes = verify_backup(stage_root, marker, transaction_paths(paths))
+    checked_upgrades = []
+    for key in _3712181_UPGRADE_PATCHES:
+        receipt = marker.get(f"{key}Upgrade")
+        if receipt is None:
+            continue
+        if build != 3712181 or code_states[key] != "patched" or not isinstance(receipt, dict):
+            raise FrontierWindowsError(f"Invalid {CODE_PATCH_ADAPTERS[key]['label']} upgrade receipt.")
+        if receipt not in checked_upgrades:
+            verify_backup(stage_root, receipt, [paths["code"], paths["manifest"], marker_path])
+            checked_upgrades.append(receipt)
     retail_exefile = retail_hashes(marker).get("bin64/exefile.exe")
     if retail_exefile and sha256_file(paths["exefile"]) != retail_exefile:
         raise FrontierWindowsError("Staged exefile.exe differs from the signed retail executable.")
@@ -1608,7 +1664,198 @@ def check_stage(
         "retailHashes": retail_after,
         "stage": str(stage_root),
         "valid": True,
+        **({"xmppPort": xmpp_port["port"], "xmppPortAdapter": xmpp_port} if xmpp_port else {}),
+        **({"strafeInputDisabled": strafe_input["disabled"], "strafeInputAdapter": strafe_input} if strafe_input else {}),
     }
+
+
+def verify_strafe_input_adapter(stage_root: Path, marker: dict) -> dict | None:
+    receipt = marker.get("strafeInputAdapter")
+    if int(marker["build"]) != 3693609:
+        if receipt is not None:
+            raise FrontierWindowsError("Local strafe input adapter requires exact build3693609.")
+        return None
+    disabled = receipt.get("disabled") if isinstance(receipt, dict) else False
+    if receipt is not None and (not isinstance(receipt, dict) or
+            receipt.get("format") != "evejs-frontier-strafe-input-stage-v1" or type(disabled) is not bool):
+        raise FrontierWindowsError("Invalid staged local strafe input receipt.")
+    try:
+        canonical = strafe_input_adapter.read_member(Path(marker["sourceRoot"]) / "code.ccp")
+        expected = strafe_input_adapter.prepare_member(canonical, disabled)
+        actual = strafe_input_adapter.read_member(stage_root / "code.ccp")
+    except Exception as error:
+        raise FrontierWindowsError(f"Local strafe input identity verification failed: {error}") from error
+    if actual != expected:
+        raise FrontierWindowsError("Staged navigation integration differs from its exact strafe input selection.")
+    result = {"disabled": disabled, "sourceMemberSha256": strafe_input_adapter.MEMBER_SHA256,
+              "memberSha256": sha256_bytes(actual), "state": "disabled" if disabled else "native"}
+    if receipt is not None:
+        for key in ("sourceMemberSha256", "memberSha256"):
+            if receipt.get(key) != result[key]:
+                raise FrontierWindowsError(f"Staged strafe input receipt differs: {key}")
+        paths = stage_paths(stage_root, marker)
+        verified = verify_backup(stage_root, {"clientPatchBackup": receipt.get("backup"),
+            "prePatchHashes": receipt.get("preHashes")}, [paths["code"], paths["manifest"], paths["marker"]])
+        result.update({"backup": receipt["backup"], "backupFiles": len(verified)})
+    return result
+
+
+def assert_strafe_stage_stopped(stage_root: Path) -> None:
+    # Reuse the same exact-executable ownership/process guard as the XMPP delta.
+    try:
+        assert_xmpp_stage_stopped(stage_root)
+    except FrontierWindowsError as error:
+        raise FrontierWindowsError(str(error).replace("XMPP port", "Local strafe input")) from error
+
+
+def configure_strafe_input(stage_root: Path, disabled: bool = True, **check_options) -> dict:
+    stage_root = stage_root.resolve()
+    marker_path, marker = load_stage(stage_root)
+    if int(marker["build"]) != 3693609 or marker.get("sourceSync") is not None:
+        raise FrontierWindowsError("Local strafe input updates require an isolated exact3693609 stage.")
+    if type(disabled) is not bool:
+        raise FrontierWindowsError("Local strafe input disabled selection must be a bool.")
+    assert_strafe_stage_stopped(stage_root)
+    report = check_stage(stage_root, **check_options)
+    if report["strafeInputDisabled"] == disabled:
+        return report
+    paths = stage_paths(stage_root, marker)
+    touched = [paths["code"], paths["manifest"], marker_path]
+    backup, hashes = backup_transaction_files(stage_root, touched)
+    stage_write_started = False
+    try:
+        canonical = strafe_input_adapter.read_member(Path(marker["sourceRoot"]) / "code.ccp")
+        current = strafe_input_adapter.prepare_member(canonical, report["strafeInputDisabled"])
+        replacement = strafe_input_adapter.prepare_member(canonical, disabled)
+        candidate = backup / "strafe-input-candidate.ccp"
+        strafe_input_adapter.prepare_archive(paths["code"], candidate, disabled,
+            canonical_member=canonical, expected_member=current, _staged_candidate=True)
+        assert_strafe_stage_stopped(stage_root)
+        if any(sha256_file(path) != hashes[path.relative_to(stage_root).as_posix()] for path in touched):
+            raise FrontierWindowsError("Stage changed during local strafe input preparation.")
+        stage_write_started = True
+        copy_file_atomic(candidate, paths["code"])
+        _, profile = resolve_profile(3693609, str(marker["nativeBlue"]), check_options.get("profile_path"))
+        refreshed = refresh_manifest_atomic(paths["manifest"], stage_root, profile)
+        if refreshed["trailerSha256"] != marker["manifestTrailerSha256"]:
+            raise FrontierWindowsError("Manifest trailer changed during local strafe input update.")
+        marker["strafeInputAdapter"] = {"format": "evejs-frontier-strafe-input-stage-v1", "disabled": disabled,
+            "sourceMemberSha256": strafe_input_adapter.MEMBER_SHA256, "memberSha256": sha256_bytes(replacement),
+            "backup": str(backup), "preHashes": hashes}
+        for key in ("code", "manifest"):
+            marker["currentHashes"][paths[key].relative_to(stage_root).as_posix()] = sha256_file(paths[key])
+        write_json_atomic(marker_path, marker)
+        return check_stage(stage_root, **check_options)
+    except Exception as error:
+        if stage_write_started:
+            restore_transaction_files(stage_root, backup, touched, hashes)
+        outcome = "was rolled back" if stage_write_started else "stopped before stage writes"
+        raise FrontierWindowsError(f"Local strafe input update failed and {outcome}; backup {backup}: {error}") from error
+
+
+def verify_xmpp_port_adapter(stage_root: Path, marker: dict) -> dict | None:
+    receipt = marker.get("xmppPortAdapter")
+    if int(marker["build"]) != 3693609:
+        if receipt is not None:
+            raise FrontierWindowsError("XMPP port adapter requires exact build 3693609.")
+        return None
+    port = receipt.get("port") if isinstance(receipt, dict) else 5222
+    if receipt is not None and (not isinstance(receipt, dict) or
+            receipt.get("format") != "evejs-frontier-xmpp-port-stage-v1"):
+        raise FrontierWindowsError("Invalid staged XMPP port receipt.")
+    try:
+        canonical = xmpp_port_adapter.read_member(Path(marker["sourceRoot"]) / "code.ccp")
+        expected = xmpp_port_adapter.prepare_member(canonical, port)
+        actual = xmpp_port_adapter.read_member(stage_root / "code.ccp")
+    except Exception as error:
+        raise FrontierWindowsError(f"XMPP port identity verification failed: {error}") from error
+    if actual != expected:
+        raise FrontierWindowsError("Staged XMPP member differs from its exact port selection.")
+    result = {"port": port, "sourceMemberSha256": xmpp_port_adapter.MEMBER_SHA256,
+              "memberSha256": sha256_bytes(actual), "state": "native" if port == 5222 else "adapted"}
+    if receipt is not None:
+        for key in ("sourceMemberSha256", "memberSha256"):
+            if receipt.get(key) != result[key]:
+                raise FrontierWindowsError(f"Staged XMPP port receipt differs: {key}")
+        paths = stage_paths(stage_root, marker)
+        verified = verify_backup(stage_root, {"clientPatchBackup": receipt.get("backup"),
+            "prePatchHashes": receipt.get("preHashes")}, [paths["code"], paths["manifest"], paths["marker"]])
+        result.update({"backup": receipt["backup"], "backupFiles": len(verified)})
+    return result
+
+
+def assert_xmpp_stage_stopped(stage_root: Path) -> None:
+    assert_stage_stopped(stage_root, "XMPP port")
+
+
+def assert_stage_stopped(stage_root: Path, operation: str) -> None:
+    if sys.platform != "win32":
+        raise FrontierWindowsError(f"Windows {operation} stage updates require Windows process verification.")
+    script = r"""$ErrorActionPreference='Stop'
+$expected=[IO.Path]::GetFullPath($env:EVEJS_FRONTIER_XMPP_STAGE_EXE)
+foreach($p in @(Get-Process -Name ([IO.Path]::GetFileNameWithoutExtension($expected)) -ErrorAction SilentlyContinue)) {
+  try { $actual=$p.Path } catch { throw 'Cannot verify a potentially running staged client' }
+  if(-not $actual) { if(Get-Process -Id $p.Id -ErrorAction SilentlyContinue) { throw 'Cannot verify a potentially running staged client' }; continue }
+  if([IO.Path]::GetFullPath($actual).Equals($expected,[StringComparison]::OrdinalIgnoreCase)) { throw "Stop the staged client before changing its $env:EVEJS_FRONTIER_STAGE_UPDATE" }
+}
+exit 0
+"""
+    environment = {
+        **os.environ,
+        "EVEJS_FRONTIER_XMPP_STAGE_EXE": str(stage_root / "bin64/exefile.exe"),
+        "EVEJS_FRONTIER_STAGE_UPDATE": operation,
+    }
+    powershell = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+    result = subprocess.run([str(powershell), "-NoProfile", "-NonInteractive", "-Command", script],
+                            env=environment, capture_output=True, text=True)
+    if result.returncode != 0:
+        detail = (result.stderr or result.stdout).strip() or "no diagnostic output"
+        raise FrontierWindowsError(f"{operation} process guard failed (exit {result.returncode}, shell {powershell}): {detail}")
+
+
+def configure_xmpp_port(stage_root: Path, port: int, **check_options) -> dict:
+    stage_root = stage_root.resolve()
+    marker_path, marker = load_stage(stage_root)
+    if int(marker["build"]) != 3693609 or marker.get("sourceSync") is not None:
+        raise FrontierWindowsError("XMPP port updates require an isolated exact3693609 stage.")
+    if type(port) is not int or not 1 <= port <= 65535:
+        raise FrontierWindowsError("XMPP port must be an integer in 1..65535.")
+    assert_xmpp_stage_stopped(stage_root)
+    report = check_stage(stage_root, **check_options)
+    if report["xmppPort"] == port:
+        return report
+    paths = stage_paths(stage_root, marker)
+    touched = [paths["code"], paths["manifest"], marker_path]
+    backup, hashes = backup_transaction_files(stage_root, touched)
+    stage_write_started = False
+    try:
+        canonical = xmpp_port_adapter.read_member(Path(marker["sourceRoot"]) / "code.ccp")
+        current = xmpp_port_adapter.prepare_member(canonical, report["xmppPort"])
+        replacement = xmpp_port_adapter.prepare_member(canonical, port)
+        candidate = backup / "xmpp-port-candidate.ccp"
+        xmpp_port_adapter.prepare_archive(paths["code"], candidate, port,
+            canonical_member=canonical, expected_member=current, _staged_candidate=True)
+        assert_xmpp_stage_stopped(stage_root)
+        if any(sha256_file(path) != hashes[path.relative_to(stage_root).as_posix()] for path in touched):
+            raise FrontierWindowsError("Stage changed during XMPP port preparation.")
+        stage_write_started = True
+        copy_file_atomic(candidate, paths["code"])
+        _, profile = resolve_profile(3693609, str(marker["nativeBlue"]), check_options.get("profile_path"))
+        refreshed = refresh_manifest_atomic(paths["manifest"], stage_root, profile)
+        if refreshed["trailerSha256"] != marker["manifestTrailerSha256"]:
+            raise FrontierWindowsError("Manifest trailer changed during XMPP port update.")
+        marker["xmppPortAdapter"] = {"format": "evejs-frontier-xmpp-port-stage-v1", "port": port,
+            "sourceMemberSha256": xmpp_port_adapter.MEMBER_SHA256, "memberSha256": sha256_bytes(replacement),
+            "backup": str(backup), "preHashes": hashes}
+        for key in ("code", "manifest"):
+            marker["currentHashes"][paths[key].relative_to(stage_root).as_posix()] = sha256_file(paths[key])
+        write_json_atomic(marker_path, marker)
+        return check_stage(stage_root, **check_options)
+    except Exception as error:
+        if stage_write_started:
+            restore_transaction_files(stage_root, backup, touched, hashes)
+        outcome = "was rolled back" if stage_write_started else "stopped before stage writes"
+        raise FrontierWindowsError(f"XMPP port update failed and {outcome}; backup {backup}: {error}") from error
 
 
 def upgrade_map_view_stage(stage_root: Path, profile_path: Path | None = None) -> dict:
@@ -1854,6 +2101,65 @@ def upgrade_industry_storage_stage(stage_root: Path, **check_options) -> dict:
         raise
 
 
+def upgrade_3712181_stage(stage_root: Path, **check_options) -> dict:
+    """Apply missing adapters to an existing, fully verified 3712181 stage."""
+    stage_root = stage_root.resolve()
+    marker_path, marker = load_stage(stage_root)
+    if int(marker["build"]) != 3712181 or marker.get("patchState") != "complete":
+        raise FrontierWindowsError("Client upgrade requires a completed build-3712181 stage.")
+    marker_hash = sha256_file(marker_path)
+    report = check_stage(stage_root, allow_3712181_upgrade_sources=True, **check_options)
+    upgrades = [key for key in _3712181_UPGRADE_PATCHES if report["codeStates"][key] == "source"]
+    if not upgrades:
+        return report
+    operation = "3712181 client configuration"
+    assert_stage_stopped(stage_root, operation)
+    paths = stage_paths(stage_root, marker)
+    touched = [paths["code"], paths["manifest"], marker_path]
+    verified_hashes = dict(zip(touched, [report["codeCcpSha256"], report["manifestSha256"], marker_hash]))
+    if any(sha256_file(path) != expected for path, expected in verified_hashes.items()):
+        raise FrontierWindowsError("Stage changed during 3712181 client verification.")
+    backup_root, hashes = backup_transaction_files(stage_root, touched)
+    if any(hashes[path.relative_to(stage_root).as_posix()] != expected for path, expected in verified_hashes.items()):
+        raise FrontierWindowsError("Stage changed during 3712181 client backup.")
+    stage_write_started = False
+    try:
+        with tempfile.TemporaryDirectory(dir=backup_root) as scratch:
+            candidate = Path(scratch) / "code.ccp"
+            shutil.copy2(backup_root / paths["code"].relative_to(stage_root), candidate)
+            for key in upgrades:
+                adapter = CODE_PATCH_ADAPTERS[key]
+                if run_python_patcher(adapter["script"], candidate, 3712181, check=False) != "patched":
+                    raise FrontierWindowsError(f"{adapter['label']} patch did not reach the verified state.")
+            assert_stage_stopped(stage_root, operation)
+            assert_protected_stage_paths(stage_root, paths)
+            if any(sha256_file(path) != expected for path, expected in verified_hashes.items()):
+                raise FrontierWindowsError("Stage changed during 3712181 client preparation.")
+            stage_write_started = True
+            copy_file_atomic(candidate, paths["code"])
+        _, profile = resolve_profile(3712181, str(marker["nativeBlue"]), check_options.get("profile_path"))
+        manifest = refresh_manifest_atomic(paths["manifest"], stage_root, profile)
+        if manifest["trailerSha256"] != marker["manifestTrailerSha256"]:
+            raise FrontierWindowsError("Manifest trailer changed during 3712181 client update.")
+        for path in touched[:-1]:
+            marker["currentHashes"][path.relative_to(stage_root).as_posix()] = sha256_file(path)
+        for key in upgrades:
+            marker[f"{key}Upgrade"] = {"clientPatchBackup": str(backup_root), "prePatchHashes": hashes}
+        write_json_atomic(marker_path, marker)
+        return check_stage(stage_root, **check_options)
+    except Exception as error:
+        if stage_write_started:
+            try:
+                restore_transaction_files(stage_root, backup_root, touched, hashes)
+            except Exception as rollback_error:
+                raise FrontierWindowsError(
+                    f"3712181 client update failed ({error}); rollback also failed ({rollback_error}). "
+                    f"Backup retained at {backup_root}"
+                ) from rollback_error
+        outcome = "was rolled back" if stage_write_started else "stopped before stage writes"
+        raise FrontierWindowsError(f"3712181 client update failed and {outcome}; backup {backup_root}: {error}") from error
+
+
 def patch_stage(
     stage_root: Path,
     profile_path: Path | None = None,
@@ -1867,6 +2173,11 @@ def patch_stage(
     if marker.get("patchState") == "complete":
         if int(marker["build"]) == 3502403:
             return upgrade_industry_storage_stage(
+                stage_root, profile_path=profile_path, node_path=node_path,
+                ca_path=ca_path, xmpp_leaf=xmpp_leaf, gateway_leaf=gateway_leaf,
+            )
+        if int(marker["build"]) == 3712181:
+            return upgrade_3712181_stage(
                 stage_root, profile_path=profile_path, node_path=node_path,
                 ca_path=ca_path, xmpp_leaf=xmpp_leaf, gateway_leaf=gateway_leaf,
             )
@@ -1884,6 +2195,7 @@ def patch_stage(
     resolved_profile_path, profile = resolve_profile(
         build, str(marker["nativeBlue"]), profile_path
     )
+    verify_profile_sources(stage_root, marker, profile)
     verify_retail_unchanged(marker, stage_root)
     verify_placebo(paths["commonIni"])
     verify_start_ini(paths["startIni"], build)
@@ -2114,7 +2426,7 @@ def main() -> int:
         description="Strict Windows EVE Frontier stage and native-blue patch verifier."
     )
     subparsers = parser.add_subparsers(dest="command", required=True)
-    for name in ("patch", "check", "sync-base", "map-upgrade", "adapters-upgrade"):
+    for name in ("patch", "check", "sync-base", "map-upgrade", "adapters-upgrade", "xmpp-port", "strafe-input"):
         command = subparsers.add_parser(name)
         command.add_argument("--staged-root", type=Path, required=True)
         command.add_argument("--profile", type=Path)
@@ -2122,6 +2434,10 @@ def main() -> int:
         command.add_argument("--ca", type=Path, default=DEFAULT_CA)
         command.add_argument("--xmpp-leaf", type=Path, default=DEFAULT_XMPP_LEAF)
         command.add_argument("--gateway-leaf", type=Path, default=DEFAULT_GATEWAY_LEAF)
+        if name == "xmpp-port":
+            command.add_argument("--port", type=int, required=True)
+        if name == "strafe-input":
+            command.add_argument("--disabled", action=argparse.BooleanOptionalAction, default=True)
     status = subparsers.add_parser("blue-status")
     status.add_argument("--path", type=Path, required=True)
     status.add_argument("--profile", type=Path, required=True)
@@ -2132,6 +2448,16 @@ def main() -> int:
     restore.add_argument("--staged-root", type=Path, required=True)
     args = parser.parse_args()
     try:
+        if args.command == "strafe-input":
+            report = configure_strafe_input(args.staged_root, args.disabled, profile_path=args.profile,
+                node_path=args.node, ca_path=args.ca, xmpp_leaf=args.xmpp_leaf, gateway_leaf=args.gateway_leaf)
+            print(json.dumps(report, sort_keys=True))
+            return 0
+        if args.command == "xmpp-port":
+            report = configure_xmpp_port(args.staged_root, args.port, profile_path=args.profile,
+                node_path=args.node, ca_path=args.ca, xmpp_leaf=args.xmpp_leaf, gateway_leaf=args.gateway_leaf)
+            print(json.dumps(report, sort_keys=True))
+            return 0
         if args.command == "map-upgrade":
             report = upgrade_map_view_stage(args.staged_root, profile_path=args.profile)
             print(json.dumps(report, sort_keys=True))

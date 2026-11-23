@@ -24,9 +24,9 @@ const runtime = require("../src/space/runtime");
 const transitions = require("../src/space/transitions");
 const CreationService = require("../src/services/frontier/creationService");
 
-function fixture(t) {
+function fixture(t, clientBuild = 3693609) {
   const beforeConfig = [config.clientBuild, config.clientCompatibilityProfile];
-  config.clientBuild = 3693609; config.clientCompatibilityProfile = "frontier";
+  config.clientBuild = clientBuild; config.clientCompatibilityProfile = "frontier";
   registry._setEntriesForTests([
     { typeID: 670, groupID: 29, categoryID: 6, name: "Capsule", volume: 1, radius: 2 },
     { typeID: 97520, groupID: 5128, categoryID: 6, name: "Reiver", volume: 1000, radius: 30 },
@@ -90,10 +90,11 @@ function hullOwnershipAndFittings(item) {
   return identity;
 }
 
-test("exact369 native take_command performs the real owned ship/session handoff without occupying a second hull", t => {
-  const f = fixture(t), target = f.scene.getEntityByID(f.hull.itemID), other = f.scene.getEntityByID(f.second.itemID);
+function assertNativeCreationBoarding(t, clientBuild) {
+  const f = fixture(t, clientBuild), target = f.scene.getEntityByID(f.hull.itemID), other = f.scene.getEntityByID(f.second.itemID);
   assert.equal(target.pilotCharacterID, 0); assert.equal(other.pilotCharacterID, 0);
   const modulesBefore = structuredClone(inventory.listContainerItems(OWNER, f.hull.itemID));
+  assert.ok(modulesBefore.length > 0);
   const cargoBefore = structuredClone(inventory.listContainerItems(OWNER, f.capsule.itemID));
   const otherHullsBefore = structuredClone([f.second, f.third].map(item => ({
     hull: hullOwnershipAndFittings(inventory.findItemById(item.itemID)),
@@ -107,7 +108,7 @@ test("exact369 native take_command performs the real owned ship/session handoff 
   assert.equal(target.session, f.session); assert.equal(target.pilotCharacterID, OWNER); assert.equal(target.characterID, OWNER);
   assert.equal(target.ownerID, OWNER); assert.equal(target.inventoryCharacterID, OWNER);
   assert.equal(f.oldEntity.session, null); assert.equal(f.oldEntity.pilotCharacterID, 0); assert.equal(f.oldEntity.characterID, 0);
-  assert.equal(f.scene.getEntityByID(f.capsule.itemID), f.oldEntity, "abandoned exact369 capsule remains in space");
+  assert.equal(f.scene.getEntityByID(f.capsule.itemID), f.oldEntity, "abandoned capsule remains in space");
   assert.equal(inventory.findItemById(f.capsule.itemID).ownerID, OWNER);
   assert.equal(inventory.findItemById(f.capsule.itemID).locationID, SYSTEM);
   assert.deepEqual(inventory.listContainerItems(OWNER, f.capsule.itemID), cargoBefore, "no capsule contents are deleted or transferred");
@@ -121,8 +122,14 @@ test("exact369 native take_command performs the real owned ship/session handoff 
   })), otherHullsBefore);
   assert.equal([...f.scene.dynamicEntities.values()].filter(entity => entity.pilotCharacterID === OWNER).length, 1);
   assert.deepEqual(inventory.listContainerItems(OWNER, f.hull.itemID), modulesBefore);
-  assert.equal(creation.readCreationState(inventory.findItemById(f.hull.itemID)).modules.length, 1);
-});
+  assert.equal(creation.readCreationState(inventory.findItemById(f.hull.itemID)).modules.length, modulesBefore.length);
+}
+
+for (const clientBuild of [3693609, 3712181]) {
+  test(`${clientBuild} native take_command hands off the ship and preserves capsule cargo`, t => {
+    assertNativeCreationBoarding(t, clientBuild);
+  });
+}
 
 test("exact369 take_command rejects unknown, foreign and non-Creation ships before invoking a transition", t => {
   const f = fixture(t), foreign = f.create(97520, OTHER);

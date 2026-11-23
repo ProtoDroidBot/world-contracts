@@ -21,10 +21,21 @@ const FRONTIER_3693609_REPLICATED_GLOBALS = Object.freeze(([
   ["brakeOnsetTimescale", 0],
 ] as Array<[string, number]>).map(entry => Object.freeze(entry)));
 
-// This is an exact native wire selection, independent of gameplay capabilities.
+function isFrontierClient(options: Record<string, any>) {
+  return String(options.compatibilityProfile || "").trim().toLowerCase() === "frontier";
+}
+
+// Retain the 3693609 selection for callers with behavior specific to that build.
 function usesFrontier3693609WireProfile(options: Record<string, any> = {}) {
-  return String(options.compatibilityProfile || "").trim().toLowerCase() === "frontier" &&
-    Number(options.clientBuild) === 3693609;
+  return isFrontierClient(options) && Number(options.clientBuild) === 3693609;
+}
+
+// The 3712181 native reader uses the same replicated field registry and
+// frame parameters, including the constructor defaults and mode trailers.
+// Both native Ballpark APIs also take the same tuple for strafing thrust.
+function usesFrontierNativeDestinyWireProfile(options: Record<string, any> = {}) {
+  const build = Number(options.clientBuild);
+  return isFrontierClient(options) && (build === 3693609 || build === 3712181);
 }
 
 function writeFrontier3693609StateExtension(buffer) {
@@ -42,5 +53,6 @@ module.exports = {
   FRONTIER_3693609_STATE_HEADER_BYTES,
   FRONTIER_3693609_REPLICATED_GLOBALS,
   usesFrontier3693609WireProfile,
+  usesFrontierNativeDestinyWireProfile,
   writeFrontier3693609StateExtension,
 };
