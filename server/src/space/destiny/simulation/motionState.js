@@ -1,4 +1,5 @@
 "use strict";
+Object.defineProperty(exports, "__esModule", { value: true });
 const destinyConstants = require("../constants");
 const DEFAULT_MAX_SUBWARP_SPEED_FRACTION = Number.isFinite(Number(destinyConstants.MAX_SUBWARP_SPEED_FRACTION))
     ? Number(destinyConstants.MAX_SUBWARP_SPEED_FRACTION)

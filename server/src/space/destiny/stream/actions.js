@@ -1,4 +1,5 @@
 "use strict";
+Object.defineProperty(exports, "__esModule", { value: true });
 const { buildDict, buildKeyVal, buildList, } = require("../../../services/_shared/serviceHelpers");
 const { buildMarshalReal, buildMarshalRealVector, toFiniteNumber, toInt32, } = require("./primitives");
 const { requireEntityID, } = require("../identity/entityID");

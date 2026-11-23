@@ -1,4 +1,5 @@
 "use strict";
+Object.defineProperty(exports, "__esModule", { value: true });
 const { bufferFromBytes, encodePayload, } = require("./gatewayServiceHelpers");
 const { getFrontierCoreProtoTypes, } = require("./frontierCoreProto");
 const GET_EXCHANGE_RATE_REQUEST = "eve_public.token.exchange.api.GetExchangeRateRequest";
