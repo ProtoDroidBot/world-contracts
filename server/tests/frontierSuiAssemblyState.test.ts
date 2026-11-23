@@ -222,6 +222,22 @@ test("identity snapshots preserve persisted bindings when custom info is already
   assert.deepEqual(input, original);
 });
 
+test("an invalid stored item does not prevent verification of its storage unit identity", () => {
+  const input = mismatchedStatusInput();
+  const items = input.items as any[];
+  const info = JSON.parse(items[2].customInfo);
+  info.evejsFrontierConstruction.assemblyStatus = 1;
+  items[2].customInfo = JSON.stringify(info);
+  (input.components as any[])[1].smartStorageUnit = { storageCapacity: 1000, personalCapacity: 1 };
+  items.push({ itemID: 5, typeID: 999999, locationID: 3, ownerID: 9001, flagID: 66, quantity: 1 });
+  const full = buildSuiAssemblySnapshot(input);
+  assert.ok(full.errors.some(error => error.itemId === "3" && error.code === "MISSING_ITEM_TYPE"));
+  assert.equal(full.assemblies.some(row => row.itemId === "3"), false);
+  const identities = buildSuiAssemblyIdentitySnapshot(input);
+  assert.deepEqual(identities.errors, []);
+  assert.equal(identities.assemblies.find(row => row.itemId === "3")?.kind, "storage_unit");
+});
+
 function chainRefreshFixture() {
   const input = mismatchedStatusInput();
   const objects = new Map<string, any>(["1", "2", "3", "4"].map(itemId => [itemId, { itemId, online: true }]));

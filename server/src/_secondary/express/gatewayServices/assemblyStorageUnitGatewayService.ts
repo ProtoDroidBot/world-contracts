@@ -135,6 +135,22 @@ function buildInventoryItem(item) {
   };
 }
 
+function encodeInventoryNotice(type, storageUnitID, characterID, item) {
+  return encodePayload(type, {
+    storage_unit: { sequential: storageUnitID },
+    character: { sequential: characterID },
+    item: buildInventoryItem(item),
+  });
+}
+
+function publishStorageWithdrawal(storageUnitID, characterID, item) {
+  const { publishGatewayNotice } = require("../publicGatewayLocal");
+  const { InventoryItemWithdrawnNotice } = getStorageUnitProtoTypes();
+  return publishGatewayNotice(INVENTORY_ITEM_WITHDRAWN_NOTICE,
+    encodeInventoryNotice(InventoryItemWithdrawnNotice, storageUnitID, characterID, item),
+    { character: characterID });
+}
+
 function createAssemblyStorageUnitGatewayService(context) {
   const types = getStorageUnitProtoTypes();
   const publishGatewayNotice =
@@ -203,11 +219,7 @@ function createAssemblyStorageUnitGatewayService(context) {
     for (const item of commitData.noticeItems || []) {
       publishGatewayNotice(
         typeName,
-        encodePayload(messageType, {
-          storage_unit: { sequential: commitData.storageUnitID },
-          character: { sequential: commitData.characterID },
-          item: buildInventoryItem(item),
-        }),
+        encodeInventoryNotice(messageType, commitData.storageUnitID, commitData.characterID, item),
         { character: commitData.characterID },
       );
     }
@@ -472,4 +484,5 @@ module.exports = {
   PREPARE_DEPOSIT_ITEMS_REQUEST,
   PREPARE_WITHDRAW_ITEMS_REQUEST,
   createAssemblyStorageUnitGatewayService,
+  publishStorageWithdrawal,
 };

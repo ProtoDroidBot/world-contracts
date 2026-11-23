@@ -95,7 +95,7 @@ function resolveIndustryInventory(session, inventoryID, requestedFlagID, options
       smartAssemblyID: itemID, smartAssemblyKind: "turret", turretID: itemID,
       inventoryOwnerID: characterID, maxTypeQuantity: 0xffffffff } };
   }
-  if (itemID !== shipID && flagID === fieldStorage.FIELD_STORAGE_INVENTORY_FLAG &&
+  if (itemID !== shipID && (flagID === fieldStorage.FIELD_STORAGE_INVENTORY_FLAG || flagID === ITEM_FLAGS.CARGO_HOLD) &&
       fieldStorage.getFieldStorageComponent(item.typeID)) {
     const shipEntity = spaceRuntime.getEntity(session, shipID);
     const targetEntity = spaceRuntime.getEntity(session, itemID);

@@ -3,6 +3,7 @@ const industry = require("./industryRuntime");
 const { resolveIndustryInventory, isIndustryInventoryItemAllowed } = require("./industryInventoryAccess");
 const { readConstructionState, isPortableAssemblyType, ASSEMBLY_STATUS_ONLINE } = require("./deploymentRuntime");
 const inventory = require("../inventory/itemStore");
+const { SMART_STORAGE_FLAG } = require("./smartStorageUnitRuntime");
 const jettison = require("../ship/jettisonRuntime");
 const { MAX_CARGO_CONTAINER_TRANSFER_DISTANCE_METERS } = require("../ship/cargoContainerRuntime");
 const space = require("../../space/runtime");
@@ -38,14 +39,16 @@ function resolveChemistryAccess(session, facilityID, creationID = null) {
   const range = fitted ? MAX_CARGO_CONTAINER_TRANSFER_DISTANCE_METERS : 5000;
   const locations = new Set<number>(), flags = new Set<number>();
   const capacities = new Map<string, number>();
-  function container(locationID: number, flagID: number, rangeError: string) {
+  function container(locationID: number, flagID: number, rangeError: string,
+    storageSource = false, refreshingStatus = false) {
     if (fitted && stationID && locationID === stationID && flagID === inventory.ITEM_FLAGS.HANGAR) {
       return { flagID, capacity: Infinity, station: true };
     }
-    const resolved = resolveIndustryInventory(session, locationID, flagID, options, range);
-    if (resolved.errorMsg === "FACILITY_OUT_OF_RANGE" || resolved.errorMsg === "FACILITY_NOT_IN_CURRENT_SYSTEM") deny(rangeError);
-    // Chain-custodied and virtual bays require their own signed transfer.
-    if (!resolved.success || resolved.data.smartAssemblyID || resolved.data.virtualInventory) return null;
+    const resolved = resolveIndustryInventory(session, locationID, flagID, { ...options, refreshingStatus }, range);
+    if (["FACILITY_OUT_OF_RANGE", "FACILITY_NOT_IN_CURRENT_SYSTEM", "ASSEMBLY_OUT_OF_RANGE",
+      "ASSEMBLY_NOT_IN_CURRENT_SYSTEM"].includes(resolved.errorMsg)) deny(rangeError);
+    if (!resolved.success || resolved.data.virtualInventory) return null;
+    if (resolved.data.smartAssemblyID && !(storageSource && !fitted && resolved.data.smartAssemblyKind === "storage_unit")) return null;
     if (locationID !== ship.itemID && !stationID) {
       const anchor = space.getEntity(session, ship.itemID), other = space.getEntity(session, locationID);
       if (!anchor || !other || !canEntitiesInteractLocally(anchor, other)) return null;
@@ -54,6 +57,11 @@ function resolveChemistryAccess(session, facilityID, creationID = null) {
     }
     return resolved.data;
   }
+  function resolveStorageSource(storageID: number, refreshingStatus = false) {
+    const source = container(storageID, SMART_STORAGE_FLAG, "DigitalChemistryInputError_OutOfRange", true, refreshingStatus);
+    if (source?.smartAssemblyKind !== "storage_unit") deny("DigitalChemistryInputError_AccessDenied");
+    return source;
+  }
   return {
     characterID, facilityID: facility.itemID, facilityTypeID: facility.typeID,
     laneCount: fitted || isPortableAssemblyType(facility.typeID) ? 1 : industry.configuredLaneCountForType(facility.typeID),
@@ -61,9 +69,10 @@ function resolveChemistryAccess(session, facilityID, creationID = null) {
     get sourceLocationIDs() { return [...locations]; },
     get sourceFlagIDs() { return [...flags]; },
     accessibleLocationIDs: stationID ? [stationID] : [],
-    canReadItem(item) {
+    resolveStorageSource,
+    canReadItem(item, refreshingStatus = false) {
       if (!item || item.ownerID !== characterID) return false;
-      const source = container(item.locationID, item.flagID, "DigitalChemistryInputError_OutOfRange");
+      const source = container(item.locationID, item.flagID, "DigitalChemistryInputError_OutOfRange", true, refreshingStatus);
       if (!source || (!source.station && !isIndustryInventoryItemAllowed(source, item))) return false;
       locations.add(item.locationID);
       flags.add(item.flagID);

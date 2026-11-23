@@ -258,7 +258,7 @@ export function findFuelDepletedAssemblyIds(input: SuiAssemblySnapshotInput): st
     a.networkNodeId !== null && exhausted.has(a.networkNodeId)).map(a => a.itemId);
 }
 
-/** Identity validation must remain possible when cached node/child statuses disagree. */
+/** Check assembly identity independently of cached status and storage contents. */
 export function buildSuiAssemblyIdentitySnapshot(input: SuiAssemblySnapshotInput) {
   const items = Object.fromEntries(Object.entries(input.items).map(([key, item]) => {
     let info = item?.customInfo;
@@ -267,7 +267,7 @@ export function buildSuiAssemblyIdentitySnapshot(input: SuiAssemblySnapshotInput
     if (!state || ![1, 2].includes(Number(state.assemblyStatus))) return [key, item];
     return [key, { ...item, customInfo: { ...info, evejsFrontierConstruction: { ...state, assemblyStatus: 1 } } }];
   }));
-  return buildSuiAssemblySnapshot({ ...input, items });
+  return buildSuiAssemblySnapshot({ ...input, items }, { includeStorageInventory: false });
 }
 
 /** Import confirmed counters with status, using the same verified node object. */

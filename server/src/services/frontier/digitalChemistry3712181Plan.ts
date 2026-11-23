@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+
 type Properties = Record<string, number>;
 type Material = { type_id: number; quantity_kind: string; quantity: number; properties: Properties };
 type Member = Material & { item: any };
@@ -43,6 +45,14 @@ function getChemistryMaterialFacts(catalog, item): Material | null {
     quantity: variant?.quantity ?? (item.singleton ? 1 : item.stacksize ?? item.quantity),
     properties: variant?.properties ? { ...variant.properties } : defaultProperties(catalog, item.typeID),
   };
+}
+
+function chemistryVariantID(material: Material): bigint {
+  // Identical materials retain their variant identity across stack splits.
+  const properties = Object.entries(material.properties)
+    .map(([key, value]): [number, number] => [Number(key), value]).sort(([a], [b]) => a - b);
+  const digest = createHash("sha256").update(JSON.stringify([material.type_id, properties])).digest();
+  return (digest.readBigUInt64BE() & 0x7fffffffffffffffn) || 1n;
 }
 
 function inside(value: number, min: number | null, max: number | null) {
@@ -227,7 +237,7 @@ function addVirtualInputs(recipe, consumed) {
   }
 }
 
-function preparePlan(catalog, { recipeID, facilityTypeID, inputs, multiplier: requested, resolveItem }) {
+function preparePlan(catalog, { recipeID, facilityTypeID, inputs, multiplier: requested, resolveItem, wholeUnitStack = null }) {
   const recipe = catalog.recipes.find(r => r.recipe_id === Number(recipeID));
   if (!recipe) reject("DigitalChemistryError_RecipeNotFound");
   const facility = catalog.facilities[facilityTypeID];
@@ -255,7 +265,10 @@ function preparePlan(catalog, { recipeID, facilityTypeID, inputs, multiplier: re
   for (const input of recipe.inputs) {
     const slot = slots.get(input.index);
     const quantity = input.quantity * multiplier;
-    const draws = apportion(quantity, slot.members, slot.kind);
+    const wholeUnitDebit = wholeUnitStack && slot.kind === "continuous" && Number.isSafeInteger(quantity) &&
+      slot.members.some(member => wholeUnitStack(member.item)) &&
+      slot.members.every(member => Number.isSafeInteger(member.quantity));
+    const draws = apportion(quantity, slot.members, wholeUnitDebit ? "discrete" : slot.kind);
     consumed.set(input.index, { quantity, properties: slot.properties });
     inputPlan[input.index] = { consumed: quantity, remainder: Math.max(0, slot.available - quantity),
       type_id: slot.typeID, quantity_kind: slot.kind, properties: slot.properties };
@@ -293,4 +306,4 @@ function preparePlan(catalog, { recipeID, facilityTypeID, inputs, multiplier: re
 }
 
 module.exports = { preparePlan, defaultProperties, matchingTraits, isNeotype, getChemistryMaterialFacts, quantityKind,
-  recipesAtFacility, roundDiscrete, floorToRealUnits };
+  recipesAtFacility, roundDiscrete, floorToRealUnits, chemistryVariantID };

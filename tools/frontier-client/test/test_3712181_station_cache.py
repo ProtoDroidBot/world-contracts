@@ -75,14 +75,16 @@ class StationCacheTest(unittest.TestCase):
 class StageUpgradeTest(unittest.TestCase):
     def test_existing_stage_upgrade_verifies_or_restores_all_three_files(self):
         workspace = Path(__file__).resolve().parents[3]
-        for station_patched, dapp_patched, presets_state, chemistry_patched, fail_verification in [
-            (False, False, "source", False, False), (True, False, "source", True, False),
-            (True, True, "source", True, False), (True, True, "source", True, True),
-            (True, True, "outdated", True, False), (True, True, "outdated", True, True),
-            (True, True, "patched", False, False), (True, True, "patched", False, True),
+        for station_patched, dapp_patched, presets_state, chemistry_patched, storage_patched, fail_verification in [
+            (False, False, "source", False, False, False), (True, False, "source", True, False, False),
+            (True, True, "source", True, True, False), (True, True, "source", True, True, True),
+            (True, True, "outdated", True, True, False), (True, True, "outdated", True, True, True),
+            (True, True, "patched", False, True, False), (True, True, "patched", False, True, True),
+            (True, True, "patched", True, False, False), (True, True, "patched", True, False, True),
         ]:
             with (self.subTest(station_patched=station_patched, dapp_patched=dapp_patched,
                                presets_state=presets_state, chemistry_patched=chemistry_patched,
+                               storage_patched=storage_patched,
                                fail_verification=fail_verification),
                   contextlib.ExitStack() as mocks):
                 scratch = Path(mocks.enter_context(tempfile.TemporaryDirectory(dir=workspace)))
@@ -112,6 +114,8 @@ class StageUpgradeTest(unittest.TestCase):
                         marker["creationPresetsUpgrade"] = marker["stationCacheUpgrade"]
                     if chemistry_patched:
                         marker["chemistryLanesUpgrade"] = marker["stationCacheUpgrade"]
+                    if storage_patched:
+                        marker["storageTransferUpgrade"] = marker["stationCacheUpgrade"]
                     windows.write_json_atomic(paths["marker"], marker)
                 old_marker = paths["marker"].read_bytes()
                 initial_states = {
@@ -119,6 +123,8 @@ class StageUpgradeTest(unittest.TestCase):
                     "dappConfig": "patched" if dapp_patched else "source",
                     "creationPresets": presets_state,
                     "chemistryLanes": "patched" if chemistry_patched else "source",
+                    "chemistryStorage": "source",
+                    "storageTransfer": "patched" if storage_patched else "source",
                 }
                 expected_writers = {
                     key: script for key, script in [
@@ -126,6 +132,8 @@ class StageUpgradeTest(unittest.TestCase):
                         ("dappConfig", windows.DAPP_CONFIG_PATCHER),
                         ("creationPresets", windows.CREATION_PRESETS_PATCHER),
                         ("chemistryLanes", windows.CHEMISTRY_LANES_PATCHER),
+                        ("chemistryStorage", windows.CHEMISTRY_STORAGE_PATCHER),
+                        ("storageTransfer", windows.STORAGE_TRANSFER_PATCHER),
                     ] if initial_states[key] != "patched"
                 }
                 writes = []

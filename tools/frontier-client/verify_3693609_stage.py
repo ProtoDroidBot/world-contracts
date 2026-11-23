@@ -49,7 +49,10 @@ EXPECTED_PATCHED_MEMBERS = {
         "frontier/smart_assemblies/client/smart_assembly_svc.pyc": "3d1e7fa87b64998b794a17e3034416baa96ddd0a665da38f81a05bd77e79bfc2",
         "frontier/creation/client/management/view.pyc": "92388c4fc30172f260cc8f34b40ce3de52d02cbdc187c5aa2ad5d3cf7e2b94b5",
         "frontier/digitalchemistry/client/facility.pyc": "772cebadc80b6c89e2096bb530b7d049f3b373e7827f569acccc43c0ed0bd26b",
+        "frontier/digitalchemistry/client/controller.pyc": "748511d208a7fa9dfdeef5aaf6f13eb92fc3625a9dec7679b28b6845cb779f6b",
+        "frontier/digitalchemistry/client/ui/active_recipe_panel.pyc": "947654edae53e4b2f1c283f816885958a9ca1bfd6676ed79b2b10dee61134441",
         "frontier/digitalchemistry/client/ui/page.pyc": "699661afab5358566c63b2136e7beb4dc981d6324c63a23d1e4013c4b553c5ca",
+        "frontier/smart_assemblies/client/storage/controller.pyc": "385722fd5c7fde3c7f4414f51919b6d2e6273159275d75c0809f472554d290e9",
     },
 }
 MUTATED_FILES = frozenset(("code.ccp", "manifest.dat", "bin64/blue.pyd",

@@ -31,6 +31,11 @@ const {
   runWithSuiAssemblyStates,
 } = require("./suiAssemblyState");
 const {
+  encodeSuiStorageCapacity,
+  encodeSuiStorageItemVolume,
+  SUI_ASSEMBLY_VOLUME_SCALE,
+} = require("./suiAssemblySnapshot");
+const {
   TABLE,
   readStaticRows,
 } = require(path.join(__dirname, "../_shared/referenceData"));
@@ -357,6 +362,21 @@ function getUsedVolume(rows) {
   );
 }
 
+/** Keep storage admissions within the same integer budget as the Move inventory. */
+function checkChainStorageCapacity(rows, additions, capacity) {
+  function chainVolume(typeID, quantity): bigint {
+    return encodeSuiStorageItemVolume(itemStore.getItemMetadata(typeID).volume) * BigInt(quantity);
+  }
+  const used = rows.reduce((total, item) => total + chainVolume(item.typeID, itemQuantity(item)), 0n);
+  const requested = additions.reduce((total, item) => total + chainVolume(item.typeID, item.quantity), 0n);
+  const free = (capacity > 0 ? encodeSuiStorageCapacity(capacity) : 0n) - used;
+  if (requested <= free) return null;
+  return { errorMsg: "STORAGE_CAPACITY_EXCEEDED", params: {
+    capacity,
+    freeVolume: Math.max(0, Number(free) / Number(SUI_ASSEMBLY_VOLUME_SCALE)),
+  } };
+}
+
 function getShipCargoCapacity(characterID, shipItem) {
   const creationContext = creationRuntime.getCreationDogmaContext(
     shipItem,
@@ -540,6 +560,8 @@ function validateDeposit(options): ValidationResult<StorageDepositContext> {
         freeVolume: Math.max(0, unit.capacity - usedVolume),
       } };
     }
+    const chainCapacityError = checkChainStorageCapacity(storedRows, [requested], unit.capacity);
+    if (chainCapacityError) return chainCapacityError;
     return {
       unit: unit as StorageUnitContext,
       sourceLocationID,
@@ -608,6 +630,8 @@ function validateDeposit(options): ValidationResult<StorageDepositContext> {
       },
     };
   }
+  const chainCapacityError = checkChainStorageCapacity(storedRows, validatedStacks, unit.capacity);
+  if (chainCapacityError) return chainCapacityError;
 
   return {
     unit: unit as StorageUnitContext,
@@ -768,6 +792,10 @@ function validateWithdraw(options): ValidationResult<StorageWithdrawContext> {
           freeVolume: Math.max(0, destinationCapacity - destinationUsedVolume),
         },
       };
+    }
+    if (destination.kind === "storage_unit") {
+      const chainCapacityError = checkChainStorageCapacity(destinationRows, stacks, destinationCapacity);
+      if (chainCapacityError) return chainCapacityError;
     }
     return {
       unit: unit as StorageUnitContext,
@@ -1256,6 +1284,23 @@ function executeStorageTransactionWithChainState(options) {
     current => executeStorageTransaction(current));
 }
 
+function prepareStorageWithdrawWithChainState(options) {
+  const destinationID = toInt(options.destinationLocationID, 0);
+  if (toInt(options.destinationStorageUnitID, 0) <= 0 &&
+      toInt(options.destinationFlagID, -1) === SMART_STORAGE_FLAG &&
+      getAssemblyInventoryKind(destinationID) === "storage_unit") {
+    // The native client represents a nearby SSU as a generic inventory location.
+    // Use the assembly path so the destination's partition, status, and range
+    // are verified alongside the source before preparing and executing the move.
+    return withAuthoritativeStorageState({
+      ...options,
+      destinationStorageUnitID: destinationID,
+      destinationAccess: options.destinationAccess || options.genericDestinationAccess,
+    }, prepareStorageWithdraw);
+  }
+  return withAuthoritativeStorageState(options, prepareStorageWithdraw);
+}
+
 module.exports = {
   validateStorageUnit,
   getStorageComponent,
@@ -1265,7 +1310,7 @@ module.exports = {
   getStorageInventory: options => withAuthoritativeStorageState(options, getStorageInventory),
   getStorageTransaction,
   prepareStorageDeposit: options => withAuthoritativeStorageState(options, prepareStorageDeposit),
-  prepareStorageWithdraw: options => withAuthoritativeStorageState(options, prepareStorageWithdraw),
+  prepareStorageWithdraw: prepareStorageWithdrawWithChainState,
   _testing: {
     aggregateStoredRows,
     clearStorageComponentCache() {

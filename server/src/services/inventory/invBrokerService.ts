@@ -7107,8 +7107,7 @@ class InvBrokerService extends BaseService {
     if (!characterID || !Array.isArray(ids) || ids.length > 1000) return buildDict([]);
 
     const catalog = require("../frontier/data/chemistry3712181.json");
-    const { getChemistryMaterialFacts } = require("../frontier/digitalChemistry3712181Plan");
-    const { createHash } = require("node:crypto");
+    const { getChemistryMaterialFacts, chemistryVariantID } = require("../frontier/digitalChemistry3712181Plan");
     const entries = [];
     const seen = new Set<number>();
     for (const rawID of ids) {
@@ -7125,11 +7124,9 @@ class InvBrokerService extends BaseService {
       const properties = Object.entries<number>(facts.properties)
         .map(([key, value]): [number, number] => [Number(key), value])
         .sort(([a], [b]) => a - b);
-      const digest = createHash("sha256").update(JSON.stringify([facts.type_id, properties])).digest();
-      const variantID = digest.readBigUInt64BE() & 0x7fffffffffffffffn;
       entries.push([id, buildDict([
         ["type_id", facts.type_id],
-        ["variant_id", variantID || 1n],
+        ["variant_id", chemistryVariantID(facts)],
         ["quantity_kind", facts.quantity_kind],
         ["quantity", facts.quantity_kind === "continuous" ? { type: "real", value: facts.quantity } : facts.quantity],
         ["properties", buildDict(properties.map(([key, value]) => [key, { type: "real", value }]))],

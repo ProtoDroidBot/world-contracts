@@ -78,7 +78,7 @@ function entries(input: Rows | undefined, wrapper?: string): Array<[string | nul
 function fail(code: string, message: string): never {
   throw Object.assign(new Error(message), { code });
 }
-function decimal(value: any, label: string, multiplier = 1n, positive = true): string {
+function decimal(value: any, label: string, multiplier = 1n, positive = true, roundUp = false): string {
   if (typeof value === "number" && (!Number.isFinite(value) || value < 0)) {
     fail("INVALID_NUMBER", `${label} must be finite and nonnegative`);
   }
@@ -92,14 +92,25 @@ function decimal(value: any, label: string, multiplier = 1n, positive = true): s
   let numerator = BigInt(match[1] + (match[2] || "")) * multiplier;
   const denominator = exponent < 0 ? 10n ** BigInt(-exponent) : 1n;
   if (exponent > 0) numerator *= 10n ** BigInt(exponent);
-  if (numerator % denominator !== 0n) {
+  const remainder = numerator % denominator;
+  if (remainder !== 0n && !roundUp) {
     fail("INVALID_PRECISION", `${label} cannot be represented exactly in chain units`);
   }
-  const result = numerator / denominator;
+  const result = numerator / denominator + (remainder === 0n ? 0n : 1n);
   if (result > U64_MAX || (positive && result === 0n)) {
     fail("INVALID_NUMBER", `${label} is outside the supported u64 range`);
   }
   return result.toString();
+}
+
+// Round each storage item up to the next micro-m³ so on-chain accounting
+// never understates the volume of an authored item.
+export function encodeSuiStorageItemVolume(value: unknown): bigint {
+  return BigInt(decimal(value, "Inventory unit volume", BigInt(SUI_ASSEMBLY_VOLUME_SCALE), false, true));
+}
+
+export function encodeSuiStorageCapacity(value: unknown): bigint {
+  return BigInt(decimal(value, "Storage capacity", BigInt(SUI_ASSEMBLY_VOLUME_SCALE)));
 }
 function id(value: any, label: string): string {
   if (typeof value === "number" && !Number.isSafeInteger(value)) {
@@ -137,7 +148,9 @@ function index(input: Rows | undefined, fields: string[], wrapper?: string): Map
 }
 function compareIds(a: string, b: string): number { return BigInt(a) < BigInt(b) ? -1 : BigInt(a) > BigInt(b) ? 1 : 0; }
 
-export function buildSuiAssemblySnapshot(input: SuiAssemblySnapshotInput): SuiAssemblySnapshot {
+export function buildSuiAssemblySnapshot(
+  input: SuiAssemblySnapshotInput, { includeStorageInventory = true } = {},
+): SuiAssemblySnapshot {
   const errors: SuiAssemblySnapshotError[] = [];
   const addError = (itemId: string | null, error: any) => errors.push({
     itemId, code: error.code || "INVALID_ASSEMBLY", message: error.message || String(error),
@@ -250,11 +263,11 @@ export function buildSuiAssemblySnapshot(input: SuiAssemblySnapshotInput): SuiAs
         }
       }
       if (kind === "storage_unit") {
-        assembly.storageCapacity = volume(component.smartStorageUnit.storageCapacity, "Storage capacity");
+        assembly.storageCapacity = encodeSuiStorageCapacity(component.smartStorageUnit.storageCapacity).toString();
         const usedByOwner = new Map<number, bigint>();
         const quantityByOwnerType = new Map<string, number>();
         const inventoryIds = new Set<string>();
-        for (const [inventoryKey, inventoryItem] of items) {
+        for (const [inventoryKey, inventoryItem] of includeStorageInventory ? items : []) {
           if (String(inventoryItem.locationID) !== itemId || Number(inventoryItem.flagID) !== 66) continue;
           const inventoryOwner = integer(inventoryItem.ownerID, "Inventory owner ID", U32_MAX);
           character(inventoryOwner);
@@ -269,12 +282,12 @@ export function buildSuiAssemblySnapshot(input: SuiAssemblySnapshotInput): SuiAs
           quantityByOwnerType.set(quantityKey, combinedQuantity);
           const metadata = itemTypes.get(String(inventoryType));
           if (!metadata) fail("MISSING_ITEM_TYPE", `Inventory type ${inventoryType} metadata is absent or ambiguous`);
-          const unitVolume = volume(metadata.volume, "Inventory unit volume", false);
-          const used = (usedByOwner.get(inventoryOwner) || 0n) + BigInt(unitVolume) * BigInt(quantity);
+          const unitVolume = encodeSuiStorageItemVolume(metadata.volume);
+          const used = (usedByOwner.get(inventoryOwner) || 0n) + unitVolume * BigInt(quantity);
           const capacity = inventoryOwner === ownerId ? assembly.storageCapacity : volume(component.smartStorageUnit.personalCapacity, "Personal storage capacity");
           if (used > BigInt(capacity)) fail("STORAGE_CAPACITY_EXCEEDED", `Character ${inventoryOwner} inventory exceeds its local capacity`);
           usedByOwner.set(inventoryOwner, used);
-          assembly.inventory.push({ ownerId: inventoryOwner, itemId: inventoryId, typeId: inventoryType, quantity, unitVolume });
+          assembly.inventory.push({ ownerId: inventoryOwner, itemId: inventoryId, typeId: inventoryType, quantity, unitVolume: unitVolume.toString() });
         }
         assembly.inventory.sort((a, b) => a.ownerId - b.ownerId || compareIds(a.itemId, b.itemId));
       }

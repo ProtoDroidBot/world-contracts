@@ -79,6 +79,28 @@ test("normalizes decimal u64 IDs and exact fractional volumes without changing i
   assert.deepEqual(storage.inventory.map((row) => [row.quantity, row.unitVolume]), [[1, "1500000"], [5000, "200"]]);
 });
 
+test("encodes 3712181 storage materials with fractional micro-m³ unit volumes", () => {
+  const materials = [
+    { typeID: 98214, volume: 0.0012450738733125926, quantity: 177 },
+    { typeID: 98211, volume: 0.006232886962501732, quantity: 192 },
+    { typeID: 91376, volume: 1, quantity: 1000 },
+  ];
+  const input = fixture([
+    assembly(1), assembly(2, 77917),
+    ...materials.map(({ typeID, quantity }, index) => ({
+      itemID: index + 3, typeID, quantity, ownerID: OWNER, locationID: 2, flagID: 66,
+    })),
+  ]);
+  (input.components as { types: any[] }).types[1].smartStorageUnit.storageCapacity = 20000;
+  input.itemTypes = materials;
+  const snapshot = buildSuiAssemblySnapshot(input);
+  assert.deepEqual(snapshot.errors, []);
+  assert.deepEqual(snapshot.assemblies.find(row => row.itemId === "2")?.inventory
+    .map(({ typeId, unitVolume, quantity }) => [typeId, unitVolume, quantity]), [
+    [98214, "1246", 177], [98211, "6233", 192], [91376, "1000000", 1000],
+  ]);
+});
+
 test("binds the nearest completed node with matching owner and system independent of input ordering", () => {
   const source = fixture([
     assembly(10, 90184, { position: { x: 1, y: 0, z: 0 } }),

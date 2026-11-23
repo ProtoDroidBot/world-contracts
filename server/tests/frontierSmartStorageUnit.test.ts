@@ -270,6 +270,28 @@ test("activation blocks storage before chain refresh and rechecks a signed trans
   assert.equal(totalAt(OWNER_ID, unit.itemID, STORAGE_FLAG, MATERIAL_TYPE_ID), 10);
 });
 
+test("deposit preparation rejects items that only fit before chain volume rounding", t => {
+  const unit = createStorageUnit(VISITOR_ID);
+  const ship = createShip();
+  const stack = grantOne(OWNER_ID, ship.itemID, CARGO_FLAG, MATERIAL_TYPE_ID, 3);
+  const volume = 333333.3333332;
+  const metadata = itemStore.getItemMetadata(MATERIAL_TYPE_ID);
+  t.mock.method(itemStore, "getItemMetadata", () => ({ ...metadata, volume }));
+  t.mock.method(itemStore, "getInventoryItemUnitVolume", () => volume);
+  const options = {
+    access: createAccess(ship), characterID: OWNER_ID, storageUnitID: unit.itemID,
+    sourceFlagID: CARGO_FLAG, sourceLocationID: ship.itemID,
+    stacks: [{ itemID: stack.itemID, quantity: 3 }],
+  };
+  assert.ok(volume * 3 < 1000000);
+  assert.equal(smartStorageUnitRuntime.prepareStorageDeposit(options).errorMsg, "STORAGE_CAPACITY_EXCEEDED");
+  const prepared = smartStorageUnitRuntime.prepareStorageDeposit({
+    ...options, stacks: [{ itemID: stack.itemID, quantity: 2 }],
+  });
+  assert.equal(prepared.success, true, prepared.errorMsg);
+  assert.equal(totalAt(OWNER_ID, ship.itemID, CARGO_FLAG, MATERIAL_TYPE_ID), 3);
+});
+
 test("gateway deposit uses online chain status over stale offline local state and commits once", async t => {
   const { unit, ship, stack, options } = depositFixture(1);
   const chain = chainStateFixture(t, 2);
@@ -1195,6 +1217,66 @@ test("gateway another_assembly withdrawal publishes source and destination notic
   assert.equal(notices.length, 2);
   assert.equal(totalAt(OWNER_ID, source.itemID, STORAGE_FLAG, MATERIAL_TYPE_ID), 13);
   assert.equal(totalAt(OWNER_ID, destination.itemID, STORAGE_FLAG, MATERIAL_TYPE_ID), 7);
+});
+
+test("native generic SSU withdrawal checks both assemblies and transfers the selected quantity", async t => {
+  const types = getStorageUnitProtoTypes();
+  const source = createStorageUnit();
+  const destination = createStorageUnit(VISITOR_ID);
+  const ship = createShip();
+  grantOne(OWNER_ID, source.itemID, STORAGE_FLAG, MATERIAL_TYPE_ID, 5);
+  grantOne(OWNER_ID, source.itemID, STORAGE_FLAG, MATERIAL_TYPE_ID, 15);
+  grantOne(VISITOR_ID, destination.itemID, STORAGE_FLAG, MATERIAL_TYPE_ID, 20);
+  const batches: number[][] = [];
+  t.after(registerSuiAssemblyStatesRunner(async (ids, operation) => {
+    batches.push([...ids]);
+    return operation();
+  }));
+
+  let destinationInRange = true;
+  const notices: string[] = [];
+  const service = createAssemblyStorageUnitGatewayService({
+    publishGatewayNotice(type) { notices.push(type); return true; },
+    resolveStorageUnitAccess(_characterID, assemblyID) {
+      return createAccess(ship, { inRange: assemblyID !== destination.itemID || destinationInRange });
+    },
+  });
+  const prepare = (flag, destinationID = destination.itemID) => service.handleRequest(
+    PREPARE_WITHDRAW_ITEMS_REQUEST,
+    makeEnvelope(types.PrepareWithdrawItemsRequest, {
+      source_container: { sequential: source.itemID },
+      generic_location: { item: { sequential: destinationID }, flag: { value: flag } },
+      stacks: [{ item_type: { sequential: MATERIAL_TYPE_ID }, quantity: 7 }],
+    }),
+  );
+  assert.equal((await prepare(CARGO_FLAG)).statusCode, 400);
+  assert.equal((await prepare(STORAGE_FLAG, source.itemID)).statusCode, 400);
+  const transferBatchStart = batches.length;
+
+  const prepared = await prepare(STORAGE_FLAG);
+  assert.equal(prepared.statusCode, 200, prepared.statusMessage);
+  const { prepared_transaction } = types.PrepareWithdrawItemsResponse.decode(prepared.responsePayloadBuffer);
+  const envelope = makeEnvelope(types.ExecuteWithdrawItemsRequest, {
+    prepared_transaction,
+    signature: VALID_SIGNATURE,
+  });
+  destinationInRange = false;
+  assert.equal((await service.handleRequest(EXECUTE_WITHDRAW_ITEMS_REQUEST, envelope)).statusCode, 403);
+  assert.equal(totalAt(OWNER_ID, source.itemID, STORAGE_FLAG, MATERIAL_TYPE_ID), 20);
+  assert.equal(totalAt(OWNER_ID, destination.itemID, STORAGE_FLAG, MATERIAL_TYPE_ID), 0);
+  assert.deepEqual(notices, []);
+
+  destinationInRange = true;
+  const executed = await service.handleRequest(EXECUTE_WITHDRAW_ITEMS_REQUEST, envelope);
+  assert.equal(executed.statusCode, 200, executed.statusMessage);
+  assert.deepEqual(batches.slice(transferBatchStart), [
+    [source.itemID, destination.itemID],
+    [source.itemID, destination.itemID],
+  ]);
+  assert.deepEqual(notices, [INVENTORY_ITEM_WITHDRAWN_NOTICE, INVENTORY_ITEM_DEPOSITED_NOTICE]);
+  assert.equal(totalAt(OWNER_ID, source.itemID, STORAGE_FLAG, MATERIAL_TYPE_ID), 13);
+  assert.equal(totalAt(OWNER_ID, destination.itemID, STORAGE_FLAG, MATERIAL_TYPE_ID), 7);
+  assert.equal(totalAt(VISITOR_ID, destination.itemID, STORAGE_FLAG, MATERIAL_TYPE_ID), 20);
 });
 
 test("gateway rejects unauthenticated, spoofed owner, invalid signature, and stale UUID", async () => {

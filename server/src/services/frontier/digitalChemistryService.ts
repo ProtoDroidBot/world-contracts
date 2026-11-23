@@ -69,11 +69,15 @@ class DigitalChemistryService extends BaseService {
         const [facilityID, ...parameters] = args;
         const laneArity = TARGET_LANE_ARITIES[action];
         const acceptsLane = laneArity !== undefined;
-        if (parameters.length > (acceptsLane ? laneArity + 1 : 0)) throw new Error("DigitalChemistryError_Generic");
+        const maxParameters = action === "getStorageInventory" ? 1 : acceptsLane ? laneArity + 1 : 0;
+        if (parameters.length > maxParameters) throw new Error("DigitalChemistryError_Generic");
         const laneID = acceptsLane && parameters.length === laneArity + 1 ? parameters.pop() : 1;
         const runtime = this.runtime || getDigitalChemistry3712181Runtime();
         const facility = runtime.forFacility(session, facilityID, null, laneID);
-        return native(facility[action](...parameters), "", true);
+        const result = facility[action](...parameters);
+        return result instanceof Promise
+          ? result.then(value => native(value, "", true)).catch(throwChemistryError)
+          : native(result, "", true);
       }
       const runtime = this.runtime || getDigitalChemistryRuntime();
       if (action === "listRecipes") return native(runtime.listRecipes());
@@ -86,6 +90,7 @@ class DigitalChemistryService extends BaseService {
   Handle_start(args, session) { return this.invoke("start", args, session); }
   Handle_get_jobs(args, session) { return this.invoke("getJobs", [], session); }
   Handle_get_job_lanes(args, session) { return this.invoke("getJobLanes", args, session); }
+  Handle_get_storage_inventory(args, session) { return this.invoke("getStorageInventory", args, session); }
   Handle_discontinue(args, session) { return this.invoke("discontinue", args, session); }
   Handle_get_facility_job(args, session) { return this.invoke("getFacilityJob", args, session); }
   Handle_complete(args, session) { return this.invoke("complete", args, session); }
