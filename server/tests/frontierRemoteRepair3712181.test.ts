@@ -11,12 +11,15 @@ const catalog = require("../src/services/frontier/data/chemistry3712181.json");
 const CreationService = require("../src/services/frontier/creationService");
 const SkillShot = require("../src/services/frontier/skillShotService");
 const { SkillShotRuntime } = require("../src/services/frontier/skillShotRuntime");
+const { marshalEncode, marshalDecodeExact } = require("../src/network/tcp/utils/marshal");
 const { unwrapMarshalValue } = require("../src/services/_shared/serviceHelpers");
 const space = require("../src/space/runtime");
+const { SolarSystemScene } = space._testing;
 
 const SYSTEM = 30000001, HULL = 97520, REPAIRER = 98295, CHARGE = 98325;
 const SOURCE = 299972100, TARGET = SOURCE + 1, MODULE = SOURCE + 2, MAGAZINE = SOURCE + 3;
 const RECEIVER = SOURCE + 4, WEAPON_RECEIVER = 95303;
+const REFINERY = SOURCE + 5, HEAVY_REFINERY_TYPE_ID = 88064;
 const PILOT = 140972100;
 const FORWARD = [1, 0, 0];
 
@@ -47,13 +50,16 @@ function fixture(t, options: { damage?: number; charge?: number; ammo?: number; 
   }
   let now = Date.now();
   const notes: any[] = [], deliveries: any[] = [], effects: any[] = [];
-  const scene = Object.assign(Object.create(space._testing.SolarSystemScene.prototype), {
+  const scene = Object.assign(Object.create(SolarSystemScene.prototype), {
     systemID: SYSTEM, staticEntities: [], staticEntitiesByID: new Map(),
     sessions: new Map(), dynamicEntities: new Map(), timeDilation: 1, simTimeMs: now,
     lastWallclockTickAt: now, getCurrentSimTimeMs: () => now,
     canSessionSeeDynamicEntity(session, entity) { return session._space.visibleDynamicEntityIDs.has(entity.itemID); },
     sendDestinyUpdates(session, updates) { deliveries.push({ session, updates }); },
-    broadcastSpecialFx(shipID, guid, fx) { effects.push({ shipID, guid, fx }); },
+    broadcastSpecialFx(shipID, guid, fx, visibilityEntity) {
+      effects.push({ shipID, guid, fx });
+      return SolarSystemScene.prototype.broadcastSpecialFx.call(this, shipID, guid, fx, visibilityEntity);
+    },
   });
   const previousScene = space.scenes.get(SYSTEM);
   space.scenes.set(SYSTEM, scene);
@@ -115,6 +121,85 @@ function fixture(t, options: { damage?: number; charge?: number; ammo?: number; 
     ticks: () => notes.filter(n => n.name === "OnRemoteRepairBeamTick").map(n => ({ ...n, args: unwrapMarshalValue(n.args) })),
   };
 }
+
+test("3712181 keeps one native repair beam while its aim moves between a target and empty space", t => {
+  const f = fixture(t);
+  assert.ok(f.begin([0, 1, 0]));
+  f.aim(FORWARD);
+  assert.equal(f.effects.length, 0, "aim updates cannot start an unpaid beam");
+  f.tick();
+  f.aim([0, 1, 0]);
+  f.aim(FORWARD);
+  f.target.position.y = 2000;
+  f.tick();
+  f.end();
+
+  const marshalOptions = { compatibilityProfile: "frontier" };
+  for (const session of [f.source.session, f.target.session]) {
+    const actions = f.deliveries.filter(delivery => delivery.session === session)
+      .flatMap(delivery => delivery.updates)
+      .filter(update => update.payload[0] === "OnSpecialFX")
+      .map(({ payload }) => {
+        const bytes = marshalEncode(payload, marshalOptions);
+        const [, args] = marshalDecodeExact(bytes, marshalOptions);
+        const graphicInfo = args[13];
+        assert.equal(graphicInfo.type, "objectex2");
+        assert.equal(graphicInfo.header[0][0].value, "util.KeyVal");
+        return [...args.slice(0, 13), unwrapMarshalValue(graphicInfo.header[1])];
+      });
+    assert.equal(actions.length, 5);
+    const [start, miss, regain, crossing, stop] = actions;
+    assert.deepEqual(start.slice(0, 7), [SOURCE, MODULE, REPAIRER, null, CHARGE, "effects.SkillShotWeapon", 0]);
+    assert.ok(start[10] > 1, "the native beam stays active across paid cycles");
+    for (const action of [start, miss, regain, crossing]) {
+      assert.deepEqual(action.slice(0, 7), start.slice(0, 7));
+      assert.deepEqual(action.slice(7, 10), [1, 1, 4000]);
+    }
+    assert.deepEqual([start, miss, regain, crossing].map(args => args[13].targetBallID), [TARGET, null, TARGET, null]);
+    assert.deepEqual(miss[13].aimDirection, [0, 1, 0]);
+    assert.deepEqual(stop.slice(0, 9), [...start.slice(0, 7), 0, 0]);
+  }
+});
+
+test("3712181 repairs and persists the damaged hull of a completed Heavy Refinery at 2 km", t => {
+  const f = fixture(t);
+  const conditionState = { damage: 0.25, armorDamage: 0.5, shieldCharge: 0.75, charge: 1 };
+  const customInfo = JSON.stringify({ evejsFrontierConstruction: {
+    assemblyStatus: 1, assemblyTypeID: HEAVY_REFINERY_TYPE_ID, completedAtMs: 1, ownerID: PILOT, solarSystemID: SYSTEM,
+  } });
+  const item = inventory.buildInventoryItem({
+    itemID: REFINERY, typeID: HEAVY_REFINERY_TYPE_ID, ownerID: PILOT, locationID: SYSTEM,
+    flagID: 0, singleton: 1, spaceState: { position: { x: 2000, y: 0, z: 0 } }, conditionState, customInfo,
+  });
+  assert.equal(db.write("items", `/${REFINERY}`, item).success, true);
+  inventory.resetInventoryStoreForTests();
+  t.after(() => inventory.removeInventoryItem(REFINERY));
+  const refinery = space._testing.buildRuntimeInventoryEntityForTesting(item, SYSTEM, f.scene.simTimeMs);
+  assert.equal(refinery.kind, "deployable");
+  assert.equal(refinery.assembly_status, 1);
+  refinery.structureHP = 450000; // The isolated store omits the generated Heavy Refinery Dogma table.
+  const initialConditionState = { ...refinery.conditionState };
+  f.target.position.y = 2000;
+  f.scene.dynamicEntities.set(REFINERY, refinery);
+  f.source.session._space.visibleDynamicEntityIDs.add(REFINERY);
+
+  assert.ok(f.begin());
+  f.tick();
+  const damage = conditionState.damage - 54 / refinery.structureHP;
+  assert.ok(Math.abs(refinery.conditionState.damage - damage) < 1e-12);
+  db.flushAllSync();
+  inventory.resetInventoryStoreForTests();
+  const persisted = inventory.findItemById(REFINERY);
+  assert.deepEqual(persisted.conditionState, { ...initialConditionState, damage: refinery.conditionState.damage });
+  assert.equal(persisted.customInfo, customInfo);
+  assert.equal(inventory.findItemById(MAGAZINE).stacksize, 9);
+  assert.deepEqual(f.ticks().at(-1).args, [MODULE, REFINERY, 1]);
+  const update = f.deliveries.filter(({ session }) => session === f.source.session).flatMap(({ updates }) => updates)
+    .find(({ payload }) => payload[0] === "OnDamageStateChange" && Number(payload[1][0]) === REFINERY);
+  assert.ok(update);
+  assert.ok(Math.abs(unwrapMarshalValue(update.payload[1][1])[2] - (1 - damage)) < 1e-12);
+  f.end();
+});
 
 test("3712181 held repair restores the target's persisted hull and sends the firing pilot its HUD tick", t => {
   const f = fixture(t);
@@ -227,7 +312,7 @@ test("a solid obstacle blocks repair and a disconnected pilot cannot spend the n
   f.tick();
   assert.equal(f.target.conditionState.damage, 0.5);
   assert.deepEqual(f.ticks().at(-1).args, [MODULE, null, null]);
-  assert.equal(f.effects[0].fx.targetID, obstacle.itemID);
+  assert.equal(f.effects[0].fx.graphicInfo.targetBallID, obstacle.itemID);
   f.scene.dynamicEntities.delete(obstacle.itemID);
   f.source.session.socket.destroyed = true;
   f.tick();
@@ -361,15 +446,43 @@ test("3712181 Creation maps a packaged repairer drag to a real fitted unit and l
     [REPAIRER, SOURCE, creation.CREATION_FITTING_FLAG_ID, 1, 1]);
   assert.deepEqual(state().modules.filter(item => item.typeID === REPAIRER).map(item => item.itemID), [fittedID]);
   service.Handle_activate_ability([SOURCE, RECEIVER, "online"], f.source.session, {});
+  const beforeReload = f.notes.length;
   const loaded = unwrapMarshalValue(service.Handle_activate_ability([SOURCE, fittedID, "reload"],
     f.source.session, { type_id: CHARGE, ammo_item_ids: [MAGAZINE], ammo_location_id: SOURCE }));
   assert.equal(loaded.qty, 2);
+  const loadedFields = snapshot => {
+    const module = unwrapMarshalValue(snapshot).modules[fittedID];
+    return [module.loaded_type_id, module.loaded_count];
+  };
+  const reloadNotices = f.notes.slice(beforeReload);
+  const reloadUpdate = reloadNotices.find(n => n.name === "OnCreationChanged");
+  assert.ok(reloadUpdate);
+  assert.deepEqual(loadedFields(reloadUpdate.args[1]), [null, 0]);
+  const prime = reloadNotices.find(n => n.name === "OnGodmaPrimeItem");
+  assert.equal(prime?.args[0], fittedID);
+  const { invItem } = unwrapMarshalValue(prime.args[1]);
+  const primeRow = Object.fromEntries(invItem.header.map((column, index) => [column, invItem.line[index]]));
+  const magazine = inventory.listContainerItems(PILOT, fittedID, 184)[0];
+  assert.deepEqual([primeRow.itemID, primeRow.typeID, primeRow.locationID, primeRow.flagID, primeRow.stacksize, primeRow.singleton],
+    [magazine.itemID, CHARGE, fittedID, 184, 2, 0]);
+  assert.deepEqual(loadedFields(service.Handle_get_creation([SOURCE], f.source.session)), [null, 0]);
+  const docked = { ...f.source.session, _space: null, stationid: 60000001 };
+  assert.deepEqual(loadedFields(service.Handle_get_creation([SOURCE], docked)), [null, 0]);
+  const otherActiveShip = { ...docked, shipid: TARGET };
+  assert.deepEqual(loadedFields(service.Handle_get_creation([SOURCE], otherActiveShip)), [CHARGE, 2]);
+  const previousBuild = { ...f.source.session, clientBuild: 3693609 };
+  assert.deepEqual(loadedFields(service.Handle_get_creation([SOURCE], previousBuild)), [CHARGE, 2]);
+
   assert.equal(f.begin(FORWARD, MODULE), null);
   assert.ok(f.begin(FORWARD, fittedID));
+  const beforeFiring = f.notes.length;
   f.tick();
   assert.deepEqual(f.ticks().at(-1).args, [fittedID, TARGET, 0.5]);
   const lastRound = inventory.listContainerItems(PILOT, fittedID, 184)[0];
   assert.equal(lastRound.stacksize, 1);
+  const firstShotRows = f.notes.slice(beforeFiring).filter(n => n.characterID === PILOT && n.name === "OnItemsChanged")
+    .flatMap(n => n.args[0].items.map(row => row.fields));
+  assert.ok(firstShotRows.some(row => row.itemID === lastRound.itemID && row.locationID === fittedID && row.stacksize === 1));
   const beforeLastRound = f.notes.length;
   f.aim(FORWARD, fittedID);
   f.tick();
@@ -386,6 +499,8 @@ test("3712181 Creation maps a packaged repairer drag to a real fitted unit and l
   assert.equal(inventory.findShipItemById(TARGET).conditionState.damage, afterLastRound);
   assert.equal(space.skillShotInterop.getEntityCapacitorAmount(f.source), capacitor);
   assert.deepEqual(f.ticks().at(-1).args, [fittedID, null, null]);
+
+  assert.ok(!f.notes.slice(beforeFiring).some(n => n.name === "OnCreationChanged"));
 });
 
 test("3712181 rejects a two-receiver draft atomically when only one repairer remains", t => {

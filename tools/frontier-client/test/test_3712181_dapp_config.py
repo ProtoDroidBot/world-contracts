@@ -18,6 +18,11 @@ class DappConfigTests(unittest.TestCase):
 class SmartAssemblySvc:
     def get_base_dapp_url(self):
         return self._base_dapp_url
+
+    def withdraw_items(self, *_args):
+        pass
+
+    withdraw_items.__wrapped__ = withdraw_items
 """
         header = importlib.util.MAGIC_NUMBER + bytes(12)
         original = header + marshal.dumps(compile(source, "retail/smart_assembly_svc.py", "exec"))
@@ -29,7 +34,11 @@ class SmartAssemblySvc:
             with self.assertRaises(ValueError):
                 patcher.inspect_member(patched + b"tampered")
 
-        namespace = {}
+        namespace = {
+            "_to_withdraw_item": None,
+            "send_request": None,
+            "ssu_requests": SimpleNamespace(PrepareWithdrawItemsRequest=object),
+        }
         exec(marshal.loads(patched[16:]), namespace)
         service = namespace["SmartAssemblySvc"]()
         service._base_dapp_url = "https://dev.dapps.evefrontier.com"

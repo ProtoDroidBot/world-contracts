@@ -244,8 +244,6 @@ def _evejs_chemistry_storage_types(namespace):
 def _evejs_patch_chemistry_storage_panel(namespace):
     panel_type = namespace["ActiveRecipePanel"]
     original_cargo = panel_type._construct_cargo
-    outcome_type = namespace["OutcomePanel"]
-    original_withdraw = outcome_type._withdraw
     storage_types = None
 
     def construct_cargo(self):
@@ -277,14 +275,4 @@ def _evejs_patch_chemistry_storage_panel(namespace):
         self._cargo_panel.on_item_hovered.connect(self._on_item_hovered)
         self._cargo_panel.anim_appear()
 
-    def withdraw(self):
-        destination = self._get_destination()
-        if getattr(destination, "_evejs_chemistry_storage", False):
-            from frontier.digitalchemistry.client.utility import prompt_error_message
-            from frontier.digitalchemistry.common.errors import ErrorHeaders, JobErrorReason
-            prompt_error_message(JobErrorReason.DESTINATION_REFUSED, ErrorHeaders.COMPLETE)
-            return None
-        return original_withdraw(self)
-
     panel_type._construct_cargo = construct_cargo
-    outcome_type._withdraw = withdraw

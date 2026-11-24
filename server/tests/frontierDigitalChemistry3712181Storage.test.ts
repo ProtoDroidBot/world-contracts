@@ -11,6 +11,7 @@ const space = require("../src/space/runtime");
 const DigitalChemistryService = require("../src/services/frontier/digitalChemistryService");
 const { createDigitalChemistry3712181Runtime } = require("../src/services/frontier/digitalChemistry3712181Runtime");
 const { registerSuiAssemblyStatesRunner } = require("../src/services/frontier/suiAssemblyState");
+const { registerSuiStorageSingletonAvailability } = require("../src/services/frontier/suiStorageSingletonState");
 
 const SYSTEM = 30000001;
 const SHIP = 71495; // Ratcatcher, with a conventional cargo hold.
@@ -73,8 +74,9 @@ function fixture(t, actor, ship, storageType, storageFlag) {
   t.mock.method(space, "getSceneForSession", () => ({
     getCommandTimeEntitySurfaceDistance: (first, second) => Math.abs(first.position.x - second.position.x),
   }));
-  const runtime = createDigitalChemistry3712181Runtime({ now: () => 1700000000000,
-    timers: false, onInventoryChanged() {} });
+  let now = 1700000000000;
+  const runtime = createDigitalChemistry3712181Runtime({ now: () => now,
+    timers: false, onInventoryChanged() {}, onCompleted() {} });
   const service = new DigitalChemistryService(runtime);
   const session = { characterID: actor, _space: { shipID: ship, systemID: SYSTEM } };
   const args = [printer, STRUCTURAL_BRACE_RECIPE, { 0: [plate], 1: [carbide] }, RUNS, LANE];
@@ -96,7 +98,8 @@ function fixture(t, actor, ship, storageType, storageFlag) {
     return service.Handle_get_facility_job([printer, laneID], session);
   }
   return { actor, ship, printer, storage, plate, carbide, otherPlate, foreignPlate, args, service,
-    session, updateItem, setStorageStatus, setStorageDistance, snapshot, job };
+    session, updateItem, setStorageStatus, setStorageDistance, snapshot, job,
+    elapse: seconds => { now += seconds * 1000; } };
 }
 
 test("Digital Chemistry previews and starts Lane 2 from Field Storage cargo flag 5", async t => {
@@ -196,4 +199,68 @@ test("Digital Chemistry lists real SSU stack IDs and commits whole-unit Lane 2 d
   assert.equal(plate.chemistryVariant, undefined);
   assert.equal(carbide.chemistryVariant, undefined);
   assert.deepEqual([other, foreign], before.slice(2));
+});
+
+test("Printer delivers each Structural Brace as a separate singleton into an owned Smart Storage Unit", async t => {
+  const f = fixture(t, 140971340, 9988400010340, SMART_STORAGE, SMART_STORAGE_FLAG);
+  const started = readDict(await f.service.Handle_start(f.args, f.session));
+  assert.equal(started.state, 1);
+  f.elapse(BRACE_DURATION + 1);
+  const destination = [f.printer, f.storage, SMART_STORAGE_FLAG, LANE];
+  assert.throws(() => f.service.Handle_complete(destination, f.session), /DigitalChemistryJobError_DestinationRefused/);
+  assert.equal(createTableRepository("service:frontier-economy", { strict: true })
+    .read("digitalChemistryState", `/3712181:facility:${f.printer}:lane:${LANE}`).data.state, 3);
+
+  t.after(registerSuiStorageSingletonAvailability((storage, character) => storage === f.storage && character === f.actor));
+  const refreshes: number[][] = [];
+  t.after(registerSuiAssemblyStatesRunner(async (ids, operation) => {
+    refreshes.push([...ids]);
+    return operation();
+  }));
+  const completed = readDict(await f.service.Handle_complete(destination, f.session));
+  assert.equal(completed.state, 4);
+  assert.deepEqual(refreshes, [[f.storage]]);
+  const output = inventory.listContainerItems(f.actor, f.storage, SMART_STORAGE_FLAG)
+    .filter(item => item.typeID === 95759);
+  assert.equal(output.length, RUNS);
+  assert.equal(new Set(output.map(item => item.itemID)).size, RUNS);
+  assert.equal(inventory.getInventoryItemUnitVolume(output[0]), 20);
+  for (const item of output) {
+    assert.equal(item.singleton, 1);
+    assert.equal(item.chemistryVariant.quantity, 1);
+    assert.deepEqual(item.chemistryVariant, output[0].chemistryVariant);
+  }
+  await assert.rejects(async () => f.service.Handle_complete(destination, f.session), /DigitalChemistryJobError_NothingToComplete/);
+  assert.equal(inventory.listContainerItems(f.actor, f.storage, SMART_STORAGE_FLAG).filter(item => item.typeID === 95759).length, RUNS);
+});
+
+test("Reiver accepts a 20 m³ Structural Brace into its fitted 216 m³ cargo hold", t => {
+  const f = fixture(t, 140971350, 9988400010350, FIELD_STORAGE, CARGO_FLAG);
+  const created = inventory.createSpaceItemForCharacter(f.actor, SYSTEM, 97520, { position: { x: 0, y: 0, z: 0 } });
+  assert.equal(created.success, true, created.errorMsg);
+  const reiver = created.data.itemID;
+  assert.equal(inventory.setActiveShipForCharacter(f.actor, reiver).success, true);
+  const variant = { quantity: 1, properties: { 142: 25002.75, 234: 360.28365494925515 } };
+  const granted = inventory.grantItemToCharacterLocation(f.actor, f.storage, CARGO_FLAG, 95759, 1, {
+    singleton: 1, chemistryVariant: variant,
+  });
+  assert.equal(granted.success, true, granted.errorMsg);
+  const itemID = granted.data.items[0].itemID;
+  f.updateItem(itemID, { chemistryVariant: variant });
+  assert.deepEqual(inventory.findItemById(itemID).chemistryVariant, variant);
+  const InvBroker = require("../src/services/inventory/invBrokerService");
+  const broker = new InvBroker();
+  t.mock.method(space, "ensureScene", () => ({ getEntityByID: () => null }));
+  space.getSceneForSession.mock.mockImplementation(() => null);
+  const session = { ...f.session, charid: f.actor, shipid: reiver, solarsystemid2: SYSTEM,
+    _space: { ...f.session._space, shipID: reiver }, currentBoundObjectID: "test:reiver-brace" };
+  broker._rememberBoundContext(session.currentBoundObjectID, { inventoryID: reiver,
+    locationID: SYSTEM, flagID: CARGO_FLAG, kind: "shipInventory", ownerID: f.actor });
+  const capacity = () => Object.fromEntries(broker.Handle_GetCapacity([CARGO_FLAG], session).args.entries);
+  assert.deepEqual(capacity(), { capacity: 216, used: 0 });
+  assert.equal(Number(broker.Handle_Add([itemID, f.storage], session, { flag: CARGO_FLAG })), itemID);
+  assert.deepEqual(capacity(), { capacity: 216, used: 20 });
+  const brace = inventory.findItemById(itemID);
+  assert.equal(brace.locationID, reiver);
+  assert.deepEqual(brace.chemistryVariant, variant);
 });

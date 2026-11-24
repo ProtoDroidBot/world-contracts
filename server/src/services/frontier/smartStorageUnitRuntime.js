@@ -17,6 +17,8 @@ const turretInventory = require(path.join(__dirname, "./smartTurretInventoryRunt
 const fieldStorageInventory = require(path.join(__dirname, "./fieldStorageInventoryRuntime"));
 const networkNodeFuel = require(path.join(__dirname, "./networkNodeFuelRuntime"));
 const { runWithSuiAssemblyState, runWithSuiAssemblyStates, } = require("./suiAssemblyState");
+const { isSuiStorageSingletonAvailable, isStorageModuleSingleton } = require("./suiStorageSingletonState");
+const { chemistryVariantID } = require("./digitalChemistry3712181Plan");
 const { encodeSuiStorageCapacity, encodeSuiStorageItemVolume, SUI_ASSEMBLY_VOLUME_SCALE, } = require("./suiAssemblySnapshot");
 const { TABLE, readStaticRows, } = require(path.join(__dirname, "../_shared/referenceData"));
 const { ASSEMBLY_STATUS_OFFLINE, ASSEMBLY_STATUS_ONLINE, ASSEMBLY_STATUS_UNDER_CONSTRUCTION, buildAssemblyTransitionTransactionData, isAssemblyActivationPending, isValidAssemblyTransitionSignature, readConstructionState, } = require(path.join(__dirname, "./deploymentRuntime"));
@@ -190,8 +192,11 @@ function withAuthoritativeStorageState(options, operation) {
             const candidateKind = getAssemblyInventoryKind(candidateID);
             const expectedFlag = candidateKind === "network_node_fuel"
                 ? networkNodeFuel.NETWORK_NODE_FUEL_BAY_FLAG
-                : turretInventory.SMART_TURRET_INVENTORY_FLAG;
-            if (!candidateKind || flagID !== expectedFlag ||
+                : candidateKind === "field_storage"
+                    ? fieldStorageInventory.FIELD_STORAGE_INVENTORY_FLAG
+                    : turretInventory.SMART_TURRET_INVENTORY_FLAG;
+            const matchingFlag = flagID === expectedFlag || (candidateKind === "field_storage" && flagID === CARGO_HOLD_FLAG);
+            if (!candidateKind || !matchingFlag ||
                 !["turret", "field_storage", "network_node_fuel"].includes(candidateKind))
                 continue;
             const candidateValidation = validateAssemblyInventory(current.characterID, candidateID, candidateAccess, { refreshingStatus: true });
@@ -222,7 +227,7 @@ function aggregateStoredRows(rows) {
     for (const item of Array.isArray(rows) ? rows : []) {
         const typeID = toInt(item && item.typeID, 0);
         const quantity = itemQuantity(item);
-        if (typeID <= 0 || quantity <= 0) {
+        if (toInt(item?.singleton, 0) !== 0 || typeID <= 0 || quantity <= 0) {
             continue;
         }
         let entry = byTypeID.get(typeID);
@@ -239,16 +244,34 @@ function aggregateStoredRows(rows) {
     }
     return Array.from(byTypeID.values()).sort((left, right) => left.typeID - right.typeID);
 }
+function storageInventoryRow(item) {
+    const row = {
+        itemID: toInt(item.itemID, 0),
+        typeID: toInt(item.typeID, 0),
+        quantity: itemQuantity(item),
+        unitVolume: Math.max(0, itemStore.getInventoryItemUnitVolume(item)),
+    };
+    if (toInt(item.singleton, 0) === 1)
+        row.singleton = true;
+    if (isStorageModuleSingleton(item)) {
+        row.variantID = chemistryVariantID({
+            type_id: row.typeID,
+            properties: item.chemistryVariant.properties,
+        }).toString();
+    }
+    return row;
+}
 function getUsedVolume(rows) {
     return (Array.isArray(rows) ? rows : []).reduce((total, item) => total + (Math.max(0, itemStore.getInventoryItemUnitVolume(item)) * itemQuantity(item)), 0);
 }
 /** Keep storage admissions within the same integer budget as the Move inventory. */
 function checkChainStorageCapacity(rows, additions, capacity) {
-    function chainVolume(typeID, quantity) {
-        return encodeSuiStorageItemVolume(itemStore.getItemMetadata(typeID).volume) * BigInt(quantity);
+    function chainVolume(typeID, quantity, singletonVolume = null) {
+        const volume = singletonVolume ?? itemStore.getItemMetadata(typeID).volume;
+        return encodeSuiStorageItemVolume(volume) * BigInt(quantity);
     }
-    const used = rows.reduce((total, item) => total + chainVolume(item.typeID, itemQuantity(item)), 0n);
-    const requested = additions.reduce((total, item) => total + chainVolume(item.typeID, item.quantity), 0n);
+    const used = rows.reduce((total, item) => total + chainVolume(item.typeID, itemQuantity(item), isStorageModuleSingleton(item) ? itemStore.getInventoryItemUnitVolume(item) : null), 0n);
+    const requested = additions.reduce((total, item) => total + chainVolume(item.typeID, item.quantity, item.singleton ? item.unitVolume : null), 0n);
     const free = (capacity > 0 ? encodeSuiStorageCapacity(capacity) : 0n) - used;
     if (requested <= free)
         return null;
@@ -286,12 +309,14 @@ function getStorageInventory({ characterID, inventoryOwnerID, storageUnitID, acc
         return { success: false, errorMsg: validation.errorMsg };
     }
     const rows = listStoredRows(numericCharacterID, storageUnitID);
+    const stacks = aggregateStoredRows(rows);
+    const singletons = rows.filter(item => toInt(item.singleton, 0) === 1).map(storageInventoryRow);
     return {
         success: true,
         data: {
             capacity: validation.capacity,
             isAssemblyOwner: validation.isAssemblyOwner,
-            items: aggregateStoredRows(rows).map(item => ({
+            items: [...stacks, ...singletons].map(item => ({
                 ...item,
                 typeName: itemStore.getItemMetadata(item.typeID)?.name || `Type ${item.typeID}`,
             })),
@@ -308,21 +333,32 @@ function normalizeDepositStacks(rawStacks) {
         if (itemID <= 0 || quantity <= 0) {
             return null;
         }
-        const nextQuantity = (byItemID.get(itemID) || 0) + quantity;
+        const previous = byItemID.get(itemID);
+        const nextQuantity = (previous?.quantity || 0) + quantity;
         if (!Number.isSafeInteger(nextQuantity) || nextQuantity <= 0) {
             return null;
         }
-        byItemID.set(itemID, nextQuantity);
+        if (previous && previous.variantIdentity !== raw.variantIdentity)
+            return null;
+        byItemID.set(itemID, { itemID, quantity: nextQuantity, variantIdentity: raw.variantIdentity });
     }
-    return Array.from(byItemID, ([itemID, quantity]) => ({ itemID, quantity }));
+    return Array.from(byItemID.values());
 }
 function normalizeWithdrawStacks(rawStacks) {
     const byTypeID = new Map();
+    const exact = new Map();
     for (const raw of Array.isArray(rawStacks) ? rawStacks : []) {
         const typeID = toInt(raw && (raw.typeID ?? raw.type_id), 0);
         const quantity = toInt(raw && raw.quantity, 0);
         if (typeID <= 0 || quantity <= 0 || quantity > UINT32_MAX) {
             return null;
+        }
+        if (raw.itemID != null) {
+            const itemID = toInt(raw.itemID, 0);
+            if (itemID <= 0 || quantity !== 1 || exact.has(itemID))
+                return null;
+            exact.set(itemID, { typeID, quantity, itemID, ...(raw.variantIdentity ? { variantIdentity: raw.variantIdentity } : {}) });
+            continue;
         }
         const nextQuantity = (byTypeID.get(typeID) || 0) + quantity;
         if (!Number.isSafeInteger(nextQuantity) || nextQuantity > UINT32_MAX) {
@@ -330,7 +366,7 @@ function normalizeWithdrawStacks(rawStacks) {
         }
         byTypeID.set(typeID, nextQuantity);
     }
-    return Array.from(byTypeID, ([typeID, quantity]) => ({ typeID, quantity }));
+    return [...Array.from(byTypeID, ([typeID, quantity]) => ({ typeID, quantity })), ...exact.values()];
 }
 function getAssemblyInventoryKind(itemID) {
     const item = itemStore.findItemById(toInt(itemID, 0));
@@ -382,9 +418,16 @@ function validateTransferContainer(characterID, itemID, flagID, access, errorMsg
         const assembly = validateAssemblyInventory(characterID, numericItemID, access);
         return assembly.errorMsg ? { errorMsg: assembly.errorMsg } : assembly;
     }
+    if ((flagID === CARGO_HOLD_FLAG || flagID === fieldStorageInventory.FIELD_STORAGE_INVENTORY_FLAG) &&
+        fieldStorageInventory.getFieldStorageComponent(item.typeID)) {
+        const assembly = validateAssemblyInventory(characterID, numericItemID, access, { requireOnline: true });
+        if (assembly.errorMsg)
+            return { errorMsg: assembly.errorMsg };
+        const allowed = errorMsg === "INVALID_SOURCE" ? assembly.component.allowUserTake : assembly.component.allowUserAdd;
+        return allowed ? { ...assembly, flagID } : { errorMsg };
+    }
     if (flagID !== turretInventory.SMART_TURRET_INVENTORY_FLAG ||
-        (!turretInventory.getTurretComponent(item.typeID) &&
-            !fieldStorageInventory.getFieldStorageComponent(item.typeID)))
+        !turretInventory.getTurretComponent(item.typeID))
         return { errorMsg };
     const assembly = validateAssemblyInventory(characterID, numericItemID, access, { requireOnline: true });
     return assembly.errorMsg ? { errorMsg: assembly.errorMsg } : assembly;
@@ -453,23 +496,26 @@ function validateDeposit(options) {
             toInt(item.flagID, -1) !== sourceFlagID) {
             return { errorMsg: "SOURCE_ITEM_NOT_FOUND" };
         }
-        if (toInt(item.singleton, 0) !== 0) {
+        const stack = storageInventoryRow(item);
+        if (toInt(item.singleton, 0) !== 0 && (!stack.variantID || !unit.isAssemblyOwner ||
+            !["ship", "field_storage"].includes(source.kind) ||
+            !isSuiStorageSingletonAvailable(toInt(options.storageUnitID, 0), toInt(options.characterID, 0)))) {
             return { errorMsg: "SINGLETON_NOT_ACCEPTED" };
         }
         if (requested.quantity > itemQuantity(item)) {
             return { errorMsg: "INSUFFICIENT_SOURCE_ITEMS" };
         }
-        const unitVolume = Math.max(0, itemStore.getInventoryItemUnitVolume(item));
-        depositVolume += unitVolume * requested.quantity;
-        validatedStacks.push({
-            ...requested,
-            typeID: toInt(item.typeID, 0),
-            unitVolume,
-        });
+        if (requested.variantIdentity != null && requested.variantIdentity !== stack.variantID) {
+            return { errorMsg: "SOURCE_ITEM_NOT_FOUND" };
+        }
+        depositVolume += stack.unitVolume * requested.quantity;
+        validatedStacks.push({ ...stack, quantity: requested.quantity });
     }
     const storedRows = listStoredRows(options.characterID, options.storageUnitID);
     const storedQuantityByTypeID = new Map(aggregateStoredRows(storedRows).map((entry) => [entry.typeID, entry.quantity]));
     for (const stack of validatedStacks) {
+        if (stack.singleton)
+            continue;
         const nextQuantity = (storedQuantityByTypeID.get(stack.typeID) || 0) + stack.quantity;
         if (nextQuantity > UINT32_MAX) {
             return {
@@ -530,16 +576,25 @@ function validateWithdraw(options) {
         ? destinationAssemblyID
         : toInt(options.destinationLocationID, 0);
     const destinationFlagID = destinationAssemblyID > 0
-        ? toInt(destinationUnit?.flagID, -1)
+        ? (destinationUnit?.kind === "field_storage" && toInt(options.destinationFlagID, -1) === CARGO_HOLD_FLAG
+            ? CARGO_HOLD_FLAG : toInt(destinationUnit?.flagID, -1))
         : toInt(options.destinationFlagID, -1);
     const destination = destinationAssemblyID > 0
         ? destinationUnit
         : validateTransferContainer(options.characterID, destinationLocationID, destinationFlagID, options.genericDestinationAccess || options.access, "INVALID_DESTINATION");
     if (destination?.errorMsg)
         return { errorMsg: destination.errorMsg };
+    if (destination?.kind === "field_storage" && !destination.component.allowUserAdd) {
+        return { errorMsg: "INVALID_DESTINATION" };
+    }
     const storedRows = listStoredRows(options.characterID, options.storageUnitID);
     const rowsByTypeID = new Map();
+    const exactRows = new Map();
     for (const item of storedRows) {
+        if (toInt(item.singleton, 0) !== 0) {
+            exactRows.set(item.itemID, item);
+            continue;
+        }
         const typeID = toInt(item.typeID, 0);
         if (!rowsByTypeID.has(typeID)) {
             rowsByTypeID.set(typeID, []);
@@ -548,6 +603,30 @@ function validateWithdraw(options) {
     }
     const moves = [];
     for (const requested of stacks) {
+        if (requested.itemID != null) {
+            const item = exactRows.get(requested.itemID);
+            if (!item || Number(item.typeID) !== requested.typeID)
+                return { errorMsg: "SOURCE_ITEM_NOT_FOUND" };
+            if (!isStorageModuleSingleton(item) || !unit.isAssemblyOwner ||
+                !isSuiStorageSingletonAvailable(toInt(options.storageUnitID, 0), toInt(options.characterID, 0))) {
+                return { errorMsg: "SINGLETON_NOT_ACCEPTED" };
+            }
+            if (destination.kind === "storage_unit" && (!destination.isAssemblyOwner ||
+                !isSuiStorageSingletonAvailable(destinationLocationID, toInt(options.characterID, 0)))) {
+                return { errorMsg: "SINGLETON_NOT_ACCEPTED" };
+            }
+            if (!["ship", "field_storage", "storage_unit"].includes(destination.kind)) {
+                return { errorMsg: "INVALID_DESTINATION" };
+            }
+            const move = storageInventoryRow(item);
+            const variantIdentity = move.variantID;
+            if (requested.variantIdentity != null && requested.variantIdentity !== variantIdentity) {
+                return { errorMsg: "SOURCE_ITEM_NOT_FOUND" };
+            }
+            requested.variantIdentity = variantIdentity;
+            moves.push(move);
+            continue;
+        }
         let remaining = requested.quantity;
         for (const item of rowsByTypeID.get(requested.typeID) || []) {
             if (remaining <= 0) {
@@ -598,12 +677,17 @@ function validateWithdraw(options) {
         };
     }
     if (destination?.kind !== "ship") {
-        const destinationRows = itemStore.listContainerItems(destination.inventoryOwnerID, destinationLocationID, destinationFlagID);
+        const cargoFlags = destination.kind === "field_storage"
+            ? [fieldStorageInventory.FIELD_STORAGE_INVENTORY_FLAG, CARGO_HOLD_FLAG]
+            : [destinationFlagID];
+        const destinationRows = cargoFlags.flatMap(flagID => itemStore.listContainerItems(destination.inventoryOwnerID, destinationLocationID, flagID));
         const destinationQuantityByTypeID = new Map(aggregateStoredRows(destinationRows).map((entry) => [
             entry.typeID,
             entry.quantity,
         ]));
         for (const stack of stacks) {
+            if (stack.itemID != null)
+                continue;
             const nextQuantity = (destinationQuantityByTypeID.get(stack.typeID) || 0) + stack.quantity;
             if (nextQuantity > UINT32_MAX) {
                 return {
@@ -626,7 +710,7 @@ function validateWithdraw(options) {
             };
         }
         if (destination.kind === "storage_unit") {
-            const chainCapacityError = checkChainStorageCapacity(destinationRows, stacks, destinationCapacity);
+            const chainCapacityError = checkChainStorageCapacity(destinationRows, moves, destinationCapacity);
             if (chainCapacityError)
                 return chainCapacityError;
         }
@@ -730,9 +814,10 @@ function prepareStorageDeposit(options) {
         sourceLocationID: validation.sourceLocationID,
         sourceFlagID: validation.sourceFlagID,
         ...(options.deployment ? { deployment: options.deployment } : {}),
-        stacks: validation.stacks.map(({ itemID, typeID, quantity }) => (validation.sourceAssemblyKind === "network_node_fuel"
-            ? { typeID, quantity }
-            : { itemID, quantity })),
+        stacks: validation.stacks.map((stack) => (validation.sourceAssemblyKind === "network_node_fuel"
+            ? { typeID: stack.typeID, quantity: stack.quantity }
+            : { itemID: stack.itemID, quantity: stack.quantity,
+                ...(stack.variantID ? { variantIdentity: stack.variantID } : {}) })),
     }, options.walletAddress);
     return { success: true, data: prepared };
 }
@@ -760,7 +845,12 @@ function prepareStorageWithdraw(options) {
 }
 function aggregateNoticeItems(entries) {
     const byTypeID = new Map();
+    const singletons = [];
     for (const entry of entries) {
+        if (entry.singleton) {
+            singletons.push(entry);
+            continue;
+        }
         let aggregate = byTypeID.get(entry.typeID);
         if (!aggregate) {
             aggregate = {
@@ -773,7 +863,7 @@ function aggregateNoticeItems(entries) {
         }
         aggregate.quantity += entry.quantity;
     }
-    return Array.from(byTypeID.values()).sort((left, right) => left.typeID - right.typeID);
+    return [...byTypeID.values(), ...singletons].sort((left, right) => left.typeID - right.typeID);
 }
 function commitDeposit(transaction, access, sourceAccess) {
     const validation = validateDeposit({ ...transaction.request, access, sourceAccess });
@@ -815,7 +905,7 @@ function commitDeposit(transaction, access, sourceAccess) {
         destinationLocationID: transaction.storageUnitID,
         destinationFlagID: SMART_STORAGE_FLAG,
         quantity: stack.quantity,
-    })));
+    })), { durable: deposit.stacks.some(stack => stack.singleton) });
     if (!moved || moved.success !== true) {
         return {
             success: false,
@@ -823,10 +913,8 @@ function commitDeposit(transaction, access, sourceAccess) {
         };
     }
     const noticeItems = aggregateNoticeItems(deposit.stacks.map((stack, index) => ({
+        ...stack,
         itemID: toInt(moved.data.moves[index] && moved.data.moves[index].movedItemID, 0),
-        typeID: stack.typeID,
-        quantity: stack.quantity,
-        unitVolume: stack.unitVolume,
     })));
     return {
         success: true,
@@ -881,7 +969,7 @@ function commitWithdraw(transaction, access, destinationAccess, genericDestinati
         destinationLocationID: validation.destinationLocationID,
         destinationFlagID: validation.destinationFlagID,
         quantity: move.quantity,
-    })));
+    })), { durable: validation.moves.some(move => move.singleton) });
     if (!moved || moved.success !== true) {
         return {
             success: false,
@@ -892,9 +980,8 @@ function commitWithdraw(transaction, access, destinationAccess, genericDestinati
         const resultingItemID = toInt(moved.data.moves[index] && moved.data.moves[index].movedItemID, move.itemID);
         const resultingItem = itemStore.findItemById(resultingItemID);
         return {
+            ...move,
             itemID: resultingItemID,
-            typeID: move.typeID,
-            quantity: move.quantity,
             unitVolume: Math.max(0, itemStore.getInventoryItemUnitVolume(resultingItem)),
         };
     }));
@@ -1053,6 +1140,8 @@ function prepareStorageWithdrawWithChainState(options) {
 }
 module.exports = {
     validateStorageUnit,
+    checkChainStorageCapacity,
+    storageInventoryRow,
     getStorageComponent,
     SMART_STORAGE_FLAG,
     getShipCargoCapacity,

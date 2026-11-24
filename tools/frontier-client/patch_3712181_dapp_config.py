@@ -12,11 +12,16 @@ import types
 import zipfile
 
 from patch_frontier_features import rewrite_archive
+from patch_3712181_storage_singletons import ADAPTER as STORAGE_SINGLETON_ADAPTER
 
 
 BUILD = 3712181
 MEMBER = "frontier/smart_assemblies/client/smart_assembly_svc.pyc"
 SOURCE_SHA256 = "e8a02c4672e8c7a060b27754355a9f97ad153e508a00762247644e885ed69788"
+PREVIOUS_SHA256 = frozenset((
+    "3d1e7fa87b64998b794a17e3034416baa96ddd0a665da38f81a05bd77e79bfc2",
+    "601b4b44dc12bc69b35faefadcac74dffad81eb58b6f900ecc309c926b725c33",
+))
 ORIGINAL_SENTINEL = b"EVEJS_3712181_DAPP_CONFIG_ORIGINAL_V1"
 ADAPTER_SENTINEL = b"EVEJS_3712181_DAPP_CONFIG_ADAPTER_V1"
 
@@ -38,7 +43,9 @@ def prepare_member(original):
         raise ValueError("dApp config source is not the audited 3712181 member")
     code = marshal.loads(original[16:])
     adapter = compile(
-        inspect.getsource(_evejs_install_dapp_config), "evejs/dapp_config_adapter.py", "exec",
+        inspect.getsource(_evejs_install_dapp_config) + "\n\n"
+        + STORAGE_SINGLETON_ADAPTER.read_text(encoding="utf-8"),
+        "evejs/smart_assembly_service_adapter.py", "exec",
         dont_inherit=True,
     )
     wrapper = compile(
@@ -46,6 +53,7 @@ def prepare_member(original):
         "exec(_evejs_dapp_config_marshal.loads(b'EVEJS_3712181_DAPP_CONFIG_ORIGINAL_V1'[16:]))\n"
         "exec(_evejs_dapp_config_marshal.loads(b'EVEJS_3712181_DAPP_CONFIG_ADAPTER_V1'))\n"
         "_evejs_install_dapp_config(globals())\n"
+        "_evejs_install_storage_singletons(globals(), 'service')\n"
         "del _evejs_install_dapp_config, _evejs_dapp_config_marshal\n",
         code.co_filename,
         "exec",
@@ -59,14 +67,17 @@ def prepare_member(original):
 def inspect_member(member):
     if len(member) < 16 or member[:4] != importlib.util.MAGIC_NUMBER:
         raise ValueError("Unexpected dApp config bytecode header")
-    if hashlib.sha256(member).hexdigest() == SOURCE_SHA256:
+    digest = hashlib.sha256(member).hexdigest()
+    if digest == SOURCE_SHA256:
         return "source", member
     wrapper = marshal.loads(member[16:])
     if isinstance(wrapper, types.CodeType):
         for value in wrapper.co_consts:
-            if (isinstance(value, bytes) and hashlib.sha256(value).hexdigest() == SOURCE_SHA256
-                    and prepare_member(value) == member):
-                return "patched", value
+            if isinstance(value, bytes) and hashlib.sha256(value).hexdigest() == SOURCE_SHA256:
+                if digest in PREVIOUS_SHA256:
+                    return "outdated", value
+                if prepare_member(value) == member:
+                    return "patched", value
     raise ValueError("dApp config bytecode differs from the exact source and patch")
 
 
@@ -83,7 +94,7 @@ def main():
         if len(members) != 1:
             raise ValueError(f"Expected exactly one {MEMBER} entry")
         state, original = inspect_member(archive.read(members[0]))
-    if not args.check and state == "source":
+    if not args.check and state in {"source", "outdated"}:
         rewrite_archive(args.archive, {MEMBER: prepare_member(original)})
         with zipfile.ZipFile(args.archive) as archive:
             state, _ = inspect_member(archive.read(MEMBER))

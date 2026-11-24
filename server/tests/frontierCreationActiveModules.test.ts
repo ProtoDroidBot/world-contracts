@@ -118,7 +118,7 @@ test("active thrust mutates velocity authoritatively and is idempotent", () => {
   };
   const resourceState = {
     maxVelocity: 300,
-    agility: 0.2,
+    agility: process.env.EVEJS_CLIENT_BUILD === "3712181" ? 0.4 : 0.2,
     attributes: { 37: 300, 6250: 150000000 },
   };
   const context = { moduleItems: [] };

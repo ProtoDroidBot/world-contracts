@@ -44,7 +44,7 @@ const ERROR_RESULTS = Object.freeze({
     ASSEMBLY_OUT_OF_RANGE: [403, "Move within 5 km of the Smart Storage Unit."],
     INVALID_QUANTITY: [400, "Select a positive quantity."],
     INVALID_SOURCE: [400, "The deposit source is not available."],
-    SOURCE_ITEM_NOT_FOUND: [404, "An item selected for deposit is no longer available."],
+    SOURCE_ITEM_NOT_FOUND: [404, "A selected item is no longer available."],
     SINGLETON_NOT_ACCEPTED: [400, "Smart Storage Units do not accept singleton items."],
     INSUFFICIENT_SOURCE_ITEMS: [409, "Not enough items remain in the source stack."],
     STORAGE_CAPACITY_EXCEEDED: [409, "The Smart Storage Unit does not have enough free capacity."],
@@ -97,6 +97,8 @@ function buildInventoryItem(item) {
             identifier: { sequential: toNumber(item.typeID) },
             quantity,
             volume: unitVolume * quantity,
+            ...(item.singleton ? { singleton: true } : {}),
+            ...(item.variantID != null ? { variant_id: item.variantID } : {}),
         },
     };
 }
@@ -111,6 +113,11 @@ function publishStorageWithdrawal(storageUnitID, characterID, item) {
     const { publishGatewayNotice } = require("../publicGatewayLocal");
     const { InventoryItemWithdrawnNotice } = getStorageUnitProtoTypes();
     return publishGatewayNotice(INVENTORY_ITEM_WITHDRAWN_NOTICE, encodeInventoryNotice(InventoryItemWithdrawnNotice, storageUnitID, characterID, item), { character: characterID });
+}
+function publishStorageDeposit(storageUnitID, characterID, item) {
+    const { publishGatewayNotice } = require("../publicGatewayLocal");
+    const { InventoryItemDepositedNotice } = getStorageUnitProtoTypes();
+    return publishGatewayNotice(INVENTORY_ITEM_DEPOSITED_NOTICE, encodeInventoryNotice(InventoryItemDepositedNotice, storageUnitID, characterID, item), { character: characterID });
 }
 function createAssemblyStorageUnitGatewayService(context) {
     const types = getStorageUnitProtoTypes();
@@ -259,6 +266,7 @@ function createAssemblyStorageUnitGatewayService(context) {
             stacks: (request.stacks || []).map((stack) => ({
                 typeID: toNumber(stack && stack.item_type && stack.item_type.sequential),
                 quantity: toNumber(stack && stack.quantity),
+                ...(stack?.item ? { itemID: toNumber(stack.item.sequential) } : {}),
             })),
             storageUnitID,
         });
@@ -348,6 +356,7 @@ module.exports = {
     PREPARE_DEPOSIT_ITEMS_REQUEST,
     PREPARE_WITHDRAW_ITEMS_REQUEST,
     createAssemblyStorageUnitGatewayService,
+    publishStorageDeposit,
     publishStorageWithdrawal,
 };
 //# sourceMappingURL=assemblyStorageUnitGatewayService.js.map

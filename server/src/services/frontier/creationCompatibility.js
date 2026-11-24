@@ -1,6 +1,7 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
 const { buildDict, buildList, unwrapMarshalValue, } = require("../_shared/serviceHelpers");
+const NATIVE_CREATION_VELOCITY_PER_THRUST = 2.0e-7;
 function normalizePositiveInteger(value) {
     const numeric = Number(unwrapMarshalValue(value));
     return Number.isSafeInteger(numeric) && numeric > 0 ? numeric : 0;
@@ -28,6 +29,11 @@ function usesStructuredCreationLayout(options = {}) {
     const config = require("../../config");
     return [3693609, 3712181].includes(Number(options.clientBuild ?? config.clientBuild)) &&
         String(options.compatibilityProfile ?? config.clientCompatibilityProfile).trim().toLowerCase() === "frontier";
+}
+function usesNativeCreationPowerModel() {
+    const config = require("../../config");
+    return [3693609, 3712181].includes(Number(config.clientBuild)) &&
+        String(config.clientCompatibilityProfile).trim().toLowerCase() === "frontier";
 }
 function creationPartID(value) {
     const id = Number(unwrapMarshalValue(value));
@@ -175,6 +181,7 @@ function buildCreationDiagnostic(diagnostic = {}) {
     ]);
 }
 module.exports = {
+    NATIVE_CREATION_VELOCITY_PER_THRUST,
     buildCreationDiagnostic,
     buildCreationLayout,
     buildCreationModules,
@@ -183,6 +190,7 @@ module.exports = {
     buildInteriorPlacements,
     normalizePositiveInteger,
     resolveSessionCharacterID,
+    usesNativeCreationPowerModel,
     usesStructuredCreationLayout,
 };
 //# sourceMappingURL=creationCompatibility.js.map

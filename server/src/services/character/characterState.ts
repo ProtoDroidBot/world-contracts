@@ -1366,7 +1366,9 @@ function buildChargeDogmaPrimeEntry(item, options: Record<string, any> = {}) {
     typeof options.now === "bigint"
       ? options.now
       : currentFileTime();
-  const includeInvItem = options.includeInvItem === true;
+  const buildInvItem = options.physicalInventoryRow === true
+    ? buildInventoryDogmaInfoInventoryRow
+    : buildDogmaInfoInventoryRow;
   const attributes = normalizeInfoAttributesForProfile(
     {
       type: "dict",
@@ -1387,7 +1389,7 @@ function buildChargeDogmaPrimeEntry(item, options: Record<string, any> = {}) {
       type: "dict",
       entries: [
         ["itemID", item.itemID],
-        ["invItem", includeInvItem ? buildDogmaInfoInventoryRow(item) : null],
+        ["invItem", options.includeInvItem === true ? buildInvItem(item) : null],
         ["activeEffects", { type: "dict", entries: [] }],
         ["attributes", attributes],
         ["description", options.description || "charge"],

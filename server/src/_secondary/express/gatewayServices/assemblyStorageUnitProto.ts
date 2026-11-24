@@ -3,9 +3,8 @@
 /**
  * Build-3455996 Smart Storage Unit public contract.
  *
- * These message shapes mirror the exported client descriptors exactly. The
- * client routes by the fully-qualified request message name (there is no
- * protobuf service declaration in this build).
+ * The client routes by the fully-qualified request message name. The optional
+ * singleton fields extend the original descriptor for the patched 3712181 client.
  */
 
 const protobuf = require("protobufjs");
@@ -31,7 +30,9 @@ function buildStorageUnitProtoRoot() {
           ),
         )
         .add(new protobuf.Field("quantity", 2, "uint32"))
-        .add(new protobuf.Field("volume", 3, "float")),
+        .add(new protobuf.Field("volume", 3, "float"))
+        .add(new protobuf.Field("singleton", 4, "bool"))
+        .add(new protobuf.Field("variant_id", 5, "uint64")),
     )
     .add(
       new protobuf.Type("InventoryItem")
@@ -123,7 +124,8 @@ function buildStorageUnitProtoRoot() {
         "eve_public.inventory.genericitemtype.Identifier",
       ),
     )
-    .add(new protobuf.Field("quantity", 2, "uint32"));
+    .add(new protobuf.Field("quantity", 2, "uint32"))
+    .add(new protobuf.Field("item", 3, "eve_public.inventory.genericitem.Identifier"));
 
   const prepareDeposit = new protobuf.Type("PrepareDepositItemsRequest")
     .add(depositStack)

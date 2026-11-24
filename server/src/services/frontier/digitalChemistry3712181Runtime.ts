@@ -9,7 +9,8 @@ const {
   preparePlan, recipesAtFacility, getChemistryMaterialFacts, isNeotype, quantityKind, roundDiscrete, floorToRealUnits, chemistryVariantID,
 } = require("./digitalChemistry3712181Plan");
 const { runWithSuiAssemblyStates } = require("./suiAssemblyState");
-const { SMART_STORAGE_FLAG } = require("./smartStorageUnitRuntime");
+const { SMART_STORAGE_FLAG, checkChainStorageCapacity, storageInventoryRow } = require("./smartStorageUnitRuntime");
+const { isStorageModuleSingleton } = require("./suiStorageSingletonState");
 
 function fail(code: string, details?: { required: number; free: number }): never {
   throw Object.assign(new Error(code), { code, details });
@@ -283,7 +284,7 @@ function createDigitalChemistry3712181Runtime(options: Record<string, any> = {})
       if (job.state !== COMPLETING) fail("DigitalChemistryJobError_TimerNotReached");
       return job;
     }
-    function complete(destinationID, flagID, deliveryAccess = access) {
+    function completeLocal(destinationID, flagID, deliveryAccess, storageDelivery = false) {
       const job = readyJob();
       const fraction = job.runs_produced == null ? 1 : job.runs_produced / job.multiplier;
       const deliveries = [];
@@ -301,26 +302,56 @@ function createDigitalChemistry3712181Runtime(options: Record<string, any> = {})
           deliverSlot(index, slot.type_id, slot.properties, slot.consumed * (1 - fraction), true);
         }
       }
-      deliveryAccess.validateDestination(destinationID, flagID, deliveries);
+      deliveryAccess.validateDestination(destinationID, flagID, deliveries, storageDelivery);
       // The action bar reads ammunition stacksize directly. Focused Repair
       // Charges have one fixed property (mass 1), recoverable by GetVariantDetails.
-      const grants = deliveries.map(output => output.typeID !== 98325 && isNeotype(catalog, output.typeID)
-        ? { typeID: output.typeID, quantity: 1, singleton: true, chemistryVariant: { quantity: output.quantity, properties: output.properties } }
-        : { typeID: output.typeID, quantity: output.quantity, forceNewStack: true });
+      const deliveriesToGrant = deliveries.map(output => {
+        const { typeID, quantity, properties } = output;
+        if (typeID === 98325 || !isNeotype(catalog, typeID)) {
+          return { output, grant: { typeID, quantity, singleton: false, forceNewStack: true }, count: 1 };
+        }
+        const grant = { typeID, quantity: 1, singleton: true, chemistryVariant: {
+          quantity: storageDelivery ? 1 : quantity, properties,
+        } };
+        if (storageDelivery && (quantityKind(catalog, typeID) !== "discrete" ||
+            !Number.isSafeInteger(quantity) ||
+            !isStorageModuleSingleton({ ...inventory.getItemMetadata(typeID), ...grant }))) {
+          fail("DigitalChemistryJobError_DestinationRefused");
+        }
+        return { output, grant, count: storageDelivery ? quantity : 1 };
+      });
+      const destination = { locationID: Number(destinationID), flagID: Number(flagID) };
+      if (storageDelivery) {
+        const existing = inventory.listContainerItems(deliveryAccess.characterID, destination.locationID, destination.flagID);
+        const required = deliveriesToGrant.map(({ grant, count }) => ({
+          ...grant, quantity: grant.singleton ? count : grant.quantity,
+          ...(grant.singleton ? { unitVolume: inventory.getInventoryItemUnitVolume(grant) } : {}),
+        }));
+        const capacity = deliveryAccess.getDestinationCapacity(destination);
+        const error = checkChainStorageCapacity(existing, required, capacity);
+        if (error) fail("DigitalChemistryJobError_DestinationRefused");
+      }
+      const grants = deliveriesToGrant.flatMap(({ grant, count }) => Array.from({ length: count }, () => grant));
       let stopped;
       const result = inventory.applyInventoryTransactionWithAtomicRows({ ...deliveryAccess,
-        destinationLocationID: Number(destinationID), destinationFlagID: Number(flagID), grants }, staged => {
-        if (staged.grantedItems.length !== deliveries.length) fail("CHEMISTRY_OUTPUT_STACK_LIMIT");
+        destinationLocationID: destination.locationID, destinationFlagID: destination.flagID, grants }, staged => {
+        if (staged.grantedItems.length !== grants.length) fail("CHEMISTRY_OUTPUT_STACK_LIMIT");
         const minted = {}, refunded = {};
-        deliveries.forEach((delivery, index) => {
-          (delivery.refund ? refunded : minted)[delivery.index] = staged.grantedItems[index].itemID;
-        });
+        let offset = 0;
+        for (const { output, count } of deliveriesToGrant) {
+          (output.refund ? refunded : minted)[output.index] = staged.grantedItems[offset].itemID;
+          offset += count;
+        }
         stopped = { ...job, destination_id: Number(destinationID), destination_flag_id: Number(flagID), state: STOPPED,
           completed_time: timeStamp(now()), minted_item_ids: minted, refunded_item_ids: refunded };
         return [write(key, stopped)];
       });
       checkCommit(result);
       sendInventory(session, result.data.changes);
+      if (storageDelivery) publish(() => {
+        const { publishStorageDeposit } = require("../../_secondary/express/gatewayServices/assemblyStorageUnitGatewayService");
+        for (const item of result.data.grantedItems) publishStorageDeposit(destination.locationID, deliveryAccess.characterID, storageInventoryRow(item));
+      });
       publish(() => {
         if (options.onCompleted) return options.onCompleted(session, stopped);
         const native = require("./digitalChemistryService").nativeChemistry3712181Value;
@@ -328,10 +359,19 @@ function createDigitalChemistry3712181Runtime(options: Record<string, any> = {})
       });
       return structuredClone(stopped);
     }
+    function complete(destinationID, flagID) {
+      if (creationID !== null || Number(flagID) !== SMART_STORAGE_FLAG) return completeLocal(destinationID, flagID, access);
+      readyJob();
+      const storageID = Number(destinationID);
+      if (!Number.isSafeInteger(storageID) || storageID <= 0) fail("DigitalChemistryJobError_DestinationNotFound");
+      access.resolveStorageDestination(storageID, true);
+      return runWithSuiAssemblyStates([storageID], () => completeLocal(storageID, SMART_STORAGE_FLAG,
+        resolve(session, facilityID, creationID), true));
+    }
     function jettison() {
       readyJob();
       const withCan = options.withJettison || require("./digitalChemistry3712181Access").withChemistryJettison;
-      return withCan(session, access, complete);
+      return withCan(session, access, completeLocal);
     }
     return {
       listRecipes: () => recipesAtFacility(catalog, access.facilityTypeID)

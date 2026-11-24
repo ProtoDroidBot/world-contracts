@@ -12,8 +12,10 @@
  */
 
 const path = require("path");
-const config = require("../../config");
-const { usesFrontier3693609WireProfile } = require("../../space/destiny/stream/frontier3693609WireProfile");
+const {
+  NATIVE_CREATION_VELOCITY_PER_THRUST,
+  usesNativeCreationPowerModel,
+} = require("./creationCompatibility");
 
 const itemStore = require(path.join(__dirname, "../inventory/itemStore"));
 const fuelTankRuntime = require(path.join(__dirname, "./fuelTankRuntime"));
@@ -375,9 +377,8 @@ function applyCreationActiveThrustToResourceState(
   );
   const velocityDelta = Math.max(
     0,
-    activeState.totalActiveThrust * (usesFrontier3693609WireProfile({
-      compatibilityProfile: config.clientCompatibilityProfile, clientBuild: config.clientBuild,
-    }) ? 2.0e-7 : CREATION_FRICTION_CONSTANT * agility),
+    activeState.totalActiveThrust * (usesNativeCreationPowerModel()
+      ? NATIVE_CREATION_VELOCITY_PER_THRUST : CREATION_FRICTION_CONSTANT * agility),
   );
   const maxVelocity = round(baseMaxVelocity + velocityDelta, 6);
 

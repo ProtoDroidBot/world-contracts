@@ -101,6 +101,30 @@ test("encodes 3712181 storage materials with fractional micro-m³ unit volumes",
   ]);
 });
 
+test("projects same-type modules by physical ID and shares capacity with ordinary stacks", () => {
+  const properties = { 142: 25002.75, 234: 360.28 };
+  const items = [
+    assembly(1), assembly(2, 77917),
+    { itemID: 3, typeID: 34, locationID: 2, ownerID: OWNER, flagID: 66, quantity: 100 },
+    ...[4, 5].map(itemID => ({ itemID, typeID: 35, categoryID: 7, locationID: 2, ownerID: OWNER, flagID: 66,
+      singleton: 1, chemistryVariant: { quantity: 1, properties } })),
+  ];
+  const input = fixture(items);
+  input.getStorageSingletonUnitVolume = () => 20;
+  const result = buildSuiAssemblySnapshot(input);
+  assert.deepEqual(result.errors, []);
+  const storage = result.assemblies.find(row => row.itemId === "2")!;
+  assert.deepEqual(storage.inventory.map(row => row.itemId), ["3"]);
+  assert.equal(storage.singletonCapacity, "1000000000000");
+  assert.deepEqual(storage.singletons?.map(row => [row.itemId, row.unitVolume, row.properties]), [
+    ["4", "20000000000", properties], ["5", "20000000000", properties],
+  ]);
+  assert.equal(storage.singletons?.[0].variantId, storage.singletons?.[1].variantId);
+
+  (input.components as { types: any[] }).types[1].smartStorageUnit.storageCapacity = 40;
+  assert.equal(buildSuiAssemblySnapshot(input).errors[0].code, "STORAGE_CAPACITY_EXCEEDED");
+});
+
 test("binds the nearest completed node with matching owner and system independent of input ordering", () => {
   const source = fixture([
     assembly(10, 90184, { position: { x: 1, y: 0, z: 0 } }),

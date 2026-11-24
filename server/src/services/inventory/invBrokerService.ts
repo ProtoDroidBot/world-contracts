@@ -6106,7 +6106,7 @@ class InvBrokerService extends BaseService {
         capacity = Number(resourceState.cargoCapacity) || 0;
         const config = require("../../config");
         const characterID = this._getCharacterId(session);
-        if (Number(config.clientBuild) === 3693609 &&
+        if ([3693609, 3712181].includes(Number(config.clientBuild)) &&
             String(config.clientCompatibilityProfile).trim().toLowerCase() === "frontier" &&
             Number(shipRecord.ownerID) === characterID &&
             Number(getActiveShipRecord(characterID)?.itemID) === Number(shipRecord.itemID)) {

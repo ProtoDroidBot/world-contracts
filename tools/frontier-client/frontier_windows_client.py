@@ -42,6 +42,7 @@ CREATION_PRESETS_PATCHER = SCRIPT_DIR / "patch_3712181_creation_presets.py"
 CHEMISTRY_LANES_PATCHER = SCRIPT_DIR / "patch_3712181_chemistry_lanes.py"
 CHEMISTRY_STORAGE_PATCHER = SCRIPT_DIR / "patch_3712181_chemistry_storage.py"
 STORAGE_TRANSFER_PATCHER = SCRIPT_DIR / "patch_3712181_storage_transfer.py"
+STORAGE_SINGLETONS_PATCHER = SCRIPT_DIR / "patch_3712181_storage_singletons.py"
 INDUSTRY_STORAGE_PATCHER = SCRIPT_DIR / "patch_frontier_industry_storage.py"
 MAP_VIEW_PATCHER = SCRIPT_DIR / "patch_frontier_map_view.py"
 FITTING_COMPATIBILITY_PATCHER = SCRIPT_DIR / "patch_frontier_fitting.py"
@@ -756,14 +757,17 @@ CODE_PATCH_ADAPTERS = {
     "features": _code_patch_adapter("features", FEATURE_PATCHER, "Frontier-feature", ("source", "patched", "partial"),
                                     partial_error="code.ccp contains a partial Frontier feature patch."),
     "stationCache": _code_patch_adapter("stationCache", STATION_CACHE_PATCHER, "station cache", ("source", "patched")),
-    "dappConfig": _code_patch_adapter("dappConfig", DAPP_CONFIG_PATCHER, "dApp configuration", ("source", "patched")),
+    "dappConfig": _code_patch_adapter("dappConfig", DAPP_CONFIG_PATCHER, "dApp configuration",
+        ("source", "patched", "outdated"), ("source", "outdated")),
     "creationPresets": _code_patch_adapter("creationPresets", CREATION_PRESETS_PATCHER, "Creation Presets",
         ("source", "patched", "outdated"), ("source", "outdated")),
     "chemistryLanes": _code_patch_adapter("chemistryLanes", CHEMISTRY_LANES_PATCHER, "Digital Chemistry lanes",
         ("source", "patched")),
     "chemistryStorage": _code_patch_adapter("chemistryStorage", CHEMISTRY_STORAGE_PATCHER, "Digital Chemistry storage",
-        ("source", "patched")),
+        ("source", "patched", "outdated"), ("source", "outdated")),
     "storageTransfer": _code_patch_adapter("storageTransfer", STORAGE_TRANSFER_PATCHER, "Smart Storage transfer",
+        ("source", "patched", "outdated"), ("source", "outdated")),
+    "storageSingletons": _code_patch_adapter("storageSingletons", STORAGE_SINGLETONS_PATCHER, "Smart Storage singletons",
         ("source", "patched", "outdated"), ("source", "outdated")),
     "industryStorage": _code_patch_adapter("industryStorage", INDUSTRY_STORAGE_PATCHER, "Industry storage adapter",
         ("source", "patched", "outdated", "partial"), ("source", "outdated"),
@@ -790,7 +794,7 @@ CODE_PATCH_ADAPTERS = {
 
 _BASE_CODE_PATCHES = ("docking", "features")
 _3712181_UPGRADE_PATCHES = ("stationCache", "dappConfig", "creationPresets", "chemistryLanes",
-                          "chemistryStorage", "storageTransfer")
+                          "chemistryStorage", "storageTransfer", "storageSingletons")
 _3712181_CODE_PATCHES = (*_BASE_CODE_PATCHES, *_3712181_UPGRADE_PATCHES)
 _3502403_CHECK_PATCHES = (*_BASE_CODE_PATCHES, "industryStorage", "mapViewLifecycle", "fittingCompatibility",
     "inventoryView", "collisionVfx", "asteroidVisualScale", "creationTransform", "dungeonPropHologram", "physicsGun", "turretTracking")

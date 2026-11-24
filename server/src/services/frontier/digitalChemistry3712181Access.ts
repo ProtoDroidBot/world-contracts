@@ -4,6 +4,7 @@ const { resolveIndustryInventory, isIndustryInventoryItemAllowed } = require("./
 const { readConstructionState, isPortableAssemblyType, ASSEMBLY_STATUS_ONLINE } = require("./deploymentRuntime");
 const inventory = require("../inventory/itemStore");
 const { SMART_STORAGE_FLAG } = require("./smartStorageUnitRuntime");
+const { isSuiStorageSingletonAvailable } = require("./suiStorageSingletonState");
 const jettison = require("../ship/jettisonRuntime");
 const { MAX_CARGO_CONTAINER_TRANSFER_DISTANCE_METERS } = require("../ship/cargoContainerRuntime");
 const space = require("../../space/runtime");
@@ -39,6 +40,7 @@ function resolveChemistryAccess(session, facilityID, creationID = null) {
   const range = fitted ? MAX_CARGO_CONTAINER_TRANSFER_DISTANCE_METERS : 5000;
   const locations = new Set<number>(), flags = new Set<number>();
   const capacities = new Map<string, number>();
+  const destinationOwners = new Map<string, number>();
   function container(locationID: number, flagID: number, rangeError: string,
     storageSource = false, refreshingStatus = false) {
     if (fitted && stationID && locationID === stationID && flagID === inventory.ITEM_FLAGS.HANGAR) {
@@ -62,6 +64,14 @@ function resolveChemistryAccess(session, facilityID, creationID = null) {
     if (source?.smartAssemblyKind !== "storage_unit") deny("DigitalChemistryInputError_AccessDenied");
     return source;
   }
+  function resolveStorageDestination(storageID: number, refreshingStatus = false) {
+    const target = container(storageID, SMART_STORAGE_FLAG, "DigitalChemistryJobError_DestinationOutOfRange", true, refreshingStatus);
+    if (target?.smartAssemblyKind !== "storage_unit" || Number(target.item.ownerID) !== characterID ||
+        (!refreshingStatus && !isSuiStorageSingletonAvailable(storageID, characterID))) {
+      deny("DigitalChemistryJobError_DestinationRefused");
+    }
+    return target;
+  }
   return {
     characterID, facilityID: facility.itemID, facilityTypeID: facility.typeID,
     laneCount: fitted || isPortableAssemblyType(facility.typeID) ? 1 : industry.configuredLaneCountForType(facility.typeID),
@@ -69,7 +79,7 @@ function resolveChemistryAccess(session, facilityID, creationID = null) {
     get sourceLocationIDs() { return [...locations]; },
     get sourceFlagIDs() { return [...flags]; },
     accessibleLocationIDs: stationID ? [stationID] : [],
-    resolveStorageSource,
+    resolveStorageSource, resolveStorageDestination,
     canReadItem(item, refreshingStatus = false) {
       if (!item || item.ownerID !== characterID) return false;
       const source = container(item.locationID, item.flagID, "DigitalChemistryInputError_OutOfRange", true, refreshingStatus);
@@ -78,20 +88,24 @@ function resolveChemistryAccess(session, facilityID, creationID = null) {
       flags.add(item.flagID);
       return true;
     },
-    validateDestination(locationID, flagID, outputs = []) {
+    validateDestination(locationID, flagID, outputs = [], storageDelivery = false) {
       if (locationID == null || flagID == null || !Number.isSafeInteger(Number(locationID)) ||
           Number(locationID) <= 0 || !Number.isSafeInteger(Number(flagID)) || Number(flagID) < 0)
         deny("DigitalChemistryJobError_DestinationNotFound");
-      const target = container(Number(locationID), Number(flagID), "DigitalChemistryJobError_DestinationOutOfRange");
+      const target = storageDelivery
+        ? resolveStorageDestination(Number(locationID))
+        : container(Number(locationID), Number(flagID), "DigitalChemistryJobError_DestinationOutOfRange");
       if (!target) deny("DigitalChemistryJobError_DestinationRefused");
       for (const output of outputs) {
         const metadata = inventory.getItemMetadata(output.typeID ?? output.type_id);
         if (!target.station && !isIndustryInventoryItemAllowed(target, metadata)) deny("DigitalChemistryJobError_DestinationRefused");
       }
       capacities.set(`${locationID}:${flagID}`, target.capacity);
+      if (storageDelivery) destinationOwners.set(`${locationID}:${flagID}`, target.inventoryOwnerID);
       return true;
     },
     getDestinationCapacity({ locationID, flagID }) { return capacities.get(`${locationID}:${flagID}`); },
+    getDestinationInventoryOwnerID({ locationID, flagID }) { return destinationOwners.get(`${locationID}:${flagID}`); },
   };
 }
 

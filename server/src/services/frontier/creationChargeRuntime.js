@@ -57,6 +57,33 @@ function getSessionCharacterID(session) {
 function getSessionActiveShipID(session) {
     return toPositiveSafeInteger(session && session._space && session._space.shipID) || toPositiveSafeInteger(session && (session.activeShipID || session.shipID || session.shipid));
 }
+function usesLiveCreationChargeRows(session) {
+    const config = require("../../config");
+    return Boolean(session &&
+        Number(session.clientBuild ?? config.clientBuild) === 3712181 &&
+        (session.compatibilityProfile ?? config.clientCompatibilityProfile) === "frontier");
+}
+function buildCreationSnapshotForSession(item, characterID, state, template, session) {
+    // The client retains the active ship snapshot across docking and undocking.
+    const useLiveChargeRows = item.itemID === getSessionActiveShipID(session) &&
+        usesLiveCreationChargeRows(session);
+    return buildCreationSnapshot(item, characterID, state, template, {
+        getLoadedCharge(moduleItemID) {
+            const loaded = getCreationModuleChargeState(characterID, moduleItemID);
+            if (!loaded.success || !loaded.data.item)
+                return null;
+            const charge = loaded.data.item;
+            // Stack ammo is debited in place. Its snapshot count would override the
+            // updated physical inventory row in the action bar. Lenses only leave
+            // the module on burnout, which already publishes a fresh snapshot.
+            if (useLiveChargeRows && Number(charge.categoryID) === CHARGE_CATEGORY_ID &&
+                !(getTypeAttributeValue(charge.typeID, "crystalsGetDamaged") > 0)) {
+                return null;
+            }
+            return { count: loaded.data.quantity, typeID: charge.typeID };
+        },
+    });
+}
 function getSessionFileTime(session) {
     return (session &&
         session._space &&
@@ -363,6 +390,8 @@ function notifyInventoryChanges(session, changes, loadedItem = null) {
             syncChargeGodmaPrimeForSession(session, loadedItem.locationID, loadedItem, {
                 description: "charge",
                 includeInvItem: true,
+                physicalInventoryRow: Number(loadedItem.categoryID) === CHARGE_CATEGORY_ID &&
+                    usesLiveCreationChargeRows(session),
             });
         }
         catch (error) {
@@ -377,18 +406,7 @@ function notifyCreationChanged(resolved) {
         return;
     }
     try {
-        const snapshot = buildCreationSnapshot(resolved.creationItem, resolved.characterID, resolved.creationState, resolved.creationTemplate, {
-            getLoadedCharge(moduleItemID) {
-                const loaded = getCreationModuleChargeState(resolved.characterID, moduleItemID);
-                if (loaded.success === false || !loaded.data.item) {
-                    return null;
-                }
-                return {
-                    count: loaded.data.quantity,
-                    typeID: loaded.data.item.typeID,
-                };
-            },
-        });
+        const snapshot = buildCreationSnapshotForSession(resolved.creationItem, resolved.characterID, resolved.creationState, resolved.creationTemplate, resolved.session);
         resolved.session.sendNotification("OnCreationChanged", "clientID", [resolved.creationID, snapshot]);
     }
     catch (error) {
@@ -790,6 +808,7 @@ module.exports = {
     LAUNCH_BAY_BEHAVIOR,
     PAYLOAD_GROUP_ID,
     TYPE_HEAT_TRAP,
+    buildCreationSnapshotForSession,
     deployCreationLaunchBayPayload,
     getCreationModuleChargeState,
     notifyCreationChargeChangedForSession,

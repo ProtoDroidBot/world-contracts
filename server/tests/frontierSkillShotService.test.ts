@@ -380,6 +380,7 @@ test("real Creation Stuttergun charge custody feeds and persists a weapon cycle"
   assert.equal(snapshot.optimalRange, 35_000);
   assert.ok(snapshot.rawShotDamage.kinetic > 0);
 
+  const beforeFiring = notifications.length;
   const consumeResult = interop.consumeTurretAmmoCharge(
     entity,
     resolvedModule,
@@ -392,7 +393,21 @@ test("real Creation Stuttergun charge custody feeds and persists a weapon cycle"
   assert.equal(persistedCharge.locationID, moduleItem.itemID);
   assert.equal(persistedCharge.flagID, 184);
   assert.equal(persistedCharge.stacksize, 79);
-  assert.ok(notifications.some((notification) => notification.name === "OnItemChange"));
+  const shotNotifications = notifications.slice(beforeFiring);
+  assert.ok(shotNotifications.some(({ name, payload }) =>
+    name === "OnItemChange" && payload[0].fields.itemID === loadedCharge.itemID &&
+    payload[0].fields.stacksize === 79));
+  assert.ok(!shotNotifications.some(({ name }) => name === "OnCreationChanged"));
+
+  const beforeDepletion = notifications.length;
+  const depletion = interop.consumeTurretAmmoCharge(entity, resolvedModule, persistedCharge, 2_000, 79);
+  assert.equal(depletion.success, true, depletion.errorMsg);
+  assert.equal(itemStore.findItemById(loadedCharge.itemID), null);
+  const depletionNotifications = notifications.slice(beforeDepletion);
+  const removal = depletionNotifications.find(({ name, payload }) =>
+    name === "OnItemChange" && payload[0].fields.itemID === loadedCharge.itemID);
+  assert.equal(removal?.payload[0].fields.locationID, 6);
+  assert.ok(!depletionNotifications.some(({ name }) => name === "OnCreationChanged"));
 });
 
 test("Stuttergun damages the first aimed ball without any target lock", () => {

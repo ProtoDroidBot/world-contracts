@@ -7,6 +7,8 @@ import { normalizeStructTag, normalizeSuiAddress } from "@mysten/sui/utils";
 import { buildSuiAssemblySnapshot, type SuiAssemblySnapshotInput } from "./suiAssemblySnapshot";
 import { createSuiAssemblyChain, suiAssemblyFields, suiAssemblyOption } from "./suiAssemblyChain";
 import { createSuiAssemblyContents } from "./suiAssemblyContents";
+import { createSuiStorageSingletons, readSuiStorageSingletonDeployment } from "./suiStorageSingletons";
+import { registerSuiStorageSingletonAvailability } from "./suiStorageSingletonState";
 import { buildSuiIndustrySnapshot, industryFingerprint } from "./suiIndustrySnapshot";
 import { createSuiIndustryChain } from "./suiIndustryChain";
 import { readSuiIndustryDeployment, assertSuiIndustryDeploymentCurrent } from "./suiIndustryDeployment";
@@ -475,7 +477,12 @@ export async function reconcileSuiAssemblies(snapshot: any, context: any, localI
   }
   for (const assembly of ready.filter(a => a.kind !== "network_node")) {
     await attempt(assembly.itemId, async () => {
-      try { await syncStorage(assembly); }
+      try {
+        await syncStorage(assembly);
+        if (assembly.kind === "storage_unit" && await context.storageSingletons?.hasChanges(assembly)) {
+          await context.storageSingletons.sync(assembly);
+        }
+      }
       finally { if (!context.executor.hasPending()) await syncDesiredStatus(assembly); }
     });
   }
@@ -485,7 +492,13 @@ export async function reconcileSuiAssemblies(snapshot: any, context: any, localI
       if (assembly.kind === "network_node" && Object.values<any>(context.state.assemblies).some(a => a.networkNodeId === assembly.itemId)) {
         throw new Error("Dependent assemblies must finish removal before retiring their Network Node");
       }
-      try { if (assembly.kind === "storage_unit") await syncStorage({ ...assembly, status: 1, inventory: [] }); }
+      try {
+        if (assembly.kind === "storage_unit") {
+          const empty = { ...assembly, status: 1, inventory: [], singletons: [] };
+          await syncStorage(empty);
+          if (await context.storageSingletons?.hasChanges(empty)) await context.storageSingletons.sync(empty);
+        }
+      }
       finally { if (!context.executor.hasPending()) await context.chain.syncStatus({ ...assembly, status: 1 }); }
       if (assembly.kind === "network_node") {
         await syncFuel({ ...assembly, fuel: { typeId: 0, quantity: 0, unitVolume: "0" } });
@@ -568,6 +581,8 @@ export function startSuiAssemblySync() {
       ],
       components: readStaticRows(TABLE.SPACE_COMPONENTS_BY_TYPE),
       itemTypes: readStaticRows(TABLE.ITEM_TYPES), solarSystems: readStaticRows(TABLE.SOLAR_SYSTEMS),
+      getStorageSingletonUnitVolume: Number(config.clientBuild) === 3712181
+        ? itemStore.getInventoryItemUnitVolume : undefined,
       networkNodeBindings: Object.fromEntries(Object.values<any>(context?.state.assemblies || {}).filter(a => a.networkNodeId).map(a => [a.itemId, a.networkNodeId])),
     };
   }
@@ -576,13 +591,14 @@ export function startSuiAssemblySync() {
     return JSON.stringify(assembly && {
       itemId: assembly.itemId, typeId: assembly.typeId, ownerId: assembly.ownerId,
       status: assembly.status, networkNodeId: assembly.networkNodeId,
-      inventory: assembly.inventory,
+      inventory: assembly.inventory, singletons: assembly.singletons, singletonCapacity: assembly.singletonCapacity,
     });
   }
 
   async function makeContext(synced: any, snapshot: any) {
     const industryDeployment = readSuiIndustryDeployment(synced, industryEnv());
     const accessDeployment = readSuiNpcWorldConfig(synced, industryEnv());
+    const singletonDeployment = readSuiStorageSingletonDeployment(synced);
     if (!synced.sourceWorkspace) throw new Error("Assembly synchronization requires FrontierWorld.ps1 sync deployment artifacts");
     const contracts = path.join(synced.sourceWorkspace, "world-contracts");
     const deployment = JSON.parse(fs.readFileSync(path.join(contracts, "deployments/localnet/extracted-object-ids.json"), "utf8"));
@@ -615,6 +631,7 @@ export function startSuiAssemblySync() {
       const current = readSyncedSuiWorldConfig(env);
       if (!current || current.chainId !== synced.chainId || current.packageId !== synced.packageId ||
           current.objectRegistryId !== synced.objectRegistryId || current.adminAclId !== synced.adminAclId ||
+          current.modularManifestSha256 !== synced.modularManifestSha256 ||
           (await readLiveSuiChainIdentifier(client)).toLowerCase() !== synced.chainId) {
         throw new Error("Sui deployment changed; run FrontierWorld.ps1 sync before retrying assemblies");
       }
@@ -748,6 +765,15 @@ export function startSuiAssemblySync() {
       }
       return { id: identity.characterObjectId, address: identity.walletAddress, ownerCapId: fields.owner_cap_id };
     }
+    function assertInventorySnapshotCurrent(assembly) {
+      const latest = buildSuiAssemblySnapshot(currentSnapshotInput()).assemblies.find(a => a.itemId === assembly.itemId);
+      // Retirement deliberately empties the inventories of locally removed units.
+      if (!latest && !itemStore.findItemById(Number(assembly.itemId)) &&
+          !assembly.inventory?.length && !assembly.singletons?.length) return;
+      if (inventoryFingerprint(latest) !== inventoryFingerprint(assembly)) {
+        throw new Error(`Storage ${assembly.itemId} inventory changed during synchronization; retry the current snapshot`);
+      }
+    }
     const contents = createSuiAssemblyContents({ client, world, chain, execute: executor.execute, serverSigner: adminSigner, getCharacter,
       assertGateSnapshotCurrent(assembly) {
         const latest = buildSuiAssemblySnapshot(currentSnapshotInput()).assemblies.find(a => a.itemId === assembly.itemId);
@@ -757,14 +783,11 @@ export function startSuiAssemblySync() {
           throw new Error(`Gate ${assembly.itemId} changed during synchronization; retry the current snapshot`);
         }
       },
-      assertInventorySnapshotCurrent(assembly) {
-        const latest = buildSuiAssemblySnapshot(currentSnapshotInput()).assemblies.find(a => a.itemId === assembly.itemId);
-        // Retiring an already removed unit intentionally empties its partition.
-        if (!latest && !itemStore.findItemById(Number(assembly.itemId)) && assembly.inventory.length === 0) return;
-        if (inventoryFingerprint(latest) !== inventoryFingerprint(assembly)) {
-          throw new Error(`Storage ${assembly.itemId} inventory changed during synchronization; retry the current snapshot`);
-        }
-      },
+      assertInventorySnapshotCurrent,
+    });
+    const storageSingletons = singletonDeployment && createSuiStorageSingletons({
+      client, deployment: singletonDeployment, adminAddress: adminSigner.toSuiAddress(),
+      execute: executor.execute, assertSnapshotCurrent: assertInventorySnapshotCurrent,
     });
     const industry = createSuiIndustryChain({ client, world, chain, tenant: "dev", execute: executor.execute,
       industryPackageId: industryDeployment.industryPackageId,
@@ -790,7 +813,7 @@ export function startSuiAssemblySync() {
     });
     await assertCurrent();
     return {
-      synced, world, client, adminSigner, chain, contents, industry, industryDeployment, accessDeployment,
+      synced, world, client, adminSigner, chain, contents, storageSingletons, industry, industryDeployment, accessDeployment,
       accessVerifier, executor, state, assertCurrent, getCharacter,
       supervisorGeneration: journalStore.generation,
       statusAuthority: true,
@@ -1074,10 +1097,15 @@ export function startSuiAssemblySync() {
       const assembly = snapshot.assemblies.find(a => a.itemId === String(request.storageUnitID) && a.kind === "storage_unit");
       if (!assembly) throw new Error("Smart Storage Unit is not available for chain synchronization");
       const chain = await context.contents.getInventoryStatus(assembly, request.characterID);
+      const singletonStatus = context.storageSingletons &&
+        (assembly.singletons?.some(item => item.ownerId === request.characterID) ||
+          context.storageSingletons.isReady(request.storageUnitID, request.characterID))
+        ? await context.storageSingletons.readStatus(assembly, request.characterID) : null;
       const latest = buildSuiAssemblySnapshot(currentSnapshotInput()).assemblies.find(a => a.itemId === assembly.itemId);
       const current = inventoryFingerprint(latest) === inventoryFingerprint(assembly);
-      const synchronized = current && chain.synchronized && !context.executor.hasPending();
+      const synchronized = current && chain.synchronized && (singletonStatus?.synchronized ?? true) && !context.executor.hasPending();
       return { ...request, status: synchronized ? "synced" : "pending", chain,
+        ...(singletonStatus ? { singletons: singletonStatus } : {}),
         ...(synchronized ? {} : { error: worker.getLastError() || undefined }) };
     });
   }
@@ -1091,6 +1119,8 @@ export function startSuiAssemblySync() {
       return readStorageStatus(request);
     },
   });
+  const unregisterStorageSingletons = registerSuiStorageSingletonAvailability((itemId, characterId) =>
+    context?.storageSingletons?.isReady(itemId, characterId) === true);
   const unregisterGateSync = registerSuiGateSyncBridge(createSuiGateSyncWorkerBridge({
     runExclusive: worker.runExclusive, runOnce: worker.runOnce,
     getContext: () => context, getSnapshot: () => buildSuiAssemblySnapshot(currentSnapshotInput()),
@@ -1118,7 +1148,7 @@ export function startSuiAssemblySync() {
   worker.start();
   log.info("[SuiAssemblySync] Automatic Localnet synchronization enabled (5 second scan)");
   return { ...worker, stop() {
-    unregisterStorageSync(); unregisterGateSync(); unregisterIndustrySync(); unregisterTransferSnapshot(); unregisterActionQueue(); unregisterRequestLink(); unregisterCustodyVerifier(); unregisterAccessVerifier(); unregisterAdmin(); unregisterState(); trackedNetworkNodeBinding = null;
+    unregisterStorageSingletons(); unregisterStorageSync(); unregisterGateSync(); unregisterIndustrySync(); unregisterTransferSnapshot(); unregisterActionQueue(); unregisterRequestLink(); unregisterCustodyVerifier(); unregisterAccessVerifier(); unregisterAdmin(); unregisterState(); trackedNetworkNodeBinding = null;
     energyMutationRunner = null;
     const stopped = worker.stop();
     clearAssemblyEnergyConfig();

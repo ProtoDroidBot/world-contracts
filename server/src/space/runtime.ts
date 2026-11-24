@@ -57,6 +57,7 @@ const config = require(path.join(__dirname, "../config"));
 const { isCustomStrafingDisabled } = require("../services/ship/strafeCompatibility");
 const { getShipFuelPropertyAttributeEntries } = require("../services/frontier/fuelPropertyCompatibility");
 const { usesFrontier3693609WireProfile } = require("./destiny/stream/frontier3693609WireProfile");
+const { usesNativeCreationPowerModel } = require("../services/frontier/creationCompatibility");
 const log = require(path.join(__dirname, "../utils/logger"));
 const {
   createAdaptiveTickRateController,
@@ -10838,10 +10839,9 @@ function applyPassiveResourceStateToEntity(entity, resourceState, options: Recor
     movement,
     entity.baseMass || nextMass,
   );
+  const usesCreationSpeedCap = entity.creationPowerState && usesNativeCreationPowerModel();
   const dogmaMaxVelocity =
-    (entity.creationPowerState && usesFrontier3693609WireProfile({
-      compatibilityProfile: config.clientCompatibilityProfile, clientBuild: config.clientBuild,
-    }))
+    usesCreationSpeedCap
       ? Math.max(0, toFiniteNumber(resourceState.maxVelocity, 0))
       : toFiniteNumber(resourceState.maxVelocity, 0) > 0
       ? toFiniteNumber(resourceState.maxVelocity, 0)
@@ -10872,9 +10872,7 @@ function applyPassiveResourceStateToEntity(entity, resourceState, options: Recor
     () => (nextMass > 0 ? nextMass : entity.mass),
     () => (nextInertia > 0 ? nextInertia : entity.inertia),
     () => (
-      massAdjustedMaxVelocity > 0 || (entity.creationPowerState && usesFrontier3693609WireProfile({
-        compatibilityProfile: config.clientCompatibilityProfile, clientBuild: config.clientBuild,
-      }))
+      massAdjustedMaxVelocity > 0 || usesCreationSpeedCap
         ? massAdjustedMaxVelocity
         : entity.maxVelocity
     ),
@@ -21038,9 +21036,7 @@ function buildShipEntityCore(source, systemID, options: Record<string, any> = {}
     addVectors(position, scaleVector(direction, 1.0e16)),
   );
   const dogmaMaxVelocity =
-    (source.creationPowerState && usesFrontier3693609WireProfile({
-      compatibilityProfile: config.clientCompatibilityProfile, clientBuild: config.clientBuild,
-    }))
+    source.creationPowerState && usesNativeCreationPowerModel()
       ? Math.max(0, toFiniteNumber(passiveResourceState && passiveResourceState.maxVelocity, 0))
       : toFiniteNumber(passiveResourceState && passiveResourceState.maxVelocity, 0) > 0
       ? toFiniteNumber(passiveResourceState.maxVelocity, 0)

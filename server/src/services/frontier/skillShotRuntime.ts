@@ -33,6 +33,7 @@ const PHYSICS_GUN_TYPE_ID = 99999;
 const SKILL_SHOT_EFFECT_GUID = "effects.SkillShotWeapon";
 const SKILL_SHOT_BEAM_RADIUS_METERS = 50;
 const SKILL_SHOT_AIM_GRACE_MS = 5_000;
+const REMOTE_REPAIR_FX_LIFETIME_MS = 60 * 60 * 1_000;
 const MAX_TURRET_STATES = 32;
 // Added by the verified Python 3.12 client adapter only for shots originating
 // from AutoCannonMode's toggle loop. Legacy/unpatched two-field turret states
@@ -605,25 +606,31 @@ class SkillShotRuntime {
 
   _buildFxOptions(context, trace, active, heldBeam = false) {
     const { entity, moduleItem, chargeItem, weaponSnapshot } = context;
+    const repair = moduleItem.typeID === remoteRepair.typeID;
     const targetID = toPositiveInt(trace && trace.entity && trace.entity.itemID, 0) || null;
     const endpoint = cloneVector(trace && trace.endpoint, entity.position);
     const offset = subtractVector(endpoint, cloneVector(entity.position));
+    const duration = resolveCycleDurationMs(weaponSnapshot);
     return {
       moduleID: toPositiveInt(moduleItem.itemID, 0),
       moduleTypeID: toPositiveInt(moduleItem.typeID, 0),
-      targetID,
+      // FxSequencer includes the wire target in its activation key. Repair
+      // keeps one activation and changes its endpoint through graphicInfo.
+      targetID: repair ? null : targetID,
       chargeTypeID: toPositiveInt(chargeItem && chargeItem.typeID, 0) || null,
-      isOffensive: moduleItem.typeID !== remoteRepair.typeID,
+      isOffensive: !repair,
       start: active === true,
       active: active === true,
-      duration: resolveCycleDurationMs(weaponSnapshot),
-      repeat: heldBeam ? 0 : 1,
+      duration,
+      // The client expires a held effect with repeat=0 after one cycle.
+      // Keep the activation alive until EndHeldBeam or server-side cleanup.
+      repeat: repair ? Math.ceil(REMOTE_REPAIR_FX_LIFETIME_MS / duration) : heldBeam ? 0 : 1,
       graphicInfo: {
         targetOffset: [offset.x, offset.y, offset.z],
         targetBallID: targetID,
         resolvedTargetBallID: targetID,
         endpointMode: targetID ? "hit" : "miss",
-        ...(moduleItem.typeID === remoteRepair.typeID ? {
+        ...(repair ? {
           aimDirection: [trace.direction.x, trace.direction.y, trace.direction.z],
         } : {}),
         ...(heldBeam ? { beamStateID: toPositiveInt(moduleItem.itemID, 0) } : {}),
@@ -1180,10 +1187,9 @@ class SkillShotRuntime {
         this._stopHeldState(session, state, { failure: result });
         return;
       }
-      if (state.repairScene && state.lastEffect &&
-          state.lastEffect.trace.entity?.itemID !== result.data.trace.entity?.itemID) {
-        // Ships can cross a stationary reticle between aim updates.
-        this._broadcastEffect(state.lastEffect.context, state.lastEffect.trace, false, true);
+      if (state.repairScene && state.lastEffect) {
+        // Refresh the endpoint for moving targets and observers who entered
+        // visibility since the last cycle.
         this._broadcastEffect(result.data.context, result.data.trace, true, true);
       }
       state.lastEffect = {
@@ -1286,7 +1292,7 @@ class SkillShotRuntime {
           current.grabbedWorldEntityID, session, current.moduleID, state.direction);
         continue;
       }
-      if (!aimChanged) {
+      if (!aimChanged || (current.repairScene && !current.lastEffect)) {
         continue;
       }
 
@@ -1307,7 +1313,7 @@ class SkillShotRuntime {
           contextResult.data.weaponSnapshot.optimalRange,
           current.repairScene != null,
         );
-        if (current.lastEffect) {
+        if (current.lastEffect && !current.repairScene) {
           this._broadcastEffect(
             current.lastEffect.context,
             current.lastEffect.trace,

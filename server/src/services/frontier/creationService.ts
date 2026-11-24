@@ -42,7 +42,7 @@ const {
   registerCreationChargeAbilityHandlers,
 } = require(path.join(__dirname, "./creationChargeAbilityHandlers"));
 const {
-  getCreationModuleChargeState,
+  buildCreationSnapshotForSession,
   registerCreationLaunchBayAbilityHandler,
 } = require(path.join(__dirname, "./creationChargeRuntime"));
 const {
@@ -231,26 +231,12 @@ function resolveOwnedCreation(requestedItemID, session) {
     );
   }
 
-  return buildCreationSnapshot(
+  return buildCreationSnapshotForSession(
     ensured.data.item,
     owned.characterID,
     ensured.data.state,
     ensured.data.template,
-    {
-      getLoadedCharge(moduleItemID) {
-        const loaded = getCreationModuleChargeState(
-          owned.characterID,
-          moduleItemID,
-        );
-        if (!loaded.success || !loaded.data.item) {
-          return null;
-        }
-        return {
-          count: loaded.data.quantity,
-          typeID: loaded.data.item.typeID,
-        };
-      },
-    },
+    session,
   );
 }
 
@@ -335,26 +321,12 @@ function presentCreationCommit(result, owned, session) {
   }
   if (session && typeof session.sendNotification === "function") {
     try {
-      const snapshot = buildCreationSnapshot(
+      const snapshot = buildCreationSnapshotForSession(
         result.data.item,
         owned.characterID,
         result.data.state,
         result.data.template,
-        {
-          getLoadedCharge(moduleItemID) {
-            const loaded = getCreationModuleChargeState(
-              owned.characterID,
-              moduleItemID,
-            );
-            if (!loaded.success || !loaded.data.item) {
-              return null;
-            }
-            return {
-              count: loaded.data.quantity,
-              typeID: loaded.data.item.typeID,
-            };
-          },
-        },
+        session,
       );
       session.sendNotification(
         "OnCreationChanged",

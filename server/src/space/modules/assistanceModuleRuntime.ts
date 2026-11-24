@@ -16,6 +16,10 @@ const {
 const {
   canEntitiesInteractLocally,
 } = require(path.join(__dirname, "../destiny/identity/interactionScope"));
+const {
+  ASSEMBLY_STATUS_OFFLINE,
+  ASSEMBLY_STATUS_ONLINE,
+} = require(path.join(__dirname, "../../services/frontier/deploymentRuntime"));
 
 const ATTRIBUTE_CAPACITOR_NEED = getAttributeIDByNames("capacitorNeed") || 6;
 const ATTRIBUTE_DURATION = getAttributeIDByNames("duration") || 73;
@@ -994,9 +998,18 @@ function repairHullCondition(targetEntity, previousState, structureHP, amount, c
 // Held repair beams resolve their target by intersection each cycle. The
 // conventional assistance activation path requires a target lock.
 function applyRemoteHullRepair(scene, sourceEntity, targetEntity, requestedHP, nowMs, callbacks) {
-  if (!scene || !sourceEntity || targetEntity?.kind !== "ship" || sourceEntity.itemID === targetEntity.itemID ||
-      scene.getEntityByID(targetEntity.itemID) !== targetEntity ||
-      !canEntitiesInteractLocally(sourceEntity, targetEntity) || !Number.isFinite(requestedHP) || requestedHP <= 0) {
+  const isDeployedAssembly = targetEntity?.kind === "deployable" &&
+    targetEntity.persistSpaceState === true &&
+    (targetEntity.assembly_status === ASSEMBLY_STATUS_OFFLINE ||
+      targetEntity.assembly_status === ASSEMBLY_STATUS_ONLINE);
+  if (
+    !scene || !sourceEntity ||
+    (targetEntity?.kind !== "ship" && !isDeployedAssembly) ||
+    sourceEntity.itemID === targetEntity.itemID ||
+    scene.getEntityByID(targetEntity.itemID) !== targetEntity ||
+    !canEntitiesInteractLocally(sourceEntity, targetEntity) ||
+    !Number.isFinite(requestedHP) || requestedHP <= 0
+  ) {
     return 0;
   }
   const previousConditionState = buildNormalizedConditionState(targetEntity, callbacks);

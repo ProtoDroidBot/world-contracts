@@ -43,6 +43,7 @@ const config = require(path.join(__dirname, "../config"));
 const { isCustomStrafingDisabled } = require("../services/ship/strafeCompatibility");
 const { getShipFuelPropertyAttributeEntries } = require("../services/frontier/fuelPropertyCompatibility");
 const { usesFrontier3693609WireProfile } = require("./destiny/stream/frontier3693609WireProfile");
+const { usesNativeCreationPowerModel } = require("../services/frontier/creationCompatibility");
 const log = require(path.join(__dirname, "../utils/logger"));
 const { createAdaptiveTickRateController, } = require(path.join(__dirname, "../utils/adaptiveTickRate"));
 const { isFrontierProfile: isFrontierStartupProfile, resolveDefaultStartupSystemIDs, } = require(path.join(__dirname, "./startupPreloadCompatibility"));
@@ -7664,9 +7665,8 @@ function applyPassiveResourceStateToEntity(entity, resourceState, options = {}) 
         ? toFiniteNumber(resourceState.agility, 0)
         : toFiniteNumber(entity.inertia, 0);
     const baseMass = resolveShipBaseMass(entity.typeID, movement, entity.baseMass || nextMass);
-    const dogmaMaxVelocity = (entity.creationPowerState && usesFrontier3693609WireProfile({
-        compatibilityProfile: config.clientCompatibilityProfile, clientBuild: config.clientBuild,
-    }))
+    const usesCreationSpeedCap = entity.creationPowerState && usesNativeCreationPowerModel();
+    const dogmaMaxVelocity = usesCreationSpeedCap
         ? Math.max(0, toFiniteNumber(resourceState.maxVelocity, 0))
         : toFiniteNumber(resourceState.maxVelocity, 0) > 0
             ? toFiniteNumber(resourceState.maxVelocity, 0)
@@ -7683,9 +7683,7 @@ function applyPassiveResourceStateToEntity(entity, resourceState, options = {}) 
     entity.collisionStableMaxVelocity =
         getUnmodifiedShipTypeMaxVelocity(entity.typeID, movement) || dogmaMaxVelocity;
     entity.massVelocityMultiplier = resolveMassMobilityMultiplier(nextMass, baseMass);
-    applyPassiveMotionBaseCommand(entity, () => (nextMass > 0 ? nextMass : entity.mass), () => (nextInertia > 0 ? nextInertia : entity.inertia), () => (massAdjustedMaxVelocity > 0 || (entity.creationPowerState && usesFrontier3693609WireProfile({
-        compatibilityProfile: config.clientCompatibilityProfile, clientBuild: config.clientBuild,
-    }))
+    applyPassiveMotionBaseCommand(entity, () => (nextMass > 0 ? nextMass : entity.mass), () => (nextInertia > 0 ? nextInertia : entity.inertia), () => (massAdjustedMaxVelocity > 0 || usesCreationSpeedCap
         ? massAdjustedMaxVelocity
         : entity.maxVelocity));
     entity.maxAngularSpeed = resolveShipAngularAttribute(resourceState, entity.typeID, "maxAngularSpeed", toFiniteNumber(entity.maxAngularSpeed, 0.25));
@@ -14538,9 +14536,7 @@ function buildShipEntityCore(source, systemID, options = {}) {
     const direction = normalizeVector(cloneVector(spaceState.direction, DEFAULT_RIGHT), DEFAULT_RIGHT);
     const velocity = cloneVector(spaceState.velocity);
     const targetPoint = cloneVector(spaceState.targetPoint, addVectors(position, scaleVector(direction, 1.0e16)));
-    const dogmaMaxVelocity = (source.creationPowerState && usesFrontier3693609WireProfile({
-        compatibilityProfile: config.clientCompatibilityProfile, clientBuild: config.clientBuild,
-    }))
+    const dogmaMaxVelocity = source.creationPowerState && usesNativeCreationPowerModel()
         ? Math.max(0, toFiniteNumber(passiveResourceState && passiveResourceState.maxVelocity, 0))
         : toFiniteNumber(passiveResourceState && passiveResourceState.maxVelocity, 0) > 0
             ? toFiniteNumber(passiveResourceState.maxVelocity, 0)

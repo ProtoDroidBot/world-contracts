@@ -125,6 +125,7 @@ class StageUpgradeTest(unittest.TestCase):
                     "chemistryLanes": "patched" if chemistry_patched else "source",
                     "chemistryStorage": "source",
                     "storageTransfer": "patched" if storage_patched else "source",
+                    "storageSingletons": "source",
                 }
                 expected_writers = {
                     key: script for key, script in [
@@ -134,6 +135,7 @@ class StageUpgradeTest(unittest.TestCase):
                         ("chemistryLanes", windows.CHEMISTRY_LANES_PATCHER),
                         ("chemistryStorage", windows.CHEMISTRY_STORAGE_PATCHER),
                         ("storageTransfer", windows.STORAGE_TRANSFER_PATCHER),
+                        ("storageSingletons", windows.STORAGE_SINGLETONS_PATCHER),
                     ] if initial_states[key] != "patched"
                 }
                 writes = []

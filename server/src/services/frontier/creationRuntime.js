@@ -3,7 +3,7 @@ Object.defineProperty(exports, "__esModule", { value: true });
 const path = require("path");
 const config = require("../../config");
 const { usesFrontier3693609WireProfile } = require("../../space/destiny/stream/frontier3693609WireProfile");
-const { usesStructuredCreationLayout } = require("./creationCompatibility");
+const { NATIVE_CREATION_VELOCITY_PER_THRUST, usesNativeCreationPowerModel, usesStructuredCreationLayout, } = require("./creationCompatibility");
 const { getRemoteRepair3712181Data } = require("./remoteRepair3712181Static");
 const log = require(path.join(__dirname, "../../utils/logger"));
 const { ITEM_FLAGS, SHIP_CATEGORY_ID, findItemById, grantItemsToCharacterLocation, listContainerItems, moveItemToLocation, moveItemsToLocationsAndUpdateItem, removeInventoryItem, updateInventoryItem, updateShipItem, } = require(path.join(__dirname, "../inventory/itemStore"));
@@ -222,10 +222,8 @@ function buildCreationIntrinsicShipAttributeModifierEntries(shipItem, moduleItem
         }
     }
     const baseMaxVelocity = toFiniteNumber(attributes && attributes[ATTRIBUTE_MAX_VELOCITY], 0);
-    const frontier3693609 = usesFrontier3693609WireProfile({
-        compatibilityProfile: config.clientCompatibilityProfile, clientBuild: config.clientBuild,
-    });
-    if (frontier3693609 && !Object.prototype.hasOwnProperty.call(attributes, ATTRIBUTE_THRUST)) {
+    const usesNativeThrustCap = usesNativeCreationPowerModel();
+    if (usesNativeThrustCap && !Object.prototype.hasOwnProperty.call(attributes, ATTRIBUTE_THRUST)) {
         // Native6250 defaults to zero. A missing value must not use the generic
         // multiplier fallback of one when only an engine (without thrust) is on.
         attributes[ATTRIBUTE_THRUST] = 0;
@@ -234,15 +232,14 @@ function buildCreationIntrinsicShipAttributeModifierEntries(shipItem, moduleItem
     }
     applyModifiers(attributes, moduleModifierEntries);
     const thrust = Math.max(0, toFiniteNumber(attributes && attributes[ATTRIBUTE_THRUST], 0));
-    if (frontier3693609) {
-        // Executed exact369 CreationDogmaItem._add_derived_cap (source219) adds
-        // effective thrust, then multiplies the velocity cap by2e-7. Agility is
-        // independent. See creation-fuel-flight-oracle.json for the native oracle.
+    if (usesNativeThrustCap) {
+        // Both native CreationDogmaItem implementations add effective thrust,
+        // then multiply the velocity cap by 2e-7 independently of agility.
         return [...intrinsicEntries,
             { modifiedAttributeID: ATTRIBUTE_MAX_VELOCITY, operation: DOGMA_OP_MOD_ADD,
                 value: thrust, stackingPenalized: false },
             { modifiedAttributeID: ATTRIBUTE_MAX_VELOCITY, operation: 4,
-                value: 2.0e-7, stackingPenalized: false },
+                value: NATIVE_CREATION_VELOCITY_PER_THRUST, stackingPenalized: false },
         ];
     }
     const agility = Math.max(0, toFiniteNumber(attributes && attributes[ATTRIBUTE_AGILITY], 0));
@@ -390,6 +387,7 @@ function buildCreationSeedPlan(template) {
 }
 /** Pure grant descriptions for the authored template; inventory assigns IDs. */
 function buildCreationSeedGrants(template) {
+    const inheritsExteriorPower = usesNativeCreationPowerModel();
     return buildCreationSeedPlan(template).map(entry => ({
         itemType: entry.typeID,
         quantity: 1,
@@ -397,8 +395,7 @@ function buildCreationSeedGrants(template) {
             individualItems: true,
             singleton: 1,
             ...(getTypeDogmaEffects(entry.typeID).has(CREATION_ONLINE_EFFECT_ID)
-                ? { moduleState: { online: entry.kind === "exterior" &&
-                            (uses3693609ExteriorPower() || is3712181RemoteRepairer(entry.typeID)) } } : {}),
+                ? { moduleState: { online: entry.kind === "exterior" && inheritsExteriorPower } } : {}),
         },
     }));
 }
@@ -574,24 +571,16 @@ function ensureCreationState(item, characterID) {
         },
     };
 }
-function uses3693609ExteriorPower() {
-    return usesFrontier3693609WireProfile({
-        compatibilityProfile: config.clientCompatibilityProfile, clientBuild: config.clientBuild,
-    });
-}
 function is3712181RemoteRepairer(typeID) {
     return toInt(typeID, 0) === getRemoteRepair3712181Data()?.typeID;
 }
-function tracksExteriorPower(state) {
-    const repairTypeID = getRemoteRepair3712181Data()?.typeID;
-    return uses3693609ExteriorPower() ||
-        (repairTypeID != null && state?.modules?.some(module => module.typeID === repairTypeID));
+function isExteriorCreationModule(typeID) {
+    return Array.isArray(getCreationModule(typeID)?.placement?.compatible_hardpoints);
 }
 function getAttachedExteriorParents(item, characterID, state) {
     const parents = new Map();
-    if (!tracksExteriorPower(state))
+    if (!usesNativeCreationPowerModel())
         return parents;
-    const repairTypeID = getRemoteRepair3712181Data()?.typeID;
     const shipID = toInt(item?.itemID, 0), ownerID = toInt(characterID, 0);
     const modules = new Map((state?.modules || []).map(module => [module.itemID, module]));
     const candidates = new Map();
@@ -615,8 +604,6 @@ function getAttachedExteriorParents(item, characterID, state) {
     };
     for (const [childID, points] of candidates) {
         if (points.length !== 1)
-            continue;
-        if (repairTypeID != null && modules.get(childID)?.typeID !== repairTypeID)
             continue;
         const point = points[0], parentID = toInt(point.interiorItemID, 0);
         if (parentID === childID || interiorIDs.has(childID) ||
@@ -1197,7 +1184,7 @@ function syncInventoryChangesForSession(session, changes) {
         const hasOnlineEffect = getTypeDogmaEffects(toInt(change.item.typeID, 0))
             .has(CREATION_ONLINE_EFFECT_ID);
         let onlineOnInstall = installedCreationModule && hasOnlineEffect && isCreationModuleOnline(change.item);
-        if (installedCreationModule && is3712181RemoteRepairer(change.item.typeID)) {
+        if (onlineOnInstall && usesNativeCreationPowerModel() && isExteriorCreationModule(change.item.typeID)) {
             const hull = findItemById(change.item.locationID);
             const state = readCreationState(hull);
             const receiver = getAttachedExteriorParents(hull, change.item.ownerID, state).get(change.item.itemID);
@@ -1263,8 +1250,8 @@ function remapCreationStateItemIDs(state, itemIDMap) {
 function commitCreationStateTransition(item, characterID, ensured, nextState, inventoryActions, session, event = {}) {
     // A move between receivers changes effective power even if the same item
     // stays fitted throughout the transaction.
-    const repairTypeID = getRemoteRepair3712181Data()?.typeID;
-    const beforeOnline = repairTypeID != null && ensured.data.state.modules.some(module => module.typeID === repairTypeID)
+    const inheritsExteriorPower = usesNativeCreationPowerModel();
+    const beforeOnline = inheritsExteriorPower
         ? snapshotCreationEffectiveOnline(ensured.data.item, characterID, ensured.data.state) : null;
     const capacityItemIDMap = new Map();
     for (const action of Array.isArray(inventoryActions) ? inventoryActions : []) {
@@ -1310,7 +1297,7 @@ function commitCreationStateTransition(item, characterID, ensured, nextState, in
         }
         if (action.fitToCreation === true) {
             const repairingLegacyFittedStack = toInt(currentSource.flagID, 0) === CREATION_FITTING_FLAG_ID;
-            const enabledByAttachment = is3712181RemoteRepairer(currentSource.typeID) &&
+            const enabledByAttachment = inheritsExteriorPower && isExteriorCreationModule(currentSource.typeID) &&
                 nextState.hardpoints.some(point => point.attachedItemID === stateItemID);
             moveRequests.push({
                 itemID: currentSource.itemID,
@@ -1569,7 +1556,7 @@ function setCreationPowerState(item, characterID, poweredOff, session = null) {
     if (!ensured.success) {
         return ensured;
     }
-    const beforeOnline = tracksExteriorPower(ensured.data.state)
+    const beforeOnline = usesNativeCreationPowerModel()
         ? snapshotCreationEffectiveOnline(ensured.data.item, characterID, ensured.data.state) : null;
     const state = { ...ensured.data.state, poweredOff: poweredOff === true };
     const updateResult = updateShipItem(item.itemID, (currentItem) => ({
@@ -1696,7 +1683,7 @@ function buildCreationEffectiveModuleItems(item, characterID, state) {
     const ownerID = toInt(characterID, 0);
     const poweredOff = state.poweredOff === true;
     const exteriorParents = getAttachedExteriorParents(item, characterID, state);
-    const legacyExteriorPower = uses3693609ExteriorPower();
+    const inheritsExteriorPower = usesNativeCreationPowerModel();
     return state.modules
         .map((module) => {
         const source = findItemById(module.itemID);
@@ -1706,8 +1693,7 @@ function buildCreationEffectiveModuleItems(item, characterID, state) {
             toInt(source.typeID, 0) !== module.typeID) {
             return null;
         }
-        const needsParent = is3712181RemoteRepairer(source.typeID) || (legacyExteriorPower &&
-            Array.isArray(getCreationModule(source.typeID)?.placement?.compatible_hardpoints));
+        const needsParent = inheritsExteriorPower && isExteriorCreationModule(source.typeID);
         return {
             ...source,
             moduleState: {
@@ -1819,12 +1805,11 @@ function setCreationModuleOnlineState(item, characterID, moduleItemID, online, s
         return { success: false, errorMsg: "CREATION_MODULE_ABILITY_NOT_FOUND" };
     }
     const previousOnline = isCreationModuleOnline(moduleItem);
-    if (is3712181RemoteRepairer(moduleItem.typeID) ||
-        getAttachedExteriorParents(ensured.data.item, characterID, ensured.data.state).has(numericModuleItemID)) {
+    if (usesNativeCreationPowerModel() && isExteriorCreationModule(moduleItem.typeID)) {
         // The native management UI toggles exterior power through the receiver.
         return { success: false, errorMsg: "CREATION_MODULE_ABILITY_NOT_FOUND" };
     }
-    const beforeEffectiveOnline = tracksExteriorPower(ensured.data.state)
+    const beforeEffectiveOnline = usesNativeCreationPowerModel()
         ? snapshotCreationEffectiveOnline(ensured.data.item, characterID, ensured.data.state) : null;
     const nextOnline = online === true;
     const previousCapacitorCapacity = resolveCreationCapacitorCapacity(ensured.data.state, characterID, { onlineOverrides: new Map([[numericModuleItemID, previousOnline]]) });

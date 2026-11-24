@@ -23,6 +23,10 @@ MEMBERS = {
         "panel", "803c92b1dd406696a6c0c8f62e20a1a373938f3eaa3ff23b3239882e557a4558",
     ),
 }
+PREVIOUS_SHA256 = {
+    "controller": "748511d208a7fa9dfdeef5aaf6f13eb92fc3625a9dec7679b28b6845cb779f6b",
+    "panel": "947654edae53e4b2f1c283f816885958a9ca1bfd6676ed79b2b10dee61134441",
+}
 SOURCE_SENTINEL = b"EVEJS_3712181_CHEMISTRY_STORAGE_ORIGINAL_V1"
 ADAPTER_SENTINEL = b"EVEJS_3712181_CHEMISTRY_STORAGE_ADAPTER_V1"
 
@@ -47,14 +51,18 @@ def patched_member(source, member):
 def _inspect_member(data, member, expected):
     if len(data) < 16 or data[:4] != importlib.util.MAGIC_NUMBER:
         raise ValueError("Unexpected Digital Chemistry storage module header")
-    if hashlib.sha256(data).hexdigest() == expected:
+    digest = hashlib.sha256(data).hexdigest()
+    if digest == expected:
         return "source", data
     wrapper = marshal.loads(data[16:])
     if isinstance(wrapper, types.CodeType):
         originals = [value for value in wrapper.co_consts if isinstance(value, bytes)
                      and hashlib.sha256(value).hexdigest() == expected]
-        if len(originals) == 1 and patched_member(originals[0], member) == data:
-            return "patched", originals[0]
+        if len(originals) == 1:
+            if digest == PREVIOUS_SHA256[member]:
+                return "outdated", originals[0]
+            if patched_member(originals[0], member) == data:
+                return "patched", originals[0]
     raise ValueError("Digital Chemistry storage module differs from the exact 3712181 source and patch")
 
 
@@ -80,7 +88,7 @@ def inspect_archive(archive, build=BUILD):
 
 def patch_archive(archive, build=BUILD):
     state, originals = _inspect_archive(archive, build)
-    if state == "source":
+    if state in {"source", "outdated"}:
         rewrite_archive(archive, {
             name: patched_member(source, MEMBERS[name][0])
             for name, (_, source) in originals.items()

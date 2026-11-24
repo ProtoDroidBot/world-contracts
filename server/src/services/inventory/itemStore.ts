@@ -5318,8 +5318,10 @@ function applyInventoryTransactionWithAtomicRows(request, additionalRows: any = 
   if (grants.length) destinations.set(`${request.destinationLocationID}:${request.destinationFlagID}`, { locationID: Number(request.destinationLocationID), flagID: Number(request.destinationFlagID) });
   function occupiedVolume(stock, { locationID, flagID }) {
     let used = 0;
+    const partitionOwnerID = request.getDestinationInventoryOwnerID?.({ locationID, flagID });
     for (const item of Object.values<any>(stock)) {
       if (Number(item.locationID) !== locationID || Number(item.flagID) !== flagID) continue;
+      if (partitionOwnerID != null && Number(item.ownerID) !== partitionOwnerID) continue;
       const volume = getInventoryItemUnitVolume(item), quantity = Number(item.singleton) > 0 ? 1 : Number(item.quantity ?? item.stacksize);
       if (!Number.isFinite(volume) || volume < 0 || !Number.isSafeInteger(quantity) || quantity <= 0) return null;
       used += volume * quantity;

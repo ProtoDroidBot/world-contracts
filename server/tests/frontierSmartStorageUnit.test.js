@@ -6,6 +6,8 @@ const itemStore = require("../src/services/inventory/itemStore");
 const characterState = require("../src/services/character/characterState");
 const smartStorageUnitRuntime = require("../src/services/frontier/smartStorageUnitRuntime");
 const networkNodeFuel = require("../src/services/frontier/networkNodeFuelRuntime");
+const { registerSuiStorageSingletonAvailability } = require("../src/services/frontier/suiStorageSingletonState");
+const { chemistryVariantID } = require("../src/services/frontier/digitalChemistry3712181Plan");
 const { registerSuiAssemblyStateRunner, registerSuiAssemblyStatesRunner, } = require("../src/services/frontier/suiAssemblyState");
 const { getStorageUnitProtoTypes, } = require("../src/_secondary/express/gatewayServices/assemblyStorageUnitProto");
 const { EXECUTE_DEPOSIT_ITEMS_REQUEST, EXECUTE_WITHDRAW_ITEMS_REQUEST, GET_INVENTORY_REQUEST, INVENTORY_ITEM_DEPOSITED_NOTICE, INVENTORY_ITEM_WITHDRAWN_NOTICE, PREPARE_DEPOSIT_ITEMS_REQUEST, PREPARE_WITHDRAW_ITEMS_REQUEST, createAssemblyStorageUnitGatewayService, } = require("../src/_secondary/express/gatewayServices/assemblyStorageUnitGatewayService");
@@ -980,6 +982,107 @@ test("gateway another_assembly withdrawal publishes source and destination notic
     assert.equal(notices.length, 2);
     assert.equal(totalAt(OWNER_ID, source.itemID, STORAGE_FLAG, MATERIAL_TYPE_ID), 13);
     assert.equal(totalAt(OWNER_ID, destination.itemID, STORAGE_FLAG, MATERIAL_TYPE_ID), 7);
+});
+test("native singleton transfers preserve an exact Structural Brace through Field Storage and two SSUs", async (t) => {
+    const types = getStorageUnitProtoTypes();
+    const source = createStorageUnit();
+    const destination = createStorageUnit();
+    const field = createFieldStorage();
+    const ship = createShip();
+    const braceType = 95759;
+    const variant = { quantity: 1, properties: { 9: 6350.25 } };
+    const variantID = chemistryVariantID({ type_id: braceType, properties: variant.properties }).toString();
+    const createBrace = () => {
+        const brace = grantOne(OWNER_ID, field.itemID, CARGO_FLAG, braceType, 1, {
+            individualItems: true, singleton: 1,
+        });
+        const updated = itemStore.updateInventoryItem(brace.itemID, item => ({ ...item, chemistryVariant: variant }));
+        assert.equal(updated.success, true, updated.errorMsg);
+        return updated.data;
+    };
+    const first = createBrace();
+    const second = createBrace();
+    const notices = [];
+    const service = buildService(createAccess(ship), notices);
+    const depositEnvelope = makeEnvelope(types.PrepareDepositItemsRequest, {
+        destination_container: { sequential: source.itemID },
+        source_container: { flag: { value: CARGO_FLAG }, item: { sequential: field.itemID } },
+        stacks: [first, second].map(item => ({ item: { sequential: item.itemID }, quantity: 1 })),
+    });
+    let companionAvailable = false;
+    t.after(registerSuiStorageSingletonAvailability((unitID, characterID) => companionAvailable && characterID === OWNER_ID && [source.itemID, destination.itemID].includes(unitID)));
+    const unavailable = await service.handleRequest(PREPARE_DEPOSIT_ITEMS_REQUEST, depositEnvelope);
+    assert.equal(unavailable.statusCode, 400);
+    companionAvailable = true;
+    const deposit = await service.handleRequest(PREPARE_DEPOSIT_ITEMS_REQUEST, depositEnvelope);
+    assert.equal(deposit.statusCode, 200, deposit.statusMessage);
+    const depositPrepared = types.PrepareDepositItemsResponse.decode(deposit.responsePayloadBuffer);
+    const depositResult = await service.handleRequest(EXECUTE_DEPOSIT_ITEMS_REQUEST, makeEnvelope(types.ExecuteDepositItemsRequest, {
+        prepared_transaction: depositPrepared.prepared_transaction, signature: VALID_SIGNATURE,
+    }));
+    assert.equal(depositResult.statusCode, 200, depositResult.statusMessage);
+    const inventory = await service.handleRequest(GET_INVENTORY_REQUEST, makeEnvelope(types.GetInventoryRequest, {
+        inventory_owner: { sequential: OWNER_ID }, storage_unit: { sequential: source.itemID },
+    }));
+    assert.equal(inventory.statusCode, 200, inventory.statusMessage);
+    const rows = types.GetInventoryResponse.decode(inventory.responsePayloadBuffer).items;
+    assert.deepEqual(rows.map(row => Number(row.identifier.sequential)).sort(), [first.itemID, second.itemID].sort());
+    for (const row of rows) {
+        assert.equal(Number(row.attributes.identifier.sequential), braceType);
+        assert.equal(Number(row.attributes.quantity), 1);
+        assert.equal(row.attributes.singleton, true);
+        assert.equal(row.attributes.variant_id.toString(), variantID);
+    }
+    const prepareWithdrawal = (from, to, flag, itemID) => service.handleRequest(PREPARE_WITHDRAW_ITEMS_REQUEST, makeEnvelope(types.PrepareWithdrawItemsRequest, {
+        source_container: { sequential: from },
+        generic_location: { flag: { value: flag }, item: { sequential: to } },
+        stacks: [{ item_type: { sequential: braceType }, quantity: 1,
+                ...(itemID == null ? {} : { item: { sequential: itemID } }) }],
+    }));
+    const withdrawalEnvelope = prepared => makeEnvelope(types.ExecuteWithdrawItemsRequest, {
+        prepared_transaction: types.PrepareWithdrawItemsResponse.decode(prepared.responsePayloadBuffer).prepared_transaction,
+        signature: VALID_SIGNATURE,
+    });
+    const byType = await prepareWithdrawal(source.itemID, destination.itemID, STORAGE_FLAG);
+    assert.equal(byType.statusCode, 409, "a legacy stack withdrawal must never select a singleton");
+    const prepared = await prepareWithdrawal(source.itemID, destination.itemID, STORAGE_FLAG, second.itemID);
+    assert.equal(prepared.statusCode, 200, prepared.statusMessage);
+    const envelope = withdrawalEnvelope(prepared);
+    const replaceProperties = properties => {
+        const updated = itemStore.updateInventoryItem(second.itemID, item => ({
+            ...item, chemistryVariant: { ...variant, properties },
+        }));
+        assert.equal(updated.success, true, updated.errorMsg);
+    };
+    replaceProperties({ 9: 6375 });
+    const changed = await service.handleRequest(EXECUTE_WITHDRAW_ITEMS_REQUEST, envelope);
+    assert.equal(changed.statusCode, 404, "execute must check the variant bound by prepare");
+    assert.equal(itemStore.findItemById(second.itemID).locationID, source.itemID);
+    replaceProperties(variant.properties);
+    const moved = await service.handleRequest(EXECUTE_WITHDRAW_ITEMS_REQUEST, envelope);
+    assert.equal(moved.statusCode, 200, moved.statusMessage);
+    assert.equal(itemStore.findItemById(first.itemID).locationID, source.itemID);
+    assert.equal(itemStore.findItemById(second.itemID).locationID, destination.itemID);
+    assert.deepEqual(notices.map(notice => notice.noticeTypeName), [
+        INVENTORY_ITEM_DEPOSITED_NOTICE, INVENTORY_ITEM_DEPOSITED_NOTICE,
+        INVENTORY_ITEM_WITHDRAWN_NOTICE, INVENTORY_ITEM_DEPOSITED_NOTICE,
+    ]);
+    const transferred = types.InventoryItemDepositedNotice.decode(notices[3].payloadBuffer);
+    assert.equal(Number(transferred.storage_unit.sequential), destination.itemID);
+    assert.equal(Number(transferred.item.identifier.sequential), second.itemID);
+    assert.equal(transferred.item.attributes.variant_id.toString(), variantID);
+    const replay = await service.handleRequest(EXECUTE_WITHDRAW_ITEMS_REQUEST, envelope);
+    assert.equal(replay.statusCode, 200, replay.statusMessage);
+    assert.equal(notices.length, 4);
+    const returning = await prepareWithdrawal(destination.itemID, field.itemID, CARGO_FLAG, second.itemID);
+    assert.equal(returning.statusCode, 200, returning.statusMessage);
+    const returned = await service.handleRequest(EXECUTE_WITHDRAW_ITEMS_REQUEST, withdrawalEnvelope(returning));
+    assert.equal(returned.statusCode, 200, returned.statusMessage);
+    const returnedBrace = itemStore.findItemById(second.itemID);
+    assert.equal(returnedBrace.locationID, field.itemID);
+    assert.equal(returnedBrace.flagID, CARGO_FLAG);
+    assert.equal(returnedBrace.singleton, 1);
+    assert.deepEqual(returnedBrace.chemistryVariant, variant);
 });
 test("native generic SSU withdrawal checks both assemblies and transfers the selected quantity", async (t) => {
     const types = getStorageUnitProtoTypes();

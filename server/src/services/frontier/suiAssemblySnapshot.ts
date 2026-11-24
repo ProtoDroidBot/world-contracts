@@ -1,5 +1,7 @@
 /** Pure normalization of EveJS state; never opens a store or submits a transaction. */
 import { getAssemblyEnergyRequirements, NETWORK_NODE_RADIUS_METERS } from "./networkNodeEnergyConfig";
+import { isStorageModuleSingleton } from "./suiStorageSingletonState";
+const { chemistryVariantID } = require("./digitalChemistry3712181Plan");
 export const SUI_ASSEMBLY_VOLUME_SCALE = "1000000";
 // Move compares volume * quantity with capacity without prescribing units. Both
 // are encoded in micro-m³ here to preserve the client's fractional m³ volumes.
@@ -38,12 +40,22 @@ export interface AssemblySnapshot {
   burnRateMs: string;
   maxEnergy: string;
   storageCapacity: string;
+  personalCapacity?: string;
   inventory: Array<{
     ownerId: number;
     itemId: string;
     typeId: number;
     quantity: number;
     unitVolume: string;
+  }>;
+  singletonCapacity?: string;
+  singletons?: Array<{
+    ownerId: number;
+    itemId: string;
+    typeId: number;
+    variantId: string;
+    unitVolume: string;
+    properties: Record<string, number>;
   }>;
 }
 export interface SuiAssemblySnapshotError {
@@ -59,6 +71,7 @@ export interface SuiAssemblySnapshotInput {
   solarSystems?: Rows;
   /** Previously verified on-chain bindings; a missing bound node never triggers rebinding. */
   networkNodeBindings?: Record<string, string>;
+  getStorageSingletonUnitVolume?: (item: Row) => number;
 }
 export interface SuiAssemblySnapshot {
   assemblies: AssemblySnapshot[];
@@ -264,6 +277,11 @@ export function buildSuiAssemblySnapshot(
       }
       if (kind === "storage_unit") {
         assembly.storageCapacity = encodeSuiStorageCapacity(component.smartStorageUnit.storageCapacity).toString();
+        if (input.getStorageSingletonUnitVolume) {
+          assembly.personalCapacity = volume(component.smartStorageUnit.personalCapacity, "Personal storage capacity");
+          assembly.singletonCapacity = decimal(assembly.storageCapacity, "Singleton storage capacity", 1000n, false);
+          assembly.singletons = [];
+        }
         const usedByOwner = new Map<number, bigint>();
         const quantityByOwnerType = new Map<string, number>();
         const inventoryIds = new Set<string>();
@@ -275,21 +293,30 @@ export function buildSuiAssemblySnapshot(
           if (inventoryIds.has(inventoryId)) fail("DUPLICATE_ITEM", "Inventory item ID appears more than once");
           inventoryIds.add(inventoryId);
           const inventoryType = integer(inventoryItem.typeID, "Inventory type ID", U32_MAX);
+          const singleton = Boolean(assembly.singletons && input.getStorageSingletonUnitVolume && isStorageModuleSingleton(inventoryItem));
           const quantity = Number(inventoryItem.singleton) === 1 ? 1 : integer(inventoryItem.stacksize ?? inventoryItem.quantity, "Inventory quantity", U32_MAX);
-          const quantityKey = `${inventoryOwner}:${inventoryType}`;
-          const combinedQuantity = (quantityByOwnerType.get(quantityKey) || 0) + quantity;
-          if (combinedQuantity > U32_MAX) fail("INVENTORY_QUANTITY_EXCEEDED", `Character ${inventoryOwner} total quantity for type ${inventoryType} exceeds u32`);
-          quantityByOwnerType.set(quantityKey, combinedQuantity);
           const metadata = itemTypes.get(String(inventoryType));
           if (!metadata) fail("MISSING_ITEM_TYPE", `Inventory type ${inventoryType} metadata is absent or ambiguous`);
-          const unitVolume = encodeSuiStorageItemVolume(metadata.volume);
+          const unitVolume = encodeSuiStorageItemVolume(singleton ? input.getStorageSingletonUnitVolume!(inventoryItem) : metadata.volume);
           const used = (usedByOwner.get(inventoryOwner) || 0n) + unitVolume * BigInt(quantity);
           const capacity = inventoryOwner === ownerId ? assembly.storageCapacity : volume(component.smartStorageUnit.personalCapacity, "Personal storage capacity");
           if (used > BigInt(capacity)) fail("STORAGE_CAPACITY_EXCEEDED", `Character ${inventoryOwner} inventory exceeds its local capacity`);
           usedByOwner.set(inventoryOwner, used);
+          if (singleton) {
+            const properties = { ...inventoryItem.chemistryVariant.properties };
+            const variantId = chemistryVariantID({ type_id: inventoryType, quantity_kind: "discrete", quantity, properties }).toString();
+            assembly.singletons!.push({ ownerId: inventoryOwner, itemId: inventoryId, typeId: inventoryType, variantId,
+              unitVolume: decimal(unitVolume, "Singleton item volume", 1000n, false), properties });
+            continue;
+          }
+          const quantityKey = `${inventoryOwner}:${inventoryType}`;
+          const combinedQuantity = (quantityByOwnerType.get(quantityKey) || 0) + quantity;
+          if (combinedQuantity > U32_MAX) fail("INVENTORY_QUANTITY_EXCEEDED", `Character ${inventoryOwner} total quantity for type ${inventoryType} exceeds u32`);
+          quantityByOwnerType.set(quantityKey, combinedQuantity);
           assembly.inventory.push({ ownerId: inventoryOwner, itemId: inventoryId, typeId: inventoryType, quantity, unitVolume: unitVolume.toString() });
         }
         assembly.inventory.sort((a, b) => a.ownerId - b.ownerId || compareIds(a.itemId, b.itemId));
+        assembly.singletons?.sort((a, b) => a.ownerId - b.ownerId || compareIds(a.itemId, b.itemId));
       }
       if (candidates.has(itemId)) duplicateIds.add(itemId);
       candidates.set(itemId, assembly);

@@ -256,10 +256,9 @@ class ChemistryStorageTests(unittest.TestCase):
         locations.deactivate()
         self.assertIsNone(self.controller._evejs_chemistry_locations)
 
-    def test_ssu_is_input_only_and_native_delivery_to_other_inventories_is_unchanged(self):
+    def test_ssu_and_ordinary_destinations_keep_native_delivery(self):
         self.outcome._get_destination.return_value = self.locations().locations[1].invController
-        self.assertIsNone(self.outcome._withdraw())
-        self.prompt.assert_called_once_with("destination refused", "deliver")
+        self.assertEqual(self.outcome._withdraw(), "native delivery")
         self.outcome._get_destination.return_value = SimpleNamespace()
         self.assertEqual(self.outcome._withdraw(), "native delivery")
 
