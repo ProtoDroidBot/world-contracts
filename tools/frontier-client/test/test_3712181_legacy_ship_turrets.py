@@ -112,6 +112,7 @@ class ShipTurretTests(unittest.TestCase):
         self.ship.typeData["crData"].composition = initial
         self.ship.FitHardpoints()
         self.fit.assert_called_once_with(self.ship.model, initial["hardpoints"], "dataist")
+        self.assertEqual(self.ship._composition.hardpoints, initial["hardpoints"])
         self.assertEqual(self.ship.modules[331].type_id, AUTOCANNON)
         self.ship.FitHardpoints()
         self.assertEqual(self.fit.call_count, 1)
@@ -127,6 +128,7 @@ class ShipTurretTests(unittest.TestCase):
         self.send_composition(None)
         self.assertEqual(set(self.ship.modules), {5})
         self.assertEqual(self.ship.model.turretSets, [])
+        self.assertIsNone(self.ship._composition)
         self.assertIs(self.ship.model.locators[-1], original)
         self.assertEqual(self.ship.native_fits, [self.ship.model])
 

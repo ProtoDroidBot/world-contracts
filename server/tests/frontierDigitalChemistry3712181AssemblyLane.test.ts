@@ -105,7 +105,7 @@ test("a powered Emergency Printer lends one capped host lane and keeps its own r
   assert.throws(() => f.host(3).start(52, order, 1), /InvalidJobLane/);
   await f.setModule(true);
   assert.deepEqual(lanes(), [1, 2, 3]);
-  assert.equal(f.host().listRecipes().length, 147);
+  assert.equal(f.host().listRecipes().length, 148);
   assert.equal(f.module().listRecipes().length, 89);
   assert.deepEqual(f.module().getJobLanes().map(lane => lane.lane_id), [1]);
   f.setBase(16);

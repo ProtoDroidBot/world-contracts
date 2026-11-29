@@ -23,6 +23,7 @@ LEGACY = json.loads((patcher.FRONTIER / "industryStaticData.json").read_text(enc
 STOCK_CHEMISTRY = json.loads((patcher.FRONTIER / "data/chemistry3712181.json").read_text(encoding="utf-8"))
 SHIPYARDS = json.loads((patcher.FRONTIER / "data/localShipyardBlueprints3712181.json").read_text(encoding="utf-8"))
 PROCESSOR_RECIPE = json.loads((patcher.FRONTIER / "data/exotronicProcessorRecipe3712181.json").read_text(encoding="utf-8"))
+OPTIONAL_INPUT_RECIPE = json.loads((patcher.FRONTIER / "data/optionalInputUpgradeRecipe3712181.json").read_text(encoding="utf-8"))
 FIELD_ALIASES = {int(key): source for key, source in json.loads((patcher.FRONTIER /
     "data/fieldChemistryEquivalentFacilities3712181.json").read_text(encoding="utf-8")).items()}
 FITTED_SOURCES = {int(key): source for key, source in json.loads((patcher.FRONTIER /
@@ -39,6 +40,8 @@ RECIPE_IDS.update({facility_id: RECIPE_IDS[source]
                    for facility_id, source in {**FITTED_SOURCES, **HEAVY_FITTED_SOURCES}.items()})
 processor_facility = PROCESSOR_RECIPE["facilityTypeID"]
 RECIPE_IDS[processor_facility] = [*RECIPE_IDS[processor_facility], PROCESSOR_RECIPE["recipeID"]]
+for facility_id in OPTIONAL_INPUT_RECIPE["facilityTypeIDs"]:
+    RECIPE_IDS[facility_id] = [*RECIPE_IDS[facility_id], OPTIONAL_INPUT_RECIPE["recipeID"]]
 
 
 def loader_fixture():
@@ -132,13 +135,14 @@ class LegacyChemistryArchiveTests(unittest.TestCase):
             self.assertFalse(data.is_recipe_facility(88093))
             catalog = patcher.local_recipe_catalog()
             self.assertEqual({facility_id: len(rows) for facility_id, rows in catalog.items()},
-                             {88068: 117, 91978: 3, 88069: 7, 88070: 18, 88071: 2, 87161: 26, 87162: 68,
-                              87119: 66, 87120: 21, 88063: 38, 88064: 23, 88067: 33, 97517: 32, 97518: 38,
+                             {88068: 117, 91978: 3, 88069: 7, 88070: 18, 88071: 2, 87161: 26, 87162: 69,
+                              87119: 67, 87120: 21, 88063: 38, 88064: 23, 88067: 34, 97517: 32, 97518: 38,
                               190000002: 21, 190000003: 23, 95302: 58, 95486: 22})
-            self.assertEqual(len(set().union(*(set(rows) for rows in catalog.values()))), 293)
+            self.assertEqual(len(set().union(*(set(rows) for rows in catalog.values()))), 294)
             self.assertEqual(catalog[88070][1233], catalog[88071][1233])
+            local_recipes = {PROCESSOR_RECIPE["recipeID"], OPTIONAL_INPUT_RECIPE["recipeID"]}
             self.assertEqual(catalog[97517], {recipe_id: row for recipe_id, row in catalog[88067].items()
-                                             if recipe_id != PROCESSOR_RECIPE["recipeID"]})
+                                             if recipe_id not in local_recipes})
             self.assertEqual(catalog[97518], catalog[88063])
             for fitted_id, source_id in HEAVY_FITTED_SOURCES.items():
                 self.assertEqual(catalog[fitted_id], catalog[source_id])
@@ -148,7 +152,7 @@ class LegacyChemistryArchiveTests(unittest.TestCase):
                 authored = STOCK_CHEMISTRY["facilities"][str(emergency_id)]
                 direct = {row["blueprintID"]: min(row["maxInputRuns"], row["maxOutputRuns"])
                           for row in LEGACY["facilities"][str(field_id)]["blueprints"]}
-                self.assertEqual(len(data.get_recipe_ids_for_facility(field_id)), {87161: 97, 87162: 99}[field_id])
+                self.assertEqual(len(data.get_recipe_ids_for_facility(field_id)), {87161: 97, 87162: 100}[field_id])
                 self.assertEqual(len(data.get_recipe_ids_for_facility(emergency_id)), {95302: 89, 95486: 93}[emergency_id])
                 for recipe_id, row in catalog[emergency_id].items():
                     self.assertEqual(data.get_recipe_max_multiplier(field_id, recipe_id),
@@ -187,6 +191,32 @@ class LegacyChemistryArchiveTests(unittest.TestCase):
                                          [(slot, item["typeID"], item["quantity"])
                                           for slot, item in enumerate(row["outputs"])])
             self.check_native_plans(catalog, data)
+
+    def test_exact_pre_upgrade_catalog_adds_optional_input_module_to_deployed_printers(self):
+        with zipfile.ZipFile(RETAIL) as retail, tempfile.TemporaryDirectory() as scratch:
+            source = retail.read(patcher.MEMBER)
+            recipe = patcher.patched_recipe_member(retail.read(patcher.RECIPE_MEMBER))
+            with mock.patch.object(patcher, "LOCAL_MANUFACTURING_RECIPES", patcher.LOCAL_MANUFACTURING_RECIPES[:1]):
+                previous_catalog = patcher.patched_member(source)
+            self.assertEqual(hashlib.sha256(previous_catalog).hexdigest(),
+                             "3cca2d16e1a5f77ffb2a22ecf2b09e7b0103f70b8d35379b86975161d0af64f3")
+            archive_path = Path(scratch) / "previous.ccp"
+            with zipfile.ZipFile(archive_path, "w") as archive:
+                archive.writestr(patcher.MEMBER, previous_catalog)
+                archive.writestr(patcher.RECIPE_MEMBER, recipe)
+            self.assertEqual(patcher.inspect_archive(archive_path), "outdated")
+            patcher.patch_archive(archive_path)
+            self.assertEqual(patcher.inspect_archive(archive_path), "patched")
+            with zipfile.ZipFile(archive_path) as archive:
+                data = self.load_native_data(archive.read(patcher.MEMBER))
+                self.assertEqual(archive.read(patcher.RECIPE_MEMBER), recipe)
+            recipe_id = OPTIONAL_INPUT_RECIPE["recipeID"]
+            self.assertEqual(data.get_recipe_name(recipe_id), "Optional Input Module")
+            for facility_id in (87119, 87162, 88067):
+                self.assertIn(recipe_id, data.get_recipe_ids_for_facility(facility_id))
+                self.assertEqual(data.get_recipe_max_multiplier(facility_id, recipe_id), 5)
+            for facility_id in (95302, 97517, 88063):
+                self.assertNotIn(recipe_id, data.get_recipe_ids_for_facility(facility_id))
 
     def test_stock_recipe_slot_reader_loads_the_extended_catalog(self):
         with zipfile.ZipFile(RETAIL) as retail:
@@ -240,7 +270,7 @@ class LegacyChemistryArchiveTests(unittest.TestCase):
                 self.assertEqual(patcher.inspect_archive(archive_path), "patched")
             write_archive(previous_member, patched_recipe)
             predecessor_pair = (previous_hash, hashlib.sha256(patched_recipe).hexdigest())
-            with mock.patch.object(patcher, "PREVIOUS_PATCHED_PAIR", predecessor_pair):
+            with mock.patch.object(patcher, "PREVIOUS_PATCHED_PAIRS", {predecessor_pair}):
                 self.assertEqual(patcher.inspect_archive(archive_path), "outdated")
                 patcher.patch_archive(archive_path)
                 self.assertEqual(patcher.inspect_archive(archive_path), "patched")

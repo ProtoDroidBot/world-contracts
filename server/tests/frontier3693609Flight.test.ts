@@ -1,12 +1,22 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { getShipFuelPropertyAttributeEntries } = require("../src/services/frontier/fuelPropertyCompatibility");
+const { getShipFuelPropertyAttributeEntries, usesNativeShipFuelPropertyAttributes } =
+  require("../src/services/frontier/fuelPropertyCompatibility");
 const target = { compatibilityProfile: "frontier", clientBuild: 3693609 };
 
-test("exact369 projects raw FIFO fuel properties onto the native ship-only attributes", () => {
-  assert.deepEqual(getShipFuelPropertyAttributeEntries(target).map(row => row[0]), [6493, 6494, 6495, 6496]);
+test("3693609 and 3712181 project raw FIFO fuel properties onto separate ship attributes", () => {
+  for (const options of [target, { ...target, clientBuild: 3712181 }]) {
+    assert.equal(usesNativeShipFuelPropertyAttributes(options), true);
+    assert.deepEqual(getShipFuelPropertyAttributeEntries(options), [
+      [6493, "fuelEfficiency"],
+      [6494, "fuelThermalInefficiency"],
+      [6495, "fuelContainmentBurden"],
+      [6496, "fuelVolatility"],
+    ]);
+  }
   for (const options of [{}, { ...target, clientBuild: 3640684 }, { ...target, clientBuild: 3693608 },
-    { ...target, compatibilityProfile: "tranquility" }]) {
+    { compatibilityProfile: "tranquility", clientBuild: 3712181 }]) {
+    assert.equal(usesNativeShipFuelPropertyAttributes(options), false);
     assert.deepEqual(getShipFuelPropertyAttributeEntries(options).map(row => row[0]), [5607, 6123, 6124, 6311]);
   }
 });

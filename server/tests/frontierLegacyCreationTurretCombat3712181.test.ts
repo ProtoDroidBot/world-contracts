@@ -1,7 +1,8 @@
 import assert = require("node:assert/strict");
 import test = require("node:test");
+import { fitTestModuleOnConvertedShip } from "./helpers/legacyCreationModuleFixture";
 
-test("3712181 fires a mounted legacy turret through the Creation HUD and consumes its own ammunition", {
+test("3712181 fires a mounted legacy turret only along the Skillshot aim direction", {
   skip: process.env.EVEJS_CLIENT_BUILD !== "3712181",
 }, t => {
   const database = require("../src/gameStore");
@@ -12,6 +13,8 @@ test("3712181 fires a mounted legacy turret through the Creation HUD and consume
   const { dispatchCreationAbility } = require("../src/services/frontier/creationAbilityRuntime");
   const { unwrapMarshalValue } = require("../src/services/_shared/serviceHelpers");
   const CreationService = require("../src/services/frontier/creationService");
+  const SkillShotService = require("../src/services/frontier/skillShotService");
+  const { SkillShotRuntime, SKILL_SHOT_EFFECT_GUID } = require("../src/services/frontier/skillShotRuntime");
   const space = require("../src/space/runtime");
   const { resolveWeaponFamily } = require("../src/space/combat/weaponDogma");
   const { HANGAR, CARGO_HOLD } = items.ITEM_FLAGS;
@@ -46,8 +49,12 @@ test("3712181 fires a mounted legacy turret through the Creation HUD and consume
   assert.equal(activation.success, true, activation.errorMsg);
   const mount = activation.data.state.hardpoints.find(({ attachedItemID }) => attachedItemID === turretID);
   assert.ok(mount);
+  const { typeID: processorTypeID } = require("../src/services/frontier/data/exotronicProcessor3712181.json");
+  fitTestModuleOnConvertedShip({ characterID: ownerID, shipid: shipID, stationid: stationID }, processorTypeID);
+  const generator = activation.data.state.modules.find(({ typeID }) => typeID === 95318);
+  assert.equal(creation.setCreationModuleOnlineState(items.findShipItemById(shipID), ownerID, generator.itemID, true).success, true);
   const capacitor = activation.data.state.modules.find(({ typeID }) => typeID === 95325);
-  assert.equal(creation.setCreationModuleOnlineState(activation.data.item, ownerID, capacitor.itemID, true).success, true);
+  assert.equal(creation.setCreationModuleOnlineState(items.findShipItemById(shipID), ownerID, capacitor.itemID, true).success, true);
   assert.equal(items.updateShipItem(shipID, item => ({
     ...item, conditionState: { ...item.conditionState, charge: 0.8 },
   })).success, true);
@@ -61,7 +68,7 @@ test("3712181 fires a mounted legacy turret through the Creation HUD and consume
     else space.scenes.delete(systemID);
   });
   const session = {
-    ...owner, charid: ownerID, shipid: shipID, solarsystemid: systemID,
+    ...owner, stationID: null, charid: ownerID, shipid: shipID, solarsystemid: systemID,
     compatibilityProfile: "frontier", clientBuild: 3712181,
     _space: { systemID, shipID }, socket: { destroyed: false }, sendNotification() {},
   };
@@ -88,55 +95,77 @@ test("3712181 fires a mounted legacy turret through the Creation HUD and consume
   const equipped = () => charges.getCreationModuleChargeState(ownerID, turretID).data.quantity;
   const reload = () => service.Handle_activate_ability([shipID, turretID, "reload"], session,
     { type_id: 82126, ammo_item_ids: [cargoAmmoID], ammo_location_id: shipID });
-  const aim = { target_id: targetID, repeat: 1000 };
+  const events: Array<{ due: number; callback: () => void; cancelled: boolean }> = [];
+  const aimed = new SkillShotRuntime({
+    now: () => scene.getCurrentSimTimeMs(),
+    schedule(callback, delay) {
+      const event = { callback, due: scene.getCurrentSimTimeMs() + delay, cancelled: false };
+      events.push(event);
+      return event;
+    },
+    clearTimer(event) { event.cancelled = true; },
+  });
+  const advance = (elapsed: number) => {
+    scene.advanceClock(scene.lastWallclockTickAt + elapsed);
+    for (const event of events) {
+      if (event.cancelled || event.due > scene.getCurrentSimTimeMs()) continue;
+      event.cancelled = true;
+      event.callback();
+    }
+  };
+  const skillShot = new SkillShotService({ runtime: aimed });
+  const fire = (direction: number[], moduleItemID = turretID) => aimed.beginFire(session, [[moduleItemID, direction]]);
+  const locked = { target_id: targetID, repeat: 1000 };
 
-  assert.equal(action("activate_effect", aim).errorMsg, "MODULE_OFFLINE");
+  assert.equal(action("activate_effect", locked).errorMsg, "SKILL_SHOT_AIM_REQUIRED");
+  assert.equal(fire([1, 0, 0]).errorMsg, "MODULE_OFFLINE");
   assert.equal(creation.setCreationModuleOnlineState(ship(), ownerID, mount.interiorItemID, true, session).success, true);
-  assert.equal(action("activate_effect", aim).errorMsg, "NO_AMMO");
+  assert.equal(fire([1, 0, 0]).success, false);
   source.lockedTargets = new Map([[targetID, { targetID, sequence: 1 }]]);
 
   const ammo = unwrapMarshalValue(reload());
   assert.ok(ammo.server_time);
   assert.equal(equipped(), 4);
-  assert.equal(action("activate_effect", aim).errorMsg, "CREATION_MODULE_RELOADING");
-  scene.advanceClock(scene.lastWallclockTickAt + 15000);
+  assert.equal(fire([1, 0, 0]).success, false);
+  advance(15000);
 
-  source.lockedTargets.clear();
-  assert.equal(action("activate_effect", aim).errorMsg, "TARGET_NOT_LOCKED");
-  source.lockedTargets.set(targetID, { targetID, sequence: 1 });
   // The legacy Reiver has hull HP and zero shield or armor capacity.
   const hullHealth = () => space.smartTurretInterop.getEntityCurrentHealthLayers(target).structure;
   const hullBeforeShot = hullHealth();
   assert.ok(hullBeforeShot > 0);
-  const shot = unwrapMarshalValue(service.Handle_activate_ability([shipID, turretID, "activate_effect"], session, aim));
-  assert.ok(shot.server_time);
-  assert.equal(shot.targetID, targetID);
+  assert.equal(action("activate_effect", locked).errorMsg, "SKILL_SHOT_AIM_REQUIRED");
+  assert.equal(skillShot.Handle_BeginFire([[[turretID, [0, 0, 0]]]], session), null);
+  assert.equal(equipped(), 4);
+  assert.ok(skillShot.Handle_BeginFire([[[turretID, [0, 1, 0]]]], session));
+  advance(500);
   assert.equal(equipped(), 3);
+  assert.equal(hullHealth(), hullBeforeShot, "a lock cannot turn a missed aim into a hit");
+  assert.equal(fire([1, 0, 0]).success, false, "the next shot must wait for the authored cycle");
+  advance(15000);
+
+  source.lockedTargets.clear();
+  assert.ok(skillShot.Handle_BeginFire([[[turretID, [1, 0, 0]]]], session));
+  advance(500);
+  assert.equal(equipped(), 2);
   assert.equal(charges.getCreationModuleChargeState(ownerID, plasmaID).data.quantity, 0);
-  assert.equal(action("unload").errorMsg, "MODULE_ALREADY_ACTIVE");
   assert.equal(space.skillShotInterop.getEntityRuntimeModuleItem(source, shipID + 500, items.ITEM_FLAGS.CREATION_FITTING), null);
   assert.ok(hullHealth() < hullBeforeShot, "The Autocannon hit should reduce the target's hull HP");
-  assert.ok(fx.some(event => event.sourceID === shipID && event.guid === "effects.ProjectileFired" &&
+  assert.ok(fx.some(event => event.sourceID === shipID && event.guid === SKILL_SHOT_EFFECT_GUID &&
     event.data.moduleID === turretID && event.data.targetID === targetID && event.data.start === true));
   assert.equal(resolveWeaponFamily(items.findItemById(plasmaID)), "hybridTurret");
   assert.equal(resolveWeaponFamily({ typeID: 81972, groupID: 4805 }), "projectileTurret");
 
-  const stopped = action("deactivate_effect");
-  assert.equal(stopped.success, true);
-  assert.equal(stopped.data.pending, true);
-  scene.tick(scene.lastWallclockTickAt + 10000);
   assert.equal(source.activeModuleEffects.has(turretID), false);
-  assert.equal(equipped(), 3);
 
   const plasmaMount = activation.data.state.hardpoints.find(({ attachedItemID }) => attachedItemID === plasmaID);
   assert.equal(creation.setCreationModuleOnlineState(ship(), ownerID, mount.interiorItemID, false, session).success, true);
-  assert.equal(creation.setCreationModuleOnlineState(ship(), ownerID, plasmaMount.interiorItemID, true, session).success, true);
-  assert.equal(action("reload", { type_id: 82132, ammo_item_ids: [plasmaAmmoID], ammo_location_id: shipID }, plasmaID).success, true);
-  scene.advanceClock(scene.lastWallclockTickAt + 15000);
-  source.lockedTargets.set(targetID, { targetID, sequence: 1 });
-  const plasmaShot = action("activate_effect", { ...aim, repeat: 0 }, plasmaID);
-  assert.equal(plasmaShot.success, true, plasmaShot.errorMsg);
-  assert.equal(charges.getCreationModuleChargeState(ownerID, plasmaID).data.quantity, 1);
-  assert.equal(equipped(), 3);
-  assert.ok(fx.some(event => event.data.moduleID === plasmaID && event.data.start === true));
+  const plasmaPower = creation.setCreationModuleOnlineState(ship(), ownerID, plasmaMount.interiorItemID, true, session);
+  assert.equal(plasmaPower.errorMsg, "CREATION_POWER_GRID_BUDGET_EXCEEDED");
+  assert.equal(plasmaPower.data.powerOutput, 15);
+  assert.ok(plasmaPower.data.powerLoad >= 255);
+  assert.equal(fire([1, 0, 0], plasmaID).errorMsg, "MODULE_OFFLINE");
+  assert.equal(charges.getCreationModuleChargeState(ownerID, plasmaID).data.quantity, 0);
+  assert.equal(items.findItemById(plasmaAmmoID).stacksize, 2);
+  assert.equal(equipped(), 2);
+  assert.equal(fx.some(event => event.data.moduleID === plasmaID && event.data.start === true), false);
 });

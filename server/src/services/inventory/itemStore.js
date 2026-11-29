@@ -36,6 +36,7 @@ function isFittingFlag(flagID) {
 const CHARACTERS_TABLE = "characters";
 const ITEMS_TABLE = "items";
 const SHIP_CATEGORY_ID = 6;
+const MODULE_CATEGORY_ID = 7;
 const BLUEPRINT_CATEGORY_ID = 9;
 const DEPLOYABLE_CATEGORY_ID = 22;
 const DEFAULT_SHIP_TYPE_ID = 606;
@@ -4512,7 +4513,15 @@ function applyInventoryTransactionWithAtomicRows(request, additionalRows = []) {
         const available = Number(source.singleton) > 0 ? 1 : Number(source.quantity ?? source.stacksize);
         if (entry.quantity != null && Number(entry.quantity) !== available)
             return fail("PARTIAL_MOVE_NOT_SUPPORTED");
-        const next = buildInventoryItem({ ...source, locationID, flagID });
+        const resetModulePower = entry.resetModulePower === true;
+        if (resetModulePower && (Number(source.categoryID) !== MODULE_CATEGORY_ID ||
+            !isFittingFlag(source.flagID) || flagID !== ITEM_FLAGS.CREATION_FITTING)) {
+            return fail("INVALID_ITEM_STATE");
+        }
+        const next = buildInventoryItem({
+            ...source, locationID, flagID,
+            ...(resetModulePower ? { moduleState: { ...source.moduleState, online: false } } : {}),
+        });
         items[String(itemID)] = next;
         touched.add(itemID);
         changedIDs.add(String(itemID));

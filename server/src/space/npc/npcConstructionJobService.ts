@@ -1,6 +1,7 @@
 "use strict";
 
 const path = require("path");
+const { isDeepStrictEqual } = require("node:util");
 
 const database = require(path.join(__dirname, "../../gameStore"));
 const itemStore = require(path.join(__dirname, "../../services/inventory/itemStore"));
@@ -369,11 +370,24 @@ function finishConstructionOperation(operation, options: Record<string, any> = {
   let result;
   if (operation.operationType === "npc-construction-deploy") {
     const existing = adapters.findByJobID(payload.jobID);
-    result = existing
-      ? { success: true, data: { item: existing, idempotent: true } }
-      : payload.placementMode === "directAssembly"
-        ? adapters.placeDirect(actor, payload)
-        : adapters.place(actor, payload);
+    const usesNetworkNodeMode = deploymentRuntime.usesNetworkNodePlacementMode(payload.assemblyTypeID);
+    if (existing) {
+      result = {
+        success: true,
+        data: {
+          item: existing,
+          directPlacement: (usesNetworkNodeMode || payload.placementMode === "directAssembly") &&
+            Number(existing.typeID) === Number(payload.assemblyTypeID),
+          idempotent: true,
+        },
+      };
+    } else {
+      const directPlacement = usesNetworkNodeMode
+        ? deploymentRuntime.resolveNpcConstructionDirectPlacement(actor, payload.assemblyTypeID, payload.position)
+        : payload.placementMode === "directAssembly" &&
+          !deploymentRuntime.isLegacyDirectAssemblyNowSiteBacked(payload.assemblyTypeID);
+      result = directPlacement ? adapters.placeDirect(actor, payload) : adapters.place(actor, payload);
+    }
   } else if (operation.operationType === "npc-construction-deposit") {
     result = adapters.deposit(actor, payload.assemblyItemID, payload.materialPlan, payload.jobID);
     if (result?.success) reconcileNpcCargo(actor.shipID);
@@ -403,12 +417,18 @@ function finishConstructionOperation(operation, options: Record<string, any> = {
 }
 
 function runConstructionOperation(type, key, payload) {
-  const operation = persistence.beginNpcOperation(type, key, payload).data;
+  let operation = persistence.beginNpcOperation(type, key, payload).data;
   if (operation.status === "committed") {
     return { success: true, data: { ...cloneValue(operation.result || {}), idempotent: true } };
   }
   if (TERMINAL_OPERATION_STATUSES.has(operation.status)) {
     return { success: false, errorMsg: operation.lastError || "NPC_CONSTRUCTION_OPERATION_TERMINAL" };
+  }
+  // A zone change can require a new material plan before an uncommitted launch.
+  if (type === "npc-construction-deploy" &&
+      deploymentRuntime.usesNetworkNodePlacementMode(payload.assemblyTypeID) &&
+      !isDeepStrictEqual(operation.payload, payload)) {
+    operation = persistence.updateNpcOperation(operation.operationID, { payload }).data;
   }
   return finishConstructionOperation(operation);
 }
@@ -467,17 +487,12 @@ function tickNpcConstructionJob(context) {
     }
     checkpoint.definition = cloneValue(definition);
   }
-  // Migrate durable jobs created under the old depot policy as they are resumed.
   const constructionDepotExempt = deploymentRuntime.isConstructionDepotExemptAssemblyType(
     definition.assemblyTypeID,
   );
-  const placementMode = constructionDepotExempt
-    ? "directAssembly"
-    : payload.placementMode || "constructionSite";
-  if (constructionDepotExempt && !checkpoint.assemblyItemID) {
-    checkpoint.resolvedPlacementMode = "directAssembly";
-    if (checkpoint.placement) checkpoint.placement.directPlacement = true;
-  }
+  const usesNetworkNodeMode = deploymentRuntime.usesNetworkNodePlacementMode(
+    definition.assemblyTypeID,
+  );
   let actor;
   try {
     const durableEntity = nativeNpcStore.getNativeEntity(
@@ -504,7 +519,7 @@ function tickNpcConstructionJob(context) {
     if (!checkpoint.placement) {
       const planned = adapters.planPlacement(actor, {
         assemblyTypeID: definition.assemblyTypeID,
-        allowDirect: placementMode === "directAssembly",
+        allowDirect: constructionDepotExempt,
         jobID: job.jobID,
         networkNodeID: positiveInt(payload.networkNodeID, 0) || null,
         position: payload.position || null,
@@ -521,14 +536,11 @@ function tickNpcConstructionJob(context) {
         );
       }
       checkpoint.placement = cloneValue(planned.data);
-      checkpoint.resolvedPlacementMode = planned.data?.directPlacement === false
-        ? "constructionSite"
-        : placementMode;
+      const directPlacement = planned.data?.directPlacement ?? constructionDepotExempt;
+      checkpoint.resolvedPlacementMode = directPlacement ? "directAssembly" : "constructionSite";
       checkpoint.placementPlannedAtMs = Date.now();
       return running("travel-placement", checkpoint, nowMs, 50);
     }
-    const resolvedPlacementMode = checkpoint.resolvedPlacementMode ||
-      placementMode;
     const travel = adapters.travelToPlacement(
       context,
       actor,
@@ -547,6 +559,14 @@ function tickNpcConstructionJob(context) {
     if (travel.data?.arrived !== true) {
       return running("travel-placement", checkpoint, nowMs, 500);
     }
+    const directPlacement = usesNetworkNodeMode
+      ? deploymentRuntime.resolveNpcConstructionDirectPlacement(
+          actor, definition.assemblyTypeID, checkpoint.placement.position,
+        )
+      : constructionDepotExempt;
+    const resolvedPlacementMode = directPlacement ? "directAssembly" : "constructionSite";
+    checkpoint.resolvedPlacementMode = resolvedPlacementMode;
+    checkpoint.placement.directPlacement = directPlacement;
     if (resolvedPlacementMode === "directAssembly" && !checkpoint.materialPlan) {
       const planned = planItemsForQuantities(
         entity,
@@ -607,6 +627,7 @@ function tickNpcConstructionJob(context) {
     checkpoint.placement = cloneValue(placed.data?.placement || checkpoint.placement);
     checkpoint.deployedAtMs = Date.now();
     if (!checkpoint.assemblyItemID) return suspended("deploy-retry", checkpoint, nowMs, "ASSEMBLY_CREATE_FAILED", 5_000);
+    checkpoint.resolvedPlacementMode = placed.data?.directPlacement === true ? "directAssembly" : "constructionSite";
     if (placed.data?.directPlacement === true) {
       checkpoint.materialsDeposited = true;
       checkpoint.materialsFulfilled = true;
@@ -790,16 +811,18 @@ function createNpcConstructionJob(input: Record<string, any>) {
     const requestedPlacementMode = String(
       input.placementMode || input.payload?.placementMode || "constructionSite",
     );
-    if (!["constructionSite", "directAssembly"].includes(requestedPlacementMode)) {
+    if (!["auto", "constructionSite", "directAssembly"].includes(requestedPlacementMode)) {
       return { success: false, errorMsg: "NPC_CONSTRUCTION_PLACEMENT_MODE_INVALID" };
     }
-    if (requestedPlacementMode === "directAssembly" &&
-        !deploymentRuntime.isConstructionDepotExemptAssemblyType(assemblyTypeID)) {
+    const constructionDepotExempt = deploymentRuntime.isConstructionDepotExemptAssemblyType(assemblyTypeID);
+    const usesNetworkNodeMode = deploymentRuntime.usesNetworkNodePlacementMode(assemblyTypeID);
+    if (requestedPlacementMode === "directAssembly" && !constructionDepotExempt &&
+        !usesNetworkNodeMode &&
+        !deploymentRuntime.isLegacyDirectAssemblyNowSiteBacked(assemblyTypeID)) {
       return { success: false, errorMsg: "DIRECT_ASSEMBLY_PORTABLE_ONLY" };
     }
-    const placementMode = deploymentRuntime.isConstructionDepotExemptAssemblyType(assemblyTypeID)
-      ? "directAssembly"
-      : requestedPlacementMode;
+    const placementMode = usesNetworkNodeMode ? "auto" :
+      constructionDepotExempt ? "directAssembly" : "constructionSite";
     const actor = createNpcAssemblyActorContext(entityRecord, {
       requireSui: definition.createOnChain === true,
     });

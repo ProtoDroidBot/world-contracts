@@ -42,7 +42,7 @@ EXPECTED_PATCHED_MEMBER_SHA256 = {
 EXPECTED_PATCHED_MEMBERS = {
     3693609: EXPECTED_PATCHED_MEMBER_SHA256,
     3712181: {
-        "eve/client/script/ui/services/menusvc.pyc": "edf1ecc3752d2e66ab00060bc37f521afb5dabc99ea9feb80712afb243be8ff2",
+        "eve/client/script/ui/services/menusvc.pyc": "f3ddc200f928ea27698f5c7b84d94caf2c755fc81d9b350b70f275ee35a863a0",
         "menucheckers/celestialCheckers.pyc": "f89df6b07aa62fed629dbc5f6885db37a551a57b926b26b9e61657d0faab7c75",
         "frontier/beta.pyc": "a14e82c5335a19406752d4bdf50831af491702763c6ccd935aabd33094b9c379",
         "frontier/shell/common/const.pyc": "8f6716d828aa3bbb8787610ad919ed3bcfbfb74cd3a05819c3af893b27d65499",
@@ -56,10 +56,12 @@ EXPECTED_PATCHED_MEMBERS = {
         "frontier/digitalchemistry/client/controller.pyc": "63f641d9c5561e24fcd2991dfe07419a5aed8c80a3e410930d63f84f6b46aaa2",
         "frontier/digitalchemistry/client/ui/active_recipe_panel.pyc": "efbd613a496e39b9d0d9d41f52bbd1b15345a174fec968419304fd4db5fd0cfb",
         "frontier/digitalchemistry/client/ui/page.pyc": "699661afab5358566c63b2136e7beb4dc981d6324c63a23d1e4013c4b553c5ca",
-        "frontier/base_building/client/build/browse_mode/view_mode.pyc": "0acf9e4d8eea4d968f534681d8609dca31c52ec3fc10b131e46ac0abff4e9499",
-        "frontier/industry/common/data_loader.pyc": "e6d6afc5013735af0c64e357a960f9b7dbfda933477f3c5b1d04e7f2f0851e08",
+        "frontier/base_building/client/build/browse_mode/view_mode.pyc": "f3b45f085e8c11368f8df09905828a403813230ab196f2ece35eec8658632450",
+        "frontier/industry/common/data_loader.pyc": "ece616fe8b6645b713ae21ec211e93e21397e3cd0504c568f929d3de29973ea8",
+        "eve/client/script/environment/spaceObject/spaceObject.pyc": "64103b5493b07119dccf998077f3e2f49f45e9e217b4da7a37f490ae45427038",
+        "frontier/base_building/client/construction_site/controllers.pyc": "0d117ffcbb1185a45713c51f30fae77d242d8a675a3c4bfd1ff80d3ccd3a9262",
         "frontier/smart_assemblies/client/storage/controller.pyc": "385722fd5c7fde3c7f4414f51919b6d2e6273159275d75c0809f472554d290e9",
-        "frontier/smart_assemblies/client/window/window.pyc": "1313de4eebefb224bcc3a6726a79787baf33ffad8ae43ce93b6e44d5567dee09",
+        "frontier/smart_assemblies/client/window/window.pyc": "2f6f35581e774c97c063b098322509d4eafa195e7785883f293b02398250b62f",
     },
 }
 MUTATED_FILES = frozenset(("code.ccp", "manifest.dat", "bin64/blue.pyd",
@@ -245,16 +247,23 @@ def expected_core_members(build, source_archive, staged_archive, marker):
     require(shipyard_state != "source", "Smart Assembly build adapter is absent")
     if shipyard_state == "outdated":
         with zipfile.ZipFile(staged_archive) as archive:
-            for member, (kind, _) in shipyard.MEMBERS.items():
+            for member, (kind, source_hash) in shipyard.MEMBERS.items():
                 member_hash = hashlib.sha256(archive.read(member)).hexdigest()
-                require(member_hash in shipyard.PREVIOUS_SHA256[kind], "Unknown previous shipyard fingerprint")
-                hashes[member] = member_hash
+                if kind in shipyard.CONSTRUCTION_ROLES:
+                    require(member_hash in (source_hash, hashes[member]), "Unknown previous construction site fingerprint")
+                    if member_hash == source_hash:
+                        hashes.pop(member)
+                else:
+                    require(member_hash in shipyard.PREVIOUS_SHA256[kind], "Unknown previous shipyard fingerprint")
+                    hashes[member] = member_hash
     else:
         require(shipyard_state == "patched", "Unknown local shipyard adapter state")
 
     production_state = production.inspect_archive(staged_archive)
     if production_state == "source":
         require(marker.get("optionalProductionUpgrade") is None, "Optional production receipt has no staged patch")
+    elif production_state == "patched":
+        hashes.update(production.expected_member_hashes(source_archive))
     else:
         with zipfile.ZipFile(staged_archive) as archive:
             for member in production.MEMBERS:
@@ -265,9 +274,10 @@ def expected_core_members(build, source_archive, staged_archive, marker):
         hashes.update(legacy_chemistry.expected_member_hashes(source_archive))
     elif chemistry_state == "outdated":
         with zipfile.ZipFile(staged_archive) as archive:
-            member_hash = hashlib.sha256(archive.read(legacy_chemistry.MEMBER)).hexdigest()
-        require(member_hash in legacy_chemistry.PREVIOUS_SHA256, "Unknown previous Chemistry catalog fingerprint")
-        hashes[legacy_chemistry.MEMBER] = member_hash
+            hashes[legacy_chemistry.MEMBER] = hashlib.sha256(archive.read(legacy_chemistry.MEMBER)).hexdigest()
+            recipe_hash = hashlib.sha256(archive.read(legacy_chemistry.RECIPE_MEMBER)).hexdigest()
+        if recipe_hash != legacy_chemistry.RECIPE_SOURCE_SHA256:
+            hashes[legacy_chemistry.RECIPE_MEMBER] = recipe_hash
     else:
         require(marker.get("legacyChemistryUpgrade") is None,
                 "Legacy Chemistry upgrade receipt has no staged patch")

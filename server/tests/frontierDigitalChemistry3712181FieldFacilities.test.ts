@@ -13,6 +13,7 @@ const { ASSEMBLY_STATUS_ONLINE } = require("../src/services/frontier/deploymentR
 const { unwrapMarshalValue } = require("../src/services/_shared/serviceHelpers");
 const historical = require("../src/services/frontier/industryStaticData.json");
 const retail = require("../src/services/frontier/data/chemistry3712181.json");
+const optionalInputRecipe = require("../src/services/frontier/data/optionalInputUpgradeRecipe3712181.json");
 
 const SYSTEM = 30000001;
 const OWNER = 140971661;
@@ -20,7 +21,7 @@ const SHIP = 299971661;
 const INPUT_CAN = SHIP + 1;
 const OUTPUT_CAN = SHIP + 2;
 const ASSEMBLER = SHIP + 3;
-const FIELD_PRINTER = { itemID: SHIP + 4, typeID: 87162, equivalent: 95302, count: 99,
+const FIELD_PRINTER = { itemID: SHIP + 4, typeID: 87162, equivalent: 95302, count: 100,
   historicalJob: 1497, authoredJob: 32 };
 const FIELD_REFINERY = { itemID: SHIP + 5, typeID: 87161, equivalent: 95486, count: 97,
   historicalJob: 1616, authoredJob: 12 };
@@ -80,6 +81,11 @@ test("3712181 portable Field Printer and Field Refinery run both recipe catalogs
       const inputs = seedIngredients(blueprint.inputs, recipeID === SHARED_BLUEPRINT ? 18 : cap + 1);
       return { recipeID, blueprint, cap, inputs };
     });
+    if (optionalInputRecipe.facilityTypeIDs.includes(facility.typeID)) {
+      conversions.push({ recipeID: optionalInputRecipe.recipeID,
+        blueprint: { ...optionalInputRecipe, runTime: optionalInputRecipe.duration }, cap: optionalInputRecipe.maxMultiplier,
+        inputs: seedIngredients(optionalInputRecipe.inputs, optionalInputRecipe.maxMultiplier + 1) });
+    }
     const authored = retail.recipes.find(row => row.recipe_id === facility.authoredJob);
     return { facility, conversions, authored, authoredInputs: seedIngredients(authored.inputs, 1) };
   });
@@ -93,6 +99,14 @@ test("3712181 portable Field Printer and Field Refinery run both recipe catalogs
     getCommandTimeEntitySurfaceDistance: (first, second) => Math.abs(first.position.x - second.position.x),
   }));
   const session = { characterID: OWNER, _space: { shipID: SHIP, systemID: SYSTEM }, sendNotification() {} };
+  const chemistryAccess = require("../src/services/frontier/digitalChemistry3712181Access");
+  const resolveChemistryAccess = chemistryAccess.resolveChemistryAccess;
+  let enableOptionalModule = false;
+  t.mock.method(chemistryAccess, "resolveChemistryAccess", (...args) => {
+    const access = resolveChemistryAccess(...args);
+    if (enableOptionalModule && args[1] === FIELD_PRINTER.itemID) access.optionalInputModuleIDs = [SHIP + 10_000];
+    return access;
+  });
   const service = new DigitalChemistryService();
   const read = unwrapMarshalValue;
 
@@ -149,6 +163,7 @@ test("3712181 portable Field Printer and Field Refinery run both recipe catalogs
         assert.equal(remainder.chemistryVariant, undefined);
       }
       if (recipeID === CUTTING_LASER_BLUEPRINT) {
+        enableOptionalModule = true;
         const optional = read(service.Handle_list_optional_inputs([facility.itemID, recipeID], session));
         const choice = optional.choices.find(row => row.type_id === SILICON_DUST);
         assert.deepEqual(choice.items, [{ item_id: OPTIONAL_STOCK, quantity: 4 }]);
@@ -158,6 +173,15 @@ test("3712181 portable Field Printer and Field Refinery run both recipe catalogs
         const delivered = completeJob(facility.itemID, recipeID, inputs, enhanced, OPTIONAL_STOCK);
         assert.equal(inventory.findItemById(delivered.minted_item_ids[0]).chemistryVariant.optionalProduction, true);
         assert.equal(inventory.findItemById(OPTIONAL_STOCK).stacksize, 2);
+        enableOptionalModule = false;
+      }
+      if (recipeID === optionalInputRecipe.recipeID) {
+        assert.equal(service.Handle_list_optional_input_slots([facility.itemID, recipeID], session), null);
+        const delivered = completeJob(facility.itemID, recipeID, inputs, plan);
+        const module = inventory.findItemById(delivered.minted_item_ids[0]);
+        assert.equal(module.categoryID, 7);
+        assert.equal(module.singleton, 0);
+        assert.equal(module.chemistryVariant, undefined);
       }
     }
 

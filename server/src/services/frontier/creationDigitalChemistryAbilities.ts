@@ -9,10 +9,11 @@ const { HEAVY_CREATION_MODULES_3712181 } = require("./heavyCreationModules371218
 const actions = {
   list_recipes: facility => ({ recipes: facility.listRecipes() }),
   list_optional_inputs: (facility, args) => ({ optional_inputs: facility.listOptionalInputs(args.recipe_id) }),
+  list_optional_input_slots: (facility, args) => ({ optional_input_slots: facility.listOptionalInputSlots(args.recipe_id) }),
   preview: (facility, args) => facility.previewFitted(args.recipe_id, args.input_item_ids, args.requested_multiplier,
-    args.optional_input_item_id),
+    args.optional_input_item_id, args.optional_input_slots),
   start: (facility, args) => facility.start(args.recipe_id, args.input_item_ids, args.requested_multiplier,
-    args.destination_id, args.destination_flag_id, args.optional_input_item_id, args.hardpoint_quote),
+    args.destination_id, args.destination_flag_id, args.optional_input_item_id, args.hardpoint_quote, args.optional_input_slots),
   list_jobs: facility => ({ job: facility.getFacilityJob() }),
   discontinue: facility => ({ job: facility.discontinue() }),
   complete(facility, args) {

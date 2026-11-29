@@ -2800,6 +2800,10 @@ function buildShipResourceState(charID, shipItem, options: Record<string, any> =
       derivedAttributes[attributeID] = value;
     }
   }
+  for (const { modifiedAttributeID, value } of require("../frontier/reflexCreationCandidate")
+    .buildConvertedCreationModuleBaseEntries(shipItem)) {
+    derivedAttributes[modifiedAttributeID] = value;
+  }
   const passiveAttributeModifierEntries =
     Array.isArray(options.passiveAttributeModifierEntries)
       ? options.passiveAttributeModifierEntries

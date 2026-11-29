@@ -770,7 +770,7 @@ CODE_PATCH_ADAPTERS = {
     "assemblyFitting": _code_patch_adapter("assemblyFitting", ASSEMBLY_FITTING_PATCHER, "Smart Assembly fitting",
         ("source", "patched", "outdated"), ("source", "outdated")),
     "assemblyRelocation": _code_patch_adapter("assemblyRelocation", ASSEMBLY_RELOCATION_PATCHER,
-        "Smart Assembly relocation", ("source", "patched", "outdated"), ("source", "outdated")),
+        "Smart Assembly context actions", ("source", "patched", "outdated"), ("source", "outdated")),
     "chemistryLanes": _code_patch_adapter("chemistryLanes", CHEMISTRY_LANES_PATCHER, "Digital Chemistry lanes",
         ("source", "patched")),
     "chemistryStorage": _code_patch_adapter("chemistryStorage", CHEMISTRY_STORAGE_PATCHER, "Digital Chemistry storage",

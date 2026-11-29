@@ -2,6 +2,7 @@
 
 import logging
 import math
+import re
 from collections.abc import Mapping
 
 
@@ -245,10 +246,254 @@ def _chemistry_list(controller):
     return facility._remote_service.list_optional_inputs(facility.facility_id, controller.recipe_id, _lane(facility))
 
 
-def _fitted_chemistry_preview(controller, item_id):
+def _chemistry_scope(controller):
+    facility = controller._facility
+    if controller.recipe_id is not None:
+        return facility.facility_id, controller.recipe_id, _lane(facility)
+
+
+def _chemistry_slot_catalog(controller):
+    facility = controller._facility
+    if hasattr(facility, "_creation_service"):
+        result = _fitted_call(facility, "digital_chemistry_list_optional_input_slots", recipe_id=controller.recipe_id)
+        if not isinstance(result, Mapping) or "optional_input_slots" not in result:
+            raise ValueError("Missing optional input slots")
+        return result["optional_input_slots"]
+    return facility._remote_service.list_optional_input_slots(facility.facility_id, controller.recipe_id, _lane(facility))
+
+
+def _chemistry_wire_slots(selection):
+    return [{"module_item_id": module_id, "item_id": item_id, "quantity": quantity}
+            for module_id, item_id, quantity in selection]
+
+
+def _chemistry_selection_params(selection):
+    if isinstance(selection, tuple):
+        return {"optional_input_slots": _chemistry_wire_slots(selection)}
+    return {"optional_input_item_id": selection or None}
+
+
+def _chemistry_stat_lines(stats):
+    lines = []
+    for stat in stats:
+        try:
+            if stat["base_value"] != stat["value"]:
+                lines.append("{}  {:g} → {:g}".format(stat["name"], stat["base_value"], stat["value"]))
+        except (KeyError, TypeError, ValueError):
+            _optional_logger.debug("Unable to display an optional Chemistry stat", exc_info=True)
+    return lines
+
+
+class _ChemistryOptionalSlots:
+    def __init__(self, namespace, parent, controller):
+        self.controller = controller
+        self.ui, self.align = namespace["eveui"], namespace["Align"]
+        self.scope = None
+        self.supported = False
+        self.available = {}
+        self.rows = {}
+        self.verified = None
+        self.refreshing = False
+        self.previewing = False
+        self.box = self._container(parent)
+        self.box.Hide()
+        try:
+            self.ui.EveLabelSmallBold(parent=self.box, align=self.align.TOTOP, text="Optional inputs")
+            self.rows_box = self._container(self.box)
+            self.ui.Button(parent=self.box, align=self.align.TOTOP, padTop=4,
+                           label="Refresh optional inputs", func=self.refresh)
+            self.ui.Button(parent=self.box, align=self.align.TOTOP, padTop=4,
+                           label="Preview optional inputs", func=self.verify)
+            self.ui.Button(parent=self.box, align=self.align.TOTOP, padTop=4,
+                           label="Clear optional inputs", func=self.clear)
+            self.status = self.ui.EveLabelSmall(parent=self.box, align=self.align.TOTOP, padTop=4, text="")
+        except Exception:
+            self.box.Close()
+            raise
+
+    def _container(self, parent):
+        return self.ui.ContainerAutoSize(parent=parent, align=self.align.TOTOP, alignMode=self.align.TOTOP)
+
+    def refresh(self, *_args):
+        self.update(force=True)
+
+    def update(self, force=False):
+        if self.box.destroyed or self.refreshing:
+            return
+        scope = _chemistry_scope(self.controller)
+        if scope is None:
+            self.scope = None
+            self.box.Hide()
+            return
+        if scope == self.scope and not force:
+            if self.rows:
+                self.box.Show()
+                if self.selection() and self.verified != self.signature():
+                    self.status.text = "Preview the optional materials for this job setup."
+            return
+        if scope != self.scope:
+            self.box.Hide()
+        self.refreshing = True
+        previous = self._draft() if scope == self.scope else {}
+        try:
+            catalog = _chemistry_slot_catalog(self.controller)
+        except Exception:
+            if scope != self.scope:
+                self.supported = False
+                self.box.Hide()
+            elif self.rows:
+                self.status.text = "Optional inputs could not refresh. Clear the selection to start standard production."
+            _optional_logger.debug("Unable to read optional Chemistry slots", exc_info=True)
+            return
+        finally:
+            self.refreshing = False
+        if self.box.destroyed:
+            return
+        if scope != _chemistry_scope(self.controller):
+            self.update(force=True)
+            return
+        self.supported = True
+        self.scope = scope
+        self.rows_box.Flush()
+        self.rows.clear()
+        self.available = {}
+        self.verified = None
+        if not isinstance(catalog, Mapping) or not catalog.get("slots"):
+            self.box.Hide()
+            return
+        options = [("Empty", 0)]
+        for item in catalog.get("items", ()):
+            try:
+                item_id, available = item["item_id"], item["quantity"]
+                if item_id <= 0 or available <= 0 or not math.isfinite(available):
+                    continue
+                self.available[item_id] = (item["quantity_kind"], available)
+                options.append(("{} · {:g} · #{}".format(_type_label(item["type_id"]), available, item_id), item_id))
+            except (KeyError, TypeError, ValueError):
+                _optional_logger.debug("Unable to display an optional Chemistry stack", exc_info=True)
+        parent = self.rows_box
+        slots = catalog["slots"]
+        if len(slots) > 3:
+            parent = self.ui.ScrollContainer(parent=parent, align=self.align.TOTOP, height=140).mainCont
+        for slot in slots:
+            try:
+                module_id = slot["module_item_id"]
+                if not isinstance(module_id, int) or module_id <= 0 or module_id in self.rows:
+                    continue
+                item_id, quantity = previous.get(module_id, (0, "1"))
+                self._add_row(parent, module_id, options, item_id if item_id in self.available else 0, quantity)
+            except Exception:
+                _optional_logger.debug("Unable to display an optional Chemistry module slot", exc_info=True)
+        if self.rows:
+            self.status.text = "Enter total quantities for this batch. Empty slots use standard production."
+            self.box.Show()
+
+    def _add_row(self, parent, module_id, options, item_id, quantity):
+        row = self._container(parent)
+        try:
+            self.ui.EveLabelSmall(parent=row, align=self.align.TOTOP, text="Module #{}".format(module_id))
+            combo = self.ui.Combo(parent=row, align=self.align.TOTOP, options=options, select=item_id,
+                                  callback=self._inputs_changed)
+            edit = self.ui.SingleLineEditText(parent=row, align=self.align.TOTOP, height=25,
+                                              setvalue=quantity, maxLength=20, hintText="Total batch quantity")
+            edit.OnChange = self._inputs_changed
+        except Exception:
+            row.Close()
+            raise
+        self.rows[module_id] = combo, edit
+
+    def _inputs_changed(self, *_args):
+        if not self.box.destroyed:
+            self.verified = None
+            self.status.text = "Preview the optional materials for this job setup."
+
+    def _draft(self):
+        return {module_id: (combo.GetValue(), edit.GetValue(registerHistory=False))
+                for module_id, (combo, edit) in self.rows.items()}
+
+    def selection(self):
+        if self.box.destroyed or not self.rows or self.scope != _chemistry_scope(self.controller):
+            return ()
+        selected = []
+        for module_id, (item_id, entered) in self._draft().items():
+            if not item_id:
+                continue
+            raw = str(entered).strip()
+            kind, _available = self.available[item_id]
+            quantity = None
+            if re.fullmatch(r"\d+(?:\.\d{1,4})?" if kind == "continuous" else r"\d+", raw):
+                quantity = float(raw) if kind == "continuous" else int(raw)
+            selected.append((module_id, item_id, quantity))
+        return tuple(selected)
+
+    def signature(self):
+        return self.scope, _chemistry_plan_key(self.controller), self.selection()
+
+    def verify(self, *_args):
+        if self.box.destroyed or self.previewing:
+            return False
+        self.verified = None
+        signature = self.signature()
+        selection = signature[2]
+        if not selection:
+            self.status.text = "Standard production selected."
+            return True
+        if signature[1] is None:
+            self.status.text = "Add the required inputs to preview these optional materials."
+            return False
+        totals = {}
+        for _module_id, item_id, quantity in selection:
+            if quantity is None or quantity <= 0:
+                self.status.text = "Enter a positive quantity for each selected material."
+                return False
+            totals[item_id] = totals.get(item_id, 0) + quantity
+            if totals[item_id] - self.available[item_id][1] > 1e-7:
+                self.status.text = "The selected stack does not have enough material for this batch."
+                return False
+        self.previewing = True
+        try:
+            plan = _chemistry_preview(self.controller, selection)
+            if self.box.destroyed or signature != self.signature():
+                return False
+            accepted = [(row["module_item_id"], row["item_id"], row["quantity"]) for row in plan["optional_inputs"]]
+            if sorted(accepted) != sorted(selection):
+                raise ValueError("Preview returned a different optional selection")
+            lines = _chemistry_stat_lines(plan["optional_stats"])
+            self.status.text = "<br>".join(lines or ["No stat change"])
+            self.verified = signature
+            return True
+        except Exception:
+            if not self.box.destroyed and signature == self.signature():
+                self.status.text = "Optional preview unavailable. Check the quantities or clear the selection."
+            _optional_logger.debug("Unable to preview optional Chemistry slots", exc_info=True)
+            return False
+        finally:
+            self.previewing = False
+
+    def ready_to_start(self):
+        if self.verified == self.signature():
+            return True
+        self.verify()
+        return False
+
+    def start_failed(self):
+        self.verified = None
+        if not self.box.destroyed:
+            self.status.text = "Job did not start. Refresh optional inputs or clear them for standard production."
+
+    def clear(self, *_args):
+        if not self.box.destroyed:
+            for combo, edit in self.rows.values():
+                combo.SelectItemByValue(0, triggerCallback=False)
+                edit.SetValue("1")
+            self.verified = None
+            self.status.text = "Standard production selected."
+
+
+def _fitted_chemistry_preview(controller, selection):
     return _fitted_call(controller._facility, "digital_chemistry_preview", recipe_id=controller.recipe_id,
                         input_item_ids=_chemistry_items(controller), requested_multiplier=controller.multiplier,
-                        optional_input_item_id=item_id or None)
+                        **_chemistry_selection_params(selection))
 
 
 class _ChemistryHardpointPreview:
@@ -320,22 +565,27 @@ class _ChemistryHardpointPreview:
             self.status.Show()
 
 
-def _chemistry_preview(controller, item_id):
+def _chemistry_preview(controller, selection):
     facility = controller._facility
     if hasattr(facility, "_creation_service"):
         preview = getattr(controller, "_evejs_chemistry_hardpoint_preview", None)
-        key = preview.signature(item_id) if preview is not None else None
-        result = _fitted_chemistry_preview(controller, item_id)
+        key = preview.signature(selection) if preview is not None else None
+        result = _fitted_chemistry_preview(controller, selection)
         if preview is not None:
             _ignore_optional_error("Unable to display the Cycle Controller preview", preview.record, key, result)
         return result.get("plan")
+    if isinstance(selection, tuple):
+        return facility._remote_service.preview_with_optional_input_slots(
+            facility.facility_id, controller.recipe_id, _chemistry_items(controller),
+            controller.multiplier, _chemistry_wire_slots(selection), _lane(facility),
+        )
     return facility._remote_service.preview_with_optional_inputs(
         facility.facility_id, controller.recipe_id, _chemistry_items(controller),
-        controller.multiplier, item_id, _lane(facility),
+        controller.multiplier, selection, _lane(facility),
     )
 
 
-def _chemistry_start(controller, inventory, item_id, quote=None):
+def _chemistry_start(controller, inventory, selection, quote=None):
     facility = controller._facility
     inputs = _chemistry_items(controller)
     if hasattr(facility, "_creation_service"):
@@ -343,10 +593,57 @@ def _chemistry_start(controller, inventory, item_id, quote=None):
         return _fitted_call(facility, "digital_chemistry_start", recipe_id=controller.recipe_id,
                             input_item_ids=inputs, requested_multiplier=controller.multiplier,
                             destination_id=inventory.itemID, destination_flag_id=inventory.locationFlag,
-                            optional_input_item_id=item_id or None, **extra)
+                            **_chemistry_selection_params(selection), **extra)
+    if isinstance(selection, tuple):
+        return facility._remote_service.start_with_optional_input_slots(
+            facility.facility_id, controller.recipe_id, inputs, controller.multiplier,
+            _chemistry_wire_slots(selection), _lane(facility),
+        )
     return facility._remote_service.start_with_optional_inputs(
-        facility.facility_id, controller.recipe_id, inputs, controller.multiplier, item_id, _lane(facility),
+        facility.facility_id, controller.recipe_id, inputs, controller.multiplier, selection, _lane(facility),
     )
+
+
+def _refresh_chemistry_optional_controls(outcome):
+    slots = getattr(outcome, "_evejs_optional_slots", None)
+    legacy = getattr(outcome, "_evejs_legacy_optional_materials", None)
+    summary = getattr(outcome, "_evejs_paid_optional_inputs", None)
+    job = getattr(outcome, "_job", None)
+    if job is not None:
+        for section in (slots, legacy):
+            if section is not None:
+                section.box.Hide()
+        if summary is not None:
+            plan = getattr(job, "frozen_plan", {})
+            materials = plan.get("optional_inputs") or ([plan["optional_input"]] if plan.get("optional_input") else [])
+            stats = plan.get("optional_stats") or ([materials[0]["stat"]] if materials and "stat" in materials[0] else [])
+            lines = []
+            for material in materials:
+                try:
+                    label = "{} × {:g}".format(_type_label(material["type_id"]), material["quantity"])
+                    if material.get("module_item_id"):
+                        label = "Module #{} · {}".format(material["module_item_id"], label)
+                    lines.append(label)
+                except (KeyError, TypeError, ValueError):
+                    _optional_logger.debug("Unable to display a paid Chemistry input", exc_info=True)
+            stat_lines = _chemistry_stat_lines(stats)
+            lines.extend(stat_lines or (["No stat change"] if materials else []))
+            summary.text = "<br>".join(["Paid optional inputs", *lines]) if lines else ""
+            (summary.Show if lines else summary.Hide)()
+        return
+    if summary is not None:
+        summary.Hide()
+    if slots is not None:
+        _ignore_optional_error("Unable to refresh Chemistry optional slots", slots.update)
+    if slots is not None and slots.supported:
+        outcome._controller._evejs_optional_materials = slots
+        if legacy is not None:
+            legacy.box.Hide()
+    elif legacy is not None:
+        outcome._controller._evejs_optional_materials = legacy
+        _ignore_optional_error("Unable to refresh prior Chemistry optional materials", legacy.update)
+        if legacy.catalog is not None:
+            legacy.box.Show()
 
 
 def _patch_optional_chemistry(controller_type, namespace):
@@ -354,11 +651,21 @@ def _patch_optional_chemistry(controller_type, namespace):
     panel_type = namespace["ActiveRecipePanel"]
     original_build = outcome_type._build_action
     original_close = outcome_type.Close
+    original_refresh_job = getattr(outcome_type, "refresh_job", None)
     original_start = controller_type.start
 
     def build_action(self):
         original_build(self)
         controller = self._controller
+        controller._evejs_optional_outcome = self
+        try:
+            self._evejs_optional_slots = _ChemistryOptionalSlots(namespace, self._action_box, controller)
+            self._evejs_paid_optional_inputs = namespace["eveui"].EveLabelSmall(
+                parent=self._action_box, align=namespace["Align"].TOTOP, padTop=4, text="",
+            )
+            self._evejs_paid_optional_inputs.Hide()
+        except Exception:
+            _optional_logger.debug("Unable to build Chemistry optional slots", exc_info=True)
         try:
             if getattr(controller, "_facility_type_id", None) == 95302 and hasattr(controller._facility, "_creation_service"):
                 hardpoint = _ChemistryHardpointPreview(namespace, self._action_box, controller)
@@ -370,37 +677,37 @@ def _patch_optional_chemistry(controller_type, namespace):
         try:
             section = _OptionalMaterials(
                 namespace, self._action_box,
-                lambda: (controller.recipe_id, _lane(controller._facility)) if controller.recipe_id is not None else None,
+                lambda: _chemistry_scope(controller),
                 lambda: _chemistry_list(controller), lambda: _chemistry_plan_key(controller),
                 lambda item_id: _chemistry_preview(controller, item_id),
                 "Optional materials apply to every run in this batch.",
             )
-            self._evejs_optional_materials = section
-            controller._evejs_optional_materials = section
-            section.update()
+            self._evejs_legacy_optional_materials = section
         except Exception:
             _optional_logger.debug("Unable to build Digital Chemistry optional inputs", exc_info=True)
+        _ignore_optional_error("Unable to initialize Chemistry optional inputs", _refresh_chemistry_optional_controls, self)
 
     def close(self):
         hardpoint = getattr(self, "_evejs_chemistry_hardpoint_preview", None)
         if hardpoint is not None and getattr(self._controller, "_evejs_chemistry_hardpoint_preview", None) is hardpoint:
             self._controller._evejs_chemistry_hardpoint_preview = None
-        section = getattr(self, "_evejs_optional_materials", None)
-        if section is not None:
-            if getattr(self._controller, "_evejs_optional_materials", None) is section:
-                self._controller._evejs_optional_materials = None
-            _ignore_optional_error("Unable to close optional materials", section.close)
+        if getattr(self._controller, "_evejs_optional_outcome", None) is self:
+            self._controller._evejs_optional_outcome = None
+            self._controller._evejs_optional_materials = None
+        legacy = getattr(self, "_evejs_legacy_optional_materials", None)
+        if legacy is not None:
+            _ignore_optional_error("Unable to close prior optional materials", legacy.close)
         return original_close(self)
 
     def start(self, inventory):
         section = getattr(self, "_evejs_optional_materials", None)
-        item_id = section.selection() if section is not None else 0
-        if item_id and (self.block_reason is not None or not section.ready_to_start()):
+        selection = section.selection() if section is not None else 0
+        if selection and (self.block_reason is not None or not section.ready_to_start()):
             return False
         hardpoint = getattr(self, "_evejs_chemistry_hardpoint_preview", None)
         quote = None
         if hardpoint is not None:
-            key = hardpoint.signature(item_id)
+            key = hardpoint.signature(selection)
             if key is not None:
                 if key != hardpoint.key or hardpoint.quote is None:
                     hardpoint.update(force=True)
@@ -408,20 +715,20 @@ def _patch_optional_chemistry(controller_type, namespace):
                         # Let the player see a newly quoted duration before paying.
                         return False
                 quote = hardpoint.quote
-        if not item_id and quote is None:
+        if not selection and quote is None:
             return original_start(self, inventory)
         try:
-            started = _chemistry_start(self, inventory, item_id, quote)
+            started = _chemistry_start(self, inventory, selection, quote)
         except Exception:
             _optional_logger.debug("Digital Chemistry start with an extension failed", exc_info=True)
             started = None
         if started is None:
             if quote is not None:
                 hardpoint.start_failed()
-            if item_id:
+            if selection:
                 section.start_failed()
             return False
-        if item_id:
+        if selection:
             _ignore_optional_error("Unable to clear paid Digital Chemistry selection", section.clear)
         self._slot_choices = {}
         self._assignments = {}
@@ -434,17 +741,24 @@ def _patch_optional_chemistry(controller_type, namespace):
     def after_refresh(original):
         def refresh(self, *args, **kwargs):
             result = original(self, *args, **kwargs)
-            section = getattr(self._controller, "_evejs_optional_materials", None)
-            if section is not None:
-                _ignore_optional_error("Unable to refresh Digital Chemistry optional materials", section.update)
+            outcome = getattr(self._controller, "_evejs_optional_outcome", None)
+            if outcome is not None:
+                _ignore_optional_error("Unable to update Chemistry optional materials", _refresh_chemistry_optional_controls, outcome)
             hardpoint = getattr(self._controller, "_evejs_chemistry_hardpoint_preview", None)
             if hardpoint is not None:
                 _ignore_optional_error("Unable to refresh the Cycle Controller preview", hardpoint.update)
             return result
         return refresh
 
+    def refresh_job(self):
+        result = original_refresh_job(self)
+        _ignore_optional_error("Unable to display the paid Chemistry choices", _refresh_chemistry_optional_controls, self)
+        return result
+
     outcome_type._build_action = build_action
     outcome_type.Close = close
+    if original_refresh_job is not None:
+        outcome_type.refresh_job = refresh_job
     controller_type.start = start
     for name in ("_on_recipe_changed", "_on_plan_changed", "_on_runs_changed", "_on_jobs_changed"):
         setattr(panel_type, name, after_refresh(getattr(panel_type, name)))

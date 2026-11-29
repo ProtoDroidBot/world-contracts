@@ -46,10 +46,14 @@ function toFiniteNumber(value, fallback = 0) {
 }
 
 function getHeldBeamUtilityProfile(moduleTypeID) {
-  const profile = HELD_BEAM_UTILITY_PROFILES.get(
-    toPositiveInt(moduleTypeID, 0),
-  );
-  return profile ? { ...profile } : null;
+  const typeID = toPositiveInt(moduleTypeID, 0);
+  const profile = HELD_BEAM_UTILITY_PROFILES.get(typeID);
+  if (profile) return { ...profile };
+
+  const { getLegacyTurretSkillShotProfile } = require("./legacyTurretSkillShot3712181");
+  return getLegacyTurretSkillShotProfile(typeID)?.mining === true
+    ? { kind: "legacy_mining", allowsCombatDamage: false }
+    : null;
 }
 
 function applySkillShotUtilityHit({

@@ -106,7 +106,7 @@ test("3712181 loads, tops up, swaps, and unloads real legacy turret ammo", { ski
   assert.equal(f.charge.unloadCreationModule(f.context()).errorMsg, "CREATION_MODULE_RELOADING");
 
   f.expireReload();
-  const extraID = f.ammo(PYRO, 100);
+  const extraID = f.ammo(PYRO, 90);
   const slugID = f.ammo(SLUG, 19);
   f.activeModuleEffects.set(f.turretID, { moduleID: f.turretID });
   const topUp = () => f.charge.reloadCreationModule(f.context(f.options(PYRO, [extraID])));
@@ -116,7 +116,7 @@ test("3712181 loads, tops up, swaps, and unloads real legacy turret ammo", { ski
   f.activeModuleEffects.clear();
   assert.equal(topUp().data.qty, 80);
   assert.equal(f.loaded().item.itemID, firstID);
-  assert.equal(f.item(extraID).stacksize, 27);
+  assert.equal(f.item(extraID).stacksize, 17);
   assert.equal(f.item(f.turretID).moduleState.damage, 0.125);
 
   f.expireReload();

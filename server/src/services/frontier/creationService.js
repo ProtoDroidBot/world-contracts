@@ -20,6 +20,7 @@ const { registerCreationIndustryAbilityHandlers, } = require(path.join(__dirname
 const { registerCreationActiveModuleAbilityHandlers, } = require(path.join(__dirname, "./creationActiveModuleAbilityHandlers"));
 const scanningRuntime = require(path.join(__dirname, "./scanningRuntime"));
 const assemblyFitting = require("./smartAssemblyFittingRuntime");
+const { getAssemblyRelocationState } = require("./smartAssemblyRelocationState");
 const assemblyPresets = require("./smartAssemblyPresetRuntime");
 const { getCapsuleCreation3712181 } = require("./creationStaticData");
 const { formatCreationCpuBudgetError } = require("./exotronicProcessor3712181");
@@ -112,10 +113,22 @@ function throwCreationError(reason = CREATION_ERROR_GENERIC) {
     const normalized = String(reason || CREATION_ERROR_GENERIC);
     throwWrappedObject(CREATION_ERROR_CLASS, [normalized], { msg: normalized });
 }
-function throwCreationCpuBudgetError(result) {
-    if (result?.errorMsg !== "CREATION_CPU_BUDGET_EXCEEDED")
-        return;
-    throwWrappedUserError("CustomNotify", { notify: formatCreationCpuBudgetError(result.data) });
+function throwCreationResourceBudgetError(result) {
+    if (result?.errorMsg === "CREATION_CPU_BUDGET_EXCEEDED") {
+        throwWrappedUserError("CustomNotify", { notify: formatCreationCpuBudgetError(result.data) });
+    }
+    if (result?.errorMsg === "CREATION_POWER_GRID_BUDGET_EXCEEDED") {
+        const shortfall = Number(result.data?.powerShortfall);
+        const detail = Number.isFinite(shortfall) && shortfall > 0
+            ? `This fit needs ${Number(shortfall.toPrecision(3))} MW more Power Grid.`
+            : "This fit exceeds the ship's Power Grid output.";
+        throwWrappedUserError("CustomNotify", { notify: `${detail} Switch off a module or bring a Power Generator online.` });
+    }
+    if (result?.errorMsg === "ASSEMBLY_FITTING_RESOURCE_BUDGET_EXCEEDED") {
+        const { cpuOutput, powerOutput } = result.data;
+        throwWrappedUserError("CustomNotify", { notify: `This fit exceeds the assembly's ${cpuOutput} tf CPU or ` +
+                `${powerOutput} MW Power Grid budget. Switch off a fitted module to free capacity.` });
+    }
 }
 /**
  * Marshalled kwargs arrive as a dict wrapper; ability handlers expect a
@@ -301,6 +314,7 @@ function buildAssemblyFittingSnapshot({ item, state, layout, characterID, constr
         assemblyFitting.findSmartAssemblyFittedModule(item, itemID)?.moduleState?.online === true]);
     return buildDict([...snapshot.entries,
         ["revision", state.revision],
+        ["relocation_revision", getAssemblyRelocationState(item).revision],
         ["layout_fingerprint", layout.fingerprint],
         ["part_definitions", marshalPresetValue(layout.parts)],
         ["module_definitions", marshalPresetValue(layout.modules)],
@@ -440,7 +454,7 @@ class CreationService extends BaseService {
         ]);
     }
     Handle_commit_management_draft(args, session) {
-        const [requestedItemID, changes, expectedRevision] = unpackArgs(args);
+        const [requestedItemID, changes, expectedRevision, expectedRelocationRevision] = unpackArgs(args);
         const itemID = normalizePositiveInteger(requestedItemID);
         if (assemblyFitting.isSmartAssemblyFittingTarget(itemID)) {
             const finish = result => {
@@ -448,7 +462,7 @@ class CreationService extends BaseService {
                     notifyAssemblyFittingChanged(itemID, result.data, session);
                 return diagnosticList(result.diagnostics);
             };
-            const result = assemblyFitting.commitSmartAssemblyFittingDraft(session, itemID, changes, expectedRevision);
+            const result = assemblyFitting.commitSmartAssemblyFittingDraft(session, itemID, changes, expectedRevision, expectedRelocationRevision);
             return result instanceof Promise ? result.then(finish) : finish(result);
         }
         const owned = resolveOwnedCreationItem(requestedItemID, session);
@@ -689,7 +703,7 @@ class CreationService extends BaseService {
             throwCreationError(CREATION_ERROR_UNKNOWN);
         }
         const result = setCreationPowerState(owned.item, owned.characterID, poweredOff === true, session);
-        throwCreationCpuBudgetError(result);
+        throwCreationResourceBudgetError(result);
         log.info(`[creation] set_power_state ship=${owned.item.itemID} ` +
             `poweredOff=${poweredOff === true} accepted=${result.success === true}`);
         if (result.success === true && session && session._space) {
@@ -760,7 +774,7 @@ class CreationService extends BaseService {
                 // module-specific UI error. Returning false is not sufficient: the
                 // modular Industry controller optimistically changes RUNNING state
                 // after the RPC unless a CreationError is raised.
-                throwCreationCpuBudgetError(result);
+                throwCreationResourceBudgetError(result);
                 throwCreationError(mapAbilityFailureToCreationError(result.errorMsg));
             }
             if (!assembly)

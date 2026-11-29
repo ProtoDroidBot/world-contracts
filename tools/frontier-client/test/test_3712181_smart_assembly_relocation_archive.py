@@ -10,7 +10,7 @@ from zipfile import ZipFile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import patch_3712181_smart_assembly_relocation as patcher  # noqa: E402
-from verify_3693609_stage import compare_archive_occurrences  # noqa: E402
+from verify_3693609_stage import EXPECTED_PATCHED_MEMBERS, verify_archive  # noqa: E402
 
 
 RETAIL = (Path(__file__).resolve().parents[3]
@@ -33,7 +33,14 @@ class RelocationArchiveTests(unittest.TestCase):
             self.assertEqual(patcher.inspect_archive(candidate)[0], "source")
             patcher.patch_archive(candidate)
             self.assertEqual(patcher.inspect_archive(candidate)[0], "patched")
-            compare_archive_occurrences(RETAIL, candidate, {patcher.MEMBER})
+            with ZipFile(candidate) as source:
+                menu = source.read(patcher.MEMBER)
+                self.assertIn(b"OnSmartAssemblyRelocationChanged", menu)
+                self.assertIn(b"OfferOpenSmartAssembly", menu)
+                self.assertIn(b"Delink from Network", menu)
+                self.assertIn(b"Link to Network", menu)
+            expected = EXPECTED_PATCHED_MEMBERS[patcher.BUILD][patcher.MEMBER]
+            verify_archive(RETAIL, candidate, {patcher.MEMBER: expected}, patcher.BUILD)
             patched_hash = digest(candidate)
             patcher.patch_archive(candidate)
             self.assertEqual(digest(candidate), patched_hash)

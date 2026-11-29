@@ -18,12 +18,19 @@ export type RelocationState = {
     action: "unanchor" | "anchor";
     expectedChainRevision: number;
     deploymentKey: string;
+    /** Original call package. Rows written before package pinning may omit it. */
+    callPackageID?: string;
     wasOnline?: boolean;
     previousPublication?: unknown;
   };
 };
 
 const DEFAULT_STATE: RelocationState = Object.freeze({ phase: "anchored", revision: 0 });
+
+export function normalizeAssemblyRelocationCallPackageID(value: unknown): string | null {
+  if (typeof value !== "string" || !/^0x[0-9a-f]{1,64}$/i.test(value) || /^0x0+$/i.test(value)) return null;
+  return `0x${value.slice(2).toLowerCase().padStart(64, "0")}`;
+}
 
 export function getAssemblyRelocationState(item: { customInfo?: string } | null): RelocationState {
   if (typeof item?.customInfo !== "string" || !item.customInfo.includes(ASSEMBLY_RELOCATION_KEY)) {

@@ -1,4 +1,5 @@
 import {
+  buildConvertedCreationModuleBaseEntries,
   getLegacyShipCreationCandidate,
   getLegacyShipCreationRevision,
   LEGACY_SHIP_CREATION_REVISION_KEY,
@@ -23,8 +24,6 @@ const {
 } = require("../inventory/itemStore");
 const {
   SLOT_FAMILY_FLAGS,
-  applyModifierGroups,
-  buildEffectiveItemAttributeMap,
   buildShipResourceState,
   getRequiredSlotFamily,
   getSlotFlagsForFamily,
@@ -42,6 +41,7 @@ const {
   customInfoWithCreationState,
   getCreationCpuBudgetFailure,
   getCreationCpuState,
+  isCreationModuleOnline,
   readCreationState,
 } = require("./creationRuntime");
 
@@ -71,6 +71,8 @@ type MigrationBlocker = {
   flagID?: number;
 };
 
+type StorageCapacityBlocker = MigrationBlocker & { used: number; capacity: number };
+
 function resolveLegacyMigrationSeed(layout) {
   const plan = buildCreationSeedPlan(layout.template);
   const reusedByInterior = new Map(layout.reusedModules.map(({ interiorIndex, itemID }) => [interiorIndex, itemID]));
@@ -86,12 +88,28 @@ function resolveLegacyMigrationSeed(layout) {
   return { plan, reusedBySeedIndex };
 }
 
-function getPlannedMigrationCpuState(ship: InventoryItem, fittedItems: InventoryItem[], layout) {
+function buildMigratedShip(ship: InventoryItem, state, candidateRevision: number) {
+  return {
+    ...ship,
+    customInfo: JSON.stringify({
+      ...JSON.parse(customInfoWithCreationState(ship, state)),
+      [LEGACY_SHIP_CREATION_REVISION_KEY]: candidateRevision,
+    }),
+  };
+}
+
+function shouldResetInteriorModulePower(entry, item) {
+  // Reused interior consumers need the same startup sequence as stock modules.
+  return entry.kind === "interior" && isCreationModuleOnline(item);
+}
+
+function projectMigrationFit(ship: InventoryItem, fittedItems: InventoryItem[], layout) {
   const { plan, reusedBySeedIndex } = resolveLegacyMigrationSeed(layout);
   const fittedByID = new Map(fittedItems.map(item => [item.itemID, item]));
   const seedGrants = buildCreationSeedGrants(layout.template);
   const modules = plan.map((entry, index) => {
     const fitted = fittedByID.get(reusedBySeedIndex.get(index));
+    const moduleState = fitted ? fitted.moduleState : seedGrants[index]?.options?.moduleState;
     return {
       ...fitted,
       itemID: fitted?.itemID ?? Number.MAX_SAFE_INTEGER - index,
@@ -99,13 +117,13 @@ function getPlannedMigrationCpuState(ship: InventoryItem, fittedItems: Inventory
       ownerID: ship.ownerID,
       locationID: ship.itemID,
       flagID: ITEM_FLAGS.CREATION_FITTING,
-      moduleState: fitted ? fitted.moduleState : seedGrants[index]?.options?.moduleState,
+      moduleState: shouldResetInteriorModulePower(entry, fitted)
+        ? { ...moduleState as Record<string, unknown>, online: false } : moduleState,
     };
   });
-  const projectedState = buildSeededCreationState(layout.template, ship.itemID, plan, modules);
-  return getCreationCpuState(ship, ship.ownerID, projectedState, {
-    moduleItemsByID: new Map(modules.map(module => [module.itemID, module])),
-  });
+  const state = buildSeededCreationState(layout.template, ship.itemID, plan, modules);
+  const projectedShip = buildMigratedShip(ship, state, layout.revision);
+  return { ship: projectedShip, state, modules };
 }
 
 function previewLegacyMigration(ownerID: number, shipItemID: number, expectedTypeID?: number) {
@@ -191,9 +209,16 @@ function previewLegacyMigration(ownerID: number, shipItemID: number, expectedTyp
     return { success: false as const, errorMsg: "LEGACY_SHIP_MIGRATION_LAYOUT_INVALID" };
   }
   const existingState = readCreationState(ship);
+  const projected = existingState ? null : projectMigrationFit(ship, fittedItems, layout);
   const cpuState = existingState ? getCreationCpuState(ship, ownerID, existingState)
-    : getPlannedMigrationCpuState(ship, fittedItems, layout);
+    : getCreationCpuState(projected.ship, ownerID, projected.state, {
+      moduleItemsByID: new Map(projected.modules.map(module => [module.itemID, module])),
+    });
   const cpuFailure = existingState ? null : getCreationCpuBudgetFailure(null, cpuState);
+  const storageBlockers = projected && blockers.length === 0 && !cpuFailure &&
+    layout.placementBlockers.length === 0 && layout.diagnostics.length === 0
+    ? getMigrationStorageBlockers(ship, contents, buildMigrationResourceState(projected.ship, projected.modules))
+    : [];
   return {
     success: true as const,
     data: {
@@ -209,8 +234,9 @@ function previewLegacyMigration(ownerID: number, shipItemID: number, expectedTyp
       legacyTurretItemCount: turretItems.length,
       layout,
       cpuState,
+      storageBlockers,
       blockers: [...blockers, ...layout.placementBlockers,
-        ...(cpuFailure ? [{ code: cpuFailure.errorMsg, ...cpuFailure.data }] : [])],
+        ...(cpuFailure ? [{ code: cpuFailure.errorMsg, ...cpuFailure.data }] : []), ...storageBlockers],
     },
   };
 }
@@ -239,11 +265,9 @@ function hasLegacyRevisionMarker(ship: InventoryItem) {
   }
 }
 
-function requireCapacity(used: number, capacity: number, errorMsg: string) {
-  if (!Number.isFinite(used) || !Number.isFinite(capacity) ||
-      used < 0 || capacity < 0 || used > capacity + CAPACITY_TOLERANCE) {
-    throw new Error(errorMsg);
-  }
+function exceedsCapacity(used: number, capacity: number) {
+  return !Number.isFinite(used) || !Number.isFinite(capacity) ||
+    used < 0 || capacity < 0 || used > capacity + CAPACITY_TOLERANCE;
 }
 
 function occupiedVolume(contents: InventoryItem[], flagID: number) {
@@ -253,6 +277,28 @@ function occupiedVolume(contents: InventoryItem[], flagID: number) {
   }, 0);
 }
 
+function buildMigrationResourceState(migratedShip: InventoryItem, creationModules) {
+  return buildShipResourceState(migratedShip.ownerID, migratedShip, {
+    fittedItems: [],
+    additionalAttributeModifierEntries: [
+      ...buildConvertedCreationModuleBaseEntries(migratedShip),
+      ...buildCreationShipAttributeModifierEntries(creationModules),
+    ],
+  });
+}
+
+function getMigrationStorageBlockers(ship: InventoryItem, contents: InventoryItem[], resources) {
+  const limits: StorageCapacityBlocker[] = [
+    { code: "LEGACY_SHIP_MIGRATION_CARGO_OVERFLOW", used: occupiedVolume(contents, ITEM_FLAGS.CARGO_HOLD),
+      capacity: resources.cargoCapacity },
+    { code: "LEGACY_SHIP_MIGRATION_FUEL_BAY_OVERFLOW", used: occupiedVolume(contents, ITEM_FLAGS.FUEL_BAY),
+      capacity: getFuelBayCapacity(resources) },
+    { code: "LEGACY_SHIP_MIGRATION_FUEL_OVERFLOW", used: getShipFuelCharge(ship),
+      capacity: Math.max(0, Math.floor(Number(resources.attributes[ATTRIBUTE_FUEL_CAPACITY] ?? 0))) },
+  ];
+  return limits.filter(({ used, capacity }) => exceedsCapacity(used, capacity));
+}
+
 function migratedConditionState(
   ship: InventoryItem,
   migratedShip: InventoryItem,
@@ -260,25 +306,15 @@ function migratedConditionState(
   fittedItems: InventoryItem[],
   creationModules: InventoryItem[],
 ) {
-  const modifiers = buildCreationShipAttributeModifierEntries(creationModules);
-  const resources = buildShipResourceState(ship.ownerID, migratedShip, {
-    fittedItems: [],
-    additionalAttributeModifierEntries: modifiers,
-  });
-  requireCapacity(occupiedVolume(contents, ITEM_FLAGS.CARGO_HOLD), resources.cargoCapacity,
-    "LEGACY_SHIP_MIGRATION_CARGO_OVERFLOW");
-  requireCapacity(occupiedVolume(contents, ITEM_FLAGS.FUEL_BAY), getFuelBayCapacity(resources),
-    "LEGACY_SHIP_MIGRATION_FUEL_BAY_OVERFLOW");
-
-  const fuelAttributes = buildEffectiveItemAttributeMap(migratedShip);
-  applyModifierGroups(fuelAttributes, modifiers);
-  const fuelCapacity = Math.max(0, Math.floor(Number(fuelAttributes[ATTRIBUTE_FUEL_CAPACITY] ?? 0)));
-  requireCapacity(getShipFuelCharge(ship), fuelCapacity, "LEGACY_SHIP_MIGRATION_FUEL_OVERFLOW");
-
+  const resources = buildMigrationResourceState(migratedShip, creationModules);
+  const [storageBlocker] = getMigrationStorageBlockers(ship, contents, resources);
+  if (storageBlocker) throw new Error(storageBlocker.code);
   const legacy = buildShipResourceState(ship.ownerID, ship, { fittedItems });
   const chargeRatio = Math.max(0, Math.min(1, Number(ship.conditionState?.charge ?? 1)));
   const charge = legacy.capacitorCapacity * chargeRatio;
-  requireCapacity(charge, resources.capacitorCapacity, "LEGACY_SHIP_MIGRATION_CAPACITOR_OVERFLOW");
+  if (exceedsCapacity(charge, resources.capacitorCapacity)) {
+    throw new Error("LEGACY_SHIP_MIGRATION_CAPACITOR_OVERFLOW");
+  }
   return {
     ...ship.conditionState,
     charge: resources.capacitorCapacity > 0 ? Math.min(1, charge / resources.capacitorCapacity) : 0,
@@ -352,7 +388,8 @@ function activateLegacyMigration(
   const expectedItemMutationVersion = getItemMutationVersion();
   const preview = previewLegacyMigration(ownerID, shipItemID, expectedTypeID);
   if (preview.success === false) return preview;
-  const { ship, contents, fittedItems, layout, legacyBoxItemCount, legacyTurretItemCount, candidateRevision, blockers } = preview.data;
+  const { ship, contents, fittedItems, layout, legacyBoxItemCount, legacyTurretItemCount,
+    candidateRevision, blockers, storageBlockers } = preview.data;
   const existingState = readCreationState(ship);
   const hasBoxes = legacyBoxItemCount > 0 || existingState?.modules.some(module => isLegacyCreationBoxType(module.typeID));
   const hasTurrets = legacyTurretItemCount > 0 || existingState?.modules.some(module => isLegacyCreationTurretType(module.typeID));
@@ -369,7 +406,7 @@ function activateLegacyMigration(
     return { success: false as const, errorMsg: "LEGACY_SHIP_MIGRATION_INVALID_EXISTING_REVISION" };
   }
   if (blockers.length > 0) {
-    return { success: false as const, errorMsg: "LEGACY_SHIP_MIGRATION_BLOCKED", blockers };
+    return { success: false as const, errorMsg: storageBlockers[0]?.code ?? "LEGACY_SHIP_MIGRATION_BLOCKED", blockers };
   }
 
   if (layout.diagnostics.length > 0) {
@@ -384,6 +421,7 @@ function activateLegacyMigration(
   }
   const grants = buildCreationSeedGrants(template).filter((_entry, index) => !reusedBySeedIndex.has(index))
     .map((entry) => ({ ...entry, singleton: 1 }));
+  const fittedByID = new Map(fittedItems.map(item => [item.itemID, item]));
   let state;
   const result = applyInventoryTransactionWithAtomicRows({
     characterID: ownerID,
@@ -392,11 +430,12 @@ function activateLegacyMigration(
     sourceFlagIDs: fittedItems.map((item) => item.flagID),
     destinationLocationID: shipItemID,
     destinationFlagID: ITEM_FLAGS.CREATION_FITTING,
-    moves: Array.from(reusedBySeedIndex.values(), itemID => ({
+    moves: Array.from(reusedBySeedIndex, ([index, itemID]) => ({
       itemID,
       locationID: shipItemID,
       flagID: ITEM_FLAGS.CREATION_FITTING,
       quantity: 1,
+      resetModulePower: shouldResetInteriorModulePower(plan[index], fittedByID.get(itemID)),
     })),
     grants,
     // Structural occupancy is enforced by the Creation layout validator.
@@ -419,12 +458,10 @@ function activateLegacyMigration(
           state.interiorPlacements.length !== template.interior_modules.length) {
         throw new Error("LEGACY_SHIP_MIGRATION_SEED_INCOMPLETE");
       }
-      const customInfo = JSON.stringify({
-        ...JSON.parse(customInfoWithCreationState(ship, state)),
-        [LEGACY_SHIP_CREATION_REVISION_KEY]: candidateRevision,
-      });
-      const conditionState = migratedConditionState(ship, { ...ship, customInfo }, contents, fittedItems, items);
-      return [{ itemID: shipItemID, expectedOwnerID: ownerID, changes: { customInfo, conditionState } }];
+      const migratedShip = buildMigratedShip(ship, state, candidateRevision);
+      const conditionState = migratedConditionState(ship, migratedShip, contents, fittedItems, items);
+      return [{ itemID: shipItemID, expectedOwnerID: ownerID,
+        changes: { customInfo: migratedShip.customInfo, conditionState } }];
     },
   });
   if (result.success === false) return { success: false as const, errorMsg: result.errorMsg };

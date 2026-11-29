@@ -6,6 +6,7 @@ const path = require("path");
 const readline = require("readline");
 const crypto = require("crypto");
 const { NPC_CHARACTER_ID_MIN } = require("../../server/src/services/_shared/npcIdentityConstants");
+const legacyShipDogmaPrecision = require("../../server/src/services/frontier/data/legacyShipDogmaPrecision3712181.json");
 const {
   policyViolationCount,
   sanitizeAuthorityTable,
@@ -1963,22 +1964,22 @@ function buildShipCosmeticsCatalog(authority, options) {
   };
 }
 
-function dogmaAttributeValue(value) {
+function dogmaAttributeValue(value, preservePrecision = false) {
   const numeric = Number(value);
-  return Number.isFinite(numeric) ? Number(numeric.toFixed(5)) : value;
+  return Number.isFinite(numeric) ? (preservePrecision ? numeric : Number(numeric.toFixed(5))) : value;
 }
 
-function dogmaAttributesFromEntry(entry) {
+function dogmaAttributesFromEntry(entry, precisionAttributes = null) {
   const attributes: Record<string, any> = {};
   for (const attribute of Array.isArray(entry.dogmaAttributes) ? entry.dogmaAttributes : []) {
     const attributeID = toInt(attribute.attributeID, 0);
-    attributes[String(attributeID)] = dogmaAttributeValue(attribute.value);
+    attributes[String(attributeID)] = dogmaAttributeValue(attribute.value, Boolean(precisionAttributes?.[attributeID]));
   }
   return attributes;
 }
 
-function dogmaAttributesForType(typeID, dogmaByTypeID) {
-  return dogmaAttributesFromEntry(dogmaByTypeID.get(String(typeID)) || {});
+function dogmaAttributesForType(typeID, dogmaByTypeID, precisionAttributes = null) {
+  return dogmaAttributesFromEntry(dogmaByTypeID.get(String(typeID)) || {}, precisionAttributes);
 }
 
 function dogmaEffectsFromEntry(entry) {
@@ -2084,10 +2085,10 @@ function dogmaEffectRecord(row) {
   };
 }
 
-function typeDogmaRecord(typeID, row, typeByID) {
+function typeDogmaRecord(typeID, row, typeByID, precisionAttributes = null) {
   const numericTypeID = toInt(typeID, 0);
   const type = typeByID.get(numericTypeID) || {};
-  const attributes = dogmaAttributesFromEntry(row || {});
+  const attributes = dogmaAttributesFromEntry(row || {}, precisionAttributes);
   const effects = dogmaEffectsFromEntry(row || {});
   const effectEntries = dogmaEffectEntriesFromEntry(row || {});
   return {
@@ -3279,6 +3280,10 @@ async function loadSdeAuthority(sdeDir, options: Record<string, any> = {}) {
 
 function buildTables(authority, options): Record<string, any> {
   const source = buildSource(options, authority.sdeMeta);
+  const precisionByTypeID = source.profile === "frontier" && source.buildNumber === legacyShipDogmaPrecision.build
+    ? legacyShipDogmaPrecision.roundedToAuthoredByTypeID : null;
+  const dogmaSource = precisionByTypeID
+    ? { ...source, legacyShipDogmaPrecisionRevision: legacyShipDogmaPrecision.revision } : source;
   const stationLocatorByTypeID = stationLocatorProfileByTypeID();
   const itemTypes = authority.types
     .filter((type) => type.typeID !== 0)
@@ -3325,7 +3330,7 @@ function buildTables(authority, options): Record<string, any> {
   }
   const shipAttributesByTypeID: Record<string, any> = {};
   for (const type of [...shipTypes].sort((left, right) => left.typeID - right.typeID)) {
-    const attributes = dogmaAttributesForType(type.typeID, authority.dogmaByTypeID);
+    const attributes = dogmaAttributesForType(type.typeID, authority.dogmaByTypeID, precisionByTypeID?.[type.typeID]);
     shipAttributesByTypeID[String(type.typeID)] = {
       typeID: type.typeID,
       typeName: type.name,
@@ -3355,7 +3360,7 @@ function buildTables(authority, options): Record<string, any> {
   const belts = authority.celestials.filter((entry) => entry.kind === "asteroidBelt");
   const dogmaTypesByTypeID: Record<string, any> = {};
   for (const [typeID, row] of authority.dogmaByTypeID.entries()) {
-    dogmaTypesByTypeID[typeID] = typeDogmaRecord(typeID, row, authority.typeByID);
+    dogmaTypesByTypeID[typeID] = typeDogmaRecord(typeID, row, authority.typeByID, precisionByTypeID?.[typeID]);
   }
   const totalTypeDogmaAttributeCount = Object.values<any>(dogmaTypesByTypeID)
     .reduce((sum, row) => sum + row.attributeCount, 0);
@@ -3540,7 +3545,7 @@ function buildTables(authority, options): Record<string, any> {
       sourceTypesByCompressedTypeID,
     },
     shipDogmaAttributes: {
-      source,
+      source: dogmaSource,
       counts: {
         shipTypes: Object.keys(shipAttributesByTypeID).length,
         attributeTypes: Object.keys(dogmaAttributeTypesByID).length,
@@ -3595,7 +3600,7 @@ function buildTables(authority, options): Record<string, any> {
     starterShipFittings: buildStarterShipFittings(authority),
     structureTypes: buildStructureTypes(authority),
     typeDogma: {
-      source,
+      source: dogmaSource,
       attributeTypesByID: dogmaAttributeTypesByID,
       effectTypesByID: dogmaEffectTypesByID,
       typesByTypeID: dogmaTypesByTypeID,

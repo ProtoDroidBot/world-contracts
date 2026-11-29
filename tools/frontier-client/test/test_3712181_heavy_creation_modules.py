@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import heavy_creation_modules_3712181_adapter as adapter
+import patch_3712181_creation_presets as patcher
 from patch_3712181_creation_presets import HEAVY_CATALOG
 
 
@@ -84,3 +85,29 @@ class HeavyCreationModuleTests(unittest.TestCase):
             self.assertIs(row.dogmaEffects, effects)
             self.assertIs(overlay[module["sourceTypeID"]], donor)
         self.assertEqual(attributes[0].value, 0.1)
+
+    def test_optional_input_module_uses_the_authored_type_fitting_and_dogma(self):
+        data = patcher._module_data()
+        module = data[patcher.DOGMA_MEMBER]["optional_input_module"]
+        self.assertIn(module, data[patcher.TYPE_MEMBER]["creation_modules"])
+        source, type_id = module["sourceTypeID"], module["typeID"]
+        types = loader_for({source: SimpleNamespace(groupID=538, categoryID=7)})
+        donor = SimpleNamespace(behavior="generic", system="engineering")
+        creation = loader_for({source: donor})
+        namespace = {"Types": types, "GetName": str, "GetDescription": str}
+        with patch.dict(sys.modules, {"frontier.creation.common.data_loader": SimpleNamespace(CreationModulesLoader=creation)}):
+            adapter._evejs_install_heavy_creation_types(namespace, [module])
+        self.assertEqual(namespace["GetName"](type_id), "Optional Input Module")
+        self.assertEqual(types.GetData()[type_id].graphicID, 35860)
+        self.assertEqual(vars(creation.GetData()[type_id].occupancy), {"length": 1, "width": 1, "height": 3})
+        self.assertEqual(creation.GetData()[type_id].system, "engineering")
+
+        dogma_data = data[patcher.DOGMA_MEMBER]
+        dogma = loader_for({source: SimpleNamespace(), dogma_data["exotronic_processor"]["sourceTypeID"]: SimpleNamespace()})
+        adapter_module = {"__name__": "test_optional_input_module"}
+        exec("\n".join(path.read_text(encoding="utf-8") for path in (*patcher.DOGMA_SUPPORT_SOURCES, patcher.HEAVY_ADAPTER)),
+             adapter_module)
+        adapter_module["_evejs_install_3712181_creation_dogma"]({"TypeDogma": dogma}, {**dogma_data, "heavy_modules": []})
+        row = dogma.GetData()[type_id]
+        self.assertEqual({attribute.attributeID: attribute.value for attribute in row.dogmaAttributes}, {30: 1, 50: 5})
+        self.assertEqual([(effect.effectID, effect.isDefault) for effect in row.dogmaEffects], [(16, False)])

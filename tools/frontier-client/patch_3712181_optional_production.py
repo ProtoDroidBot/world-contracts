@@ -35,6 +35,10 @@ PRE_EMERGENCY_CUTOVER_SHA256 = {
     "chemistry": "091c89dc865d345bee3a28e89fbf2519108fcb83148fe86f16cb9c387fdd4147",
     "industry": "546b808ab33154d5ed2f563590af24ad2da2b80e59442afab37b503ee423fab9",
 }
+PRE_OPTIONAL_SLOTS_SHA256 = {
+    "chemistry": "2d7bed08dc6824d4eadb2f4dbb448a845585a38fb94c616e24a86bbc68e4cfc1",
+    "industry": "1fda06e6ce7a1a089fc2d88a264edbdef0522144b355265eae2045a7bb9fc245",
+}
 SOURCE_SENTINEL = b"EVEJS_3712181_OPTIONAL_PRODUCTION_ORIGINAL"
 ADAPTER_SENTINEL = b"EVEJS_3712181_OPTIONAL_PRODUCTION_ADAPTER"
 
@@ -67,7 +71,8 @@ def _inspect_member(data, member, expected):
         originals = [value for value in wrapper.co_consts if isinstance(value, bytes)
                      and hashlib.sha256(value).hexdigest() == expected]
         if len(originals) == 1:
-            if digest in (PREVIOUS_SHA256[member], PRE_HARDPOINT_SHA256[member], PRE_EMERGENCY_CUTOVER_SHA256[member]):
+            if digest in (PREVIOUS_SHA256[member], PRE_HARDPOINT_SHA256[member], PRE_EMERGENCY_CUTOVER_SHA256[member],
+                          PRE_OPTIONAL_SLOTS_SHA256[member]):
                 return "outdated", originals[0]
             if patched_member(originals[0], member) == data:
                 return "patched", originals[0]
@@ -92,6 +97,12 @@ def _inspect_archive(archive, build):
 
 def inspect_archive(archive, build=BUILD):
     return _inspect_archive(archive, build)[0]
+
+
+def expected_member_hashes(archive, build=BUILD):
+    _, originals = _inspect_archive(archive, build)
+    return {name: hashlib.sha256(patched_member(source, MEMBERS[name][0])).hexdigest()
+            for name, (_, source) in originals.items()}
 
 
 def patch_archive(archive, build=BUILD):

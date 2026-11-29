@@ -1,0 +1,13 @@
+{
+  "recipeID": 190000005,
+  "facilityTypeIDs": [87119, 87162, 88067],
+  "name": "Optional Input Module",
+  "duration": 60,
+  "maxMultiplier": 5,
+  "inputs": [
+    { "typeID": 98376, "quantity": 2 },
+    { "typeID": 98210, "quantity": 4 },
+    { "typeID": 98214, "quantity": 125 }
+  ],
+  "outputs": [{ "typeID": 190000005, "quantity": 1 }]
+}

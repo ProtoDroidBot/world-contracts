@@ -2,6 +2,8 @@
 
 The 14 legacy-fitting hulls published in retail Stillness 3712181 and another 58 from the unpublished roster have individual 3D Creation templates. Each retains its type ID, so existing inventory, stored ships and recipe outputs still identify the same hull. Initial conversion runs per assembled ship when its pilot opens Fitting at an NPC station. [3712181 port plan](FRONTIER_BUILD_3712181_PORT_PLAN.md) · [Target source manifest](client-builds/E6C7mc-Stillness-3712181/source-manifest.json)
 
+The exact-source and isolated runtime audits compare all 88 ship records and all 72 conversion pairs. The parity plan records the observed Dogma differences and the sequence for resolving them with the original hulls and native module assets. [3712181 ship Dogma parity](FRONTIER_3712181_SHIP_DOGMA_PARITY_PLAN.md)
+
 Legacy shipyard recipes can release with conventional fitting before conversion. A converted hull keeps its exact type ID, recipe and eligible legacy shipyards. For cruisers such as MAUL, this includes both Berth and Heavy Berth. The Berth’s Creation pool is keyed to its native retail template roster. Packaged hulls use ordinary assembly before their first Fitting activation. [Shipyard production plan](FRONTIER_3712181_SHIPYARD_PRODUCTION_PLAN.md)
 
 ## Legacy module boxes
@@ -10,7 +12,11 @@ The conversion catalog covers 636 legacy ship module types. The 476 interior typ
 
 The preview packs boxes around the stock interior modules and uses vacant, authored Weapon Receiver sockets in legacy slot order for turrets. The server checks the hull’s high-slot and turret limits. On an already converted ship, opening Fitting at an NPC station moves former turret boxes to vacant receivers in one layout update. A missing socket or invalid layout leaves the existing fit intact. The client stage advertises catalog revision 2 to open a fit containing a converted turret. [Placement planner](../server/src/services/frontier/legacyCreationPlacement3712181.ts) · [Migration](../server/src/services/frontier/reflexCreationMigration.ts) · [Native catalog adapter](../tools/frontier-client/reflex_creation_3712181_catalog_adapter.py)
 
-The Weapon Receiver supplies power control for its attached turret. The native action bar runs the turret’s authored Dogma effect through the shared firing cycle. It checks the active pilot, receiver power, target lock, capacitor and compatible ammunition. Reload and unload move physical rounds between cargo and the turret’s flag-184 charge inventory. The cooldown is saved with the turret, and ammunition changes wait until firing stops. Loaded legacy charges still block the initial conversion from slot fitting. [Ability handlers](../server/src/services/frontier/creationActiveModuleAbilityHandlers.ts) · [Charge runtime](../server/src/services/frontier/creationChargeRuntime.ts)
+The v9 client stage patch enables native Skillshot aiming for legacy high-slot turrets on conventional fits and converted hulls. Activate a turret to enter aiming mode. The 15 Energy Lances and Disintegrators use held beams and ramp damage across consecutive hits on the same target. Seven mining and extraction turrets use held beams for extraction, and the remaining 138 types use aimed-volley mode. The server traces the pilot’s aim direction to the first collision and uses the turret’s authored cycle, capacitor cost and ammunition rules. [Skillshot profile](../server/src/services/frontier/legacyTurretSkillShot3712181.ts) · [Skillshot runtime](../server/src/services/frontier/skillShotRuntime.ts) · [Stage patch](../tools/frontier-client/patch_3712181_reflex_creation.py)
+
+Twenty-three unpublished turret types currently have no charge that meets the authored charge group, size and capacity rules. They can enter aim mode, and firing requires compatible ammunition. [Conversion catalog](../server/src/services/frontier/data/legacyCreationBoxes3712181.json) · [Charge compatibility](../server/src/services/fitting/liveFittingState.ts)
+
+A Creation Weapon Receiver controls its attached turret’s power. Reload and unload move physical rounds between cargo and the turret’s flag-184 charge inventory. The reload cooldown is saved with the turret, and ammunition changes wait until firing stops. Loaded legacy charges still block initial conversion from slot fitting. [Charge runtime](../server/src/services/frontier/creationChargeRuntime.ts)
 
 For in-space views, converted hulls publish their fitted weapon sockets and transforms to staged clients that opt in. Players who opt in after entering space receive an update for the ships already in view. The Windows stage adapter uses the native hardpoint turret renderer on the original ship model. Initial scene state and fitting updates carry the same item IDs used by weapon effects. [Server composition](../server/src/space/destiny/presentation/legacyShipCreationComposition.ts) · [Stage patch](../tools/frontier-client/patch_3712181_reflex_creation.py)
 
@@ -40,6 +46,8 @@ An inactive owned hull from the roster offers **Preview Creation Layout** in inv
 ```
 
 For native acceptance, use a disposable save with a bare hull, a hull with compatible legacy modules, and a packaged or otherwise blocked hull. Install, move, apply, save, and reload a fitting for each hull. Flight attributes, in-space presentation and exterior composition remain part of native acceptance. [3712181 staging](../tools/frontier-client/frontier_windows_client.py) · [CR data filtering](../server/src/space/destiny/stream/statePayloadCompatibility.ts)
+
+In space, aim an autocannon past a locked ship, then clear the lock and aim at the ship. Hold an Energy Lance on one target across multiple cycles, break contact, and confirm the damage ramp restarts. Hold a mining beam on a compatible resource and confirm the cycle deposits output in the appropriate hold. Repeat on a conventional fit and a Weapon Receiver mount.
 
 ## Published hull roster
 
@@ -78,7 +86,7 @@ Apply native publication to a stopped stage using the 3712181 Creation Presets a
   --staged-root 'clientbuilds/EF-Staging-3712181'
 ```
 
-The same NPC station Fitting action activates these layouts. Crawler `84213` uses a compact stock fit with one native weapon receiver. Its original hull supplies the cargo, fuel tank and power output, leaving room for a compatible fitted Embark engine.
+The same NPC station Fitting action activates these layouts. Crawler `84213` uses a compact stock fit with one native weapon receiver and space for the original Embark engine. Owners can refit Crawler to add cargo, fuel and power providers within its existing hull grid. The Propulsion Engine includes a warp drive and uses the hull's authored speed once powered. [Module-provided capabilities](FRONTIER_3712181_SHIP_DOGMA_PARITY_PLAN.md#module-provided-capabilities)
 
 | Excluded hull | Source constraint |
 | --- | --- |
@@ -155,6 +163,7 @@ $env:EVEJS_CLIENT_BUILD_PROFILE = 'frontier-3712181'
 $env:EVEJS_TEST_STORE_BASELINE_ROOT = '_local/frontier-gameStore/3712181'
 $env:EVEJS_TEST_3712181_LOCAL_SHIPYARD = '1'
 npm run test:isolated -- --test-concurrency=1 server/tests/frontierLegacyCreationTurretCombat3712181.test.js server/tests/frontierLegacyCreationTurretCharges3712181.test.js server/tests/frontierLegacyCreationComposition3712181.test.js
+npm run test:isolated -- --test-concurrency=1 server/tests/frontierLegacyTurretSkillShot3712181.test.js server/tests/frontierLegacyTurretDogma3712181.test.js
 npm run test:isolated -- --test-concurrency=1 server/tests/frontierLegacyCreationMigration3712181.test.js server/tests/frontierLegacyCreationPlacement3712181.test.js server/tests/frontierLegacyCreationTurretPresets3712181.test.js server/tests/frontierLegacyShipCreations3712181.test.js
 npm run test:isolated -- --test-concurrency=1 server/tests/frontier3712181Flight.test.js server/tests/frontierCreationPresets3712181.test.js server/tests/frontier3712181LocalShipyard.test.js
 ```

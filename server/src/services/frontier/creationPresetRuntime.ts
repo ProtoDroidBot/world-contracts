@@ -116,9 +116,9 @@ function locatorAt(template, partID, locatorSet, locatorIndex) {
   };
 }
 
-function matchLocatorIdentity(template, hardpoint) {
+function matchLocatorIdentity(template, hardpoint, getPart = getCreationPart) {
   const partID = toInt(hardpoint && hardpoint.partID, 0);
-  const part = getCreationPart(getCreationPartCatalogID(template, partID));
+  const part = getPart(getCreationPartCatalogID(template, partID));
   const hardpoints = part && part.hardpoints && typeof part.hardpoints === "object"
     ? part.hardpoints
     : {};
@@ -159,7 +159,7 @@ function compareInterior(left, right) {
   return 0;
 }
 
-function buildCanonicalComposition(state, template) {
+function buildCanonicalComposition(state, template, getPart = getCreationPart) {
   const modulesByID = new Map<number, any>(
     (Array.isArray(state && state.modules) ? state.modules : [])
       .map((module) => [toInt(module && module.itemID, 0), module]),
@@ -207,7 +207,7 @@ function buildCanonicalComposition(state, template) {
     ? state.hardpoints
     : []) {
     const providerNodeID = nodeByItemID.get(toInt(hardpoint.interiorItemID, 0));
-    const identity = matchLocatorIdentity(template, hardpoint);
+    const identity = matchLocatorIdentity(template, hardpoint, getPart);
     if (!providerNodeID || !identity) {
       return {
         success: false as const,

@@ -22,15 +22,18 @@ type BlueprintSlot = { typeID: number; quantity: number };
 type BlueprintSource = { runTime: number; primaryTypeID: number; inputs: BlueprintSlot[]; outputs: BlueprintSlot[] };
 type BlueprintLimits = { maxInputRuns: number; maxOutputRuns: number };
 type RecipeLabel = { name: string; nameID: number | null };
-const processorRecipe: {
+type LocalManufacturingRecipe = {
   recipeID: number;
-  facilityTypeID: number;
   name: string;
   duration: number;
   maxMultiplier: number;
   inputs: BlueprintSlot[];
   outputs: [BlueprintSlot];
-} = require("./data/exotronicProcessorRecipe3712181.json");
+};
+const processorRecipe: LocalManufacturingRecipe & { facilityTypeID: number } =
+  require("./data/exotronicProcessorRecipe3712181.json");
+const optionalInputUpgradeRecipe: LocalManufacturingRecipe & { facilityTypeIDs: number[] } =
+  require("./data/optionalInputUpgradeRecipe3712181.json");
 
 function recipeSlots(items: BlueprintSlot[]) {
   return items.map(({ typeID, quantity }, index) => ({ index, typeID, quantity }));
@@ -146,14 +149,22 @@ function composeCatalog() {
     }
   }
 
-  const { recipeID, facilityTypeID, name, duration, maxMultiplier, inputs, outputs } = processorRecipe;
-  if (localSources.has(recipeID) || Object.hasOwn(historicalIndustry.blueprints, recipeID) ||
-      !Object.hasOwn(facilities, facilityTypeID)) {
-    throw new Error(`Invalid Exotronic Processor recipe ${recipeID} at facility ${facilityTypeID}`);
+  function addLocalManufacturingRecipe(recipe: LocalManufacturingRecipe, facilityTypeIDs: readonly number[]) {
+    const { recipeID, name, duration, maxMultiplier, inputs, outputs } = recipe;
+    if (localSources.has(recipeID) || Object.hasOwn(historicalIndustry.blueprints, recipeID)) {
+      throw new Error(`Duplicate local Chemistry recipe ${recipeID}`);
+    }
+    const source = { runTime: duration, primaryTypeID: outputs[0].typeID, inputs, outputs };
+    const limits = { maxInputRuns: maxMultiplier, maxOutputRuns: maxMultiplier };
+    for (const facilityTypeID of facilityTypeIDs) {
+      if (!Object.hasOwn(facilities, facilityTypeID)) {
+        throw new Error(`Invalid local Chemistry facility ${facilityTypeID} for recipe ${recipeID}`);
+      }
+      addAssignment(facilityTypeID, recipeID, { name, nameID: null }, source, limits);
+    }
   }
-  addAssignment(facilityTypeID, recipeID, { name, nameID: null },
-    { runTime: duration, primaryTypeID: outputs[0].typeID, inputs, outputs },
-    { maxInputRuns: maxMultiplier, maxOutputRuns: maxMultiplier });
+  addLocalManufacturingRecipe(processorRecipe, [processorRecipe.facilityTypeID]);
+  addLocalManufacturingRecipe(optionalInputUpgradeRecipe, optionalInputUpgradeRecipe.facilityTypeIDs);
 
   const reservedRecipeIDs = new Set<number>([
     ...recipes.map(recipe => recipe.recipe_id), ...Object.keys(historicalIndustry.blueprints).map(Number),

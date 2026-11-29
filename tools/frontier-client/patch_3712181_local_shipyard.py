@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Install the Smart Assembly Build Menu and local shipyard UI for 3712181."""
+"""Install the Smart Assembly building and shipyard UI for 3712181."""
 
 import argparse
 import hashlib
@@ -15,6 +15,8 @@ from patch_frontier_features import rewrite_archive
 
 BUILD = 3712181
 ADAPTER = Path(__file__).with_name("local_shipyard_3712181_adapter.py")
+CONSTRUCTION_ADAPTER = Path(__file__).with_name("assembly_construction_3712181_adapter.py")
+CONSTRUCTION_ROLES = frozenset(("rendering", "details"))
 MEMBERS = {
     "frontier/base_building/client/build/browse_mode/view_mode.pyc": (
         "build", "29ab05b56914d9e704f7b40c0b55c074221b457d241964b5fa2825581b310e15",
@@ -22,17 +24,27 @@ MEMBERS = {
     "frontier/industry/common/data_loader.pyc": (
         "industry", "b1f4f4975069a02265f6715fe8095d17a77ed37c6a7b0305b95fb500efec5fbf",
     ),
+    "eve/client/script/environment/spaceObject/spaceObject.pyc": (
+        "rendering", "06dcda7a52ff9237ea924550fb43063c74987c74c4ec596721d121792c3e3b48",
+    ),
+    "frontier/base_building/client/construction_site/controllers.pyc": (
+        "details", "a4818fd6d6f98a02c0b0c75368cb52207fb4c455cf183d1bdda74cd9f27af830",
+    ),
 }
 PREVIOUS_SHA256 = {
     "build": frozenset((
         "2a23b7baec778c53c1bc69e2640b03e2f3035b8cb6fd77b5f9a5d26f50979333",
         "c5320d7448c20b84ca6b9d5a9c63038582f6177cdc59cdb6815083719f737652",
         "8b7a99994016b36cae8f603cf30510d65a4b13f103606c6913d645f566300262",
+        "0acf9e4d8eea4d968f534681d8609dca31c52ec3fc10b131e46ac0abff4e9499",
+        "846b9b934ea651884ee974cf7dd31c9593bea3ae35c613e3df7a416dde921a3c",
     )),
     "industry": frozenset((
         "9595b4301f884f913a615de03dba20ba8e16d1600e9aedfd629c077f4df3dcae",
         "de23f38c718b09cf811ac2b86d3b772aa4adfa7ba780ac863383a5c5632bb517",
         "28eb06bfc010d175375ccea2b2267a798f7d6b4d3aee5a5465fd207b27c01dc3",
+        "e6d6afc5013735af0c64e357a960f9b7dbfda933477f3c5b1d04e7f2f0851e08",
+        "0de009d49aa9b032df4986657b170f1ddf5498eaf9a3e585b0ce47df159473e8",
     )),
 }
 SOURCE_SENTINEL = b"EVEJS_3712181_LOCAL_SHIPYARD_ORIGINAL"
@@ -41,13 +53,16 @@ ADAPTER_SENTINEL = b"EVEJS_3712181_LOCAL_SHIPYARD_ADAPTER"
 
 def patched_member(source, member):
     original = marshal.loads(source[16:])
-    adapter = compile(ADAPTER.read_text(encoding="utf-8"), "evejs/local_shipyard_3712181_adapter.py",
+    construction_member = member in CONSTRUCTION_ROLES
+    adapter_source = CONSTRUCTION_ADAPTER if construction_member else ADAPTER
+    installer = "_evejs_install_assembly_construction" if construction_member else "_evejs_install_local_shipyard"
+    adapter = compile(adapter_source.read_text(encoding="utf-8"), f"evejs/{adapter_source.name}",
                       "exec", dont_inherit=True)
     wrapper = compile(
         "import marshal as _evejs_shipyard_marshal\n"
         "exec(_evejs_shipyard_marshal.loads(b'EVEJS_3712181_LOCAL_SHIPYARD_ORIGINAL'[16:]))\n"
         "exec(_evejs_shipyard_marshal.loads(b'EVEJS_3712181_LOCAL_SHIPYARD_ADAPTER'))\n"
-        f"_evejs_install_local_shipyard(globals(), {member!r})\n"
+        f"{installer}(globals(), {member!r})\n"
         "del _evejs_shipyard_marshal\n",
         original.co_filename, "exec", dont_inherit=True,
     )
@@ -68,7 +83,7 @@ def _inspect_member(data, member, expected):
                      and hashlib.sha256(value).hexdigest() == expected]
         if len(originals) == 1:
             original = originals[0]
-            if digest in PREVIOUS_SHA256[member]:
+            if digest in PREVIOUS_SHA256.get(member, ()):
                 return "outdated", original
             if patched_member(original, member) == data:
                 return "patched", original
@@ -85,10 +100,13 @@ def _inspect_archive(archive, build):
             if len(entries) != 1:
                 raise ValueError(f"Expected exactly one {name} entry")
             members[name] = _inspect_member(source.read(entries[0]), member, expected)
-    states = {state for state, _ in members.values()}
-    if len(states) != 1:
-        raise ValueError("Local shipyard support is only partially installed")
-    return states.pop(), members
+    menu_states = {state for name, (state, _) in members.items() if MEMBERS[name][0] not in CONSTRUCTION_ROLES}
+    site_states = {state for name, (state, _) in members.items() if MEMBERS[name][0] in CONSTRUCTION_ROLES}
+    if menu_states == site_states and len(menu_states) == 1:
+        return menu_states.pop(), members
+    if menu_states == {"outdated"} and site_states in ({"source"}, {"patched"}):
+        return "outdated", members
+    raise ValueError("Smart Assembly building and shipyard support is only partially installed")
 
 
 def inspect_archive(archive, build=BUILD):

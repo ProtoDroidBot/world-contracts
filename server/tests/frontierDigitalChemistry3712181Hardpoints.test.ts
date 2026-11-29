@@ -71,6 +71,14 @@ function setupFittedEmergencyPrinter(t, owner, ship) {
   assert.equal(db.flushAllSync().success, true);
   inventory.resetInventoryStoreForTests();
 
+  const chemistryAccess = require("../src/services/frontier/digitalChemistry3712181Access");
+  const resolveChemistryAccess = chemistryAccess.resolveChemistryAccess;
+  const optionalModule = ship + 40;
+  t.mock.method(chemistryAccess, "resolveChemistryAccess", (...args) => {
+    const access = resolveChemistryAccess(...args);
+    if (args[1] === printer) access.optionalInputModuleIDs = [optionalModule];
+    return access;
+  });
   const service = new CreationService();
   const edit = (operation, revision, sourceItemID = null) => unwrapMarshalValue(service.Handle_edit_chemistry_hardpoint(
     [ship, printer, "controller", operation, revision, sourceItemID], session));
@@ -83,13 +91,13 @@ function setupFittedEmergencyPrinter(t, owner, ship) {
   const invoke = (action, args = {}) => unwrapMarshalValue(service.Handle_activate_ability(
     [ship, printer, `digital_chemistry_${action}`], session, { type: "dict", entries: Object.entries(args) }));
   const destination = { destination_id: station, destination_flag_id: hangarFlag };
-  return { printer, controller, session, clock, shipType, controllerType, repairOrder, laserOrder, optionalItem,
+  return { printer, controller, session, clock, shipType, controllerType, repairOrder, laserOrder, optionalItem, optionalModule,
     edit, trySetOnline, setOnline, invoke, destination };
 }
 
 test("a fitted Cycle Controller changes preview and the paid duration survives a server restart", t => {
   const owner = 140971851, ship = 299971851;
-  const { printer, controller, session, clock, shipType, controllerType, repairOrder, laserOrder, optionalItem,
+  const { printer, controller, session, clock, shipType, controllerType, repairOrder, laserOrder, optionalItem, optionalModule,
     edit, trySetOnline, setOnline, invoke, destination } = setupFittedEmergencyPrinter(t, owner, ship);
   const isStaleQuote = error => error.machoErrorResponse?.payload.header[1][0] === "DigitalChemistryPlanError_HardpointPreviewRequired";
 
@@ -114,6 +122,13 @@ test("a fitted Cycle Controller changes preview and the paid duration survives a
   assert.equal(invoke("preview", laserOrder).plan.duration, 54);
   assert.throws(() => invoke("start", { ...repairOrder, ...destination }), isStaleQuote);
   assert.throws(() => invoke("start", { ...repairOrder, ...destination, requested_multiplier: 2,
+    hardpoint_quote: preview.hardpoint.quote }), isStaleQuote);
+  const slots = { ...repairOrder, optional_input_item_id: null,
+    optional_input_slots: [{ module_item_id: optionalModule, item_id: optionalItem, quantity: 6 }] };
+  const pluralPreview = invoke("preview", slots);
+  assert.equal(pluralPreview.plan.duration, preview.plan.duration);
+  assert.equal(pluralPreview.plan.optional_inputs[0].quantity, 6);
+  assert.throws(() => invoke("start", { ...slots, ...destination,
     hardpoint_quote: preview.hardpoint.quote }), isStaleQuote);
   assert.equal(inventory.findItemById(repairOrder.input_item_ids[0][0]).stacksize, 5);
   assert.equal(inventory.findItemById(optionalItem).stacksize, 10);

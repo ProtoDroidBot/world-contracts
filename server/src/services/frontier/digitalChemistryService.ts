@@ -7,6 +7,7 @@ const { getDigitalChemistry3712181Runtime } = require("./digitalChemistry3712181
 const TARGET_LANE_ARITIES = {
   getFacilityJob: 0, discontinue: 0, jettison: 0, preview: 3, start: 3, complete: 2,
   listOptionalInputs: 1, previewWithOptionalInputs: 4, startWithOptionalInputs: 4,
+  listOptionalInputSlots: 1, previewWithOptionalInputSlots: 4, startWithOptionalInputSlots: 4,
 };
 function native(value, key = "", target = false) {
   if (value == null) return null;
@@ -94,6 +95,9 @@ class DigitalChemistryService extends BaseService {
   Handle_list_optional_inputs(args, session) { return this.invoke("listOptionalInputs", args, session); }
   Handle_preview_with_optional_inputs(args, session) { return this.invoke("previewWithOptionalInputs", args, session); }
   Handle_start_with_optional_inputs(args, session) { return this.invoke("startWithOptionalInputs", args, session); }
+  Handle_list_optional_input_slots(args, session) { return this.invoke("listOptionalInputSlots", args, session); }
+  Handle_preview_with_optional_input_slots(args, session) { return this.invoke("previewWithOptionalInputSlots", args, session); }
+  Handle_start_with_optional_input_slots(args, session) { return this.invoke("startWithOptionalInputSlots", args, session); }
   Handle_get_jobs(args, session) { return this.invoke("getJobs", [], session); }
   Handle_get_job_lanes(args, session) { return this.invoke("getJobLanes", args, session); }
   Handle_get_storage_inventory(args, session) { return this.invoke("getStorageInventory", args, session); }

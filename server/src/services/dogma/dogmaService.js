@@ -11,6 +11,7 @@ const database = require(path.join(__dirname, "../../gameStore"));
 const BaseService = require(path.join(__dirname, "../baseService"));
 const { getCharacterInventoryCategoryIDForProfile, normalizeActivationStateForProfile, normalizeInfoAttributesForProfile, usesLegacyFrontierDogmaProfile, } = require(path.join(__dirname, "./dogmaInfoCompatibility"));
 const { resolveSessionCharacterID, } = require(path.join(__dirname, "../_shared/sessionIdentity"));
+const { getLegacyTurretSkillShotProfile, } = require("../frontier/legacyTurretSkillShot3712181");
 const log = require(path.join(__dirname, "../../utils/logger"));
 const { throwWrappedUserError } = require(path.join(__dirname, "../../common/machoErrors"));
 const { TABLE, readStaticTable, } = require(path.join(__dirname, "../_shared/referenceData"));
@@ -48,8 +49,7 @@ const { buildCrpAccessDeniedInsufficientRolesValues, characterCanDisableStructur
 const { resolveStructureEffectiveHitpoints, } = require(path.join(__dirname, "../structure/structureFullPowerDogma"));
 const { boardRookieShipForSession, isRookieShipItem, repairShipAndFittedItemsForSession, resolveRookieShipTypeID, } = require(path.join(__dirname, "../ship/rookieShipRuntime"));
 const { ATTRIBUTE_FUEL_CONTAINMENT_BURDEN, ATTRIBUTE_FUEL_EFFICIENCY, ATTRIBUTE_FUEL_THERMAL_INEFFICIENCY, ATTRIBUTE_FUEL_VOLATILITY, getShipFuelCharge, getShipFuelProperties, loadFuelIntoShipTank, resolveShipFuelTank, } = require(path.join(__dirname, "../frontier/fuelTankRuntime"));
-const { getShipFuelPropertyAttributeEntries } = require("../frontier/fuelPropertyCompatibility");
-const { usesFrontier3693609WireProfile } = require("../../space/destiny/stream/frontier3693609WireProfile");
+const { getShipFuelPropertyAttributeEntries, usesNativeShipFuelPropertyAttributes, } = require("../frontier/fuelPropertyCompatibility");
 const worldData = require(path.join(__dirname, "../../space/worldData"));
 const spaceRuntime = require(path.join(__dirname, "../../space/runtime"));
 const { buildChildEntityScopeMetadata, canEntitiesInteractLocally, } = require(path.join(__dirname, "../../space/destiny/identity/interactionScope.js"));
@@ -114,6 +114,7 @@ const FALLOFF_EFFECTIVENESS_MODULE_GROUPS = new Set([
 // GJ.  The client reads shipItem.charge to display the capacitor gauge.
 const ATTRIBUTE_CHARGE = 18;
 const ATTRIBUTE_CAPACITY = 38;
+const ATTRIBUTE_POWER_OUTPUT = getAttributeIDByNames("powerOutput") || 11;
 const ATTRIBUTE_POWER_LOAD = getAttributeIDByNames("powerLoad") || 15;
 const ATTRIBUTE_CPU_OUTPUT = getAttributeIDByNames("cpuOutput") || 48;
 const ATTRIBUTE_CPU_LOAD = getAttributeIDByNames("cpuLoad") || 49;
@@ -603,6 +604,10 @@ function getReloadStateCurrentTimeMs(reloadState, fallback = Date.now()) {
         return spaceRuntime.getSimulationTimeMsForSystem(systemID, fallback);
     }
     return fallback;
+}
+function hasPendingLegacyTurretReload(moduleItemID) {
+    const reload = pendingModuleReloads.get(Number(moduleItemID));
+    return Boolean(reload && getLegacyTurretSkillShotProfile(reload.moduleTypeID));
 }
 function normalizeReloadSourceItemIDs(rawItemIDs = []) {
     return [...new Set((Array.isArray(rawItemIDs) ? rawItemIDs : [rawItemIDs])
@@ -1877,6 +1882,18 @@ class DogmaService extends BaseService {
             attributes[ATTRIBUTE_CPU_OUTPUT] = creationCpuState.cpuOutput;
             attributes[ATTRIBUTE_CPU_LOAD] = creationCpuState.cpuLoad;
         }
+        const reflexPowerState = creationDogmaContext?.reflexPowerState;
+        if (reflexPowerState && !runtimeAlreadyIncludesCreationModifiers) {
+            attributes[ATTRIBUTE_POWER_OUTPUT] = reflexPowerState.powerOutput;
+            attributes[ATTRIBUTE_POWER_LOAD] = reflexPowerState.powerLoad;
+            attributes[ATTRIBUTE_CAPACITOR_CAPACITY] = reflexPowerState.capacitorCapacity;
+            attributes[ATTRIBUTE_RECHARGE_RATE] = reflexPowerState.capacitorRechargeRate;
+        }
+        const modulePowerGrid = creationDogmaContext?.modulePowerGrid;
+        if (modulePowerGrid && !runtimeAlreadyIncludesCreationModifiers) {
+            attributes[ATTRIBUTE_POWER_OUTPUT] = Number(modulePowerGrid.powerOutput.toFixed(6));
+            attributes[ATTRIBUTE_POWER_LOAD] = Number(modulePowerGrid.powerLoad.toFixed(6));
+        }
         if (Number(attributes[ATTRIBUTE_HEAT_CAPACITY]) > 0 &&
             Number(attributes[ATTRIBUTE_HEAT_CONDUCTANCE]) > 0) {
             const externalTemperature = Number(shipCondition.externalTemperature ??
@@ -1918,8 +1935,12 @@ class DogmaService extends BaseService {
         // CCP parity: Set attribute 18 ("charge") to the current capacitor energy
         // in GJ so the client's HUD capacitor gauge displays correctly.  The value
         // is capacitorCapacity * chargeRatio (conditionState.charge stores 0-1).
-        const capacitorCapacity = Number(attributes[482]); // ATTRIBUTE_CAPACITOR_CAPACITY
-        if (Number.isFinite(capacitorCapacity) &&
+        const capacitorCapacity = Number(attributes[ATTRIBUTE_CAPACITOR_CAPACITY]);
+        const liveReflexCharge = reflexPowerState && runtimeAttributeOverrides?.attributes?.[ATTRIBUTE_CHARGE];
+        if (Number.isFinite(liveReflexCharge)) {
+            attributes[ATTRIBUTE_CHARGE] = Number(liveReflexCharge.toFixed(6));
+        }
+        else if (Number.isFinite(capacitorCapacity) &&
             capacitorCapacity > 0 &&
             Number.isFinite(shipCondition.charge)) {
             attributes[ATTRIBUTE_CHARGE] = Number((capacitorCapacity * shipCondition.charge).toFixed(6));
@@ -1932,7 +1953,7 @@ class DogmaService extends BaseService {
         if (fuelTank.supported) {
             attributes[ATTRIBUTE_FUEL_CHARGE] = Math.min(getShipFuelCharge(shipData), fuelTank.capacity);
             const fuelProperties = getShipFuelProperties(shipData);
-            if (fuelProperties.totalQuantity > 0 || usesFrontier3693609WireProfile({
+            if (fuelProperties.totalQuantity > 0 || usesNativeShipFuelPropertyAttributes({
                 compatibilityProfile: config.clientCompatibilityProfile, clientBuild: config.clientBuild,
             })) {
                 for (const [attributeID, propertyName] of getShipFuelPropertyAttributeEntries({
@@ -4223,7 +4244,9 @@ class DogmaService extends BaseService {
             ? creationDogmaContext.shipAttributeModifierEntries
             : [];
         const creationCpuState = creationDogmaContext?.cpuState;
-        if (numericCharID <= 0 || numericShipID <= 0 || (!creationCpuState && modifierEntries.length === 0)) {
+        const reflexPowerState = creationDogmaContext?.reflexPowerState;
+        if (numericCharID <= 0 || numericShipID <= 0 ||
+            (!creationCpuState && !reflexPowerState && modifierEntries.length === 0)) {
             delete session._space.pendingDogmaGetAllInfoCreationAttributeRefresh;
             return 0;
         }
@@ -4234,6 +4257,16 @@ class DogmaService extends BaseService {
             attributeIDs.add(ATTRIBUTE_CPU_OUTPUT);
             attributeIDs.add(ATTRIBUTE_CPU_LOAD);
         }
+        if (reflexPowerState) {
+            attributeIDs.add(ATTRIBUTE_POWER_OUTPUT);
+            attributeIDs.add(ATTRIBUTE_POWER_LOAD);
+            attributeIDs.add(ATTRIBUTE_CAPACITOR_CAPACITY);
+            attributeIDs.add(ATTRIBUTE_RECHARGE_RATE);
+        }
+        if (creationDogmaContext?.modulePowerGrid) {
+            attributeIDs.add(ATTRIBUTE_POWER_OUTPUT);
+            attributeIDs.add(ATTRIBUTE_POWER_LOAD);
+        }
         if (attributeIDs.has(ATTRIBUTE_CAPACITOR_CAPACITY)) {
             attributeIDs.add(ATTRIBUTE_CHARGE);
         }
@@ -4241,8 +4274,12 @@ class DogmaService extends BaseService {
             attributeIDs.add(ATTRIBUTE_FUEL_CHARGE);
         }
         const when = this._sessionFileTime(session);
-        const changes = [...attributeIDs]
-            .sort((left, right) => left - right)
+        const sortedAttributeIDs = [...attributeIDs].sort((left, right) => left - right);
+        if (reflexPowerState && attributeIDs.has(ATTRIBUTE_CHARGE)) {
+            sortedAttributeIDs.splice(sortedAttributeIDs.indexOf(ATTRIBUTE_CHARGE), 1);
+            sortedAttributeIDs.push(ATTRIBUTE_CHARGE);
+        }
+        const changes = sortedAttributeIDs
             .map((attributeID) => ({
             attributeID,
             value: Number(shipAttributes && shipAttributes[attributeID]),
@@ -6556,6 +6593,12 @@ class DogmaService extends BaseService {
                 effectName,
             });
         }
+        // The locked-target RPC has no aim direction. Its generic handler falls
+        // back to the default effect even if a caller supplies an unknown name.
+        if (getLegacyTurretSkillShotProfile(requestedItem?.typeID) ||
+            (item !== requestedItem && getLegacyTurretSkillShotProfile(item?.typeID))) {
+            this._throwCustomNotifyUserError("Use the aiming controls to fire this module.");
+        }
         // Propulsion modules (AB/MWD) use the dedicated propulsion path which
         // applies speed/mass bonuses.  All other activatable modules use the
         // generic path that provides cycle timing for the HUD radial ring.
@@ -6932,6 +6975,20 @@ class DogmaService extends BaseService {
         this._launchProbesFromContext(session, probeLaunchContext);
         return null;
     }
+    _assertLegacyTurretsCanChangeAmmo(session, inventoryOwnerID, shipID, moduleIDs) {
+        const { supportsLegacyShipCreationFitting } = require("../frontier/reflexCreationCandidate");
+        if (!session?._space || !supportsLegacyShipCreationFitting())
+            return;
+        for (const moduleID of moduleIDs) {
+            const moduleItem = findItemById(moduleID);
+            if (!moduleItem || moduleItem.ownerID !== inventoryOwnerID || moduleItem.locationID !== shipID ||
+                !isShipFittingFlag(moduleItem.flagID) || !getLegacyTurretSkillShotProfile(moduleItem.typeID))
+                continue;
+            if (require("../frontier/skillShotRuntime").isModuleFiring(session, moduleItem.itemID)) {
+                this._throwModuleActivationUserError("MODULE_ALREADY_ACTIVE", { session, moduleItem });
+            }
+        }
+    }
     Handle_LoadAmmo(args, session) {
         const shipID = args && args.length > 0 ? Number(args[0]) || this._getShipID(session) : this._getShipID(session);
         const rawModuleIDs = args && args.length > 1 ? args[1] : [];
@@ -6945,6 +7002,7 @@ class DogmaService extends BaseService {
         const inventoryOwnerID = this._getDogmaInventoryOwnerID(session, shipID);
         const sourceOwnerID = this._getDogmaInventoryOwnerID(session, ammoLocationID);
         const moduleIDs = this._expandGroupedModuleIDs(shipID, rawModuleIDs);
+        this._assertLegacyTurretsCanChangeAmmo(session, inventoryOwnerID, shipID, moduleIDs);
         const chargeRequests = normalizeAmmoLoadRequests(rawChargeItemIDs);
         log.info(`[DogmaIM] LoadAmmo(shipID=${shipID}, modules=[${moduleIDs}], charges=[${summarizeAmmoLoadRequests(chargeRequests)}], ammoLocationID=${ammoLocationID})`);
         const sourceFlagID = ammoLocationID === shipID ? ITEM_FLAGS.CARGO_HOLD : ITEM_FLAGS.HANGAR;
@@ -7089,6 +7147,7 @@ class DogmaService extends BaseService {
         const charID = this._getCharID(session);
         const inventoryOwnerID = this._getDogmaInventoryOwnerID(session, shipID);
         const unloadTargets = this._buildGroupedUnloadTargets(inventoryOwnerID, shipID, rawModuleIDs, quantity);
+        this._assertLegacyTurretsCanChangeAmmo(session, inventoryOwnerID, shipID, unloadTargets.map(target => target.moduleID));
         const resolvedDestination = this._resolveUnloadDestination(destination, session, shipID);
         log.debug(`[DogmaIM] UnloadAmmo(shipID=${shipID}, moduleCount=${unloadTargets.length}, destination=${JSON.stringify(resolvedDestination)})`);
         for (const unloadTarget of unloadTargets) {
@@ -7239,7 +7298,7 @@ class DogmaService extends BaseService {
         // Keep a live space entity's condition copy coherent so later
         // entity-side persists cannot roll the tank level back.
         this._syncSpaceEntityFuelCharge(session, shipID, nextFuelCharge, loadedFuelTypeID, fuelQueue);
-        if (session?._space && usesFrontier3693609WireProfile({
+        if (session?._space && usesNativeShipFuelPropertyAttributes({
             compatibilityProfile: config.clientCompatibilityProfile, clientBuild: config.clientBuild,
         })) {
             try {
@@ -8053,6 +8112,7 @@ DogmaService.flushPendingModuleReloads = function flushPendingModuleReloads(nowM
 DogmaService.boardNewbieShipForSession = boardNewbieShipForSession;
 DogmaService.resolveNewbieShipTypeIDForSession = resolveNewbieShipTypeID;
 DogmaService.repairShipAndFittedItemsForSession = repairShipAndFittedItemsForSession;
+DogmaService.hasPendingLegacyTurretReload = hasPendingLegacyTurretReload;
 DogmaService._testing = {
     flushPendingModuleReloads: DogmaService.flushPendingModuleReloads,
     setFrontierCreationModuleOnlineStateIfHandled,

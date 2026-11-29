@@ -154,6 +154,13 @@ function loadRegistry() {
             groupID: 4840, groupName: "Structure", categoryID: 7,
             published: false, portionSize: 1, capacity: 0, radius: 1,
         });
+        const upgrade = require("../frontier/optionalInputUpgrade3712181").OPTIONAL_INPUT_UPGRADE_3712181;
+        addEntry(registry, {
+            typeID: upgrade.typeID, name: upgrade.name, description: upgrade.description,
+            graphicID: upgrade.graphicID, iconID: upgrade.iconID, mass: upgrade.mass, volume: upgrade.volume,
+            groupID: 4840, groupName: "Structure", categoryID: 7,
+            published: false, portionSize: 1, capacity: 0, radius: 1,
+        });
         cachedRegistry = registry;
         return registry;
     }

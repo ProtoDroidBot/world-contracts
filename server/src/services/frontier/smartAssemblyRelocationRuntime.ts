@@ -1,6 +1,7 @@
 import {
   ASSEMBLY_RELOCATION_KEY,
   getAssemblyRelocationState,
+  normalizeAssemblyRelocationCallPackageID,
   resumeAnchoredAssemblyWork,
   type RelocationState,
 } from "./smartAssemblyRelocationState";
@@ -13,8 +14,12 @@ const { randomUUID } = require("node:crypto");
 const itemStore = require("../inventory/itemStore");
 const deployment = require("./deploymentRuntime");
 const log = require("../../utils/logger");
+const { resolveSessionCharacterID } = require("./creationCompatibility");
+const propulsion = require("./smartAssemblyPropulsionRuntime");
 
 const NETWORK_NODE_TYPE_ID = 88_092;
+const SETTLED_SPEED_METERS_PER_SECOND = 0.1;
+const STOPPED_VELOCITY = Object.freeze({ x: 0, y: 0, z: 0 });
 const DISABLED_TYPES = new Set(String(process.env.EVEJS_ASSEMBLY_RELOCATION_DISABLED_TYPES || "")
   .split(",").map(Number).filter(id => Number.isSafeInteger(id) && id > 0));
 
@@ -49,15 +54,53 @@ function fail(errorMsg: string) {
   return { success: false as const, errorMsg };
 }
 
-function describe(item, replayed = false) {
+function readLivePose(scene, item, entity = scene?.getEntityByID(item.itemID)) {
+  const relocation = getAssemblyRelocationState(item);
+  if (relocation.phase === "unanchored" && entity?.assemblyRelocationRevision === relocation.revision) {
+    return scene.getSmartAssemblyScenePose?.(item.itemID) ?? {
+      position: entity.position, rotation: entity.dunRotation, direction: entity.direction,
+      velocity: entity.velocity ?? STOPPED_VELOCITY, throttle: 0,
+    };
+  }
+  return { position: item.spaceState.position, rotation: item.dunRotation, direction: item.spaceState.direction,
+    velocity: relocation.phase === "unanchored" ? item.spaceState.velocity ?? STOPPED_VELOCITY : STOPPED_VELOCITY,
+    throttle: 0 };
+}
+
+function poseSpeed(pose) {
+  return Math.hypot(pose.velocity.x, pose.velocity.y, pose.velocity.z);
+}
+
+function activeCargoShip(session, item) {
+  const ship = itemStore.getActiveShipItem(item.ownerID);
+  return ship?.categoryID === 6 && ship.locationID === item.locationID &&
+    ship.itemID === Number(session?._space?.shipID) && !session?.stationid && !session?.stationid2 ? ship : null;
+}
+
+function describe(item, replayed = false, session = null) {
   const { phase, revision, lastChainError, retainedPowerNodeID } = getAssemblyRelocationState(item);
+  const scene = require("../../space/runtime").scenes.get(item.locationID);
+  const pose = readLivePose(scene, item);
+  const speed = poseSpeed(pose);
+  const profile = propulsion.readSmartAssemblyPropulsion(item);
+  let mobility;
+  if (profile) {
+    const ship = phase === "anchored" && profile.fuelCapacity > 0 &&
+      deployment.readConstructionState(item).assemblyStatus === deployment.ASSEMBLY_STATUS_OFFLINE
+      ? activeCargoShip(session, item) : null;
+    mobility = { ready: propulsion.hasSmartAssemblyPropulsionFuel(item, profile),
+      fuelQuantity: profile.fuelQuantity, fuelCapacity: profile.fuelCapacity, throttle: pose.throttle, speed,
+      fuelSources: ship ? propulsion.listSmartAssemblyFuelSources(ship.itemID, item.ownerID) : [] };
+  }
   return {
     itemID: item.itemID,
     phase,
     revision,
-    position: item.spaceState.position,
-    rotation: item.dunRotation ?? [0, 0, 0],
+    position: pose.position,
+    rotation: pose.rotation ?? [0, 0, 0],
+    speed,
     powerRetained: Boolean(retainedPowerNodeID),
+    ...(mobility ? { mobility } : {}),
     ...(lastChainError ? { error: lastChainError } : {}),
     ...(replayed ? { replayed: true } : {}),
   };
@@ -104,20 +147,27 @@ function readPose(rawPosition, rawRotation, item) {
   };
 }
 
-function resolveGeometry(session, assembly, destination?) {
+function resolveGeometry(session, assembly, destination?, action?: "move" | "anchor") {
   const { characterID, item, construction, definition, npcActor } = assembly;
   const space = require("../../space/runtime");
   const scene = npcActor ? space.scenes.get(npcActor.solarSystemID) : space.getSceneForSession(session);
   const ship = npcActor ? scene?.getEntityByID(npcActor.shipID) : scene?.getShipEntityForSession(session);
   const entity = scene?.getEntityByID(item.itemID);
+  const relocation = getAssemblyRelocationState(item);
   if (!scene || scene.systemID !== construction.solarSystemID ||
       ship?.kind !== "ship" || (npcActor ? Boolean(ship.session) : ship.ownerID !== characterID) ||
-      entity?.kind !== "deployable" || entity.mode !== "STOP") {
+      entity?.kind !== "deployable" || (entity.mode !== "STOP" && !(relocation.phase === "unanchored" && entity.mode === "GOTO"))) {
     return fail("ASSEMBLY_RELOCATION_NOT_IN_SPACE");
   }
-  if ((entity.assemblyRelocationRevision ?? 0) !== getAssemblyRelocationState(item).revision) {
+  if ((entity.assemblyRelocationRevision ?? 0) !== relocation.revision) {
     return fail("ASSEMBLY_RELOCATION_STALE");
   }
+  const pose = readLivePose(scene, item, entity);
+  const speed = poseSpeed(pose);
+  if (action && (pose.throttle > 0 || !Number.isFinite(speed) || speed > SETTLED_SPEED_METERS_PER_SECOND)) {
+    return fail("ASSEMBLY_RELOCATION_IN_MOTION");
+  }
+  if (action === "anchor") destination = pose.position;
   const validation = validateSmartAssemblyRelocationGeometry(
     scene, ship, entity, destination, deployment.getFrontierAssemblyFootprintRadius(definition),
   );
@@ -133,12 +183,12 @@ function resolveGeometry(session, assembly, destination?) {
       if (!binding.success) return binding;
     }
   }
-  return { success: true as const, scene };
+  return { success: true as const, scene, ship, pose, destination };
 }
 
-function projectRelocation(scene, itemID, retry = true) {
+function projectRelocation(scene, itemID, replacePose = false, retry = true) {
   try {
-    scene?.applySmartAssemblyRelocation(itemID);
+    scene?.applySmartAssemblyRelocation(itemID, { replacePose });
     const entity = scene?.getEntityByID(itemID);
     if (entity?.assemblyRelocationSuspended) {
       require("./smartTurretRuntime").quiesceSmartTurretForRelocation(scene, entity);
@@ -148,15 +198,35 @@ function projectRelocation(scene, itemID, retry = true) {
     if (retry) {
       setTimeout(() => {
         if (require("../../space/runtime").scenes.get(scene.systemID) === scene) {
-          projectRelocation(scene, itemID, false);
+          projectRelocation(scene, itemID, false, false);
         }
       }, 250).unref();
     }
   }
 }
 
-function notifyRelocation(scene, itemID, systemID) {
-  projectRelocation(scene, itemID);
+function notifyOwnerRelocation(item, session = null) {
+  const ownerID = Number(item.ownerID);
+  if (!Number.isSafeInteger(ownerID) || ownerID <= 0) return;
+  const { phase, revision } = getAssemblyRelocationState(item);
+  const sessions = new Set<any>(require("../chat/sessionRegistry").getSessions());
+  if (session) sessions.add(session);
+  for (const connected of sessions) {
+    if (resolveSessionCharacterID(connected) !== ownerID || connected._characterControlDisconnected === true ||
+        connected.socket?.destroyed === true ||
+        typeof connected.sendNotification !== "function") continue;
+    try {
+      connected.sendNotification("OnSmartAssemblyRelocationChanged", "clientID", [item.itemID, phase, revision]);
+    } catch (error) {
+      log.warn(`[SmartAssemblyRelocation] Owner notification failed for item ${item.itemID}: ${error.message}`);
+    }
+  }
+}
+
+function notifyRelocation(scene, item, session = null, replacePose = false) {
+  const { itemID, locationID: systemID } = item;
+  projectRelocation(scene, itemID, replacePose);
+  notifyOwnerRelocation(item, session);
   try {
     deployment.refreshRetainedAssemblyTravelRoutes(itemID);
   } catch (error) {
@@ -208,7 +278,8 @@ function applyRelocation(session, itemID, rawRevision, action: "unanchor" | "mov
         relocation.lastOperation === operation) {
       const scene = require("../../space/runtime").scenes.get(construction.solarSystemID);
       projectRelocation(scene, item.itemID);
-      return { success: true as const, data: describe(item, true) };
+      notifyOwnerRelocation(item, session);
+      return { success: true as const, data: describe(item, true, session) };
     }
     return fail("ASSEMBLY_RELOCATION_STALE");
   }
@@ -219,15 +290,19 @@ function applyRelocation(session, itemID, rawRevision, action: "unanchor" | "mov
   if (action === "unanchor" ? relocation.phase !== "anchored" : relocation.phase !== "unanchored") {
     return fail(action === "unanchor" ? "ASSEMBLY_RELOCATION_ALREADY_UNANCHORED" : "ASSEMBLY_RELOCATION_NOT_UNANCHORED");
   }
-  const destination = action === "anchor" ? item.spaceState.position : pose?.position;
-  const validation = resolveGeometry(session, assembly, destination);
+  const validation = resolveGeometry(session, assembly, pose?.position, action === "unanchor" ? undefined : action);
   if (!validation.success) return validation;
+  const { destination } = validation;
+  const savedPose = pose ?? (action === "anchor" ? validation.pose : null);
   const blocker = findRelocationBlocker(assembly);
   if (blocker) return fail(blocker);
 
   const sui = definition.createOnChain ? require("./suiAssemblySync") : null;
   const deploymentKey = sui?.getSuiAssemblyRelocationDeploymentKey(item.typeID);
-  if (sui && (!deploymentKey || (relocation.chainDeploymentKey && relocation.chainDeploymentKey !== deploymentKey))) {
+  const callPackageID = sui && action !== "move"
+    ? normalizeAssemblyRelocationCallPackageID(sui.getSuiAssemblyRelocationCallPackageID(item.typeID)) : null;
+  if (sui && (!deploymentKey || (action !== "move" && !callPackageID) ||
+      (relocation.chainDeploymentKey && relocation.chainDeploymentKey !== deploymentKey))) {
     return fail("ASSEMBLY_RELOCATION_CHAIN_UNAVAILABLE");
   }
   const wasOnline = construction.assemblyStatus === deployment.ASSEMBLY_STATUS_ONLINE;
@@ -239,7 +314,7 @@ function applyRelocation(session, itemID, rawRevision, action: "unanchor" | "mov
     relocation.previousStatus === deployment.ASSEMBLY_STATUS_ONLINE &&
     (Boolean(retainedPowerNodeID) || require("./networkNodeEnergyRuntime").canRestoreLocalAssemblyPower(item));
   const pendingChain = sui && action !== "move" ? {
-    operationID: randomUUID(), action, expectedChainRevision: relocation.chainRevision ?? 0, deploymentKey,
+    operationID: randomUUID(), action, expectedChainRevision: relocation.chainRevision ?? 0, deploymentKey, callPackageID,
     ...(action === "unanchor" && wasOnline ? { wasOnline: true } : {}),
   } : null;
 
@@ -281,24 +356,30 @@ function applyRelocation(session, itemID, rawRevision, action: "unanchor" | "mov
     return {
       ...current,
       customInfo: JSON.stringify(info),
-      ...(pose ? {
-        dunRotation: pose.rotation,
-        spaceState: { ...current.spaceState, position: pose.position, targetPoint: pose.position },
+      ...(savedPose ? {
+        dunRotation: savedPose.rotation ?? current.dunRotation,
+        spaceState: { ...current.spaceState, position: savedPose.position, targetPoint: savedPose.position,
+          direction: savedPose.direction ?? current.spaceState.direction, velocity: STOPPED_VELOCITY,
+          speedFraction: 0, mode: "STOP" },
       } : {}),
     };
   }, { durable: true });
   if (!result.success) return fail("ASSEMBLY_RELOCATION_PERSIST_FAILED");
 
-  notifyRelocation(validation.scene, item.itemID, construction.solarSystemID);
+  notifyRelocation(validation.scene, result.data, session, Boolean(savedPose));
   if (pendingChain) sui.requestSuiAssemblyRelocationSync();
-  return { success: true as const, data: describe(result.data) };
+  return { success: true as const, data: describe(result.data, false, session) };
 }
 
 export function completeSuiAssemblyRelocation(itemID, operationID, outcome: { chainRevision: number; errorMsg?: string }) {
   if (typeof operationID !== "string" || !operationID) return fail("ASSEMBLY_RELOCATION_STALE");
   const item = itemStore.findItemById(itemID);
   const relocation = getAssemblyRelocationState(item);
-  if (relocation.lastChainOperationID === operationID) return { success: true as const };
+  if (relocation.lastChainOperationID === operationID) {
+    projectRelocation(require("../../space/runtime").scenes.get(item.locationID), itemID);
+    notifyOwnerRelocation(item);
+    return { success: true as const };
+  }
   const pending = relocation.pendingChain;
   if (!pending || pending.operationID !== operationID || !Number.isSafeInteger(outcome.chainRevision) ||
       outcome.chainRevision < pending.expectedChainRevision) return fail("ASSEMBLY_RELOCATION_STALE");
@@ -345,7 +426,7 @@ export function completeSuiAssemblyRelocation(itemID, operationID, outcome: { ch
     require("./networkNodeEnergyRuntime").clearSuiNetworkNodeEnergy(relocation.retainedPowerNodeID);
   }
   const systemID = item.locationID;
-  notifyRelocation(require("../../space/runtime").scenes.get(systemID), itemID, systemID);
+  notifyRelocation(require("../../space/runtime").scenes.get(systemID), result.data);
   return { success: true as const };
 }
 
@@ -365,14 +446,14 @@ export function dropRelocationPower(itemID: number, expectedRevision: number) {
     return { ...current, customInfo: JSON.stringify(info) };
   }, { durable: true });
   if (!result.success) return fail("ASSEMBLY_RELOCATION_PERSIST_FAILED");
-  notifyRelocation(require("../../space/runtime").scenes.get(item.locationID), itemID, item.locationID);
+  notifyRelocation(require("../../space/runtime").scenes.get(item.locationID), result.data);
   return { success: true as const };
 }
 
 export function getAssemblyRelocation(session, itemID) {
   const assembly = resolveOwnedAssembly(session, itemID);
   if (!assembly.success) return assembly;
-  return { success: true as const, data: describe(assembly.item) };
+  return { success: true as const, data: describe(assembly.item, false, session) };
 }
 
 export function previewAssemblyMove(session, itemID, rawPosition, rawRotation?) {
@@ -385,7 +466,7 @@ export function previewAssemblyMove(session, itemID, rawPosition, rawRotation?) 
   if (!pose) return fail("ASSEMBLY_RELOCATION_INVALID_POSE");
   const validation = resolveGeometry(session, assembly, pose.position);
   if (!validation.success) return validation;
-  return { success: true as const, data: { ...describe(assembly.item), ...pose } };
+  return { success: true as const, data: { ...describe(assembly.item, false, session), ...pose } };
 }
 
 export function unanchorAssembly(session, itemID, expectedRevision) {
@@ -398,6 +479,61 @@ export function moveAssembly(session, itemID, expectedRevision, position, rotati
 
 export function anchorAssembly(session, itemID, expectedRevision) {
   return applyRelocation(session, itemID, expectedRevision, "anchor");
+}
+
+function resolveRelocationControl(session, itemID, rawRevision, phase: "anchored" | "unanchored") {
+  const assembly = resolveOwnedAssembly(session, itemID);
+  if (!assembly.success) return assembly;
+  const relocation = getAssemblyRelocationState(assembly.item);
+  const expectedRevision = typeof rawRevision === "bigint" ? Number(rawRevision) : rawRevision;
+  if (expectedRevision !== relocation.revision) return fail("ASSEMBLY_RELOCATION_STALE");
+  if (relocation.pendingChain) return fail("ASSEMBLY_RELOCATION_CHAIN_PENDING");
+  if (relocation.phase !== phase) {
+    return fail(phase === "anchored" ? "ASSEMBLY_RELOCATION_NOT_ANCHORED" : "ASSEMBLY_RELOCATION_NOT_UNANCHORED");
+  }
+  const geometry = resolveGeometry(session, assembly);
+  if (!geometry.success) return geometry;
+  return { success: true as const, assembly, geometry, relocation };
+}
+
+export function driveAssembly(session, itemID, expectedRevision, rawHeading, throttle) {
+  const control = resolveRelocationControl(session, itemID, expectedRevision, "unanchored");
+  if (!control.success) return control;
+  const direction = deployment.sequenceItems(rawHeading) || [rawHeading?.x, rawHeading?.y, rawHeading?.z];
+  if (direction.length !== 3 || !direction.every(Number.isFinite) ||
+      !Number.isFinite(throttle) || throttle <= 0 || throttle > 1) return fail("ASSEMBLY_PROPULSION_INVALID_INPUT");
+  const magnitude = Math.hypot(...direction);
+  if (!Number.isFinite(magnitude) || magnitude <= 0) return fail("ASSEMBLY_PROPULSION_INVALID_INPUT");
+  const { item, characterID } = control.assembly;
+  const profile = propulsion.readSmartAssemblyPropulsion(item);
+  if (!profile?.maxVelocity) return fail("ASSEMBLY_PROPULSION_FIT_REQUIRED");
+  if (!propulsion.hasSmartAssemblyPropulsionFuel(item, profile)) return fail("ASSEMBLY_PROPULSION_FUEL_REQUIRED");
+  if (!control.geometry.scene.setSmartAssemblyPropulsion?.(item.itemID, {
+    ownerID: characterID, revision: control.relocation.revision, session, throttle, maxVelocity: profile.maxVelocity,
+    heading: { x: direction[0] / magnitude, y: direction[1] / magnitude, z: direction[2] / magnitude },
+  })) return fail("ASSEMBLY_RELOCATION_STALE");
+  return { success: true as const, data: describe(item, false, session) };
+}
+
+export function stopAssembly(session, itemID, expectedRevision) {
+  const control = resolveRelocationControl(session, itemID, expectedRevision, "unanchored");
+  if (!control.success) return control;
+  const { item, characterID } = control.assembly;
+  if (!control.geometry.scene.setSmartAssemblyPropulsion?.(item.itemID, {
+    ownerID: characterID, revision: control.relocation.revision, throttle: 0,
+  })) return fail("ASSEMBLY_RELOCATION_STALE");
+  return { success: true as const, data: describe(item, false, session) };
+}
+
+export function loadAssemblyFuel(session, itemID, expectedRevision, sourceID, quantity) {
+  const control = resolveRelocationControl(session, itemID, expectedRevision, "anchored");
+  if (!control.success) return control;
+  const { item, construction } = control.assembly;
+  if (construction.assemblyStatus !== deployment.ASSEMBLY_STATUS_OFFLINE) return fail("ASSEMBLY_MUST_BE_OFFLINE");
+  const ship = activeCargoShip(session, item);
+  if (!ship || ship.itemID !== control.geometry.ship.itemID) return fail("ASSEMBLY_RELOCATION_NOT_IN_SPACE");
+  const result = propulsion.loadSmartAssemblyFuel(session, item, ship.itemID, Number(sourceID), Number(quantity));
+  return result.success ? { success: true as const, data: describe(result.data.item, false, session) } : result;
 }
 
 export function relocateNpcAssembly(input: {

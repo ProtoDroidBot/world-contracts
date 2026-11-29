@@ -14,6 +14,7 @@ const ERROR_MESSAGES = Object.freeze({
     ASSEMBLY_RELOCATION_CHAIN_UNAVAILABLE: "The Sui deployment for this relocation is unavailable.",
     ASSEMBLY_RELOCATION_EXTENSION_ACTIVE: "This storage unit has an extension that requires relocation support.",
     ASSEMBLY_RELOCATION_INVALID_POSE: "Choose a valid destination position and rotation.",
+    ASSEMBLY_RELOCATION_IN_MOTION: "Stop thrust and wait for this assembly to settle.",
     ASSEMBLY_RELOCATION_NOT_ANCHORED: "Anchor this assembly before using it.",
     ASSEMBLY_RELOCATION_NOT_IN_GRID: "Stay on the same grid as the assembly and its destination.",
     ASSEMBLY_RELOCATION_NOT_IN_SPACE: "Relocation requires a deployed assembly and your active ship in space.",
@@ -23,6 +24,12 @@ const ERROR_MESSAGES = Object.freeze({
     ASSEMBLY_RELOCATION_PERSIST_FAILED: "The relocation could not be saved. Refresh the assembly and retry.",
     ASSEMBLY_RELOCATION_STALE: "The assembly's relocation state changed. Refresh it and retry.",
     ASSEMBLY_RELOCATION_UNSUPPORTED_TYPE: "Relocation is unavailable for this assembly type on this deployment.",
+    ASSEMBLY_PROPULSION_INVALID_INPUT: "Choose a valid heading and throttle.",
+    ASSEMBLY_PROPULSION_FIT_REQUIRED: "Fit a Fuel Bay, an online Power Generator and Engine, and a connected Thruster.",
+    ASSEMBLY_PROPULSION_FUEL_REQUIRED: "The assembly needs compatible fuel for propulsion.",
+    ASSEMBLY_PROPULSION_INVALID_FUEL_LOAD: "Choose a compatible fuel stack and quantity from your active ship cargo.",
+    ASSEMBLY_PROPULSION_FUEL_BAY_REQUIRED: "Fit a Fuel Bay before loading fuel.",
+    ASSEMBLY_PROPULSION_FUEL_BAY_FULL: "The Fuel Bay cannot hold that quantity.",
     ASSEMBLY_MUST_BE_OFFLINE: "Take the assembly offline before unanchoring it.",
     NETWORK_NODE_HAS_ACTIVE_SCAN: "Wait for this node's scans to finish before relocating it.",
     NETWORK_NODE_HAS_ENERGY_HOLDS: "Wait for this node's energy reservations to clear before relocating it.",
@@ -256,10 +263,46 @@ function requireRequestResult(result) {
         throwAssemblyError(result);
     return result;
 }
+function buildRelocationValue(result) {
+    const { data } = requireRequestResult(result);
+    const errorCode = data.error;
+    if (errorCode === "ASSEMBLY_PLACEMENT_OCCUPIED") {
+        return buildAccessValue({ ...data, errorCode,
+            error: "The anchor position is obstructed. Clear it or move to a clear position, then anchor again." });
+    }
+    return buildAccessValue(data);
+}
 function mapRequestResult(result, mapper) {
     return result && typeof result.then === "function"
         ? result.then(value => mapper(requireRequestResult(value)))
         : mapper(requireRequestResult(result));
+}
+async function readNativePowerBindingCandidate(args, session, action) {
+    const unavailable = buildAccessValue({ success: false });
+    if (Number(require("../../config").clientBuild) !== 3712181)
+        return unavailable;
+    const rawID = args?.[0];
+    if (!(typeof rawID === "number" || typeof rawID === "bigint" ||
+        (typeof rawID === "string" && /^[1-9][0-9]*$/.test(rawID))))
+        return unavailable;
+    const assemblyID = Number(rawID);
+    if (!Number.isSafeInteger(assemblyID) || assemblyID <= 0)
+        return unavailable;
+    const sessions = require("../chat/sessionRegistry");
+    const characterID = sessions.resolveSessionCharacterID(session);
+    const live = () => session?.socket && !session.socket.destroyed && !session._characterControlDisconnected &&
+        sessions.isRegisteredSession(session) && sessions.resolveSessionCharacterID(session) === characterID;
+    if (!Number.isSafeInteger(characterID) || characterID <= 0 || !live())
+        return unavailable;
+    const candidate = await require("./storageNetworkBindingRuntime").getNativeAssemblyPowerBindingCandidate({
+        characterID,
+        session,
+        reauthenticate() {
+            if (!live())
+                throw new Error("The native character session changed");
+        },
+    }, assemblyID, action);
+    return candidate ? buildAccessValue({ success: true, data: { assemblyID } }) : unavailable;
 }
 class SmartAssemblyService extends BaseService {
     constructor() {
@@ -283,38 +326,61 @@ class SmartAssemblyService extends BaseService {
     Handle_get_my_assemblies(_args, session) {
         return buildList(getDeploymentRuntime().listMyAssemblies(session).map((record) => (buildDict(Object.entries(record)))));
     }
+    Handle_GetAssemblyPowerDelinkCandidate(args, session) {
+        return readNativePowerBindingCandidate(args, session, "delink");
+    }
+    Handle_GetAssemblyPowerLinkCandidate(args, session) {
+        return readNativePowerBindingCandidate(args, session, "link");
+    }
     Handle_get_assembly_relocation_protocol(_args, session) {
         return buildAccessValue(require("./smartAssemblyRelocationRuntime").getAssemblyRelocationProtocol(session));
     }
     Handle_get_assembly_relocation(args, session) {
         const result = require("./smartAssemblyRelocationRuntime").getAssemblyRelocation(session, args?.[0]);
-        return buildAccessValue(requireRequestResult(result).data);
+        return buildRelocationValue(result);
     }
     Handle_unanchor_assembly(args, session) {
         const result = require("./smartAssemblyRelocationRuntime").unanchorAssembly(session, args?.[0], args?.[1]);
-        return buildAccessValue(requireRequestResult(result).data);
+        return buildRelocationValue(result);
     }
     Handle_preview_assembly_move(args, session) {
         const result = require("./smartAssemblyRelocationRuntime").previewAssemblyMove(session, args?.[0], args?.[1], args?.[2]);
-        return buildAccessValue(requireRequestResult(result).data);
+        return buildRelocationValue(result);
     }
     Handle_move_assembly(args, session) {
         const result = require("./smartAssemblyRelocationRuntime").moveAssembly(session, args?.[0], args?.[1], args?.[2], args?.[3]);
-        return buildAccessValue(requireRequestResult(result).data);
+        return buildRelocationValue(result);
     }
     Handle_anchor_assembly(args, session) {
         const result = require("./smartAssemblyRelocationRuntime").anchorAssembly(session, args?.[0], args?.[1]);
-        return buildAccessValue(requireRequestResult(result).data);
+        return buildRelocationValue(result);
+    }
+    Handle_drive_assembly(args, session) {
+        const result = require("./smartAssemblyRelocationRuntime").driveAssembly(session, args?.[0], args?.[1], args?.[2], args?.[3]);
+        return buildRelocationValue(result);
+    }
+    Handle_stop_assembly(args, session) {
+        const result = require("./smartAssemblyRelocationRuntime").stopAssembly(session, args?.[0], args?.[1]);
+        return buildRelocationValue(result);
+    }
+    Handle_load_assembly_fuel(args, session) {
+        const result = require("./smartAssemblyRelocationRuntime").loadAssemblyFuel(session, args?.[0], args?.[1], args?.[2], args?.[3]);
+        return buildRelocationValue(result);
     }
     Handle_get_construction_template_protocol() {
         const runtime = getConstructionTemplateRuntime();
+        const { usesLocalSmartAssemblyBuildCatalog } = require("./smartAssemblyBuildCatalog3712181");
+        const usesNetworkNodeZones = usesLocalSmartAssemblyBuildCatalog();
         return buildAccessValue({
             version: 1,
             artifact_name: "Construction Template",
-            placement_modes: ["auto", "directAssembly", "constructionSite"],
-            direct_assembly_policy: "network-node-and-portable",
-            network_node_policy: "direct-assembly",
-            portable_network_node_policy: "direct-assembly",
+            placement_modes: usesNetworkNodeZones
+                ? ["auto", "constructionSite"]
+                : ["auto", "directAssembly", "constructionSite"],
+            direct_assembly_policy: usesNetworkNodeZones
+                ? "outside-owned-network-node-radius" : "network-node-and-portable",
+            network_node_policy: usesNetworkNodeZones ? "by-network-node-radius" : "direct-assembly",
+            portable_network_node_policy: usesNetworkNodeZones ? "by-network-node-radius" : "direct-assembly",
             smart_assembly_policy: "construction-site",
             node_limit: runtime.CONSTRUCTION_TEMPLATE_NODE_LIMIT,
             preview_ttl_ms: runtime.CONSTRUCTION_TEMPLATE_PREVIEW_TTL_MS,

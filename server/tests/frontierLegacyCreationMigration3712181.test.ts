@@ -1,5 +1,6 @@
 import assert = require("node:assert/strict");
 import test = require("node:test");
+import { fitTestModuleOnConvertedShip } from "./helpers/legacyCreationModuleFixture";
 
 test("Reflex mounts legacy turrets on Weapon Receivers, including existing box fits", {
   skip: process.env.EVEJS_CLIENT_BUILD !== "3712181",
@@ -126,6 +127,13 @@ test("Reflex mounts legacy turrets on Weapon Receivers, including existing box f
   const effective = () => creation.getCreationDogmaContext(inventory.findShipItemById(shipID), ownerID)
     .data.moduleItems.find(({ itemID }) => itemID === turretID).moduleState.online;
   assert.equal(effective(), false);
+  const ship = () => inventory.findShipItemById(shipID);
+  const generator = upgradedState.modules.find(({ typeID }) => typeID === 95318);
+  assert.equal(creation.setCreationModuleOnlineState(ship(), ownerID, generator.itemID, true, session).success, true);
+  assert.equal(creation.setCreationModuleOnlineState(ship(), ownerID, upgradedMount.interiorItemID, true, session).errorMsg,
+    "CREATION_CPU_BUDGET_EXCEEDED");
+  const { typeID: processorTypeID } = require("../src/services/frontier/data/exotronicProcessor3712181.json");
+  fitTestModuleOnConvertedShip(session, processorTypeID);
   assert.equal(creation.setCreationModuleOnlineState(
     inventory.findShipItemById(shipID), ownerID, upgradedMount.interiorItemID, true, session,
   ).success, true);

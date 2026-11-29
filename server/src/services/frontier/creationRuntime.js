@@ -5,11 +5,12 @@ const config = require("../../config");
 const { usesFrontier3693609WireProfile } = require("../../space/destiny/stream/frontier3693609WireProfile");
 const { NATIVE_CREATION_VELOCITY_PER_THRUST, usesNativeCreationPowerModel, usesStructuredCreationLayout, } = require("./creationCompatibility");
 const { getRemoteRepair3712181Data } = require("./remoteRepair3712181Static");
-const { isLegacyShipCreationFitting, supportsLegacyShipCreationFitting, CREATION_WEAPON_RECEIVER_TYPE_ID } = require("./reflexCreationCandidate");
+const { buildConvertedCreationModuleBaseEntries, isLegacyShipCreationFitting, isReflexCreationFitting, supportsLegacyShipCreationFitting, usesConvertedCreationModuleCapabilities, CREATION_WEAPON_RECEIVER_TYPE_ID, } = require("./reflexCreationCandidate");
 const { isLegacyCreationTurretType } = require("./legacyCreationBoxes3712181");
 const { getExotronicProcessor3712181 } = require("./exotronicProcessor3712181");
+const { getOptionalInputUpgrade3712181 } = require("./optionalInputUpgrade3712181");
 const log = require(path.join(__dirname, "../../utils/logger"));
-const { ITEM_FLAGS, SHIP_CATEGORY_ID, findItemById, grantItemsToCharacterLocation, isPackagedCreationShipyardHull, listContainerItems, moveItemToLocation, moveItemsToLocationsAndUpdateItem, removeInventoryItem, updateInventoryItem, updateShipItem, } = require(path.join(__dirname, "../inventory/itemStore"));
+const { ITEM_FLAGS, SHIP_CATEGORY_ID, applyInventoryTransactionWithAtomicRows, findItemById, getInventoryItemUnitVolume, getItemMutationVersion, grantItemsToCharacterLocation, isPackagedCreationShipyardHull, listContainerItems, moveItemToLocation, moveItemsToLocationsAndUpdateItem, removeInventoryItem, updateInventoryItem, updateShipItem, } = require(path.join(__dirname, "../inventory/itemStore"));
 const { buildInventoryDogmaPrimeEntry, syncInventoryItemForSession, } = require(path.join(__dirname, "../character/characterState"));
 const { getCapsuleCreation3712181, getCreationModule, getCreationModuleForTemplate, getCreationTemplateForItem, } = require(path.join(__dirname, "./creationStaticData"));
 const { isInteriorCreationModule, validateCreationLayout, } = require(path.join(__dirname, "./creationLayoutValidation"));
@@ -17,7 +18,7 @@ const { applyModifierGroups, appendDirectModifierEntries, buildEffectiveItemAttr
 const { buildGodmaShipEffectEvent, buildModuleAttributeChangeEvent, sendOnMultiEvent, } = require(path.join(__dirname, "../_shared/godmaMultiEvent"));
 const { currentFileTime, } = require(path.join(__dirname, "../_shared/serviceHelpers"));
 const { ABILITY_RELOAD, ABILITY_UNLOAD, getModuleBehaviorName, getRegisteredBehaviorAbilities, getRegisteredTypeAbilities, resolveCreationAbilityHandler, } = require(path.join(__dirname, "./creationAbilityRuntime"));
-const { ATTRIBUTE_FUEL_CAPACITY, getShipFuelCharge, getShipFuelQueue, normalizeFuelQueue, partitionFuelQueueByReserveCapacity, resolveCreationReserveFuelCapacity, resolveShipFuelTank, trimFuelQueueToQuantity, } = require(path.join(__dirname, "./fuelTankRuntime"));
+const { ATTRIBUTE_FUEL_CAPACITY, ATTRIBUTE_WARP_FUEL_RATE, getShipFuelCharge, getShipFuelQueue, normalizeFuelQueue, partitionFuelQueueByReserveCapacity, resolveCreationReserveFuelCapacity, resolveShipFuelTank, trimFuelQueueToQuantity, } = require(path.join(__dirname, "./fuelTankRuntime"));
 const CREATION_STATE_KEY = "evejsFrontierCreation";
 const CREATION_STATE_VERSION = 1;
 const CREATION_FITTING_FLAG_ID = ITEM_FLAGS.CREATION_FITTING;
@@ -28,6 +29,17 @@ const ATTRIBUTE_CPU_OUTPUT = getAttributeIDByNames("cpuOutput") || 48;
 const ATTRIBUTE_CPU_LOAD = getAttributeIDByNames("cpuLoad") || 49;
 const CPU_BUDGET_TOLERANCE = 1e-6;
 const CREATION_CPU_BUDGET_EXCEEDED = "CREATION_CPU_BUDGET_EXCEEDED";
+const ATTRIBUTE_POWER_OUTPUT = 11;
+const ATTRIBUTE_POWER_LOAD = 15;
+const ATTRIBUTE_CHARGE = 18;
+const ATTRIBUTE_MODULE_POWER_NEED = 30;
+const ATTRIBUTE_CARGO_CAPACITY = 38;
+const ATTRIBUTE_RECHARGE_RATE = 55;
+const ATTRIBUTE_WARP_SPEED_MULTIPLIER = 600;
+const ATTRIBUTE_BASE_WARP_SPEED = 1281;
+const EFFECT_WARP_FUEL_RATE = 12917;
+const EFFECT_POWER_OUTPUT_ADD_ONLINE = 3782;
+const EFFECT_PROCESS_POWER_ADD_ONLINE = 12326;
 const CREATION_FRICTION_CONSTANT = 1.0e-6;
 const ATTRIBUTE_MAX_VELOCITY = getAttributeIDByNames("maxVelocity") || 37;
 const ATTRIBUTE_AGILITY = getAttributeIDByNames("agility") || 70;
@@ -39,12 +51,14 @@ const ATTRIBUTE_PASSIVE_SCAN_EM_RESOLUTION = 6171;
 const DEFAULT_PASSIVE_SCAN_RESOLUTION = 10;
 const DOGMA_OP_PRE_ASSIGNMENT = -1;
 const DOGMA_OP_MOD_ADD = 2;
+const DOGMA_OP_POST_ASSIGNMENT = 7;
 const TYPE_FUEL_BLISTER = 96013;
 const TYPE_BLACKSTART_CELL = 96055;
 const ATTRIBUTE_RESERVE_FUEL_CHARGE = 6342;
 const ATTRIBUTE_CAPACITOR_CAPACITY = getAttributeIDByNames("capacitorCapacity") || 482;
 const EFFECT_CAPACITOR_CAPACITY_ADD_ONLINE = 3811;
 const EFFECT_CAPACITOR_CAPACITY_ADD_PASSIVE = 12921;
+const EFFECT_CAPACITOR_BATTERY_ONLINE = 12922;
 const creationStateChangeListeners = new Set();
 function subscribeCreationStateChanges(listener) {
     if (typeof listener !== "function") {
@@ -208,7 +222,12 @@ function buildCreationIntrinsicShipAttributeModifierEntries(shipItem, moduleItem
         ? options.moduleModifierEntries
         : buildCreationShipAttributeModifierEntries(moduleItems, options);
     const attributes = resolveAttributes(shipItem);
-    const intrinsicEntries = [];
+    const intrinsicEntries = buildConvertedCreationModuleBaseEntries(shipItem);
+    const moduleProvidedCapabilities = intrinsicEntries.length > 0;
+    const authoredWarpSpeed = toFiniteNumber(attributes?.[ATTRIBUTE_WARP_SPEED_MULTIPLIER], 0);
+    const authoredBaseWarpSpeed = toFiniteNumber(attributes?.[ATTRIBUTE_BASE_WARP_SPEED], 1);
+    if (moduleProvidedCapabilities)
+        applyModifiers(attributes, intrinsicEntries);
     // Frontier defines both passive-scan resolution attributes with a Dogma
     // default of 10. Creation hull rows use 0/absence to mean "no sensor", so
     // their first online sensor multiplier otherwise multiplies zero (Gravity)
@@ -241,6 +260,23 @@ function buildCreationIntrinsicShipAttributeModifierEntries(shipItem, moduleItem
             operation: DOGMA_OP_PRE_ASSIGNMENT, value: 0, stackingPenalized: false });
     }
     applyModifiers(attributes, moduleModifierEntries);
+    if (moduleProvidedCapabilities) {
+        const grid = options.modulePowerGrid ?? sumCreationModulePowerGrid(moduleItems);
+        const propulsionOnline = moduleItems.some(module => module.moduleState?.online === true &&
+            getTypeDogmaEffects(module.typeID).has(EFFECT_WARP_FUEL_RATE) &&
+            toFiniteNumber(resolveAttributes(module)?.[ATTRIBUTE_WARP_FUEL_RATE]) < 0);
+        if (!propulsionOnline || grid.powerOutput <= 0 || grid.powerShortfall > CPU_BUDGET_TOLERANCE) {
+            return [...intrinsicEntries,
+                ...[ATTRIBUTE_THRUST, ATTRIBUTE_MAX_VELOCITY, ATTRIBUTE_WARP_SPEED_MULTIPLIER, ATTRIBUTE_BASE_WARP_SPEED]
+                    .map(modifiedAttributeID => ({ modifiedAttributeID, operation: DOGMA_OP_POST_ASSIGNMENT,
+                    value: 0, stackingPenalized: false })),
+            ];
+        }
+        // The built-in warp drive unlocks the hull's authored speed.
+        intrinsicEntries.push({ modifiedAttributeID: ATTRIBUTE_WARP_SPEED_MULTIPLIER, operation: DOGMA_OP_POST_ASSIGNMENT,
+            value: authoredWarpSpeed, stackingPenalized: false }, { modifiedAttributeID: ATTRIBUTE_BASE_WARP_SPEED, operation: DOGMA_OP_POST_ASSIGNMENT,
+            value: authoredBaseWarpSpeed, stackingPenalized: false });
+    }
     const thrust = Math.max(0, toFiniteNumber(attributes && attributes[ATTRIBUTE_THRUST], 0));
     if (usesNativeThrustCap) {
         // Both native CreationDogmaItem implementations add effective thrust,
@@ -773,7 +809,7 @@ function resolveCreationFuelCapacity(shipItem, state, characterID, options = {})
     const onlineOverrides = options.onlineOverrides instanceof Map
         ? options.onlineOverrides
         : new Map();
-    const moduleItems = (state && Array.isArray(state.modules) ? state.modules : [])
+    const moduleItems = options.moduleItems ?? (state && Array.isArray(state.modules) ? state.modules : [])
         .map((module) => {
         const source = findItemById(toInt(module && module.itemID, 0));
         if (!source ||
@@ -795,10 +831,56 @@ function resolveCreationFuelCapacity(shipItem, state, characterID, options = {})
     })
         .filter(Boolean);
     const attributes = buildEffectiveItemAttributeMap(shipItem) || {};
-    applyModifierGroups(attributes, buildCreationShipAttributeModifierEntries(moduleItems));
+    applyModifierGroups(attributes, [...buildConvertedCreationModuleBaseEntries(shipItem), ...buildCreationShipAttributeModifierEntries(moduleItems)]);
     return Math.max(0, Math.floor(toFiniteNumber(attributes[ATTRIBUTE_FUEL_CAPACITY], 0)));
 }
-function resolveCreationCapacitorCapacity(state, characterID, options = {}) {
+function usesReflexCreationPowerParity(item) {
+    return supportsLegacyShipCreationFitting() && isReflexCreationFitting(item);
+}
+function getReflexCreationPowerState(item, characterID, state, options = {}) {
+    if (!usesReflexCreationPowerParity(item))
+        return null;
+    const moduleItems = options.moduleItems ?? buildCreationEffectiveModuleItems(item, characterID, state, options);
+    const grid = options.modulePowerGrid ?? sumCreationModulePowerGrid(moduleItems);
+    const shipResources = buildShipResourceState(characterID, item, {
+        fittedItems: [],
+        additionalAttributeModifierEntries: options.moduleModifierEntries ??
+            buildCreationShipAttributeModifierEntries(moduleItems),
+    });
+    let blackstartCapacity = 0;
+    let capacitorRechargeRate = 0;
+    for (const module of moduleItems) {
+        if (module.moduleState?.online !== true)
+            continue;
+        const attributes = buildEffectiveItemAttributeMap(module);
+        const effects = getTypeDogmaEffects(module.typeID);
+        if (!effects.has(EFFECT_CAPACITOR_CAPACITY_ADD_ONLINE) &&
+            !effects.has(EFFECT_CAPACITOR_CAPACITY_ADD_PASSIVE))
+            continue;
+        if (module.typeID === TYPE_BLACKSTART_CELL) {
+            blackstartCapacity += Math.max(0, toFiniteNumber(attributes[ATTRIBUTE_CAPACITOR_CAPACITY]));
+        }
+        else if (effects.has(EFFECT_CAPACITOR_BATTERY_ONLINE) ||
+            effects.has(EFFECT_CAPACITOR_CAPACITY_ADD_ONLINE)) {
+            capacitorRechargeRate += Math.max(0, toFiniteNumber(attributes[ATTRIBUTE_RECHARGE_RATE]));
+        }
+    }
+    const round = value => Number(value.toFixed(6));
+    return {
+        capacitorCapacity: Math.max(0, shipResources.capacitorCapacity),
+        powerOutput: round(grid.powerOutput),
+        powerLoad: round(grid.powerLoad),
+        blackstartCapacity: round(blackstartCapacity),
+        capacitorRechargeRate: round(capacitorRechargeRate),
+    };
+}
+function resolveCreationCapacitorCapacity(item, state, characterID, options = {}) {
+    const reflex = Object.hasOwn(options, "reflexPowerState")
+        ? options.reflexPowerState
+        : getReflexCreationPowerState(item, characterID, state, options);
+    if (reflex) {
+        return { blackstartCapacity: reflex.blackstartCapacity, capacitorCapacity: reflex.capacitorCapacity };
+    }
     const ownerID = toInt(characterID, 0);
     const poweredOff = state && state.poweredOff === true;
     const onlineOverrides = options.onlineOverrides instanceof Map
@@ -841,24 +923,30 @@ function resolveCreationCapacitorCapacity(state, characterID, options = {}) {
         capacitorCapacity,
     };
 }
-function transitionBlackstartCapacitorCapacity(shipItem, previousCapacityState, nextCapacityState) {
+function transitionCreationCapacitorCapacity(shipItem, previousCapacityState, nextCapacityState, liveCharge) {
     const previousBlackstartCapacity = Math.max(0, toFiniteNumber(previousCapacityState && previousCapacityState.blackstartCapacity, 0));
     const nextBlackstartCapacity = Math.max(0, toFiniteNumber(nextCapacityState && nextCapacityState.blackstartCapacity, 0));
     const previousCapacity = Math.max(0, toFiniteNumber(previousCapacityState && previousCapacityState.capacitorCapacity, 0));
     const nextCapacity = Math.max(0, toFiniteNumber(nextCapacityState && nextCapacityState.capacitorCapacity, 0));
-    if (previousBlackstartCapacity === nextBlackstartCapacity &&
-        (!usesFrontier3693609WireProfile({ compatibilityProfile: config.clientCompatibilityProfile,
-            clientBuild: config.clientBuild }) || previousCapacity === nextCapacity)) {
+    if (!Number.isFinite(liveCharge) && previousBlackstartCapacity === nextBlackstartCapacity && (previousCapacity === nextCapacity ||
+        (!usesReflexCreationPowerParity(shipItem) &&
+            !usesFrontier3693609WireProfile({ compatibilityProfile: config.clientCompatibilityProfile,
+                clientBuild: config.clientBuild })))) {
         return { item: shipItem, lostEnergy: 0 };
     }
     const previousRatio = Math.max(0, Math.min(1, toFiniteNumber(shipItem?.conditionState?.charge, 1)));
-    const previousEnergy = previousCapacity * previousRatio;
+    const previousEnergy = Number.isFinite(liveCharge)
+        ? Math.max(0, Math.min(previousCapacity, liveCharge))
+        : previousCapacity * previousRatio;
     // Capacity changes never mint capacitor energy. When a Blackstart Cell is
     // removed or offlined, any charge occupying the removed reserve is lost;
     // otherwise the absolute energy already stored by the remaining banks is
     // preserved instead of being rescaled with the old percentage.
     const nextEnergy = Math.min(previousEnergy, nextCapacity);
     const nextRatio = nextCapacity > 0 ? nextEnergy / nextCapacity : 0;
+    const lostEnergy = Math.max(0, previousEnergy - nextEnergy);
+    if (nextRatio === previousRatio)
+        return { item: shipItem, lostEnergy };
     return {
         item: {
             ...shipItem,
@@ -867,8 +955,30 @@ function transitionBlackstartCapacitorCapacity(shipItem, previousCapacityState, 
                 charge: Math.max(0, Math.min(1, nextRatio)),
             },
         },
-        lostEnergy: Math.max(0, previousEnergy - nextEnergy),
+        lostEnergy,
     };
+}
+function readLiveReflexCharge(session, item) {
+    if (!session?._space)
+        return undefined;
+    // Space recharge can advance between periodic persistence writes.
+    const snapshot = require("../../space/runtime").getShipAttributeSnapshot(session);
+    return snapshot?.itemID === item.itemID ? snapshot.attributes?.[ATTRIBUTE_CHARGE] : undefined;
+}
+function buildDockedReflexPowerEvents(session, characterID, beforeItem, afterItem, before, after, time) {
+    if (!session || session._space || !before || !after)
+        return [];
+    const previousCharge = before.capacitorCapacity * toFiniteNumber(beforeItem.conditionState?.charge, 1);
+    const nextCharge = after.capacitorCapacity * toFiniteNumber(afterItem.conditionState?.charge, 1);
+    const attributes = [
+        [ATTRIBUTE_POWER_OUTPUT, before.powerOutput, after.powerOutput],
+        [ATTRIBUTE_POWER_LOAD, before.powerLoad, after.powerLoad],
+        [ATTRIBUTE_RECHARGE_RATE, before.capacitorRechargeRate, after.capacitorRechargeRate],
+        [ATTRIBUTE_CAPACITOR_CAPACITY, before.capacitorCapacity, after.capacitorCapacity],
+        [ATTRIBUTE_CHARGE, Number(previousCharge.toFixed(6)), Number(nextCharge.toFixed(6))],
+    ];
+    return attributes.filter(([id, old, value]) => old !== value || (id === ATTRIBUTE_CHARGE && before.capacitorCapacity !== after.capacitorCapacity))
+        .map(([id, old, value]) => buildModuleAttributeChangeEvent(characterID, afterItem.itemID, id, value, old, time));
 }
 function trimCreationFuelToCapacity(shipItem, fuelCapacity) {
     const previousFuelCharge = getShipFuelCharge(shipItem);
@@ -1318,22 +1428,25 @@ function projectCreationModuleItems(item, state, sources) {
     return projected;
 }
 function commitCreationStateTransition(item, characterID, ensured, nextState, inventoryActions, session, event = {}) {
-    const beforeCpu = getCreationCpuState(ensured.data.item, characterID, ensured.data.state);
+    const shipItem = ensured.data.item;
+    const moduleProvidedCapabilities = usesConvertedCreationModuleCapabilities(shipItem);
+    const projectedSources = new Map();
+    for (const action of inventoryActions) {
+        if (action.fitToCreation !== true)
+            continue;
+        const source = findItemById(action.item.itemID) || action.item;
+        projectedSources.set(toInt(action.stateItemID, toInt(source.itemID, 0)), source);
+    }
+    const beforeCpu = getCreationCpuState(shipItem, characterID, ensured.data.state);
     if (supportsCreationCpuBudget(ensured.data.item)) {
-        const sources = new Map();
-        for (const action of inventoryActions) {
-            if (action.fitToCreation !== true)
-                continue;
-            const source = findItemById(action.item.itemID) || action.item;
-            sources.set(toInt(action.stateItemID, toInt(source.itemID, 0)), source);
-        }
-        const cpuFailure = getCreationCpuBudgetFailure(beforeCpu, getCreationCpuState(ensured.data.item, characterID, nextState, { projectedSources: sources }));
-        if (cpuFailure) {
+        const cpuFailure = getCreationCpuBudgetFailure(beforeCpu, getCreationCpuState(shipItem, characterID, nextState, { projectedSources }));
+        const budgetFailure = cpuFailure || getCreationPowerGridFailure(getEnforcedCreationPowerGrid(ensured.data.item, characterID, ensured.data.state), getEnforcedCreationPowerGrid(shipItem, characterID, nextState, { projectedSources }));
+        if (budgetFailure) {
             return {
                 success: false,
                 diagnostics: [buildDiagnostic("invalid_post_commit_state", null, {
-                        reason: cpuFailure.errorMsg,
-                        ...cpuFailure.data,
+                        reason: budgetFailure.errorMsg,
+                        ...budgetFailure.data,
                     })],
             };
         }
@@ -1348,6 +1461,10 @@ function commitCreationStateTransition(item, characterID, ensured, nextState, in
         capacityItemIDMap.set(toInt(action.stateItemID, toInt(action.item && action.item.itemID, 0)), toInt(action.item && action.item.itemID, 0));
     }
     const nextCapacityState = remapCreationStateItemIDs(nextState, capacityItemIDMap) || nextState;
+    const projectedModules = moduleProvidedCapabilities
+        ? buildCreationEffectiveModuleItems(shipItem, characterID, nextState, {
+            moduleItemsByID: projectCreationModuleItems(shipItem, nextState, projectedSources),
+        }) : undefined;
     const installOnlineOverrides = new Map();
     for (const action of Array.isArray(inventoryActions) ? inventoryActions : []) {
         if (action.fitToCreation === true &&
@@ -1357,9 +1474,41 @@ function commitCreationStateTransition(item, characterID, ensured, nextState, in
         }
     }
     const previousFuelCapacity = resolveCreationFuelCapacity(ensured.data.item, ensured.data.state, characterID);
-    const nextFuelCapacity = resolveCreationFuelCapacity(ensured.data.item, nextCapacityState, characterID, { onlineOverrides: installOnlineOverrides });
-    const previousCapacitorCapacity = resolveCreationCapacitorCapacity(ensured.data.state, characterID);
-    const nextCapacitorCapacity = resolveCreationCapacitorCapacity(nextCapacityState, characterID, { onlineOverrides: installOnlineOverrides });
+    const nextFuelCapacity = resolveCreationFuelCapacity(ensured.data.item, nextCapacityState, characterID, { onlineOverrides: installOnlineOverrides, moduleItems: projectedModules });
+    if (moduleProvidedCapabilities) {
+        let shortage = null;
+        const fuelUsed = getShipFuelCharge(shipItem);
+        if (nextFuelCapacity < previousFuelCapacity && fuelUsed > nextFuelCapacity + 1e-6) {
+            shortage = { reason: "CREATION_FUEL_CAPACITY_EXCEEDED", required: fuelUsed, capacity: nextFuelCapacity };
+        }
+        const previousCargo = getCreationStateCapacities(shipItem, characterID, ensured.data.state).cargoCapacity;
+        const nextCargo = buildShipResourceState(characterID, shipItem, {
+            fittedItems: [],
+            additionalAttributeModifierEntries: buildCreationShipAttributeModifierEntries(projectedModules),
+        }).cargoCapacity;
+        const currentCargoUsed = listContainerItems(characterID, shipItem.itemID, ITEM_FLAGS.CARGO_HOLD)
+            .reduce((total, row) => total + getInventoryItemUnitVolume(row) * row.stacksize, 0);
+        const cargoDelta = inventoryActions.reduce((total, action) => {
+            const leaving = action.item.locationID === shipItem.itemID && action.item.flagID === ITEM_FLAGS.CARGO_HOLD;
+            const arriving = action.locationID === shipItem.itemID && action.flagID === ITEM_FLAGS.CARGO_HOLD;
+            return total + (Number(arriving) - Number(leaving)) * getInventoryItemUnitVolume(action.item);
+        }, 0);
+        const nextCargoUsed = Math.max(0, currentCargoUsed + cargoDelta);
+        if (!shortage && (nextCargo < previousCargo || cargoDelta > 0) && nextCargoUsed > nextCargo + 1e-6) {
+            shortage = { reason: "CREATION_CARGO_CAPACITY_EXCEEDED", required: nextCargoUsed, capacity: nextCargo };
+        }
+        if (shortage)
+            return {
+                success: false,
+                diagnostics: [buildDiagnostic("invalid_post_commit_state", null, shortage)],
+            };
+    }
+    const nextPowerOptions = { onlineOverrides: installOnlineOverrides };
+    const previousReflexPower = getReflexCreationPowerState(ensured.data.item, characterID, ensured.data.state);
+    const nextReflexPower = getReflexCreationPowerState(ensured.data.item, characterID, nextCapacityState, nextPowerOptions);
+    const liveReflexCharge = previousReflexPower ? readLiveReflexCharge(session, ensured.data.item) : undefined;
+    const previousCapacitorCapacity = resolveCreationCapacitorCapacity(ensured.data.item, ensured.data.state, characterID, { reflexPowerState: previousReflexPower });
+    const nextCapacitorCapacity = resolveCreationCapacitorCapacity(ensured.data.item, nextCapacityState, characterID, { ...nextPowerOptions, reflexPowerState: nextReflexPower });
     const fuelCapacityDecreased = nextFuelCapacity < previousFuelCapacity;
     let voidedFuel = 0;
     let voidedBlackstartEnergy = 0;
@@ -1420,7 +1569,7 @@ function commitCreationStateTransition(item, characterID, ensured, nextState, in
             moveStateItemIDs.push(stateItemID);
         }
         else {
-            const voidSealedFuel = toInt(currentSource.typeID, 0) === TYPE_FUEL_BLISTER
+            const voidSealedFuel = !moduleProvidedCapabilities && toInt(currentSource.typeID, 0) === TYPE_FUEL_BLISTER
                 ? {
                     updateMovedItem(movedItem) {
                         return {
@@ -1460,7 +1609,7 @@ function commitCreationStateTransition(item, characterID, ensured, nextState, in
             ? trimCreationFuelToCapacity(currentItem, nextFuelCapacity)
             : { item: currentItem, voidedFuel: 0 };
         voidedFuel = fuelResult.voidedFuel;
-        const capacitorResult = transitionBlackstartCapacitorCapacity(fuelResult.item, previousCapacitorCapacity, nextCapacitorCapacity);
+        const capacitorResult = transitionCreationCapacitorCapacity(fuelResult.item, previousCapacitorCapacity, nextCapacitorCapacity, liveReflexCharge);
         voidedBlackstartEnergy = capacitorResult.lostEnergy;
         return {
             ...capacitorResult.item,
@@ -1484,6 +1633,7 @@ function commitCreationStateTransition(item, characterID, ensured, nextState, in
             ? session._space.simFileTime : currentFileTime();
         const events = buildCreationEffectiveOnlineEvents(characterID, item.itemID, beforeOnline, snapshotCreationEffectiveOnline(commitResult.data.item, characterID, committedState), serverTime);
         events.push(...buildCreationCpuAttributeEvents(characterID, item.itemID, beforeCpu, getCreationCpuState(commitResult.data.item, characterID, committedState), serverTime));
+        events.push(...buildDockedReflexPowerEvents(session, characterID, ensured.data.item, commitResult.data.item, previousReflexPower, nextReflexPower, serverTime));
         if (events.length > 0)
             sendOnMultiEvent(session, events, serverTime);
     }
@@ -1670,14 +1820,20 @@ function setCreationPowerState(item, characterID, poweredOff, session = null) {
     const beforeCpu = changedPower ? getCreationCpuState(ensured.data.item, characterID, ensured.data.state) : null;
     const afterCpu = changedPower ? getCreationCpuState(ensured.data.item, characterID, state) : null;
     if (changedPower && !state.poweredOff) {
-        const cpuFailure = getCreationCpuBudgetFailure(null, afterCpu);
-        if (cpuFailure)
-            return cpuFailure;
+        const budgetFailure = getCreationCpuBudgetFailure(null, afterCpu) || getCreationPowerGridFailure(null, getEnforcedCreationPowerGrid(ensured.data.item, characterID, state));
+        if (budgetFailure)
+            return budgetFailure;
     }
-    const updateResult = updateShipItem(item.itemID, (currentItem) => ({
-        ...currentItem,
-        customInfo: customInfoWithCreationState(currentItem, state),
-    }));
+    const beforeReflexPower = getReflexCreationPowerState(ensured.data.item, characterID, ensured.data.state);
+    const afterReflexPower = beforeReflexPower && changedPower
+        ? getReflexCreationPowerState(ensured.data.item, characterID, state) : beforeReflexPower;
+    const liveReflexCharge = beforeReflexPower ? readLiveReflexCharge(session, ensured.data.item) : undefined;
+    const updateResult = updateShipItem(item.itemID, (currentItem) => {
+        const next = beforeReflexPower && afterReflexPower
+            ? transitionCreationCapacitorCapacity(currentItem, beforeReflexPower, afterReflexPower, liveReflexCharge).item
+            : currentItem;
+        return { ...next, customInfo: customInfoWithCreationState(next, state) };
+    });
     if (!updateResult.success) {
         return updateResult;
     }
@@ -1687,6 +1843,7 @@ function setCreationPowerState(item, characterID, poweredOff, session = null) {
                 ? session._space.simFileTime : currentFileTime();
             const events = buildCreationEffectiveOnlineEvents(characterID, item.itemID, beforeOnline, snapshotCreationEffectiveOnline(updateResult.data, characterID, state), serverTime);
             events.push(...buildCreationCpuAttributeEvents(characterID, item.itemID, beforeCpu, afterCpu, serverTime));
+            events.push(...buildDockedReflexPowerEvents(session, characterID, ensured.data.item, updateResult.data, beforeReflexPower, afterReflexPower, serverTime));
             if (events.length > 0)
                 sendOnMultiEvent(session, events, serverTime);
         }
@@ -1875,6 +2032,64 @@ function getCreationCpuBudgetFailure(before, after) {
         ? { success: false, errorMsg: CREATION_CPU_BUDGET_EXCEEDED, data: after }
         : null;
 }
+function getCreationModulePowerGrid(attributes, effects) {
+    return {
+        powerOutput: effects.has(EFFECT_POWER_OUTPUT_ADD_ONLINE)
+            ? Math.max(0, toFiniteNumber(attributes[ATTRIBUTE_POWER_OUTPUT], 0)) : 0,
+        powerLoad: effects.has(CREATION_ONLINE_EFFECT_ID) || effects.has(EFFECT_PROCESS_POWER_ADD_ONLINE)
+            ? Math.max(0, toFiniteNumber(attributes[ATTRIBUTE_MODULE_POWER_NEED], 0)) : 0,
+    };
+}
+function sumCreationModulePowerGrid(moduleItems) {
+    let powerOutput = 0;
+    let powerLoad = 0;
+    for (const module of moduleItems) {
+        if (module.moduleState?.online !== true)
+            continue;
+        const grid = getCreationModulePowerGrid(buildEffectiveItemAttributeMap(module), getTypeDogmaEffects(module.typeID));
+        powerOutput += grid.powerOutput;
+        powerLoad += grid.powerLoad;
+    }
+    return { powerOutput, powerLoad, powerShortfall: Math.max(0, powerLoad - powerOutput) };
+}
+function getEnforcedCreationPowerGrid(item, characterID, state, options = {}) {
+    const moduleProvidedCapabilities = usesConvertedCreationModuleCapabilities(item);
+    const upgrade = getOptionalInputUpgrade3712181();
+    if (!state || (!moduleProvidedCapabilities && !state.modules.some(module => module.typeID === upgrade?.typeID)))
+        return null;
+    const moduleItems = options.moduleItems || buildCreationEffectiveModuleItems(item, characterID, state, {
+        ...options,
+        moduleItemsByID: options.projectedSources
+            ? projectCreationModuleItems(item, state, options.projectedSources) : options.moduleItemsByID,
+    });
+    return moduleProvidedCapabilities || moduleItems.some(module => module.typeID === upgrade?.typeID && module.moduleState.online === true)
+        ? sumCreationModulePowerGrid(moduleItems) : null;
+}
+function getCreationPowerGridFailure(before, after) {
+    return after && after.powerShortfall > (before?.powerShortfall ?? 0) + CPU_BUDGET_TOLERANCE
+        ? { success: false, errorMsg: "CREATION_POWER_GRID_BUDGET_EXCEEDED", data: after } : null;
+}
+function readCreationOptionalInputModuleIDs(item, characterID) {
+    const upgrade = getOptionalInputUpgrade3712181();
+    if (!upgrade || Number(item?.ownerID) !== Number(characterID) || !supportsCreationCpuBudget(item))
+        return [];
+    const state = readCreationState(item);
+    if (!state || state.poweredOff || !state.modules.some(module => module.typeID === upgrade.typeID))
+        return [];
+    const template = getCreationTemplateForItem(item);
+    if (!template || validateCreationLayout(state, template).length > 0)
+        return [];
+    const moduleItems = buildCreationEffectiveModuleItems(item, characterID, state);
+    const installed = moduleItems.filter(module => module.typeID === upgrade.typeID && module.categoryID === 7 &&
+        module.singleton === 1 && module.stacksize === 1 && module.chemistryVariant == null && module.moduleState.online === true &&
+        findItemById(module.itemID)?.moduleState?.online === true);
+    if (!installed.length)
+        return [];
+    if (getCreationCpuBudgetFailure(null, getCreationCpuState(item, characterID, state, { moduleItems })) ||
+        getCreationPowerGridFailure(null, getEnforcedCreationPowerGrid(item, characterID, state, { moduleItems })))
+        return [];
+    return installed.map(module => module.itemID).sort((a, b) => a - b);
+}
 function buildCreationCpuAttributeEvents(characterID, creationID, before, after, serverTime) {
     if (!before || !after)
         return [];
@@ -1892,14 +2107,20 @@ function snapshotCreationEffectiveOnline(item, characterID, state) {
         .filter(module => getTypeDogmaEffects(module.typeID).has(CREATION_ONLINE_EFFECT_ID))
         .map(module => [module.itemID, module.moduleState.online === true]));
 }
+function buildCreationModuleOnlineEvents(characterID, creationID, moduleID, previousOnline, online, serverTime) {
+    const onlineValue = online ? 1 : 0;
+    return [
+        buildModuleAttributeChangeEvent(characterID, moduleID, ATTRIBUTE_IS_ONLINE, onlineValue, previousOnline ? 1 : 0, serverTime),
+        buildGodmaShipEffectEvent(moduleID, characterID, creationID, CREATION_ONLINE_EFFECT_ID, serverTime, { isStart: onlineValue, shouldStart: onlineValue }),
+    ];
+}
 function buildCreationEffectiveOnlineEvents(characterID, creationID, before, after, serverTime) {
     const events = [];
     for (const [moduleID, online] of after) {
         const previous = before.get(moduleID);
         if (typeof previous !== "boolean" || online === previous)
             continue;
-        events.push(buildModuleAttributeChangeEvent(characterID, moduleID, ATTRIBUTE_IS_ONLINE, online ? 1 : 0, previous ? 1 : 0, serverTime));
-        events.push(buildGodmaShipEffectEvent(moduleID, characterID, creationID, CREATION_ONLINE_EFFECT_ID, serverTime, { isStart: online ? 1 : 0, shouldStart: online ? 1 : 0 }));
+        events.push(...buildCreationModuleOnlineEvents(characterID, creationID, moduleID, previous, online, serverTime));
     }
     return events;
 }
@@ -1910,18 +2131,27 @@ function getCreationDogmaContext(item, characterID) {
     }
     const moduleItems = buildCreationEffectiveModuleItems(ensured.data.item, characterID, ensured.data.state);
     const moduleModifierEntries = buildCreationShipAttributeModifierEntries(moduleItems);
+    const moduleProvidedCapabilities = usesConvertedCreationModuleCapabilities(ensured.data.item);
+    const modulePowerGrid = moduleProvidedCapabilities ? sumCreationModulePowerGrid(moduleItems) : null;
     return {
         success: true,
         data: {
             ...ensured.data,
             moduleItems,
+            moduleProvidedCapabilities,
+            modulePowerGrid,
+            reflexPowerState: getReflexCreationPowerState(ensured.data.item, characterID, ensured.data.state, {
+                moduleItems,
+                moduleModifierEntries,
+                modulePowerGrid,
+            }),
             cpuState: getCreationCpuState(ensured.data.item, characterID, ensured.data.state, {
                 moduleItems,
                 moduleModifierEntries,
             }),
             shipAttributeModifierEntries: [
                 ...moduleModifierEntries,
-                ...buildCreationIntrinsicShipAttributeModifierEntries(ensured.data.item, moduleItems, { moduleModifierEntries }),
+                ...buildCreationIntrinsicShipAttributeModifierEntries(ensured.data.item, moduleItems, { moduleModifierEntries, modulePowerGrid }),
             ],
         },
     };
@@ -1967,7 +2197,7 @@ function getCreationStateCapacities(item, characterID, rawState) {
     });
     return {
         cargoCapacity: Math.max(0, toFiniteNumber(resourceState && resourceState.cargoCapacity, 0)),
-        capacitorCapacity: resolveCreationCapacitorCapacity(state, ownerID),
+        capacitorCapacity: resolveCreationCapacitorCapacity(shipItem, state, ownerID, { moduleItems }),
         fuelCapacity: resolveCreationFuelCapacity(shipItem, state, ownerID),
     };
 }
@@ -1998,52 +2228,73 @@ function setCreationModuleOnlineState(item, characterID, moduleItemID, online, s
         require("./digitalChemistry3712181Hardpoints").cycleControllerHasExecutingJob(moduleItem)) {
         return { success: false, errorMsg: "CHEMISTRY_HARDPOINT_JOB_ACTIVE" };
     }
+    const expectedItemMutationVersion = getItemMutationVersion();
     const beforeEffectiveOnline = usesNativeCreationPowerModel()
         ? snapshotCreationEffectiveOnline(ensured.data.item, characterID, ensured.data.state) : null;
     let beforeCpu = null;
     let afterCpu = null;
     if (previousOnline !== nextOnline && supportsCreationCpuBudget(ensured.data.item)) {
         const state = ensured.data.state;
+        const onlineOverrides = new Map([[numericModuleItemID, nextOnline]]);
         beforeCpu = getCreationCpuState(ensured.data.item, characterID, state);
-        afterCpu = getCreationCpuState(ensured.data.item, characterID, state, {
-            onlineOverrides: new Map([[numericModuleItemID, nextOnline]]),
-        });
-        const cpuFailure = getCreationCpuBudgetFailure(beforeCpu, afterCpu);
-        if (cpuFailure)
-            return cpuFailure;
+        afterCpu = getCreationCpuState(ensured.data.item, characterID, state, { onlineOverrides });
+        const budgetFailure = getCreationCpuBudgetFailure(beforeCpu, afterCpu) || getCreationPowerGridFailure(getEnforcedCreationPowerGrid(ensured.data.item, characterID, state), getEnforcedCreationPowerGrid(ensured.data.item, characterID, state, { onlineOverrides }));
+        if (budgetFailure)
+            return budgetFailure;
     }
-    const previousCapacitorCapacity = resolveCreationCapacitorCapacity(ensured.data.state, characterID, { onlineOverrides: new Map([[numericModuleItemID, previousOnline]]) });
-    const nextCapacitorCapacity = resolveCreationCapacitorCapacity(ensured.data.state, characterID, { onlineOverrides: new Map([[numericModuleItemID, nextOnline]]) });
+    const previousPowerOptions = { onlineOverrides: new Map([[numericModuleItemID, previousOnline]]) };
+    const nextPowerOptions = { onlineOverrides: new Map([[numericModuleItemID, nextOnline]]) };
+    const beforeReflexPower = getReflexCreationPowerState(ensured.data.item, characterID, ensured.data.state, previousPowerOptions);
+    const afterReflexPower = beforeReflexPower
+        ? getReflexCreationPowerState(ensured.data.item, characterID, ensured.data.state, nextPowerOptions) : null;
+    const liveReflexCharge = beforeReflexPower ? readLiveReflexCharge(session, ensured.data.item) : undefined;
+    const previousCapacitorCapacity = resolveCreationCapacitorCapacity(ensured.data.item, ensured.data.state, characterID, { ...previousPowerOptions, reflexPowerState: beforeReflexPower });
+    const nextCapacitorCapacity = resolveCreationCapacitorCapacity(ensured.data.item, ensured.data.state, characterID, { ...nextPowerOptions, reflexPowerState: afterReflexPower });
     const fuelTransition = previousOnline !== nextOnline
         ? stageFuelBlisterTransition(ensured.data.item, ensured.data.state, characterID, moduleItem, nextOnline)
         : { success: true, shipItem: ensured.data.item, moduleStatePatch: {} };
-    const capacitorTransition = transitionBlackstartCapacitorCapacity(fuelTransition.shipItem, previousCapacitorCapacity, nextCapacitorCapacity);
+    const capacitorTransition = transitionCreationCapacitorCapacity(fuelTransition.shipItem, previousCapacitorCapacity, nextCapacitorCapacity, liveReflexCharge);
     const transitionedShipItem = capacitorTransition.item;
     const shipFuelChanged = fuelTransition.shipItem !== ensured.data.item;
     const shipCapacitorChanged = transitionedShipItem !== fuelTransition.shipItem;
     const shipStateChanged = shipFuelChanged || shipCapacitorChanged;
-    let shipFuelUpdate = null;
-    if (shipStateChanged) {
-        shipFuelUpdate = updateShipItem(item.itemID, transitionedShipItem);
-        if (!shipFuelUpdate.success) {
-            return shipFuelUpdate;
-        }
+    const buildModuleState = currentItem => ({
+        ...(currentItem.moduleState || {}),
+        ...(fuelTransition.moduleStatePatch || {}),
+        ...(!previousOnline && nextOnline
+            ? require("./digitalChemistry3712181EmSignature").cycleControllerModulePowerOnPatch(currentItem) : {}),
+        online: nextOnline,
+    });
+    let updatedModule;
+    if (beforeReflexPower && shipStateChanged) {
+        // Both rows determine the saved absolute charge after a capacity change.
+        const result = applyInventoryTransactionWithAtomicRows({
+            characterID,
+            expectedItemMutationVersion,
+            itemUpdates: [
+                { itemID: item.itemID, changes: { conditionState: transitionedShipItem.conditionState } },
+                { itemID: numericModuleItemID, changes: { moduleState: buildModuleState(moduleItem) } },
+            ],
+        });
+        if (!result.success)
+            return result;
+        updatedModule = result.data.changes.find(change => change.item?.itemID === numericModuleItemID).item;
     }
-    const updateResult = updateInventoryItem(numericModuleItemID, (currentItem) => ({
-        ...currentItem,
-        moduleState: {
-            ...(currentItem.moduleState || {}),
-            ...(fuelTransition.moduleStatePatch || {}),
-            ...(!previousOnline && nextOnline
-                ? require("./digitalChemistry3712181EmSignature").cycleControllerModulePowerOnPatch(currentItem) : {}),
-            online: nextOnline,
-        },
-    }));
-    if (!updateResult.success) {
+    else {
         if (shipStateChanged) {
-            updateShipItem(item.itemID, ensured.data.item);
+            const shipUpdate = updateShipItem(item.itemID, transitionedShipItem);
+            if (!shipUpdate.success)
+                return shipUpdate;
         }
-        return updateResult;
+        const result = updateInventoryItem(numericModuleItemID, currentItem => ({
+            ...currentItem, moduleState: buildModuleState(currentItem),
+        }));
+        if (!result.success) {
+            if (shipStateChanged)
+                updateShipItem(item.itemID, ensured.data.item);
+            return result;
+        }
+        updatedModule = result.data;
     }
     const serverTime = (session &&
         session._space &&
@@ -2054,11 +2305,9 @@ function setCreationModuleOnlineState(item, characterID, moduleItemID, online, s
         // rather than exposing their internally enabled but unpowered state.
         const subEvents = beforeEffectiveOnline
             ? buildCreationEffectiveOnlineEvents(characterID, item.itemID, beforeEffectiveOnline, snapshotCreationEffectiveOnline(ensured.data.item, characterID, ensured.data.state), serverTime)
-            : [buildModuleAttributeChangeEvent(characterID, numericModuleItemID, ATTRIBUTE_IS_ONLINE, nextOnline ? 1 : 0, previousOnline ? 1 : 0, serverTime), buildGodmaShipEffectEvent(numericModuleItemID, characterID, item.itemID, CREATION_ONLINE_EFFECT_ID, serverTime, {
-                    isStart: nextOnline ? 1 : 0,
-                    shouldStart: nextOnline ? 1 : 0,
-                })];
+            : buildCreationModuleOnlineEvents(characterID, item.itemID, numericModuleItemID, previousOnline, nextOnline, serverTime);
         subEvents.push(...buildCreationCpuAttributeEvents(characterID, item.itemID, beforeCpu, afterCpu, serverTime));
+        subEvents.push(...buildDockedReflexPowerEvents(session, characterID, ensured.data.item, transitionedShipItem, beforeReflexPower, afterReflexPower, serverTime));
         if (toInt(moduleItem.typeID, 0) === TYPE_FUEL_BLISTER) {
             subEvents.push(buildModuleAttributeChangeEvent(characterID, numericModuleItemID, ATTRIBUTE_RESERVE_FUEL_CHARGE, toFiniteNumber(fuelTransition.moduleStatePatch &&
                 fuelTransition.moduleStatePatch.reserveFuelCharge, toFiniteNumber(moduleItem.moduleState && moduleItem.moduleState.reserveFuelCharge, 0)), toFiniteNumber(moduleItem.moduleState && moduleItem.moduleState.reserveFuelCharge, 0), serverTime));
@@ -2077,10 +2326,17 @@ function setCreationModuleOnlineState(item, characterID, moduleItemID, online, s
             nextOnline,
         });
     }
+    else if (nextOnline && beforeEffectiveOnline) {
+        // Set Online can also recover the native client's cached effect state.
+        const effectiveOnline = beforeEffectiveOnline.get(numericModuleItemID);
+        if (typeof effectiveOnline === "boolean") {
+            sendOnMultiEvent(session, buildCreationModuleOnlineEvents(characterID, item.itemID, numericModuleItemID, effectiveOnline, effectiveOnline, serverTime), serverTime);
+        }
+    }
     return {
         success: true,
         data: {
-            item: updateResult.data,
+            item: updatedModule,
             previousOnline,
             nextOnline,
             voidedBlackstartEnergy: capacitorTransition.lostEnergy,
@@ -2099,6 +2355,7 @@ module.exports = {
     buildCreationSeedPlan,
     buildCreationSeedGrants,
     buildSeededCreationState,
+    buildConvertedCreationModuleBaseEntries,
     customInfoWithCreationState,
     buildCreationIntrinsicShipAttributeModifierEntries,
     buildCreationShipAttributeModifierEntries,
@@ -2109,16 +2366,19 @@ module.exports = {
     getCreationCpuBudgetFailure,
     getCreationCpuState,
     getCreationDogmaContext,
+    getCreationModulePowerGrid,
     getAttachedExteriorParents,
     resolveMountedLegacyCreationTurret,
     getCreationStateCapacities,
     getCreationModuleAbilities,
     isCreationModuleOnline,
     normalizeCreationState,
+    readCreationOptionalInputModuleIDs,
     readCreationState,
     remapCreationStateItemIDs,
     subscribeCreationStateChanges,
     syncInventoryChangesForSession,
+    usesConvertedCreationModuleCapabilities,
     setCreationModuleOnlineState,
     setCreationPowerState,
     stageCreationChanges,

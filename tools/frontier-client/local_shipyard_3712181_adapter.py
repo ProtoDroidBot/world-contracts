@@ -75,7 +75,8 @@ def _evejs_assembly_build_catalog(manager, active_session):
                 and isinstance(cost, dict) and cost
                 and all(type(material) is int and material > 0 and type(quantity) is int and quantity > 0
                         for material, quantity in cost.items())):
-            catalog[type_id] = (site_id, dict(cost))
+            hybrid = site_id > 0 and row.get("uses_network_node_placement_mode") is True
+            catalog[type_id] = (site_id, dict(cost), hybrid)
     for type_id in denied_type_ids:
         catalog.pop(type_id, None)
     return catalog, denied_type_ids
@@ -104,28 +105,72 @@ def _evejs_add_assembly_build_tabs(selection_container):
 
 def _evejs_build_catalog_overrides(namespace, catalog):
     native_sites = namespace["get_assembly_site_type_ids_dict"]
-    native_cost = namespace["get_construction_cost"]
     native_entry = namespace["BuildEntryController"]
-    costs = {site_id or type_id: cost for type_id, (site_id, cost) in catalog.items()}
-    costs.update({type_id: cost for type_id, (_, cost) in catalog.items()})
 
     def sites(site_type_ids):
         # Direct rows use the completed type as a private lookup key in the native
         # enumeration. The resulting card always has a null site for direct placement.
         return {**native_sites(site_type_ids),
-                **{type_id: site_id or type_id for type_id, (site_id, _) in catalog.items()}}
-
-    def cost(type_id):
-        return dict(costs[type_id]) if type_id in costs else native_cost(type_id)
+                **{type_id: definition[0] or type_id for type_id, definition in catalog.items()}}
 
     def entry(**fields):
         definition = catalog.get(fields["type_id"])
         if definition:
-            fields["site_type_id"] = definition[0] or None
+            site_id, cost, hybrid = definition
+            fields["site_type_id"] = site_id or None
+            fields["required_materials"] = dict(cost)
+            result = native_entry(**fields)
+            if hybrid:
+                result._evejs_network_node_placement = True
+            return result
         return native_entry(**fields)
 
-    return {"get_assembly_site_type_ids_dict": sites, "get_construction_cost": cost,
-            "BuildEntryController": entry}
+    return {"get_assembly_site_type_ids_dict": sites, "BuildEntryController": entry}
+
+
+def _evejs_install_hybrid_build_cost_label(info_panel):
+    original = info_panel._get_cost_label_text
+
+    def cost_label(self):
+        if getattr(self._controller, "_evejs_network_node_placement", False):
+            # The card precedes the choice of actual placement coordinates.
+            return "Build or Placement Cost"
+        return original(self)
+
+    info_panel._get_cost_label_text = cost_label
+
+
+def _evejs_install_hybrid_node_preview(deployment_entity, context):
+    original = deployment_entity._get_advisory_conflict
+    namespace = original.__globals__
+    native_validate = namespace["placement_rules"].validate_position
+    node_type = namespace["inv_const"].typeNetworkNode
+
+    def validate_position(candidate_position, nearby_bases, **kwargs):
+        def eligible_owned_node(cr_data):
+            activation = getattr(cr_data, "component_activate", None)
+            return (getattr(cr_data, "ownerID", None) == context.character_id
+                    and getattr(cr_data, "assembly_status", None) != 5
+                    and not (activation and activation[1]))
+
+        # The server uses these Nodes to select direct placement or a site.
+        # Native stargate, foreign-base and separate geometry checks still run.
+        other_bases = tuple(base for base in nearby_bases if not eligible_owned_node(base[1]))
+        return native_validate(candidate_position, other_bases, **kwargs)
+
+    scoped = _evejs_shipyard_function(
+        original.__code__,
+        dict(namespace, placement_rules=_evejs_shipyard_record(validate_position=validate_position)),
+        original.__name__, original.__defaults__, original.__closure__,
+    )
+
+    def advisory(self, type_id, candidate_position, ballpark):
+        if (type_id == node_type and type_id in context.type_ids and context.session is not None
+                and context.character_id == getattr(context.session, "charid", None)):
+            return scoped(self, type_id, candidate_position, ballpark)
+        return original(self, type_id, candidate_position, ballpark)
+
+    deployment_entity._get_advisory_conflict = advisory
 
 
 def _evejs_install_assembly_build_claims(browse, namespace):
@@ -198,10 +243,21 @@ def _evejs_shipyard_recipe(source, is_v1):
 def _evejs_install_shipyard_build_menu(namespace):
     browse = namespace["BrowseViewMode"]
     original = browse._initialize_build_entries
+    hybrid_context = _evejs_shipyard_record(session=None, character_id=None, type_ids=frozenset())
     _evejs_install_assembly_build_claims(browse, namespace)
     selection_container = namespace.get("BuildModeSelectionContainer")
     if selection_container is not None:
         _evejs_add_assembly_build_tabs(selection_container)
+    try:
+        from frontier.base_building.client.build.browse_mode.build_card import BuildInfoPanel
+        _evejs_install_hybrid_build_cost_label(BuildInfoPanel)
+    except (AttributeError, ImportError):
+        pass
+    try:
+        from frontier.base_building.client.build.placement_mode.entity import DeploymentEntity
+        _evejs_install_hybrid_node_preview(DeploymentEntity, hybrid_context)
+    except (AttributeError, ImportError, KeyError):
+        pass
 
     def initialize(self):
         if self._build_entries:
@@ -216,6 +272,9 @@ def _evejs_install_shipyard_build_menu(namespace):
         else:
             catalog, denied_type_ids = build_catalog
             enabled_type_ids = set(catalog)
+        hybrid_context.session = self._session
+        hybrid_context.character_id = self._session.charid
+        hybrid_context.type_ids = frozenset(type_id for type_id, (_, _, hybrid) in catalog.items() if hybrid)
         self._evejs_assembly_build_approved = enabled_type_ids if build_catalog is not None else ()
         if not enabled_type_ids and not denied_type_ids:
             return original(self)

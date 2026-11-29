@@ -2,6 +2,7 @@ import assert = require("node:assert/strict");
 import test = require("node:test");
 
 const database = require("../src/gameStore");
+const config = require("../src/config");
 const store = require("../src/services/frontier/smartAssemblyConstructionTemplateStore");
 const runtime = require("../src/services/frontier/smartAssemblyConstructionTemplateRuntime");
 const deployment = require("../src/services/frontier/deploymentRuntime");
@@ -32,6 +33,12 @@ function isolatedTables(t) {
     }
     database.flushTablesSync(TABLES);
   });
+}
+
+function useClientBuild(t, clientBuild) {
+  const previousBuild = config.clientBuild;
+  config.clientBuild = clientBuild;
+  t.after(() => { config.clientBuild = previousBuild; });
 }
 
 function templatePayload(name = "Forward refuge") {
@@ -142,7 +149,8 @@ test("Construction Template plans persist queued site-capacity state across read
   assert.equal(runtime._testing.derivePlanStatus(restored), "queued-site-capacity");
 });
 
-test("Smart Assembly protocol exposes Construction Template terminology and actor parity", () => {
+test("Smart Assembly protocol exposes Construction Template terminology and actor parity", (t) => {
+  useClientBuild(t, 3693609);
   const service = new SmartAssemblyService();
   const protocol = unwrapMarshalValue(service.Handle_get_construction_template_protocol());
   assert.equal(protocol.artifact_name, "Construction Template");
@@ -157,6 +165,7 @@ test("Smart Assembly protocol exposes Construction Template terminology and acto
 });
 
 test("directAssembly accepts Network Nodes and rejects non-exempt Smart Assemblies", (t) => {
+  useClientBuild(t, 3693609);
   t.mock.method(deployment, "listAssemblyDefinitions", () => [
     { assemblyTypeID: 88092, constructionSiteTypeID: 0 },
     { assemblyTypeID: 88082, constructionSiteTypeID: 91715 },
@@ -188,6 +197,46 @@ test("directAssembly accepts Network Nodes and rejects non-exempt Smart Assembli
   assert.equal(normalized.success, false);
   assert.ok(normalized.diagnostics.some((entry) =>
     entry.code === "DIRECT_ASSEMBLY_PORTABLE_ONLY"));
+});
+
+test("3712181 applies the Network Node radius policy to saved placement modes", (t) => {
+  useClientBuild(t, 3712181);
+  isolatedTables(t);
+  t.mock.method(deployment, "listAssemblyDefinitions", () => [
+    { assemblyTypeID: 88092, constructionSiteTypeID: 91713 },
+    { assemblyTypeID: 87162, constructionSiteTypeID: 91753 },
+    { assemblyTypeID: 87033, constructionSiteTypeID: 91713 },
+  ]);
+  const payload = templatePayload();
+  payload.nodes[0].placementMode = "directAssembly";
+  payload.executionOrder.push("test-assembly");
+  payload.nodes.push({
+    ...payload.nodes[1], nodeID: "test-assembly", assemblyTypeID: 87033, placementMode: "directAssembly",
+    relativePosition: { x: 10_000, y: 0, z: 0 },
+  });
+  const saved = store.createConstructionTemplate(PLAYER, payload, {
+    templateID: "old-direct-template",
+  });
+  assert.equal(saved.success, true, saved.errorMsg);
+
+  const normalized = runtime.normalizeConstructionTemplate(payload);
+  assert.equal(normalized.success, true, JSON.stringify(normalized.diagnostics));
+  const expectedModes = { anchor: "auto", turret: "auto", "test-assembly": "constructionSite" };
+  assert.deepEqual(Object.fromEntries(normalized.data.nodes.map((node) => [node.nodeID, node.placementMode])),
+    expectedModes);
+  const compiled = runtime.compileConstructionTemplateGeometry(PLAYER, "old-direct-template", {
+    position: { x: 0, y: 0, z: 0 },
+  });
+  assert.equal(compiled.success, true, JSON.stringify(compiled.diagnostics));
+  assert.deepEqual(Object.fromEntries(compiled.data.nodes.map((node) => [node.nodeID, node.placementMode])),
+    expectedModes);
+
+  const service = new SmartAssemblyService();
+  const protocol = unwrapMarshalValue(service.Handle_get_construction_template_protocol());
+  assert.deepEqual(protocol.placement_modes, ["auto", "constructionSite"]);
+  assert.equal(protocol.direct_assembly_policy, "outside-owned-network-node-radius");
+  assert.equal(protocol.network_node_policy, "by-network-node-radius");
+  assert.equal(protocol.portable_network_node_policy, "by-network-node-radius");
 });
 
 test("Construction Template loadouts author bounded Smart Industry lanes", (t) => {

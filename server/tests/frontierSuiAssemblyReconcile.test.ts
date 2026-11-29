@@ -173,6 +173,46 @@ test("a locally retired detached Storage Unit uses its tracked identity without 
   assert.equal(f.events.some(event => /^(ensure|inventory(?:Check)?|fuel):/.test(event)), false);
 });
 
+test("a destroyed released assembly stays quarantined across retries and worker reload", async () => {
+  const releasedNode = node();
+  const dependent = storage();
+  const ordinary = storage({ itemId: "10003", networkNodeId: null, networkBindingRevision: 2 });
+  const marker = { [releasedNode.itemId]: "f245a101-2290-4321-962a-296993ac8716" };
+  const expectedTracked = { [releasedNode.itemId]: releasedNode, [dependent.itemId]: dependent };
+  const reported = `Assembly ${releasedNode.itemId} disappeared while released and requires relocation-aware retirement`;
+  const f = fixture({ tracked: [releasedNode, dependent, ordinary], statusAuthority: true,
+    chainStatuses: { [releasedNode.itemId]: 1, [dependent.itemId]: 1, [ordinary.itemId]: 1 } });
+  f.context.state.relocationReleased = marker;
+
+  let journal: string;
+  const save = f.context.save;
+  f.context.save = () => {
+    save();
+    journal = JSON.stringify(f.context.state);
+  };
+
+  async function reconcileMissing(current: ReturnType<typeof fixture>) {
+    await assert.rejects(reconcileSuiAssemblies(snapshot([]), current.context, new Set()), { message: reported });
+    assert.deepEqual(current.context.state.assemblies, expectedTracked);
+    assert.deepEqual(current.context.state.relocationReleased, marker);
+    assert.deepEqual(current.context.state.errors, [reported]);
+    for (const item of [releasedNode, dependent]) {
+      assert.equal(current.events.some(event => event.split(":")[1] === item.itemId), false,
+        `quarantine must avoid ordinary chain reads and mutations of ${item.itemId}`);
+    }
+  }
+
+  await reconcileMissing(f);
+  assert.deepEqual(f.calls.get(`remove:${ordinary.itemId}`), [ordinary]);
+  await reconcileMissing(f);
+  assert.equal(f.calls.get(`remove:${ordinary.itemId}`).length, 1);
+
+  const restarted = fixture({ statusAuthority: true, chainStatuses: { [releasedNode.itemId]: 1, [dependent.itemId]: 1 } });
+  restarted.context.state = JSON.parse(journal);
+  await reconcileMissing(restarted);
+  assert.equal(restarted.events.some(event => event.startsWith("remove:")), false);
+});
+
 test("chain authority initializes newly anchored state and confirms explicit status requests", async () => {
   const n = node({ status: 2 });
   const s = storage({ status: 2 });

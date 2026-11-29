@@ -350,6 +350,8 @@ test("3712181 leaves a packaged Crawler conventional and reuses its Embark engin
   assert.deepEqual(preview.data.blockers, []);
   assert.deepEqual(preview.data.layout.diagnostics, []);
   assert.deepEqual(preview.data.layout.reusedModules.map(({ itemID }) => itemID), [legacyEngine.itemID]);
+  assert.equal(preview.data.cpuState.cpuLoad, 0);
+  assert.equal(findItemById(legacyEngine.itemID).moduleState.online, true);
 
   const migrated = activateLegacyShipCreation(ownerID, shipID);
   assert.equal(migrated.success, true, migrated.errorMsg);
@@ -357,5 +359,7 @@ test("3712181 leaves a packaged Crawler conventional and reuses its Embark engin
   assert.equal(migrated.data.item.typeID, crawlerTypeID);
   assert.equal(getCreationTemplateForItem(findShipItemById(shipID))._key, crawlerTypeID);
   assert.equal(inventory.getItemMetadata(crawlerTypeID).published, true);
-  assert.deepEqual(findItemById(legacyEngine.itemID), { ...legacyEngine, flagID: CREATION_FITTING });
+  assert.deepEqual(findItemById(legacyEngine.itemID), {
+    ...legacyEngine, flagID: CREATION_FITTING, moduleState: { ...legacyEngine.moduleState, online: false },
+  });
 });

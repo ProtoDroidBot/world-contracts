@@ -232,7 +232,8 @@ function withLaunchBayReadyAt(moduleItem, readyAtMs, onlineState = null) {
 
 function validateLegacyTurretCanChangeCharge(resolved, nowMs) {
   if (!resolved.legacyTurret) return { success: true as const };
-  if (require("../../space/runtime").getActiveModuleEffect(resolved.session, resolved.moduleItemID)) {
+  if (require("../../space/runtime").getActiveModuleEffect(resolved.session, resolved.moduleItemID) ||
+      require("./skillShotRuntime").isModuleFiring(resolved.session, resolved.moduleItemID)) {
     return { success: false as const, errorMsg: "MODULE_ALREADY_ACTIVE" };
   }
   const readyAtMs = getCreationLegacyTurretReadyAtMs(resolved.moduleItem);

@@ -272,7 +272,9 @@ function getFrontierBallOrientation(entity) {
     // the client even when the persisted server heading points elsewhere;
     // subsequent pitch/yaw/speed inputs then move the two simulations in
     // different world-space directions.
-    const roll = toFiniteNumber(entity && entity.manualRoll, 0) / 2;
+    const roll = entity?.assemblyRelocationMotionPhase === "unanchored"
+        ? toFiniteNumber(entity.dunRotation?.[2], 0) * Math.PI / 360
+        : toFiniteNumber(entity && entity.manualRoll, 0) / 2;
     const cr = Math.cos(roll);
     const sr = Math.sin(roll);
     const w = cosineYaw * cosinePitch;
@@ -426,7 +428,7 @@ function appendFrontierCommonBallTail(chunks, entity, options = {}) {
     // the persisted heading so client and server manual flight start aligned.
     const orientation = (options.useEntityDirection === true &&
         entity &&
-        entity.kind === "ship")
+        (entity.kind === "ship" || entity.assemblyRelocationMotionPhase === "unanchored"))
         ? getFrontierBallOrientation(entity)
         : getFrontierRigidCollisionOrientation(entity);
     pushDouble(chunks, orientation.w);

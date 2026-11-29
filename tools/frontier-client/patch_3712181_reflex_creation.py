@@ -47,9 +47,13 @@ MENU_MEMBER = "frontier/creation/client/management/integration.pyc"
 SHIP_MEMBER = "eve/client/script/environment/spaceObject/ship.pyc"
 CR_CLASS_MAP_MEMBER = "frontier/crdata/common/class_maps.pyc"
 CREATION_SERVICE_MEMBER = "frontier/creation/client/service.pyc"
+AIM_PROFILE_MEMBER = "frontier/skillshot/profile.pyc"
+AIM_HELD_BEAM_MEMBER = "frontier/skillshot/client/mode/held_beam.pyc"
+AIM_GODMA_MEMBER = "eve/client/script/environment/godma.pyc"
 FITTING_ADAPTER = Path(__file__).with_name("reflex_creation_3712181_adapter.py")
 CATALOG_ADAPTER = Path(__file__).with_name("reflex_creation_3712181_catalog_adapter.py")
 SPACE_TURRET_ADAPTER = Path(__file__).with_name("legacy_ship_turrets_3712181_adapter.py")
+TURRET_AIM_ADAPTER = Path(__file__).with_name("legacy_turret_aim_3712181_adapter.py")
 CATALOG_PATH = (
     Path(__file__).resolve().parents[2]
     / "server/src/services/frontier/data/reflexCreation3712181.json"
@@ -62,7 +66,12 @@ BOX_CATALOG_REVISION = 2
 PREVIOUS_BOX_CATALOG_REVISION = 1
 PREVIOUS_LAYOUT_SHA256 = "76db156248a838b424c52963502387d227caaa4069481bdf6861192301627f7b"
 PREVIOUS_BOX_CATALOG_SHA256 = "040c4011fb42b60765aaeee71dd109e7683ec4fcf8ee04d73c9c3d3fcc468c7d"
-ROSTER_RECEIPT_FORMAT = "evejs-frontier-legacy-ship-creation-fitting-v7"
+ROSTER_RECEIPT_FORMAT = "evejs-frontier-legacy-ship-creation-fitting-v9"
+AIM_ONLY_CATALOG_KEYS = (
+    "legacy_mining_turret_type_ids",
+    "legacy_ammoless_mining_turret_type_ids",
+    "legacy_disintegrator_turret_type_ids",
+)
 PREVIOUS_PUBLISHED_RECEIPT = {
     "format": "evejs-frontier-legacy-ship-creation-fitting-v1",
     "layoutRevision": 2,
@@ -102,6 +111,15 @@ PREVIOUS_ROSTER_RECEIPTS = {
     "previous-unnegotiated-space-fitting": {
         **PREVIOUS_EXTERIOR_RECEIPT,
         "format": "evejs-frontier-legacy-ship-creation-fitting-v6",
+    },
+    "previous-space-fitting": {
+        **PREVIOUS_EXTERIOR_RECEIPT,
+        "format": "evejs-frontier-legacy-ship-creation-fitting-v7",
+    },
+    "previous-single-shot-disintegrator-fitting": {
+        **PREVIOUS_EXTERIOR_RECEIPT,
+        "format": "evejs-frontier-legacy-ship-creation-fitting-v8",
+        "legacyBoxSha256": "e69ede0e46bafb5cd3c1c9627a804b4136bd0117d879196bf138c65585163f6e",
     },
 }
 MODULES = {
@@ -149,6 +167,21 @@ MODULES = {
         "7b0a0252a7eee6103421282775f2dfd2426ed6aeeeed42a91de4d92c650c8416",
         SPACE_TURRET_ADAPTER,
         "_evejs_install_legacy_turret_registration",
+    ),
+    AIM_PROFILE_MEMBER: (
+        "fa907507041786e4d57e0e80259125a337dffa85935b872440feaf26d5122d9e",
+        TURRET_AIM_ADAPTER,
+        "_evejs_register_legacy_turret_aim_profiles",
+    ),
+    AIM_HELD_BEAM_MEMBER: (
+        "f34567126067fabef6d67507ae07ebdfcc5e542a880622e995dc0b8a1cfe4e30",
+        TURRET_AIM_ADAPTER,
+        "_evejs_handle_legacy_held_beam_charge",
+    ),
+    AIM_GODMA_MEMBER: (
+        "561a86718ffc01267998e343b915a9f40bcd9bd28467b1a14cf88363e2edda96",
+        TURRET_AIM_ADAPTER,
+        "_evejs_route_legacy_turret_godma_activation",
     ),
 }
 PREVIEW_ONLY_SHA256 = {
@@ -212,6 +245,21 @@ PREVIOUS_UNNEGOTIATED_SPACE_FITTING_SHA256 = {
     SHIP_MEMBER: "50b53ae85712027369bb9375e97bb942855f787342195c0607289a743949c2d4",
     CR_CLASS_MAP_MEMBER: "cc1c51a02606759e3a468d8452f4f4c3fbbfe3134dc3b2c6d4f3148b6da59a07",
 }
+PREVIOUS_SPACE_FITTING_SHA256 = {
+    **PREVIOUS_EXTERIOR_FITTING_SHA256,
+    SHIP_MEMBER: "76c8680a83b3f52f59b63b1db281b5426626c974dedeab33046bfc3eb443f37a",
+    CR_CLASS_MAP_MEMBER: "c22af10dafc15e8c215d9be93928a19b9550244167305738ddf994f48c301fe3",
+    CREATION_SERVICE_MEMBER: "ead3cda0f4d481fbc43ce3c1f5e04ebb6ae28e8ebd3fbe04f20e0c1427ffb053",
+}
+PREVIOUS_SINGLE_SHOT_DISINTEGRATOR_FITTING_SHA256 = {
+    **PREVIOUS_EXTERIOR_FITTING_SHA256,
+    SHIP_MEMBER: "29d982ec0589d93b7cc779330d8489bc243fd5b9f7f59a9694fd3dfb90dc2d86",
+    CR_CLASS_MAP_MEMBER: "799ddc186d54241e57fa2ca9eccd0dfcdd869a8028209a79ff8e0187fdfbd689",
+    CREATION_SERVICE_MEMBER: "f947e30a0499a65daa880c569faad6b5a86613d2e33afa4f94a200ae916914af",
+    AIM_PROFILE_MEMBER: "4c10571afd4870be485ba50bcb0d2a5f33c31ce39266279205a1800f80c51115",
+    AIM_HELD_BEAM_MEMBER: "a2542b49f9ff6b03a33673d32d16554d07862149c7fa6f944883c1399e8d36ca",
+    AIM_GODMA_MEMBER: "b7805647f39f000b4155fca68f4270ede08a19e6a2cbae209fae0de605890cf5",
+}
 PREVIOUS_MEMBER_HASHES = {
     "previous-preview": PREVIEW_ONLY_SHA256,
     "previous-fitting": PREVIOUS_FITTING_SHA256,
@@ -222,6 +270,8 @@ PREVIOUS_MEMBER_HASHES = {
     "previous-interior-box-fitting": PREVIOUS_INTERIOR_BOX_FITTING_SHA256,
     "previous-exterior-fitting": PREVIOUS_EXTERIOR_FITTING_SHA256,
     "previous-unnegotiated-space-fitting": PREVIOUS_UNNEGOTIATED_SPACE_FITTING_SHA256,
+    "previous-space-fitting": PREVIOUS_SPACE_FITTING_SHA256,
+    "previous-single-shot-disintegrator-fitting": PREVIOUS_SINGLE_SHOT_DISINTEGRATOR_FITTING_SHA256,
 }
 SOURCE_SENTINEL = b"EVEJS_3712181_REFLEX_CREATION_ORIGINAL_V1"
 ADAPTER_SENTINEL = b"EVEJS_3712181_REFLEX_CREATION_ADAPTER_V1"
@@ -326,10 +376,13 @@ def _load_box_catalog(raw):
         catalog = json.loads(raw)
         boxes = catalog["legacy_box_type_ids"]
         turrets = catalog["legacy_turret_type_ids"]
+        mining = catalog["legacy_mining_turret_type_ids"]
+        ammoless = catalog["legacy_ammoless_mining_turret_type_ids"]
+        disintegrators = catalog["legacy_disintegrator_turret_type_ids"]
         if (catalog["build"] != BUILD or catalog["revision"] != BOX_CATALOG_REVISION
                 or catalog["mesh_type_id"] != 95325 or catalog["graphic_id"] != 35839):
             raise ValueError("Unexpected legacy Creation module catalog")
-        for type_ids in (boxes, turrets):
+        for type_ids in (boxes, turrets, mining, ammoless, disintegrators):
             if (not isinstance(type_ids, list) or not type_ids
                     or any(type(type_id) is not int or type_id <= 0 for type_id in type_ids)
                     or type_ids != sorted(set(type_ids))):
@@ -337,6 +390,10 @@ def _load_box_catalog(raw):
         if (set(boxes).intersection(turrets) or (set(boxes) | set(turrets)).intersection(
                 ROSTER_TYPE_IDS | UNPUBLISHED_LEGACY_TYPE_IDS | {catalog["mesh_type_id"], 95317})):
             raise ValueError("Legacy Creation module type IDs must be disjoint from each other and the donor types")
+        if not set(ammoless) < set(mining) < set(turrets):
+            raise ValueError("Legacy manual-aim mining types must be a subset of legacy turrets")
+        if set(disintegrators).intersection(mining) or not set(disintegrators) < set(turrets):
+            raise ValueError("Legacy combat held beam types must be non-mining legacy turrets")
     except (ValueError, TypeError, KeyError) as error:
         raise CreationTransformPatchError("Invalid 3712181 legacy Creation box catalog") from error
     return catalog
@@ -479,21 +536,26 @@ def _prepare_archive(archive):
     revisions[str(REFLEX_TYPE_ID)] = reflex["revision"]
     revisions.update(dict.fromkeys(unpublished["ships"], unpublished["revision"]))
     fitting_payload = {"layout_revisions": revisions, "legacy_box_revision": boxes["revision"]}
+    aim = {key: boxes[key] for key in ("legacy_turret_type_ids", *AIM_ONLY_CATALOG_KEYS)}
+    geometry = {key: value for key, value in boxes.items() if key not in AIM_ONLY_CATALOG_KEYS}
     payloads = {
         CATALOG_MEMBER: {
             "build": BUILD, "ships": {**ships, str(CAPSULE_TYPE_ID): {
                 "template": capsule["template"], "parts": capsule["parts"],
-            }}, "legacy_boxes": boxes,
+            }}, "legacy_boxes": geometry,
         },
-        MESH_MEMBER: boxes,
+        MESH_MEMBER: geometry,
         MENU_MEMBER: {
-            **boxes, "ship_type_ids": sorted(map(int, ships)),
+            **geometry, "ship_type_ids": sorted(map(int, ships)),
             "capsule_type_id": CAPSULE_TYPE_ID, "capsule_module_type_ids": capsule["allowedModuleTypeIDs"],
         },
         INVENTORY_MEMBER: fitting_payload,
         COMMAND_MEMBER: fitting_payload,
         SANDBOX_MEMBER: {**fitting_payload, "capsule_type_id": CAPSULE_TYPE_ID},
         CR_CLASS_MAP_MEMBER: {"ship_type_ids": sorted(map(int, ships))},
+        AIM_PROFILE_MEMBER: aim,
+        AIM_HELD_BEAM_MEMBER: aim,
+        AIM_GODMA_MEMBER: aim,
     }
     patched = {}
     states = set()

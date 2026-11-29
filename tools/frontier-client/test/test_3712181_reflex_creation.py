@@ -497,3 +497,20 @@ class ReflexBoxArchiveTests(unittest.TestCase):
             self.assertEqual(patcher.patch_archive(candidate), "patched")
             self.assertEqual(patcher.expected_member_hashes(candidate), patcher.expected_member_hashes(RETAIL))
         self.assertEqual(archive_hash(previous), source_hash)
+
+    def test_upgrade_the_audited_space_patch_with_legacy_aim_on_a_disposable_copy(self):
+        state = "previous-space-fitting"
+        previous = previous_archive(STAGED, {state})
+        if previous is None:
+            self.skipTest("Requires the previous stage with turret rendering and no manual aim")
+        source_hash = archive_hash(previous)
+        with TemporaryDirectory() as scratch:
+            candidate = Path(scratch) / "code.ccp"
+            copyfile(previous, candidate)
+            self.assertTrue(patcher.is_previous_archive(candidate, state))
+            self.assertEqual(patcher.patch_archive(candidate), "patched")
+            new_aim_members = (patcher.AIM_PROFILE_MEMBER, patcher.AIM_HELD_BEAM_MEMBER, patcher.AIM_GODMA_MEMBER,
+                               patcher.SHIP_MEMBER, patcher.CR_CLASS_MAP_MEMBER, patcher.CREATION_SERVICE_MEMBER)
+            expected = patcher.expected_member_hashes(RETAIL)
+            verify_archive(previous, candidate, {name: expected[name] for name in new_aim_members}, patcher.BUILD)
+        self.assertEqual(archive_hash(previous), source_hash)

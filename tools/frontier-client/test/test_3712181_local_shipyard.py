@@ -10,12 +10,13 @@ import sys
 from tempfile import TemporaryDirectory
 from types import CodeType, FunctionType, ModuleType, SimpleNamespace
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 from zipfile import ZipFile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import local_shipyard_3712181_adapter as adapter
 import patch_3712181_local_shipyard as patcher
+import assembly_construction_3712181_adapter as construction
 from verify_3693609_stage import EXPECTED_PATCHED_MEMBERS, verify_archive
 
 
@@ -221,7 +222,7 @@ def archive_hash(path):
 @unittest.skipUnless(sys.version_info[:2] == (3, 12) and RETAIL.is_file(),
                      "Requires CPython 3.12 and the retail 3712181 archive")
 class NativeShipyardAdapterTests(unittest.TestCase):
-    def test_verified_archive_changes_only_the_two_declared_members(self):
+    def test_verified_archive_changes_only_the_declared_members(self):
         original_hash = archive_hash(RETAIL)
         with TemporaryDirectory() as folder:
             candidate = Path(folder) / "code.ccp"
@@ -339,6 +340,29 @@ class NativeShipyardAdapterTests(unittest.TestCase):
         catalog[0]["build_enabled"] = False
         expected.pop(NETWORK_NODE)
         self.assertEqual(rebuild(), expected)
+        catalog[0].update(build_enabled=True, construction_site_type_id=91713, uses_network_node_placement_mode=True)
+        catalog[2].update(construction_site_type_id=91753, uses_network_node_placement_mode=True)
+        catalog[3]["construction_site_type_id"] = 91713
+        catalog[4]["construction_site_type_id"] = 91713
+        catalog[4]["construction_cost"] = {89794: 2}
+        catalog.append(build_definition(88082, 91713, {89089: 5}))
+        expected.update({NETWORK_NODE: (91713, {77811: 100}), field_printer: (91753, {77811: 50}),
+                         87568: (91713, {89794: 1}), 88102: (91713, {89794: 2}), 88082: (91713, {89089: 5})})
+        self.assertEqual(rebuild(), expected)
+        with ZipFile(RETAIL) as archive:
+            build_card = native_module(archive, "frontier/base_building/client/build/browse_mode/build_card.pyc")
+        panel = type("BuildInfoPanel", (), {
+            "_get_cost_label_text": FunctionType(build_card["_get_cost_label_text"], {}),
+        })
+        adapter._evejs_install_hybrid_build_cost_label(panel)
+        tooltip = panel()
+        labels = {}
+        for entry in view._build_entries:
+            tooltip._controller = entry
+            labels[entry.type_id] = tooltip._get_cost_label_text()
+        self.assertEqual(labels[NETWORK_NODE], "Build or Placement Cost")
+        self.assertEqual(labels[field_printer], "Build or Placement Cost")
+        self.assertEqual(labels[87568], "Build Cost")
         remote.get_local_smart_assembly_build_catalog.return_value = []
         self.assertEqual(set(rebuild()), {NETWORK_NODE, 87160, *retail_depots})
         remote.get_local_shipyard_profile.assert_not_called()
@@ -374,6 +398,184 @@ class NativeShipyardAdapterTests(unittest.TestCase):
         view._layout()
         tabs.AddTab.assert_called_once_with("Storage", view._cards_container, tabID=4849)
         self.assertIs(scope["BUILD_GROUPS"], native_groups)
+
+    def test_network_node_preview_allows_both_sides_of_owned_zone_and_preserves_collision_checks(self):
+        with ZipFile(RETAIL) as archive:
+            entity_module = native_module(archive, "frontier/base_building/client/build/placement_mode/entity.pyc")
+        near = {}
+        positions = {}
+        ballpark = SimpleNamespace(
+            GetCrDataByFilter=lambda **kw: {i: cr for i, cr in near.items() if kw["filterFunction"](cr)},
+            GetBallPosition=positions.__getitem__,
+        )
+        owned = SimpleNamespace(itemID=12, ownerID=42, typeID=NETWORK_NODE, groupID=4885,
+                                assembly_status=1, component_activate=(False, None))
+        near[12], positions[12] = owned, (80000, 0, 0)
+
+        def validate_position(candidate_position, nearby_bases, nearby_stargates, min_base_distance):
+            for candidates, distance, reason in ((nearby_bases, min_base_distance, "base"),
+                                                 (nearby_stargates, 360000, "gate")):
+                for position, cr_data in candidates:
+                    if sum((a - b) ** 2 for a, b in zip(candidate_position, position)) < distance ** 2:
+                        return SimpleNamespace(ok=False, reason=reason, item_id=cr_data.itemID,
+                                               type_id=cr_data.typeID, min_distance=distance,
+                                               distance=0, distance_to_clear=distance)
+            return SimpleNamespace(ok=True)
+
+        env = {
+            "placement_rules": SimpleNamespace(validate_position=validate_position),
+            "GetGroupID": {NETWORK_NODE: 4885, 87162: 4885}.__getitem__,
+            "inv_const": SimpleNamespace(typeNetworkNode=NETWORK_NODE, groupCore=4885, groupStargate=10),
+            "NN_MIN_DISTANCE_FROM_BASE": 360000,
+            "MIN_DISTANCE_FROM_BASE": 80000,
+            "_as_position_tuple": tuple,
+            "DeploymentConflict": lambda reason, *args: reason,
+        }
+        env["_get_spatial_objects"] = FunctionType(entity_module["_get_spatial_objects"], env)
+        entity_type = type("DeploymentEntity", (), {
+            "_get_advisory_conflict": FunctionType(entity_module["_get_advisory_conflict"], env),
+            "find_deployment_conflict": FunctionType(entity_module["find_deployment_conflict"], {
+                "get_deployment_conflict_for_balls": Mock(return_value="collision"),
+            }),
+        })
+        entity = entity_type()
+        entity.type_id = NETWORK_NODE
+        entity._use_network_node_grid = False
+        entity.ballpark = ballpark
+        entity.get_local_position = lambda _: (0, 0, 0)
+        entity._michelle = SimpleNamespace(GetMyPosition=lambda: (0, 0, 0))
+        entity._get_entity_data = Mock()
+        entity._get_balls_and_cr_data_in_range = Mock()
+        self.assertEqual(entity._get_advisory_conflict(NETWORK_NODE, (0, 0, 0), ballpark), "base")
+
+        session = SimpleNamespace(charid=42)
+        context = SimpleNamespace(session=session, character_id=42, type_ids={NETWORK_NODE})
+        adapter._evejs_install_hybrid_node_preview(entity_type, context)
+        self.assertIsNone(entity._get_advisory_conflict(NETWORK_NODE, (0, 0, 0), ballpark))
+        self.assertEqual(entity.find_deployment_conflict(), "collision")
+        self.assertIsNone(entity._get_advisory_conflict(NETWORK_NODE, (-1, 0, 0), ballpark))
+        near[13], positions[13] = SimpleNamespace(itemID=13, ownerID=43, typeID=NETWORK_NODE, groupID=4885), (90000, 0, 0)
+        self.assertEqual(entity._get_advisory_conflict(NETWORK_NODE, (0, 0, 0), ballpark), "base")
+        near.pop(13)
+        near[14], positions[14] = SimpleNamespace(itemID=14, typeID=90000, groupID=10), (90000, 0, 0)
+        self.assertEqual(entity._get_advisory_conflict(NETWORK_NODE, (0, 0, 0), ballpark), "gate")
+        near.pop(14)
+        owned.component_activate = (False, 321)
+        self.assertEqual(entity._get_advisory_conflict(NETWORK_NODE, (0, 0, 0), ballpark), "base")
+        owned.component_activate = (False, None)
+        session.charid = 43
+        self.assertEqual(entity._get_advisory_conflict(NETWORK_NODE, (0, 0, 0), ballpark), "base")
+
+    def test_shared_site_loads_the_target_sof_model_without_retyping_its_ball(self):
+        with ZipFile(RETAIL) as archive:
+            member = "eve/client/script/environment/spaceObject/spaceObject.pyc"
+            native = native_module(archive, member)
+            registry = native_module(archive, "evegraphics/controllers/clientControllerRegistry.pyc")
+            build_mode = native_module(archive, "evegraphics/controllers/deployableBuildMode.pyc")
+        render_targets = {11001: 87568, 11002: 88102, 11003: 88082}
+        remote = SimpleNamespace(get_local_construction_site_render_types=Mock(
+            side_effect=lambda ids: {key: render_targets[key] for key in ids if key in render_targets},
+        ))
+        manager = SimpleNamespace(RemoteSvc=Mock(return_value=remote))
+        graphics = SimpleNamespace(BuildSOFDNAFromTypeID=lambda type_id, **kwargs: f"sof:{type_id}")
+        scope = {"gfxutils": graphics}
+        ball_class = type("SpaceObject", (), {
+            "GetDNA": FunctionType(native["GetDNA"], scope),
+            "GetTypeID": FunctionType(native["GetTypeID"], {}),
+            "_LoadModelResource": FunctionType(native["_LoadModelResource"], {}, argdefs=(None, None)),
+        })
+        scope["SpaceObject"] = ball_class
+        construction._evejs_install_assembly_construction(scope, patcher.MEMBERS[member][0])
+
+        def site(item_id, site_type_id):
+            ball = ball_class()
+            ball.id = item_id
+            ball.sm = manager
+            ball.typeID = None
+            ball.typeData = {"typeID": site_type_id}
+            ball.logger = Mock()
+            ball.spaceObjectFactory = SimpleNamespace(BuildFromDNA=lambda dna: SimpleNamespace(
+                dna=dna, controllers=[SimpleNamespace(name="ctrl_deployable")],
+            ))
+            return ball
+
+        sepulchre = site(11001, 91713)
+        lift = site(11002, 91713)
+        storage = site(11003, 91713)
+        mini_berth = site(11004, 91705)
+        model = sepulchre._LoadModelResource()
+        self.assertEqual(model.dna, "sof:87568")
+        self.assertEqual(lift._LoadModelResource().dna, "sof:88102")
+        self.assertEqual(storage._LoadModelResource().dna, "sof:91713")
+        self.assertEqual(mini_berth._LoadModelResource().dna, "sof:91705")
+        self.assertEqual(sepulchre.GetDNA(), "sof:87568")
+        self.assertEqual(sepulchre.GetTypeID(), 91713)
+        self.assertEqual(remote.get_local_construction_site_render_types.call_args_list,
+                         [call([11001]), call([11002]), call([11003])])
+        model_root = SimpleNamespace(model=model, SetControllerVariable=Mock())
+        clip = FunctionType(build_mode["StartBuildModeClipped"], {})
+        setup = FunctionType(registry["ConstructionSiteSetup"], {"StartBuildModeClipped": clip})
+        setup(model_root, None)
+        model_root.SetControllerVariable.assert_called_once_with("Phase", 1)
+        self.assertEqual((model.clipSphereFactor, model.activationStrength), (1.0, 0.0))
+
+        remote.get_local_construction_site_render_types.side_effect = RuntimeError("older server")
+        self.assertEqual(site(11005, 91713).GetDNA(), "sof:91713")
+
+    def test_construction_windows_load_separate_target_costs_on_open_and_reopen(self):
+        member = "frontier/base_building/client/construction_site/controllers.pyc"
+        with ZipFile(RETAIL) as archive:
+            code = marshal.loads(archive.read(member)[16:])
+        types = {11001: 91713, 11002: 91713, 11003: 91705, 11004: 91713}
+        details = {
+            11001: build_definition(87568, 91713, {89794: 1}),
+            11002: build_definition(88102, 91713, {89794: 2}),
+            11003: build_definition(MINI_BERTH, 91705, {84182: 20, 84210: 10}),
+            11004: build_definition(87568, 91705, {89794: 1}),
+        }
+        for row in details.values():
+            row["assembly_type_id"] = row.pop("type_id")
+
+        class DepositController:
+            def __init__(self, item_id):
+                self._cr_data = SimpleNamespace(typeID=types[item_id])
+
+            @property
+            def display_type_id(self):
+                return self._display_type_id
+
+        remotes = Mock()
+        remotes.get_local_construction_site_details.side_effect = details.get
+        dependencies = {
+            "evelink.client": SimpleNamespace(owner_link=lambda owner_id: owner_id),
+            "frontier.base_building.client.build.util": SimpleNamespace(get_formatted_build_time_for_type_id=str),
+            "frontier.base_building.common.build.util": SimpleNamespace(
+                get_assembly_type_from_construction={91713: 88082, 91705: MINI_BERTH}.__getitem__,
+                get_construction_cost=lambda type_id: (type_id, "native"),
+            ),
+            "frontier.smart_assemblies.client.assembly_deposit_controller": SimpleNamespace(
+                AssemblyDepositController=DepositController,
+            ),
+            "frontier.smart_assemblies.common.utils.const": SimpleNamespace(
+                AssemblyStatus=SimpleNamespace(UNDER_CONSTRUCTION=0),
+            ),
+            "spacecomponents.common.componentConst": SimpleNamespace(ASSEMBLY_CONSTRUCTION="assemblyConstruction"),
+        }
+        scope = {"__name__": "_test_construction_site_controller", "sm": Mock(RemoteSvc=Mock(return_value=remotes))}
+        with patch.dict(sys.modules, dependencies):
+            exec(code, scope)
+        construction._evejs_install_assembly_construction(scope, patcher.MEMBERS[member][0])
+        controller = scope["AssemblyConstructionController"]
+        sepulchre, lift, mini_berth, mismatched = [controller(item_id) for item_id in types]
+        self.assertEqual((sepulchre.display_type_id, sepulchre.get_cost()), (87568, {89794: 1}))
+        self.assertEqual((lift.display_type_id, lift.get_cost()), (88102, {89794: 2}))
+        self.assertEqual((mini_berth.display_type_id, mini_berth.get_cost()), (MINI_BERTH, {84182: 20, 84210: 10}))
+        self.assertEqual((mismatched.display_type_id, mismatched.get_cost()), (88082, (88082, "native")))
+        sepulchre.get_cost()[89794] = 7
+        self.assertEqual(controller(11001).get_cost(), {89794: 1})
+        remotes.get_local_construction_site_details.side_effect = RuntimeError("older server")
+        fallback = controller(11003)
+        self.assertEqual((fallback.display_type_id, fallback.get_cost()), (MINI_BERTH, (MINI_BERTH, "native")))
 
     def test_native_industry_reconstructs_the_projected_content_hash(self):
         with ZipFile(RETAIL) as archive:

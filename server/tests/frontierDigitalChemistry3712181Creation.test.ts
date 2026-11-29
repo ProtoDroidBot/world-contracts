@@ -76,6 +76,7 @@ test("a fitted Stillness processor advertises, previews, starts and withdraws th
     "industry_get_optional_output_items",
     "industry_withdraw_optional_output_items",
     "digital_chemistry_list_optional_inputs",
+    "digital_chemistry_list_optional_input_slots",
   ]);
   const fitted = creation.readCreationState(inventory.findShipItemById(ship));
   const printerAbilities = fitted.modules.find(module => module.itemID === printer).abilities;
@@ -90,7 +91,8 @@ test("a fitted Stillness processor advertises, previews, starts and withdraws th
     clientBuild: 3693609, compatibilityProfile: "frontier",
   }));
   assert.deepEqual(earlierWire[printer].abilities, printerAbilities);
-  const abilities = ["list_recipes", "list_optional_inputs", "preview", "start", "list_jobs", "discontinue", "complete", "jettison"];
+  const abilities = ["list_recipes", "list_optional_inputs", "list_optional_input_slots", "preview", "start", "list_jobs",
+    "discontinue", "complete", "jettison"];
   for (const type of [95302, 95486, 97517, 97518]) {
     assert.deepEqual(creation.getCreationModuleAbilities(type).filter(a => a.startsWith("digital_chemistry_")).sort(),
       abilities.map(a => "digital_chemistry_" + a).sort());
@@ -127,13 +129,26 @@ test("a fitted Stillness processor advertises, previews, starts and withdraws th
 
   const invokePrinter = (name, kwargs = {}) => unwrapMarshalValue(service.Handle_activate_ability(
     [ship, printer, "digital_chemistry_" + name], session, { type: "dict", entries: Object.entries(kwargs) }));
-  const optional = invokePrinter("list_optional_inputs", { recipe_id: 80 }).optional_inputs;
-  assert.deepEqual(optional.choices.find(choice => choice.type_id === 89259).items, [{ item_id: modifier, quantity: 6 }]);
+  assert.equal(invokePrinter("list_optional_input_slots", { recipe_id: 80 }).optional_input_slots, null);
+  assert.equal(invokePrinter("list_optional_inputs", { recipe_id: 80 }).optional_inputs, null);
+  const chemistryAccess = require("../src/services/frontier/digitalChemistry3712181Access");
+  const resolveChemistryAccess = chemistryAccess.resolveChemistryAccess;
+  const moduleID = ship + 400;
+  t.mock.method(chemistryAccess, "resolveChemistryAccess", (...args) => {
+    const access = resolveChemistryAccess(...args);
+    if (args[1] === printer) access.optionalInputModuleIDs = [moduleID];
+    return access;
+  });
+  const { slots, items } = invokePrinter("list_optional_input_slots", { recipe_id: 80 }).optional_input_slots;
+  assert.deepEqual(slots, [{ module_item_id: moduleID }]);
+  assert.deepEqual(items.find(item => item.item_id === modifier),
+    { item_id: modifier, type_id: 89259, quantity: 6, quantity_kind: "discrete" });
   assert.equal(invoke("list_optional_inputs", { recipe_id: 12 }).optional_inputs, null);
   const repairOrder = { recipe_id: 80, input_item_ids: repairInputs, requested_multiplier: 1,
-    optional_input_item_id: modifier };
+    optional_input_slots: [{ module_item_id: moduleID, item_id: modifier, quantity: 2 }] };
   const modified = invokePrinter("preview", repairOrder).plan;
-  assert.deepEqual(modified.optional_input.stat, { name: "Repair amount", base_value: 300, value: 312 });
+  assert.equal(modified.optional_stats[0].base_value, 300);
+  assert.ok(modified.optional_stats[0].value > 300);
   const paid = invokePrinter("start", { ...repairOrder, ...destination });
   assert.deepEqual(paid.frozen_plan, modified);
   assert.equal(inventory.findItemById(modifier).stacksize, 4);

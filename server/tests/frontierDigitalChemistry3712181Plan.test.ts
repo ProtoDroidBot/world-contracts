@@ -204,6 +204,32 @@ test("converted Mini and Field Printer recipes retain optional Cutting Laser and
   }
 });
 
+test("fitted Chemistry slots use actual variant properties and accept valid material on neutral recipes", () => {
+  const { items, args } = request(80, { 0: [98175, 1], 1: [98176, 8], 2: [98177, 1], 3: [98214, 1709] });
+  const typeID = 96713;
+  for (const [itemID, density] of [[200, 4600], [201, 7200]]) {
+    items[itemID] = { itemID, typeID, singleton: 1, locationID: 500, flagID: 5,
+      chemistryVariant: { quantity: 1, properties: { ...defaultProperties(catalog, typeID), 4: density } } };
+  }
+  const moduleID = 400;
+  const selection = item_id => ({ module_item_id: moduleID, item_id, quantity: 0.125 });
+  const optionalInputModuleIDs = [moduleID];
+  const plans = [200, 201].map(itemID => preparePlan(catalog, { ...args, optionalInputModuleIDs,
+    optionalInputSlots: [selection(itemID)] }).plan);
+  assert.ok(plans[0].optional_stats[0].value > 300);
+  assert.ok(plans[1].optional_stats[0].value > plans[0].optional_stats[0].value);
+
+  const neutral = request(52, { 0: [88335, 200], 1: [83839, 106] });
+  neutral.items[200] = items[200];
+  const standard = preparePlan(catalog, neutral.args).plan;
+  const selected = preparePlan(catalog, { ...neutral.args, optionalInputModuleIDs,
+    optionalInputSlots: [selection(200)] });
+  assert.deepEqual(selected.plan.outputs, standard.outputs);
+  assert.deepEqual(selected.plan.optional_stats, []);
+  assert.equal(selected.plan.optional_inputs[0].quantity, 0.125);
+  assert.equal(selected.optionalProduction.outputIndex, null);
+});
+
 test("a multi-stack slot apportions real material to four places and rejects duplicate and incompatible material", () => {
   const { args, items } = request(112, { 0: [98199, 1], 2: [96713, 15] });
   items[103] = { ...items[102], itemID: 103, chemistryVariant: { ...items[102].chemistryVariant, quantity: 7 } };

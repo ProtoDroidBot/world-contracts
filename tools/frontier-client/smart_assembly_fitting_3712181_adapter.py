@@ -16,6 +16,8 @@ _ASSEMBLY_FITTING_STORAGE_TYPES = frozenset((77917, 88082, 88083))
 _ASSEMBLY_FITTING_TYPES_3712181 = (_ASSEMBLY_FITTING_LOCAL_TYPES | _ASSEMBLY_FITTING_STORAGE_TYPES |
     frozenset((84955, 87119, 87120, 88063, 88064, 88067, 88086, 88092, 90184, 91871, 92279, 92401, 92404, 95627, 95677)))
 _ASSEMBLY_FITTING_AXES = ("x", "y", "z")
+_ASSEMBLY_PROPULSION_ENGINE = 95320
+_ASSEMBLY_EXTERNAL_THRUSTER = 95326
 _ASSEMBLY_FITTING_OFFLINE = 1
 _ASSEMBLY_FITTING_ONLINE = 2
 _ASSEMBLY_FITTING_SESSION_KEYS = ("charid", "shipid", "locationid", "solarsystemid", "solarsystemid2", "stationid")
@@ -216,10 +218,13 @@ class _SmartAssemblyFitting3712181:
         self.cargo = {}
         self.draft = {}
         self.presets = []
+        self.presets_loaded = False
         self.preview = None
         self.selected_preset = None
         self.stale = True
         self.generation = 0
+        self.relocation_revision = None
+        self.relocation_phase = None
         self.status = ""
 
     @property
@@ -273,25 +278,58 @@ class _SmartAssemblyFitting3712181:
         self.generation += 1
         self.status = status
 
+    def observe_relocation(self, phase, revision):
+        if (phase not in ("anchored", "unanchoring", "unanchored", "anchoring") or
+                type(revision) is not int or revision < 0 or
+                (self.relocation_revision is not None and revision <= self.relocation_revision)):
+            return False
+        self.relocation_revision = revision
+        self.relocation_phase = phase
+        self.draft.clear()
+        self.cargo.clear()
+        self.presets = []
+        self.presets_loaded = False
+        self.selected_preset = None
+        self.invalidate("Assembly anchored. Refreshing fitting." if phase == "anchored" else
+                        "Fitting will be available after the assembly is anchored.")
+        return True
+
     def refresh(self):
         self.stale = True
         self.preview = None
         generation = self.generation
         snapshot = self.remote.get_creation(self.assembly_id)
         if self.generation != generation:
-            return
+            return False
         if (snapshot.get("item_id"), snapshot.get("type_id")) != (self.assembly_id, self.type_id):
             raise ValueError("Assembly snapshot does not match this panel")
         revision = snapshot.get("revision")
         if type(revision) is not int or revision < 0:
             raise ValueError("Assembly snapshot revision is absent")
-        if self.snapshot and revision != self.snapshot["revision"]:
+        relocation_revision = snapshot.get("relocation_revision")
+        if ("relocation_revision" in snapshot and
+                (type(relocation_revision) is not int or relocation_revision < 0)):
+            raise ValueError("Assembly snapshot relocation revision is invalid")
+        if (self.relocation_revision is not None and
+                (relocation_revision is None or relocation_revision < self.relocation_revision or
+                 (relocation_revision == self.relocation_revision and self.relocation_phase != "anchored"))):
+            return False
+        moved = self.snapshot is not None and relocation_revision != self.snapshot.get("relocation_revision")
+        discarded_draft = bool(moved and self.draft)
+        if relocation_revision is not None:
+            self.observe_relocation("anchored", relocation_revision)
+            generation = self.generation
+        if self.snapshot and (moved or revision != self.snapshot["revision"]):
             self.draft.clear()
         self.snapshot = snapshot
         self.stale = False
         self.status = "" if self.editable else "Bring the assembly offline to change its fitting."
+        if discarded_draft:
+            self.status = "The assembly location changed. The previous fitting draft was cleared."
         try:
             ship_id, flag_id, rows = self.cargo_provider()
+            if self.generation != generation:
+                return False
             self.cargo.clear()
             for row in rows:
                 try:
@@ -305,16 +343,84 @@ class _SmartAssemblyFitting3712181:
                 except (TypeError, ValueError):
                     _assembly_fitting_log.warning("Skipping an invalid assembly fitting cargo row")
         except Exception:
+            if self.generation != generation:
+                return False
             self.cargo.clear()
             self.status = "Ship cargo is unavailable. Refresh to retry."
             _assembly_fitting_log.exception("Could not read cargo for assembly fitting")
+        return self.generation == generation
 
     def item_type(self, item_id):
         if item_id in self.installed:
             return self.installed[item_id]["type_id"]
         return self.cargo.get(item_id, (None,))[0]
 
+    def exterior_item(self, item_id):
+        definition = self.definitions.get(str(self.item_type(item_id)), {})
+        return bool(definition.get("placement", {}).get("compatible_hardpoints"))
+
+    def booster_slots(self, engine_id):
+        change = self.draft.get(engine_id, {}).get("op")
+        if (self.item_type(engine_id) != _ASSEMBLY_PROPULSION_ENGINE or change == "remove" or
+                (engine_id not in self.installed and change != "add")):
+            return {}
+        definition = self.definitions.get(str(_ASSEMBLY_PROPULSION_ENGINE), {})
+        slots = {slot: None for slot, kind in enumerate(definition.get("placement", {}).get("hardpoints", ()))
+                 if kind == "booster"}
+        for row in self.snapshot.get("hardpoints", ()):
+            if (isinstance(row, dict) and row.get("interior_item_id") == engine_id and row.get("hardpoint_index") in slots and
+                    row.get("attached_item_id") in self.installed):
+                slots[row["hardpoint_index"]] = row["attached_item_id"]
+        return slots
+
+    def pending_thruster(self, engine_id, slot):
+        return next((item_id for item_id, change in self.draft.items()
+                     if change["op"] == "attach" and
+                     (change["interiorItemID"], change["hardpointIndex"]) == (engine_id, slot)), None)
+
+    def thruster_sources(self):
+        definition = self.definitions.get(str(_ASSEMBLY_EXTERNAL_THRUSTER), {})
+        if "booster" not in definition.get("placement", {}).get("compatible_hardpoints", ()):
+            return {}
+        return {item_id: row for item_id, row in self.cargo.items()
+                if row[0] == _ASSEMBLY_EXTERNAL_THRUSTER and item_id not in self.draft}
+
+    def stage_thruster(self, engine_id, slot, source_id):
+        if not self.editable:
+            return
+        slots = self.booster_slots(engine_id)
+        attached = slots.get(slot)
+        if (slot not in slots or self.pending_thruster(engine_id, slot) is not None or
+                (attached is not None and self.draft.get(attached, {}).get("op") != "detach") or
+                source_id not in self.thruster_sources()):
+            self.status = "Select an empty booster slot and an available External Thruster."
+            return
+        self.draft[source_id] = {"op": "attach", "interiorItemID": engine_id, "hardpointIndex": slot,
+                                 "attachedItemID": source_id, "typeID": _ASSEMBLY_EXTERNAL_THRUSTER}
+        self.preview = None
+        self.status = "Thruster attachment staged."
+
+    def detach_thruster(self, engine_id, slot):
+        if not self.editable:
+            return
+        pending = self.pending_thruster(engine_id, slot)
+        attached = self.booster_slots(engine_id).get(slot)
+        if pending is not None:
+            del self.draft[pending]
+        elif attached is not None and self.draft.get(attached, {}).get("op") == "detach":
+            del self.draft[attached]
+            self.status = "Staged thruster detachment cleared."
+            return
+        elif attached is not None and attached not in self.draft:
+            self.draft[attached] = {"op": "detach", "attachedItemID": attached}
+        else:
+            return
+        self.preview = None
+        self.status = "Thruster detachment staged." if pending is None else "Staged thruster attachment cleared."
+
     def footprint(self, item_id, position, rotation):
+        if self.exterior_item(item_id):
+            return set()
         definition = self.definitions.get(str(self.item_type(item_id)))
         return _assembly_fitting_footprint(definition, position, rotation) if definition else set()
 
@@ -332,7 +438,7 @@ class _SmartAssemblyFitting3712181:
         return next(iter(candidates), (0, 0, 0)), (0, 0, 0)
 
     def stage(self, item_id, position, rotation):
-        if not self.editable or not self.item_type(item_id):
+        if not self.editable or not self.item_type(item_id) or self.exterior_item(item_id):
             self.status = "Select a compatible module on an offline assembly."
             return
         if not self.footprint(item_id, position, rotation) <= self.cells:
@@ -349,8 +455,17 @@ class _SmartAssemblyFitting3712181:
         self.status = "Placement staged."
 
     def remove(self, item_id):
-        if not self.editable:
+        if not self.editable or self.exterior_item(item_id):
             return
+        slots = self.booster_slots(item_id)
+        if any(attached is not None and self.draft.get(attached, {}).get("op") != "detach"
+               for attached in slots.values()):
+            self.status = "Stage detachment of all External Thrusters before removing the engine."
+            return
+        for slot in slots:
+            pending = self.pending_thruster(item_id, slot)
+            if pending is not None:
+                del self.draft[pending]
         if item_id in self.installed:
             self.draft[item_id] = {"op": "remove", "itemID": item_id}
         elif item_id in self.draft:
@@ -366,26 +481,45 @@ class _SmartAssemblyFitting3712181:
     def commit(self):
         if not self.editable or not self.draft:
             return
-        changes = sorted(self.draft.values(), key=lambda change: change["op"] != "remove")
-        diagnostics = self.remote.commit_management_draft(self.assembly_id, changes, self.snapshot["revision"])
+        # Detach before removing a provider, and add the provider before attaching to its slots.
+        order = {"detach": 0, "remove": 1, "attach": 3}
+        changes = sorted(self.draft.values(), key=lambda change: order.get(change["op"], 2))
+        revisions = (self.snapshot["revision"],)
+        if "relocation_revision" in self.snapshot:
+            revisions += (self.snapshot["relocation_revision"],)
+        relocation_revision = self.relocation_revision
+        diagnostics = self.remote.commit_management_draft(self.assembly_id, changes, *revisions)
+        if relocation_revision != self.relocation_revision:
+            return
         if diagnostics:
             reason = _assembly_fitting_diagnostic(diagnostics, "The fitting was rejected.")
-            if any(row.get("params", {}).get("reason") == "ASSEMBLY_LAYOUT_STALE" for row in diagnostics):
-                self.invalidate()
-            self.status = reason
+            codes = {row.get("params", {}).get("reason") or row.get("code") for row in diagnostics}
+            if "ASSEMBLY_RELOCATION_STALE" in codes:
+                self.invalidate("The assembly location changed. Refresh before applying changes.")
+            elif "ASSEMBLY_LAYOUT_STALE" in codes:
+                self.invalidate(reason)
+            else:
+                self.status = reason
             return
         self.draft.clear()
         self.invalidate("Fitting applied. Refresh to reload it.")
-        self.refresh()
-        self.status = "Fitting applied."
+        if self.refresh() and relocation_revision == self.relocation_revision:
+            self.status = "Fitting applied."
 
     def refresh_presets(self):
+        if self.stale:
+            return
         self.preview = None
+        self.presets_loaded = False
+        generation = self.generation
         result = self.remote.list_assembly_presets(self.assembly_id)
+        if self.generation != generation:
+            return
         if not result.get("success"):
             self.status = _assembly_fitting_diagnostic(result, "Unable to load presets.")
             return
         self.presets = result.get("data", {}).get("presets", [])
+        self.presets_loaded = True
         if not any(row["presetID"] == self.selected_preset for row in self.presets):
             self.selected_preset = None
 
@@ -401,16 +535,20 @@ class _SmartAssemblyFitting3712181:
         if action in ("save", "rename") and not name:
             self.status = "Enter a preset name."
             return
+        relocation_revision = self.relocation_revision
         if action == "save":
             result = self.remote.save_assembly_preset(self.assembly_id, name)
         elif action == "rename":
             result = self.remote.rename_assembly_preset(self.assembly_id, self.selected_preset, name)
         else:
             result = self.remote.delete_assembly_preset(self.assembly_id, self.selected_preset)
+        if relocation_revision != self.relocation_revision:
+            return
         if result.get("success"):
             self.selected_preset = result.get("data", {}).get("presetID") if action != "delete" else None
             self.refresh_presets()
-            self.status = {"save": "Preset saved.", "rename": "Preset renamed.", "delete": "Preset deleted."}[action]
+            if relocation_revision == self.relocation_revision:
+                self.status = {"save": "Preset saved.", "rename": "Preset renamed.", "delete": "Preset deleted."}[action]
         else:
             self.status = _assembly_fitting_diagnostic(result, "Preset change rejected.")
 
@@ -431,11 +569,14 @@ class _SmartAssemblyFitting3712181:
             return
         token = self.preview["data"]["previewToken"]
         self.preview = None
+        relocation_revision = self.relocation_revision
         result = self.remote.apply_assembly_preset(self.assembly_id, self.selected_preset, token)
+        if relocation_revision != self.relocation_revision:
+            return
         if result.get("success"):
             self.invalidate("Preset applied. Refresh to reload it.")
-            self.refresh()
-            self.status = "Preset applied."
+            if self.refresh() and relocation_revision == self.relocation_revision:
+                self.status = "Preset applied."
         else:
             self.status = _assembly_fitting_diagnostic(result, "Preset cannot be applied. Preview again.")
 
@@ -443,10 +584,13 @@ class _SmartAssemblyFitting3712181:
         ability = "online" if online else "offline"
         if self.stale or self.draft or ability not in self.module_abilities(item_id):
             return
+        relocation_revision = self.relocation_revision
         self.remote.activate_ability(self.assembly_id, item_id, ability)
+        if relocation_revision != self.relocation_revision:
+            return
         self.invalidate("Module power updated. Refresh to reload it.")
-        self.refresh()
-        self.status = "Module brought online." if online else "Module brought offline."
+        if self.refresh() and relocation_revision == self.relocation_revision:
+            self.status = "Module brought online." if online else "Module brought offline."
 
     def module_abilities(self, item_id):
         return self.installed.get(item_id, {}).get("abilities", ())
@@ -463,7 +607,10 @@ class _SmartAssemblyFitting3712181:
                 status not in (_ASSEMBLY_FITTING_ONLINE, _ASSEMBLY_FITTING_OFFLINE)):
             self.status = "Refresh and apply or discard the draft before changing assembly power."
             return False
+        relocation_revision = self.relocation_revision
         result = self.remote.set_local_assembly_fitting_power(self.assembly_id, status == _ASSEMBLY_FITTING_OFFLINE)
+        if relocation_revision != self.relocation_revision:
+            return False
         if not result.get("success"):
             self.status = _assembly_fitting_diagnostic(result, "Could not change assembly power.")
             return False
@@ -516,7 +663,7 @@ def _evejs_install_3712181_smart_assembly_fitting(namespace):
         return Label(parent=parent, align=align or Align.TOTOP, text=value, top=4)
 
     class FittingPanel(Container):
-        __notifyevents__ = ["OnSmartAssemblyFittingChanged"]
+        __notifyevents__ = ["OnSmartAssemblyFittingChanged", "OnSmartAssemblyRelocationChanged"]
 
         def __init__(self, window, parent=None):
             self._standalone = parent is not None
@@ -528,6 +675,14 @@ def _evejs_install_3712181_smart_assembly_fitting(namespace):
             self._recipe_host = None
             self._recipe_binding = None
             self._release_recipe_inventory = None
+            self._recipe_selection_states = {}
+            self._active_recipe = None
+            self._recipe_to_restore = None
+            self._preset_preview_to_restore = None
+            self._handled_relocation_revision = None
+            self._refresh_after_relocation = False
+            self._closing = False
+            self._assembly_state_signal = None
             self._model_preview = None
             self._model_preview_task = None
             self._model_preview_geometry = None
@@ -593,6 +748,13 @@ def _evejs_install_3712181_smart_assembly_fitting(namespace):
             self._controller_mount = button(controller_actions, "Install", lambda: self._run(self._mount_controller))
             self._controller_remove = button(controller_actions, "Remove", lambda: self._run(self._remove_controller))
 
+            self._booster_panel = Container(parent=presets, align=Align.TOTOP, height=175, top=5)
+            self._booster_panel.display = False
+            self._booster_title = label(self._booster_panel, "External Thrusters")
+            self._booster_cargo = Container(parent=self._booster_panel, align=Align.TOTOP, height=29, top=3)
+            self._booster_source = None
+            self._booster_rows = ScrollContainer(parent=self._booster_panel, align=Align.TOTOP, height=120, top=3)
+
             self._model_preview_button = button(presets, "3D preview", self._toggle_model_preview, 105, Align.TOTOP)
             self._model_preview_button.display = False
             self._model_preview_status = label(presets, "")
@@ -604,32 +766,60 @@ def _evejs_install_3712181_smart_assembly_fitting(namespace):
                 self._notifying = True
             except Exception:
                 _assembly_fitting_log.exception("Cannot subscribe to assembly fitting changes")
+            try:
+                state_signal = getattr(window.controller, "on_state_changed", None)
+                if state_signal is not None:
+                    state_signal.connect(self._on_assembly_state_changed)
+                    self._assembly_state_signal = state_signal
+            except Exception:
+                _assembly_fitting_log.exception("Cannot subscribe to assembly power changes")
 
         def _refresh(self):
-            self._model.refresh()
-            if self._standalone and self._model.snapshot is not None:
+            preset_preview = self._restorable_preset_preview()
+            initial = self._model.snapshot is None
+            if not self._model.refresh():
+                return
+            self._retire_relocation_views(preset_preview, initial=initial)
+            if self._standalone:
                 self._window.controller.state = self._model.snapshot["assembly_status"]
+            relocation_revision = self._model.relocation_revision
             try:
                 self._model.refresh_presets()
             except Exception:
                 _assembly_fitting_log.exception("Could not load one assembly's presets")
-                self._model.status = "Presets unavailable. Fitting can still be edited."
+                if self._model.relocation_revision == relocation_revision:
+                    self._model.status = "Presets unavailable. Fitting can still be edited."
 
         def _run(self, operation):
-            if self._busy or self.destroyed:
+            if self._busy or self._closing or self.destroyed:
                 return
             self._busy = True
+            model = self._model
+            relocation_revision = model.relocation_revision
+            preset_preview = self._restorable_preset_preview()
             try:
                 operation()
-                self._refresh_hardpoint()
+                self._retire_relocation_views(preset_preview)
+                if not self._refresh_after_relocation and not self._closing and not self.destroyed:
+                    self._restore_relocation_views()
+                    self._refresh_hardpoint()
             except Exception as error:
                 _assembly_fitting_log.exception("Assembly fitting operation failed")
-                reason = getattr(error, "msg", None)
-                self._model.preview = None
-                self._model.status = str(reason or "Operation failed. Refresh and try again.")
+                if relocation_revision == model.relocation_revision and model.relocation_phase in (None, "anchored"):
+                    reason = getattr(error, "msg", None)
+                    model.preview = None
+                    model.status = str(reason or "Operation failed. Refresh and try again.")
             finally:
                 self._busy = False
-            if not self.destroyed:
+            self._render_or_refresh()
+
+        def _render_or_refresh(self):
+            if self._busy or self._closing or self.destroyed:
+                return
+            if self._refresh_after_relocation:
+                self._refresh_after_relocation = False
+                self._run(self._refresh)
+            else:
                 self._render_safely()
 
         def _render_safely(self):
@@ -641,8 +831,13 @@ def _evejs_install_3712181_smart_assembly_fitting(namespace):
 
         def _choose_item(self, item_id):
             def select():
+                if self._model.stale:
+                    return
+                if self._recipe_to_restore and item_id != self._recipe_to_restore[0]:
+                    self._recipe_to_restore = None
                 self._selected_item = item_id
-                self._position, self._rotation = self._model.edit_position(item_id)
+                if not self._model.exterior_item(item_id):
+                    self._position, self._rotation = self._model.edit_position(item_id)
 
             self._run(select)
 
@@ -653,9 +848,10 @@ def _evejs_install_3712181_smart_assembly_fitting(namespace):
             model, item_id = self._model, self._selected_item
             if model.stale or model.installed.get(item_id, {}).get("type_id") != 95302:
                 return
+            generation = model.generation
             try:
                 result = model.remote.get_chemistry_hardpoint(model.assembly_id, item_id)
-                if result.get("success"):
+                if model.generation == generation and result.get("success"):
                     data = result["data"]
                     if (data["host_id"], data["module_item_id"], data["slot_id"]) == (model.assembly_id, item_id, "controller"):
                         self._hardpoint = data
@@ -677,12 +873,16 @@ def _evejs_install_3712181_smart_assembly_fitting(namespace):
             model, data = self._model, self._hardpoint
             if model.stale or model.draft or data["module_item_id"] != self._selected_item:
                 return
+            relocation_revision = model.relocation_revision
             try:
                 result = model.remote.edit_chemistry_hardpoint(model.assembly_id, self._selected_item, data["slot_id"],
                                                               operation, data["revision"], source_item_id)
             except Exception:
-                model.status = "Could not change the Cycle Controller. Refresh and try again."
+                if relocation_revision == model.relocation_revision:
+                    model.status = "Could not change the Cycle Controller. Refresh and try again."
                 _assembly_fitting_log.debug("Could not edit the selected assembly's Chemistry hardpoint", exc_info=True)
+                return
+            if relocation_revision != model.relocation_revision:
                 return
             model.status = "Cycle Controller fitting updated." if result.get("success") else _assembly_fitting_hardpoint_status(
                 result.get("error"), "Cycle Controller fitting was rejected.")
@@ -711,9 +911,54 @@ def _evejs_install_3712181_smart_assembly_fitting(namespace):
                 self._controller_panel.display = False
                 _assembly_fitting_log.debug("Could not display the selected assembly's Chemistry hardpoint", exc_info=True)
 
-        def _choose_preset(self, row):
-            if self._busy:
+        def _stage_booster(self, engine_id, slot):
+            source_id = self._booster_source.GetValue() if self._booster_source is not None else None
+            self._model.stage_thruster(engine_id, slot, source_id)
+
+        def _render_boosters(self):
+            model, engine_id = self._model, self._selected_item
+            slots = model.booster_slots(engine_id)
+            self._booster_panel.display = bool(slots) and not model.stale
+            if not self._booster_panel.display:
                 return
+            sources = model.thruster_sources()
+            previous = self._booster_source.GetValue() if self._booster_source is not None else None
+            self._booster_cargo.Flush()
+            self._booster_source = None
+            self._booster_rows.Flush()
+            if sources and model.editable:
+                try:
+                    from carbonui.control.combo import Combo
+
+                    options = [("{} ×{} · Stack {}".format(name_for(row[0]), row[1], item_id), item_id)
+                               for item_id, row in sources.items()]
+                    self._booster_source = Combo(parent=self._booster_cargo, align=Align.TOTOP, options=options,
+                                                 select=previous if previous in sources else options[0][1])
+                except Exception:
+                    _assembly_fitting_log.exception("Could not display cargo for assembly booster slots")
+            elif model.editable:
+                label(self._booster_cargo, "No External Thrusters available in ship cargo.")
+            else:
+                label(self._booster_cargo, "Take the assembly offline to edit booster slots.")
+            for slot, attached in slots.items():
+                row = Container(parent=self._booster_rows, align=Align.TOTOP, height=28)
+                pending = model.pending_thruster(engine_id, slot)
+                detached = attached is not None and model.draft.get(attached, {}).get("op") == "detach"
+                title = ("Attachment staged" if pending is not None else "Detachment staged" if detached else
+                         "External Thruster" if attached is not None else "Empty")
+                label(row, "Booster {} · {}".format(slot + 1, title), Align.TOLEFT)
+                if model.editable and (attached is not None or pending is not None):
+                    action_label = "Undo" if pending is not None or detached else "Stage detachment"
+                    button(row, action_label, lambda slot=slot: self._run(lambda: model.detach_thruster(engine_id, slot)),
+                           130, Align.TORIGHT)
+                if model.editable and self._booster_source is not None and (attached is None or detached) and pending is None:
+                    button(row, "Stage attachment", lambda slot=slot: self._run(lambda: self._stage_booster(engine_id, slot)),
+                           130, Align.TORIGHT)
+
+        def _choose_preset(self, row):
+            if self._busy or self._model.stale or row not in self._model.presets:
+                return
+            self._preset_preview_to_restore = None
             self._model.selected_preset = row["presetID"]
             self._model.preview = None
             self._preset_name.SetValue(row["name"])
@@ -747,7 +992,7 @@ def _evejs_install_3712181_smart_assembly_fitting(namespace):
             self._preset_edit("delete")
 
         def _step(self, axis, delta, rotate=False):
-            if self._busy:
+            if self._busy or self._model.stale:
                 return
             values = list(self._rotation if rotate else self._position)
             values[axis] = (values[axis] + delta) % 360 if rotate else values[axis] + delta
@@ -758,7 +1003,7 @@ def _evejs_install_3712181_smart_assembly_fitting(namespace):
             self._render_grid()
 
         def _choose_cell(self, cell):
-            if self._busy:
+            if self._busy or self._model.stale:
                 return
             self._position = cell
             self._render_grid()
@@ -766,6 +1011,9 @@ def _evejs_install_3712181_smart_assembly_fitting(namespace):
         def _render_grid(self):
             self._grid.Flush()
             self._transform.Flush()
+            if self._model.exterior_item(self._selected_item):
+                self._grid_layer.text = "Mounted on an exterior booster slot."
+                return
             cells = self._model.cells
             if not cells:
                 self._grid_layer.text = ""
@@ -810,8 +1058,10 @@ def _evejs_install_3712181_smart_assembly_fitting(namespace):
                     state = ("Online" if ready else "Power enabled") if power_by_item.get(item_id) else "Offline"
                 else:
                     state = "Passive"
-                items.append((item_id, row["type_id"], "Fitted · " + state))
-            items += [(item_id, row[0], "Cargo ×{}".format(row[1])) for item_id, row in model.cargo.items()]
+                source = "Exterior booster slot" if model.exterior_item(item_id) else "Fitted · " + state
+                items.append((item_id, row["type_id"], source))
+            items += [(item_id, row[0], "Cargo ×{}".format(row[1])) for item_id, row in model.cargo.items()
+                      if not model.exterior_item(item_id)]
             for item_id, type_id, source in items:
                 try:
                     prefix = "● " if item_id == self._selected_item else ""
@@ -853,6 +1103,7 @@ def _evejs_install_3712181_smart_assembly_fitting(namespace):
             self._preset_preview.text = "<br>".join(details) or ("No fitting changes." if model.can_apply_preset else "")
             clean = not model.stale and not model.draft
             self._render_hardpoint(clean)
+            self._render_boosters()
             if self._assembly_power is not None:
                 self._assembly_power.SetLabel("Take assembly offline" if ready else "Bring assembly online")
                 if clean and snapshot.get("assembly_status") in (_ASSEMBLY_FITTING_OFFLINE, _ASSEMBLY_FITTING_ONLINE):
@@ -863,9 +1114,10 @@ def _evejs_install_3712181_smart_assembly_fitting(namespace):
             next_power = "offline" if power_by_item.get(self._selected_item, False) else "online"
             self._power.display = "online" in abilities or "offline" in abilities
             self._recipe_button.display = "digital_chemistry_list_recipes" in abilities
+            interior = not model.exterior_item(self._selected_item)
             for control, enabled in (
-                (self._queue, model.editable and bool(model.item_type(self._selected_item))),
-                (self._remove, model.editable and (self._selected_item in model.installed or self._selected_item in model.draft)),
+                (self._queue, model.editable and interior and bool(model.item_type(self._selected_item))),
+                (self._remove, model.editable and interior and (self._selected_item in model.installed or self._selected_item in model.draft)),
                 (self._apply, model.editable and bool(model.draft)), (self._discard, bool(model.draft)),
                 (self._power, clean and next_power in abilities),
                 (self._recipe_button, model.can_open_recipes(self._selected_item)),
@@ -974,70 +1226,221 @@ def _evejs_install_3712181_smart_assembly_fitting(namespace):
             if self._model_preview_status is not None:
                 self._model_preview_status.text = status
 
-        def OnSmartAssemblyFittingChanged(self, assembly_id, _snapshot):
-            if assembly_id == self._model.assembly_id:
-                self._model.invalidate()
-                if not self._busy and not self.destroyed:
-                    self._render_safely()
+        def OnSmartAssemblyFittingChanged(self, assembly_id, snapshot):
+            model = self._model
+            revision = snapshot.get("relocation_revision") if isinstance(snapshot, dict) else None
+            if (assembly_id != model.assembly_id or self._closing or model.relocation_phase not in (None, "anchored") or
+                    (type(revision) is int and model.relocation_revision is not None and
+                     revision < model.relocation_revision)):
+                return
+            model.invalidate()
+            if not self._on_assembly_state_changed():
+                self._render_or_refresh()
+
+        def _on_assembly_state_changed(self):
+            if (not self._closing and self._model.relocation_phase == "anchored" and
+                    (self._recipe_to_restore is not None or self._preset_preview_to_restore is not None)):
+                self._refresh_after_relocation = True
+                self._render_or_refresh()
+                return True
+            return False
+
+        def OnSmartAssemblyRelocationChanged(self, assembly_id, phase, revision):
+            model = self._model
+            if self._closing or self.destroyed or assembly_id != model.assembly_id:
+                return
+            preset_preview = self._restorable_preset_preview()
+            if not model.observe_relocation(phase, revision):
+                return
+            self._refresh_after_relocation = phase == "anchored"
+            self._retire_relocation_views(preset_preview)
+            self._render_or_refresh()
+
+        def _restorable_preset_preview(self):
+            return self._model.selected_preset if self._model.can_apply_preset else None
+
+        def _retire_relocation_views(self, preset_preview, initial=False):
+            revision = self._model.relocation_revision
+            if self._handled_relocation_revision == revision:
+                return
+            self._handled_relocation_revision = revision
+            if initial:
+                return
+            if self._active_recipe is not None:
+                self._recipe_to_restore = self._active_recipe
+            if preset_preview is not None:
+                self._preset_preview_to_restore = preset_preview
+            for item_id, (service, selection) in self._recipe_selection_states.items():
+                states = getattr(service, "_selection_states_by_facility", {})
+                if states.get(item_id) is selection:
+                    states.pop(item_id, None)
+            self._recipe_selection_states.clear()
+            try:
+                self._close_recipes()
+            except Exception:
+                _assembly_fitting_log.exception("Could not close the relocated assembly recipe page")
+            self._close_model_preview()
+            self._hardpoint = None
+            self._pending_delete = None
+            self._selected_item = None
+            self._position = (0, 0, 0)
+            self._rotation = (0, 0, 0)
+            self._preset_name.SetValue("")
+
+        def _restore_relocation_views(self):
+            model = self._model
+            if model.stale:
+                return
+            preset_id = self._preset_preview_to_restore
+            if preset_id is not None and model.presets_loaded and model.editable and not model.draft:
+                revision = model.relocation_revision
+                row = next((row for row in model.presets if row["presetID"] == preset_id), None)
+                if row is not None:
+                    model.selected_preset = preset_id
+                    self._preset_name.SetValue(row["name"])
+                    model.preview_preset()
+                    if revision != model.relocation_revision:
+                        return
+                    if not model.can_apply_preset:
+                        model.selected_preset = None
+                        model.preview = None
+                        self._preset_name.SetValue("")
+                self._preset_preview_to_restore = None
+            if self._recipe_to_restore is None:
+                return
+            item_id, type_id = self._recipe_to_restore
+            if (model.installed.get(item_id, {}).get("type_id") != type_id or
+                    "digital_chemistry_list_recipes" not in model.module_abilities(item_id)):
+                self._recipe_to_restore = None
+            elif model.can_open_recipes(item_id):
+                self._selected_item = item_id
+                self._position, self._rotation = model.edit_position(item_id)
+                self._open_recipes()
+
+        def _leave_recipes(self):
+            self._recipe_to_restore = None
+            self._close_recipes()
 
         def _open_recipes(self):
             model, item_id = self._model, self._selected_item
-            if not model.can_open_recipes(item_id):
+            if self._recipe_host is not None or not model.can_open_recipes(item_id):
                 return
             from frontier.digitalchemistry.client.facility import resolve_client_facility
 
+            generation, relocation_revision = model.generation, model.relocation_revision
             type_id = model.installed[item_id]["type_id"]
             services = runtime("sm")
             service = services.GetService("digitalChemistry")
             facility = resolve_client_facility(model.assembly_id, item_id, type_id)
+            if self._closing or self.destroyed or model.generation != generation:
+                return
             overlay = Container(parent=self, align=Align.TOALL, idx=0, padding=(12, 8, 12, 6))
             self._recipe_host = overlay
             service._facilities[item_id] = facility
             self._recipe_binding = (service, item_id, facility)
+
+            def still_open():
+                return not self._closing and self._recipe_host is overlay and model.relocation_revision == relocation_revision
+
+            def guard(action):
+                def guarded(*args, **kwargs):
+                    if still_open():
+                        return action(*args, **kwargs)
+                return guarded
+
+            # Native discontinue and jettison can wait for a confirmation after the
+            # original action started. Fence the service dispatch as well.
+            class RecipeServiceBinding:
+                def __init__(self, service):
+                    self._service = service
+
+                def __getattr__(self, name):
+                    value = getattr(self._service, name)
+                    return guard(value) if name in ("start", "complete", "discontinue", "jettison") else value
+
             try:
                 toolbar = Container(parent=overlay, align=Align.TOTOP, height=32)
-                button(toolbar, "Back to fitting", self._close_recipes, 130, Align.TORIGHT)
+                button(toolbar, "Back to fitting", guard(self._leave_recipes), 130, Align.TORIGHT)
                 label(toolbar, "Fitted recipes", Align.CENTERLEFT)
                 controller = namespace["RecipePageController"](creation_id=model.assembly_id,
                     facility_id=item_id, facility_type_id=type_id)
-                self._release_recipe_inventory = _assembly_fitting_bind_recipe_cargo(
+                selection = getattr(controller, "_selection_state", None)
+                if not still_open():
+                    close = getattr(controller, "close", None)
+                    if close is not None:
+                        close()
+                    states = getattr(service, "_selection_states_by_facility", {})
+                    if selection is not None and states.get(item_id) is selection:
+                        states.pop(item_id, None)
+                    return
+                if selection is not None:
+                    self._recipe_selection_states[item_id] = (service, selection)
+                release_inventory = _assembly_fitting_bind_recipe_cargo(
                     controller, model, facility, services, runtime("session"), namespace["inv_const"])
-                namespace["DigitalChemistryRecipePage"](parent=overlay, align=Align.TOALL,
+                if not still_open():
+                    if release_inventory is not None:
+                        release_inventory()
+                    close = getattr(controller, "close", None)
+                    if close is not None:
+                        close()
+                    return
+                self._release_recipe_inventory = release_inventory
+                native_service = getattr(controller, "_service", None)
+                if native_service is not None:
+                    controller._service = RecipeServiceBinding(native_service)
+                for name in ("start", "withdraw", "discontinue", "select_recipe", "assign_slot",
+                             "add_dropped_stacks", "set_stack_checked", "clear_slot", "set_multiplier"):
+                    action = getattr(controller, name, None)
+                    if action is not None:
+                        setattr(controller, name, guard(action))
+                page = namespace["DigitalChemistryRecipePage"](parent=overlay, align=Align.TOALL,
                     controller=controller, assembly_controller=self._window.controller)
-                self._content.display = False
+                if still_open():
+                    self._active_recipe = (item_id, type_id)
+                    self._recipe_to_restore = None
+                    self._content.display = False
+                elif not page.destroyed:
+                    page.Close()
             except Exception:
-                self._close_recipes()
+                if self._recipe_host is overlay:
+                    self._close_recipes()
                 raise
 
         def _close_recipes(self):
+            overlay, self._recipe_host = self._recipe_host, None
+            binding, self._recipe_binding = self._recipe_binding, None
+            release_inventory, self._release_recipe_inventory = self._release_recipe_inventory, None
+            self._active_recipe = None
             try:
-                if self._recipe_host is not None and not self._recipe_host.destroyed:
-                    self._recipe_host.Close()
+                if overlay is not None and not overlay.destroyed:
+                    overlay.Close()
             finally:
-                self._recipe_host = None
-                release_inventory = self._release_recipe_inventory
-                self._release_recipe_inventory = None
                 if release_inventory is not None:
                     try:
                         release_inventory()
                     except Exception:
                         _assembly_fitting_log.exception("Could not release the fitted recipe inventory")
-                if self._recipe_binding is not None:
-                    service, item_id, facility = self._recipe_binding
+                if binding is not None:
+                    service, item_id, facility = binding
                     if service._facilities.get(item_id) is facility:
                         service._facilities.pop(item_id)
-                    self._recipe_binding = None
-                if self._content is not None:
+                if self._content is not None and self._recipe_host is None:
                     self._content.display = True
 
         def Close(self):
-            if self.destroyed:
+            if self._closing or self.destroyed:
                 return
+            self._closing = True
             self._close_model_preview()
             try:
                 self._close_recipes()
             except Exception:
                 _assembly_fitting_log.exception("Could not close the fitted recipe page")
+            if self._assembly_state_signal is not None:
+                try:
+                    self._assembly_state_signal.disconnect(self._on_assembly_state_changed)
+                except Exception:
+                    _assembly_fitting_log.exception("Could not unsubscribe from assembly power changes")
             if self._notifying:
                 try:
                     runtime("sm").UnregisterNotify(self)

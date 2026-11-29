@@ -35,6 +35,7 @@ HEAVY_ADAPTER = Path(__file__).with_name("heavy_creation_modules_3712181_adapter
 HEAVY_CATALOG = (Path(__file__).resolve().parents[2]
                  / "server/src/services/frontier/data/heavyCreationModules3712181.json")
 EXOTRONIC_PROCESSOR_CATALOG = HEAVY_CATALOG.with_name("exotronicProcessor3712181.json")
+OPTIONAL_INPUT_MODULE_CATALOG = HEAVY_CATALOG.with_name("optionalInputUpgrade3712181.json")
 TYPE_MODULE = (
     "85d91886b286c4d13759f20c97b6436ab9dc666b434d4fa903fa013dd243ec85",
     HEAVY_ADAPTER,
@@ -65,12 +66,14 @@ MEMBERS = {
 def _module_data():
     heavy_modules = json.loads(HEAVY_CATALOG.read_text(encoding="utf-8"))
     processor = json.loads(EXOTRONIC_PROCESSOR_CATALOG.read_text(encoding="utf-8"))
+    optional_input = json.loads(OPTIONAL_INPUT_MODULE_CATALOG.read_text(encoding="utf-8"))
     return {
         TYPE_MEMBER: {
-            "creation_modules": [*heavy_modules, processor],
+            "creation_modules": [*heavy_modules, processor, optional_input],
             "published_ship_type_ids": legacy_ship_publication_type_ids(),
         },
-        DOGMA_MEMBER: {"heavy_modules": heavy_modules, "exotronic_processor": processor},
+        DOGMA_MEMBER: {"heavy_modules": heavy_modules, "exotronic_processor": processor,
+                       "optional_input_module": optional_input},
     }
 
 

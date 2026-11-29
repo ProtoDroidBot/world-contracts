@@ -2,6 +2,7 @@
 
 const assert = require("node:assert/strict");
 const test = require("node:test");
+const config = require("../src/config");
 const database = require("../src/gameStore");
 const itemStore = require("../src/services/inventory/itemStore");
 const itemTypeRegistry = require("../src/services/inventory/itemTypeRegistry");
@@ -400,6 +401,56 @@ test("a prepared Phase 3 deployment operation recovers and commits exactly once"
   assert.equal(committed.status, "committed");
   assert.equal(construction.recoverNpcConstructionOperation(committed).success, true);
   assert.equal(placed, 1);
+});
+
+test("3712181 recovers NPC deployments using their current Network Node coverage", (t) => {
+  fixture(t);
+  const previousBuild = config.clientBuild;
+  config.clientBuild = 3712181;
+  t.after(() => { config.clientBuild = previousBuild; });
+  const actor = actorContext.publicNpcAssemblyOperator(
+    actorContext.createNpcAssemblyActorContext(nativeStore.getNativeEntity(ENTITY_ID), {
+      requireSui: true,
+    }),
+  );
+  const site = { itemID: 9900000933, ownerID: NPC_ID, typeID: 91752 };
+  const completed = { itemID: 9900000934, ownerID: NPC_ID, typeID: PORTABLE_ASSEMBLY_TYPE_ID };
+  let sitePlacements = 0;
+  let directPlacements = 0;
+  t.mock.method(deployment, "resolveNpcConstructionDirectPlacement", (_actor, _type, position) =>
+    position.x === 80_001);
+  t.after(construction.configureNpcConstructionAdapters({
+    findByJobID(jobID) { return jobID === "before-upgrade" ? completed : null; },
+    place() {
+      sitePlacements += 1;
+      return { success: true, data: { item: site } };
+    },
+    placeDirect() {
+      directPlacements += 1;
+      return { success: true, data: { item: completed, directPlacement: true } };
+    },
+  }));
+
+  for (const [jobID, x, siteExpected] of [
+    ["pending-inside", 80_000, true],
+    ["pending-outside", 80_001, false],
+    ["before-upgrade", 80_000, false],
+  ]) {
+    const operation = persistence.beginNpcOperation(
+      "npc-construction-deploy",
+      `npc-construction-deploy:${jobID}`,
+      {
+        actor, jobID, assemblyTypeID: PORTABLE_ASSEMBLY_TYPE_ID, placementMode: "directAssembly",
+        position: { x, y: 0, z: 0 },
+      },
+    ).data;
+    const recovered = construction.recoverNpcConstructionOperation(operation);
+    assert.equal(recovered.success, true, recovered.errorMsg);
+    assert.equal(recovered.data.assemblyItemID, siteExpected ? site.itemID : completed.itemID);
+    assert.equal(recovered.data.directPlacement === true, !siteExpected);
+  }
+  assert.equal(sitePlacements, 1);
+  assert.equal(directPlacements, 1);
 });
 
 test("Phase 3 travels into player placement range before creating a site", (t) => {

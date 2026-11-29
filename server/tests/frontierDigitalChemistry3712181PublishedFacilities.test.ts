@@ -10,11 +10,14 @@ const inventory = require("../src/services/inventory/itemStore");
 const space = require("../src/space/runtime");
 const DigitalChemistryService = require("../src/services/frontier/digitalChemistryService");
 const { chemistry3712181Catalog } = require("../src/services/frontier/digitalChemistry3712181Catalog");
+const { isCreationModuleType } = require("../src/services/frontier/creationStaticData");
 const { ASSEMBLY_STATUS_ONLINE } = require("../src/services/frontier/deploymentRuntime");
 const { unwrapMarshalValue } = require("../src/services/_shared/serviceHelpers");
 const historical = require("../src/services/frontier/industryStaticData.json");
 const retail = require("../src/services/frontier/data/chemistry3712181.json");
 const processorRecipe = require("../src/services/frontier/data/exotronicProcessorRecipe3712181.json");
+const optionalInputRecipe = require("../src/services/frontier/data/optionalInputUpgradeRecipe3712181.json");
+const optionalInputModule = require("../src/services/frontier/data/optionalInputUpgrade3712181.json");
 
 const SYSTEM = 30000001;
 const OWNER = 140971520;
@@ -22,8 +25,8 @@ const SHIP = 299971520;
 const INPUT_CAN = SHIP + 1;
 const OUTPUT_CAN = SHIP + 2;
 const FACILITIES = [
-  { typeID: 87119, count: 147, complete: [1031, 1032] },
-  { typeID: 88067, count: 126, complete: [1033, processorRecipe.recipeID] },
+  { typeID: 87119, count: 148, complete: [1031, 1032, optionalInputRecipe.recipeID] },
+  { typeID: 88067, count: 127, complete: [1033, processorRecipe.recipeID, optionalInputRecipe.recipeID] },
   { typeID: 87120, count: 148, complete: [1061] },
   { typeID: 88063, count: 103, complete: [1497] },
   { typeID: 88064, count: 88, complete: [1194] },
@@ -68,6 +71,10 @@ test("3712181 published printers and refineries run the historical and authored 
       conversions.push({ blueprintID: processorRecipe.recipeID,
         blueprint: { ...processorRecipe, runTime: processorRecipe.duration }, cap: processorRecipe.maxMultiplier });
     }
+    if (optionalInputRecipe.facilityTypeIDs.includes(facility.typeID)) {
+      conversions.push({ blueprintID: optionalInputRecipe.recipeID,
+        blueprint: { ...optionalInputRecipe, runTime: optionalInputRecipe.duration }, cap: optionalInputRecipe.maxMultiplier });
+    }
     const production = conversions.map(({ blueprintID, blueprint, cap }) => {
       const inputs = Object.fromEntries(blueprint.inputs.map(({ typeID, quantity }, index) => {
         const materialID = nextItemID++;
@@ -79,7 +86,7 @@ test("3712181 published printers and refineries run the historical and authored 
     });
     return { ...facility, itemID, conversions: production };
   });
-  assert.equal(fixtures.reduce((total, fixture) => total + fixture.conversions.length, 0), 181);
+  assert.equal(fixtures.reduce((total, fixture) => total + fixture.conversions.length, 0), 183);
   database.flushAllSync();
   inventory.resetInventoryStoreForTests();
 
@@ -109,6 +116,7 @@ test("3712181 published printers and refineries run the historical and authored 
     for (const { blueprintID, blueprint, cap, inputs } of conversions) {
       const args = [itemID, blueprintID, inputs, 1];
       const plan = read(service.Handle_preview(args, session));
+      const makesOptionalInputModule = blueprintID === optionalInputRecipe.recipeID;
       assert.equal(plan.duration, blueprint.runTime, `recipe ${blueprintID} at ${typeID}`);
       assert.equal(plan.max_multiplier, cap, `recipe ${blueprintID} at ${typeID}`);
       assert.deepEqual(Object.values<any>(plan.inputs).map(({ type_id, consumed }) => [type_id, consumed]),
@@ -121,8 +129,22 @@ test("3712181 published printers and refineries run the historical and authored 
       else shared.set(blueprintID, definition);
 
       if (!complete.includes(blueprintID)) continue;
+      if (makesOptionalInputModule) {
+        assert.deepEqual(listed.find(row => row.recipe_id === blueprintID), {
+          recipe_id: optionalInputRecipe.recipeID, name: optionalInputModule.name,
+        });
+        assert.equal(service.Handle_list_optional_input_slots([itemID, blueprintID], session), null);
+      }
       const job = read(service.Handle_start(args, session));
       assert.equal(job.run_seconds, plan.duration);
+      if (makesOptionalInputModule) {
+        assert.deepEqual(job.frozen_plan, plan);
+        assert.equal(job.frozen_plan.optional_inputs, undefined);
+        for (const [index, ingredient] of blueprint.inputs.entries()) {
+          const remainder = inventory.findItemById(inputs[index][0]);
+          assert.equal(remainder.chemistryVariant?.quantity ?? remainder.stacksize, ingredient.quantity * cap);
+        }
+      }
       if (blueprintID === 1031 || blueprintID === 1032) {
         for (const [sliceID] of Object.values<number[]>(inputs)) {
           const slice = inventory.findItemById(sliceID);
@@ -138,11 +160,18 @@ test("3712181 published printers and refineries run the historical and authored 
         assert.equal(item.typeID, output.type_id);
         assert.equal(item.chemistryVariant?.quantity ?? item.stacksize, output.quantity);
         assert.deepEqual(item.chemistryVariant?.properties ?? {}, output.properties);
+        if (makesOptionalInputModule) {
+          assert.equal(item.typeID, optionalInputModule.typeID);
+          assert.equal(item.categoryID, 7);
+          assert.equal(item.singleton, 0);
+          assert.equal(item.chemistryVariant, undefined);
+          assert.ok(isCreationModuleType(item.typeID));
+        }
       }
     }
   }
 
-  assert.equal(shared.size, 139);
+  assert.equal(shared.size, 140);
   assert.equal(chemistry3712181Catalog.recipes.filter(row => row.recipe_id === 1033).length, 1);
   assert.deepEqual([88067, 87120, 88063].map(typeID => chemistry3712181Catalog.facilities[typeID][1033]), [24, 116, 24]);
   assert.equal(chemistry3712181Catalog.recipes.filter(row => row.recipe_id === 1497).length, 1);

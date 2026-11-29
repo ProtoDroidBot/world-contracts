@@ -14,8 +14,12 @@ type OptionalProductionDefinition = {
   stat_name: string;
   standard_value: number;
   maximum_value: number;
+  material_property_id: number;
+  material_per_full_bonus: number;
   choices: readonly OptionalProductionChoice[];
 };
+
+type OptionalEffectMaterial = { quantity: number; properties: Record<string, number> };
 
 // Standard values are the 3712181 type Dogma values. Each maximum is the
 // authored Chemistry upper bound for the corresponding output property.
@@ -30,6 +34,8 @@ const definitions: readonly OptionalProductionDefinition[] = Object.freeze([
     stat_name: "Repair amount",
     standard_value: 300,
     maximum_value: 362.626001316889,
+    material_property_id: 4, // Density
+    material_per_full_bonus: 400000,
     choices: Object.freeze([
       Object.freeze({ type_id: 89259, quantity_per_run: 2, bonus_percent: 4 }),
       Object.freeze({ type_id: 77801, quantity_per_run: 4, bonus_percent: 8 }),
@@ -45,6 +51,8 @@ const definitions: readonly OptionalProductionDefinition[] = Object.freeze([
     stat_name: "Mining amount",
     standard_value: 13,
     maximum_value: 17.644421215358264,
+    material_property_id: 92, // Free silica fraction
+    material_per_full_bonus: 8,
     choices: Object.freeze([
       Object.freeze({ type_id: 77803, quantity_per_run: 2, bonus_percent: 10 }),
       Object.freeze({ type_id: 95345, quantity_per_run: 1, bonus_percent: 20 }),
@@ -91,6 +99,28 @@ function applyOptionalProductionChoice(
   };
 }
 
+function applyOptionalInputEffects(
+  definition: OptionalProductionDefinition | null,
+  properties: Record<string, number>,
+  materials: readonly OptionalEffectMaterial[],
+  multiplier: number,
+) {
+  if (!definition) return { properties, stat: null };
+  const bonus = materials.reduce((sum, material) => {
+    const property = material.properties[definition.material_property_id];
+    const contribution = Number.isFinite(property) && property > 0
+      ? (property / definition.material_per_full_bonus) * (material.quantity / multiplier) : 0;
+    return sum + contribution;
+  }, 0);
+  const baseline = definition.standard_value;
+  const calculated = Math.round(baseline * (1 + bonus) * 1e6) / 1e6;
+  const value = Math.min(definition.maximum_value, calculated);
+  return value > baseline ? {
+    properties: { ...properties, [definition.property_id]: value },
+    stat: { name: definition.stat_name, base_value: baseline, value },
+  } : { properties, stat: null };
+}
+
 function getOptionalProductionStat(item: any): { name: string; attribute_id: number; value: number } | null {
   const variant = item?.chemistryVariant;
   if (variant?.optionalProduction !== true) return null;
@@ -102,4 +132,4 @@ function getOptionalProductionStat(item: any): { name: string; attribute_id: num
 }
 
 module.exports = { getOptionalProductionDefinition, getOptionalIndustryBlueprintIDs, readOptionalProductionSelection,
-  applyOptionalProductionChoice, getOptionalProductionStat };
+  applyOptionalProductionChoice, applyOptionalInputEffects, getOptionalProductionStat };

@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import path = require("node:path");
 import { HEAVY_CREATION_MODULES_3712181 } from "./heavyCreationModules3712181";
+import { OPTIONAL_INPUT_UPGRADE_3712181 } from "./optionalInputUpgrade3712181";
 
 const { validateCreationLayout } = require("./creationLayoutValidation");
 
@@ -13,6 +14,13 @@ const fingerprint = createHash("sha256").update(catalogText, "utf8").digest("hex
 const MINI_PRINTER_TYPE_ID = 87119;
 const ROOT_PART_ID = 0;
 export const STRUCTURAL_BRACE_TYPE_ID = 95759;
+export const SMART_ASSEMBLY_MOBILITY_PILOT_TYPE_ID = 87566;
+export const SMART_ASSEMBLY_MOBILITY_GENERATOR_TYPE_ID = 95318;
+export const SMART_ASSEMBLY_MOBILITY_ENGINE_TYPE_ID = 95320;
+export const SMART_ASSEMBLY_MOBILITY_FUEL_BAY_TYPE_ID = 95324;
+export const SMART_ASSEMBLY_MOBILITY_THRUSTER_TYPE_ID = 95326;
+export const SMART_ASSEMBLY_MOBILITY_BOOSTER_LOCATOR_SET = "boosters";
+const MOBILITY_BOOSTER_COUNT = 6;
 
 // 3712181 Creation module occupancy and the matching item graphics.
 const printer = {
@@ -24,12 +32,16 @@ const refinery = {
   occupancy: { length: 5, width: 2, height: 4 }, placement: { must_be_in_root: ROOT_PART_ID },
 };
 const emergencyPrinter = catalog.layouts[MINI_PRINTER_TYPE_ID].modules[95302];
+const emergencyProcessor = {
+  graphic_id: 35853, online_effect_id: 16,
+  occupancy: { length: 3, width: 3, height: 3 }, placement: { must_be_in_root: ROOT_PART_ID },
+};
 const WAVE_TWO_HOSTS = [
   { typeID: 88067, graphicID: 28049, moduleTypeID: 97517, module: printer },
   { typeID: 87120, graphicID: 28048, moduleTypeID: 97517, module: printer },
   { typeID: 88063, graphicID: 28052, moduleTypeID: 97518, module: refinery },
   { typeID: 88064, graphicID: 28051, moduleTypeID: 97518, module: refinery },
-  { typeID: 87566, graphicID: 27959, moduleTypeID: 95302, module: emergencyPrinter },
+  { typeID: SMART_ASSEMBLY_MOBILITY_PILOT_TYPE_ID, graphicID: 27959, moduleTypeID: 95302, module: emergencyPrinter },
   { typeID: 90184, graphicID: 28941, moduleTypeID: 95302, module: emergencyPrinter },
 ];
 const WAVE_THREE_HOSTS = [
@@ -65,6 +77,20 @@ const WAVE_FIVE_HOSTS = [
   { typeID: 89780, graphicID: 28399 },
   { typeID: 89779, graphicID: 28398 },
 ].map(host => ({ ...host, moduleTypeID: STRUCTURAL_BRACE_TYPE_ID, module: structuralBrace }));
+
+const WAVE_SIX_HOSTS = [
+  { typeID: 87161, graphicID: 28053, moduleTypeID: 95486, module: emergencyProcessor },
+  { typeID: 87162, graphicID: 28050, moduleTypeID: 95302, module: emergencyPrinter },
+  ...[
+    { typeID: 88068, graphicID: 28033 },
+    { typeID: 88069, graphicID: 28056 },
+    { typeID: 88070, graphicID: 28055 },
+    { typeID: 88071, graphicID: 28054 },
+    { typeID: 88093, graphicID: 28045 },
+    { typeID: 88094, graphicID: 28044 },
+    { typeID: 91978, graphicID: 29354 },
+  ].map(host => ({ ...host, moduleTypeID: STRUCTURAL_BRACE_TYPE_ID, module: structuralBrace })),
+];
 
 const LOCAL_FITTING_POWER_TYPES = new Set([87160, 87566, ...WAVE_FIVE_HOSTS.map(host => host.typeID)]);
 
@@ -166,13 +192,79 @@ function loadMappedLayouts(file: string, hosts: readonly MappedAssemblyHost[]) {
   return layouts;
 }
 
+function addFieldStorageMobilityLayout(layout) {
+  const overlay = readMeshMapping("fieldStorageMobility3712181.json");
+  const typeID = SMART_ASSEMBLY_MOBILITY_PILOT_TYPE_ID;
+  const graphicID = layout.template.parts[ROOT_PART_ID].type_id;
+  const part = layout.parts[graphicID];
+  const mapped = meshPart(overlay, typeID, graphicID);
+  const boosters = overlay?.hardpoints?.[SMART_ASSEMBLY_MOBILITY_BOOSTER_LOCATOR_SET];
+  if (!mapped || overlay.source?.mesh_sha256 !== part.preview_model?.mesh_sha256 ||
+      mapped.cell_origin.some((value, axis) => value !== part.cell_origin[axis]) ||
+      !Array.isArray(boosters) || boosters.length !== MOBILITY_BOOSTER_COUNT ||
+      !boosters.every(locator => Array.isArray(locator?.position) && locator.position.length === 3 &&
+        locator.position.every(Number.isFinite) && Array.isArray(locator.rotation) &&
+        locator.rotation.length === 4 && locator.rotation.every(Number.isFinite) &&
+        Math.abs(Math.hypot(...locator.rotation) - 1) < 1e-6) ||
+      new Set(boosters.map(locator => locator.position.join(","))).size !== boosters.length) return layout;
+  const cells = new Set(mapped.cells.map(cellKey));
+  if (!part.cells.every(cell => cells.has(cellKey(cell)))) return layout;
+
+  const mobilityModules = {
+    [SMART_ASSEMBLY_MOBILITY_GENERATOR_TYPE_ID]: {
+      graphic_id: 35854, online_effect_id: 16, capability: "power_generation",
+      occupancy: { length: 2, width: 2, height: 3 }, placement: { must_be_in_root: ROOT_PART_ID },
+    },
+    [SMART_ASSEMBLY_MOBILITY_ENGINE_TYPE_ID]: {
+      graphic_id: 35856, online_effect_id: 16, capability: "propulsion",
+      occupancy: { length: 5, width: 3, height: 2 },
+      placement: { must_be_in_root: ROOT_PART_ID, hardpoints: Array(MOBILITY_BOOSTER_COUNT).fill("booster") },
+    },
+    [SMART_ASSEMBLY_MOBILITY_FUEL_BAY_TYPE_ID]: {
+      graphic_id: 35844, capability: "fuel_storage",
+      occupancy: { length: 2, width: 5, height: 2 }, placement: { must_be_in_root: ROOT_PART_ID },
+    },
+    [SMART_ASSEMBLY_MOBILITY_THRUSTER_TYPE_ID]: {
+      graphic_id: 35709,
+      occupancy: { length: 1, width: 1, height: 1 }, placement: { compatible_hardpoints: ["booster"] },
+    },
+  };
+  const restrictions = layout.template.restrictions;
+  // The original part and every legal cell stay compatible with existing presets.
+  return {
+    ...layout,
+    mobility: true,
+    template: {
+      ...layout.template,
+      restrictions: {
+        ...restrictions,
+        by_type: {
+          ...restrictions.by_type,
+          [SMART_ASSEMBLY_MOBILITY_GENERATOR_TYPE_ID]: { max: 1 },
+          [SMART_ASSEMBLY_MOBILITY_ENGINE_TYPE_ID]: { max: 1 },
+          [SMART_ASSEMBLY_MOBILITY_FUEL_BAY_TYPE_ID]: { max: 1 },
+          [SMART_ASSEMBLY_MOBILITY_THRUSTER_TYPE_ID]: { max: MOBILITY_BOOSTER_COUNT },
+        },
+      },
+    },
+    parts: { ...layout.parts, [graphicID]: { ...part, cells: mapped.cells, hardpoints: { boosters } } },
+    modules: { ...layout.modules, ...mobilityModules },
+    hardpointTypes: { booster: { locator_set: SMART_ASSEMBLY_MOBILITY_BOOSTER_LOCATOR_SET } },
+  };
+}
+
 const miniPrinterLayout = { ...loadMiniPrinterMeshLayout(), fingerprint };
-const mappedLayouts = new Map([
+const publishedLayouts = new Map([
   ...loadMappedLayouts("wave2AssemblyMeshes3712181.json", WAVE_TWO_HOSTS),
   ...loadMappedLayouts("wave3AssemblyMeshes3712181.json", WAVE_THREE_HOSTS),
   ...loadMappedLayouts("wave4AssemblyMeshes3712181.json", WAVE_FOUR_HOSTS),
   ...loadMappedLayouts("wave5AssemblyMeshes3712181.json", WAVE_FIVE_HOSTS),
 ]);
+const unpublishedLayouts = loadMappedLayouts("wave6AssemblyMeshes3712181.json", WAVE_SIX_HOSTS);
+const fieldStorageLayout = publishedLayouts.get(SMART_ASSEMBLY_MOBILITY_PILOT_TYPE_ID);
+if (fieldStorageLayout) {
+  publishedLayouts.set(SMART_ASSEMBLY_MOBILITY_PILOT_TYPE_ID, addFieldStorageMobilityLayout(fieldStorageLayout));
+}
 
 type LayoutProfile = {
   clientBuild?: number;
@@ -194,13 +286,33 @@ export function getAuthoredSmartAssemblyLayout(assemblyTypeID: number, profile: 
       !Number.isSafeInteger(assemblyTypeID)) {
     return null;
   }
-  const layout = assemblyTypeID === MINI_PRINTER_TYPE_ID ? miniPrinterLayout : mappedLayouts.get(assemblyTypeID);
+  const layout = assemblyTypeID === MINI_PRINTER_TYPE_ID ? miniPrinterLayout :
+    publishedLayouts.get(assemblyTypeID) ?? unpublishedLayouts.get(assemblyTypeID);
   if (!layout) return null;
+  const fitting = structuredClone(layout);
+  if (!unpublishedLayouts.has(assemblyTypeID) &&
+      [95302, 97517, 97518].some(typeID => Object.hasOwn(fitting.modules, typeID))) {
+    const { typeID, graphicID, occupancy } = OPTIONAL_INPUT_UPGRADE_3712181;
+    fitting.modules[typeID] = {
+      graphic_id: graphicID, online_effect_id: 16, occupancy, placement: { must_be_in_root: ROOT_PART_ID },
+    };
+  }
   return {
-    ...structuredClone(layout),
+    ...fitting,
     version: catalog.version,
     build,
   };
+}
+
+export function getPlayerSmartAssemblyLayout(assemblyTypeID: number) {
+  // The published fitting roster stays independent of the deployment catalog.
+  if (assemblyTypeID !== MINI_PRINTER_TYPE_ID && !publishedLayouts.has(assemblyTypeID)) return null;
+  return getAuthoredSmartAssemblyLayout(assemblyTypeID);
+}
+
+export function supportsSmartAssemblyMobilityFitting(assemblyTypeID: number) {
+  return assemblyTypeID === SMART_ASSEMBLY_MOBILITY_PILOT_TYPE_ID &&
+    getPlayerSmartAssemblyLayout(assemblyTypeID)?.mobility === true;
 }
 
 export function validateAuthoredSmartAssemblyLayout(state: AssemblyLayoutState, profile: LayoutProfile = {}) {
@@ -212,6 +324,6 @@ export function validateAuthoredSmartAssemblyLayout(state: AssemblyLayoutState, 
     getTemplate: () => null,
     getPart: (graphicID: number) => layout?.parts[graphicID] ?? null,
     getModule: (typeID: number) => layout?.modules[typeID] ?? null,
-    getHardpointType: () => null,
+    getHardpointType: (type: string) => layout?.hardpointTypes?.[type] ?? null,
   });
 }

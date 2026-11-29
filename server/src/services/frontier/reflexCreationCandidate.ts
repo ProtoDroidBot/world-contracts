@@ -101,6 +101,29 @@ export function isLegacyShipCreationFitting(item: { typeID?: unknown; customInfo
   return Number.isSafeInteger(revision) && revision > 0;
 }
 
+const MODULE_PROVIDED_SHIP_ATTRIBUTES = [
+  11,   // powerOutput
+  37,   // maxVelocity
+  38,   // capacity
+  48,   // cpuOutput
+  600,  // warpSpeedMultiplier
+  1281, // baseWarpSpeed
+  5633, // fuelCapacity
+  6250, // thrust
+];
+
+export function usesConvertedCreationModuleCapabilities(item: { typeID?: unknown; customInfo?: unknown }) {
+  return supportsLegacyShipCreationFitting() && isLegacyShipCreationFitting(item);
+}
+
+export function buildConvertedCreationModuleBaseEntries(item: { typeID?: unknown; customInfo?: unknown }) {
+  return usesConvertedCreationModuleCapabilities(item)
+    ? MODULE_PROVIDED_SHIP_ATTRIBUTES.map(modifiedAttributeID => ({
+      modifiedAttributeID, operation: -1, value: 0, stackingPenalized: false,
+    }))
+    : [];
+}
+
 export const supportsReflexCreationPreview = supportsLegacyShipCreationFitting;
 
 export function isReflexCreationFitting(item: { typeID?: unknown; customInfo?: unknown }) {

@@ -1,10 +1,18 @@
 import {
-  getAuthoredSmartAssemblyLayout,
+  getPlayerSmartAssemblyLayout,
+  SMART_ASSEMBLY_MOBILITY_BOOSTER_LOCATOR_SET,
+  SMART_ASSEMBLY_MOBILITY_ENGINE_TYPE_ID,
+  SMART_ASSEMBLY_MOBILITY_FUEL_BAY_TYPE_ID,
+  SMART_ASSEMBLY_MOBILITY_GENERATOR_TYPE_ID,
+  SMART_ASSEMBLY_MOBILITY_THRUSTER_TYPE_ID,
   STRUCTURAL_BRACE_TYPE_ID,
   validateAuthoredSmartAssemblyLayout,
 } from "./smartAssemblyLayouts";
-import { isAssemblyRelocationSuspended } from "./smartAssemblyRelocationState";
+import { getAssemblyRelocationState, isAssemblyRelocationSuspended } from "./smartAssemblyRelocationState";
+import { getOptionalInputUpgrade3712181 } from "./optionalInputUpgrade3712181";
 import { isSuiAssemblyStateAuthoritative, readSuiAssemblyStatusIntent, runWithSuiAssemblyState } from "./suiAssemblyState";
+
+export { supportsSmartAssemblyMobilityFitting } from "./smartAssemblyLayouts";
 
 const inventory = require("../inventory/itemStore");
 const deployment = require("./deploymentRuntime");
@@ -13,7 +21,7 @@ const { resolveSessionCharacterID } = require("./creationCompatibility");
 const { getRegisteredTypeAbilities } = require("./creationAbilityRuntime");
 const { currentFileTime } = require("../_shared/serviceHelpers");
 const { buildGodmaShipEffectEvent, buildModuleAttributeChangeEvent, sendOnMultiEvent } = require("../_shared/godmaMultiEvent");
-const { applyModifierGroups } = require("../fitting/liveFittingState");
+const { applyModifierGroups, buildEffectiveItemAttributeMap } = require("../fitting/liveFittingState");
 const { CREATION_FITTING_FLAG_ID, CREATION_ONLINE_EFFECT_ID, buildCreationShipAttributeModifierEntries, stageCreationChanges,
   remapCreationStateItemIDs } = require("./creationRuntime");
 
@@ -22,10 +30,18 @@ const FITTING_VERSION = 1;
 const CARGO_HOLD = inventory.ITEM_FLAGS.CARGO_HOLD;
 const ATTRIBUTE_IS_ONLINE = 2;
 const ATTRIBUTE_HULL_HP = 9;
+const ATTRIBUTE_MODULE_CPU_NEED = 50;
+const ATTRIBUTE_MODULE_POWER_NEED = 30;
 const DOGMA_ADD = 2;
 const DRAFT_LIMIT = 64;
 const MINI_PRINTER_TYPE_ID = 87119;
 const EMERGENCY_PRINTER_TYPE_ID = 95302;
+// These production assemblies have no authored Dogma CPU or power-grid
+// output. This local fitting budget is independent of Network Node energy.
+const OPTIONAL_INPUT_ASSEMBLY_CPU_TF = 15;
+const OPTIONAL_INPUT_ASSEMBLY_POWER_MW = 3;
+const RESOURCE_TOLERANCE = 1e-6;
+const EMPTY_FUEL_TOLERANCE = 1e-9;
 
 function failure(errorMsg: string) {
   return { success: false as const, errorMsg };
@@ -42,7 +58,7 @@ function customInfo(item) {
 
 function assemblyLayout(item) {
   return Number(item?.categoryID) === 22
-    ? getAuthoredSmartAssemblyLayout(deployment.readConstructionState(item)?.assemblyTypeID)
+    ? getPlayerSmartAssemblyLayout(deployment.readConstructionState(item)?.assemblyTypeID)
     : null;
 }
 
@@ -115,7 +131,7 @@ function fittedChildMatches(child, assembly, typeID) {
 }
 
 export function readRealizedSmartAssemblyFittedItems(assembly) {
-  const layout = getAuthoredSmartAssemblyLayout(assembly.typeID);
+  const layout = getPlayerSmartAssemblyLayout(assembly.typeID);
   const stored = layout && readStoredSmartAssemblyFitting(assembly, layout);
   if (!stored || stored.modules.length === 0 || validateAuthoredSmartAssemblyLayout(stored).length > 0) {
     return [];
@@ -126,6 +142,34 @@ export function readRealizedSmartAssemblyFittedItems(assembly) {
     if (fittedChildMatches(child, assembly, typeID)) children.set(itemID, child);
   }
   return [...children.values()];
+}
+
+export function readSmartAssemblyMobilityFittedItems(assembly) {
+  const layout = assemblyLayout(assembly);
+  if (!layout?.mobility || !isRealizedSmartAssembly(assembly, deployment.readConstructionState(assembly))) {
+    return null;
+  }
+  const state = readStoredSmartAssemblyFitting(assembly, layout);
+  if (!state || validateAuthoredSmartAssemblyLayout(state).length > 0) return null;
+  const inventoryRows = inventory.listContainerItems(null, assembly.itemID, CREATION_FITTING_FLAG_ID);
+  const rowsByID = new Map<number, any>(inventoryRows.map(row => [row.itemID, row]));
+  if (rowsByID.size !== state.modules.length || state.modules.some(module =>
+    !fittedChildMatches(rowsByID.get(module.itemID), assembly, module.typeID))) return null;
+  const getModule = (typeID: number) => {
+    const installed = state.modules.find(module => module.typeID === typeID);
+    return installed ? rowsByID.get(installed.itemID) : null;
+  };
+  const engine = getModule(SMART_ASSEMBLY_MOBILITY_ENGINE_TYPE_ID);
+  return {
+    generator: getModule(SMART_ASSEMBLY_MOBILITY_GENERATOR_TYPE_ID),
+    engine,
+    fuelBay: getModule(SMART_ASSEMBLY_MOBILITY_FUEL_BAY_TYPE_ID),
+    thrusters: engine ? state.hardpoints.flatMap(point => {
+      const child = rowsByID.get(point.attachedItemID);
+      return point.interiorItemID === engine.itemID && child?.typeID === SMART_ASSEMBLY_MOBILITY_THRUSTER_TYPE_ID
+        ? [child] : [];
+    }) : [],
+  };
 }
 
 export function findSmartAssemblyFittedModule(assembly, itemID: number) {
@@ -156,6 +200,37 @@ export function readSmartAssemblyChemistryLaneEffect(assembly) {
   const powered = fittedChildMatches(child, assembly, EMERGENCY_PRINTER_TYPE_ID) &&
     child.moduleState?.online === true && validateAuthoredSmartAssemblyLayout(state).length === 0;
   return { assemblyID: assembly.itemID, moduleItemID: powered ? child.itemID : null };
+}
+
+function optionalInputAssemblyGrid(assembly, enabledItemID?: number) {
+  const upgrade = getOptionalInputUpgrade3712181();
+  const layout = upgrade && assemblyLayout(assembly);
+  if (!layout || !Object.hasOwn(layout.modules, upgrade.typeID)) return null;
+  const state = readSmartAssemblyFittingState(assembly, layout);
+  if (!state || !state.modules.some(module => module.typeID === upgrade.typeID)) return null;
+  const modules = readRealizedSmartAssemblyFittedItems(assembly);
+  if (modules.length !== state.modules.length) return null;
+  const online = modules.filter(module => module.moduleState?.online === true || module.itemID === enabledItemID);
+  const providers = online.filter(module => module.typeID === upgrade.typeID && module.chemistryVariant == null);
+  if (!providers.length) return null;
+
+  let cpuLoad = 0;
+  let powerLoad = 0;
+  for (const module of online) {
+    const attributes = buildEffectiveItemAttributeMap(module);
+    cpuLoad += Math.max(0, Number(attributes[ATTRIBUTE_MODULE_CPU_NEED]) || 0);
+    powerLoad += Math.max(0, Number(attributes[ATTRIBUTE_MODULE_POWER_NEED]) || 0);
+  }
+  return { providers, resources: { cpuLoad, powerLoad, cpuOutput: OPTIONAL_INPUT_ASSEMBLY_CPU_TF,
+    powerOutput: OPTIONAL_INPUT_ASSEMBLY_POWER_MW },
+    exceedsBudget: cpuLoad > OPTIONAL_INPUT_ASSEMBLY_CPU_TF + RESOURCE_TOLERANCE ||
+      powerLoad > OPTIONAL_INPUT_ASSEMBLY_POWER_MW + RESOURCE_TOLERANCE };
+}
+
+export function readSmartAssemblyOptionalInputModuleIDs(assembly) {
+  if (deployment.readConstructionState(assembly)?.assemblyStatus !== deployment.ASSEMBLY_STATUS_ONLINE) return [];
+  const fitted = optionalInputAssemblyGrid(assembly);
+  return fitted && !fitted.exceedsBudget ? fitted.providers.map(module => module.itemID).sort((a, b) => a - b) : [];
 }
 
 export function resolveSmartAssemblyFittingHost(session, assemblyID: number, { requireOffline = false } = {}) {
@@ -219,6 +294,24 @@ function hasRoomForRemovals(ship, characterID: number, actions) {
 type FittingHost = Extract<ReturnType<typeof resolveSmartAssemblyFittingHost>, { success: true }>["data"];
 type ValidateFittingCommit = (host: FittingHost) => ReturnType<typeof rejected> | null;
 
+function ownedCargoModule(itemID: number, typeID: number, characterID: number, shipID: number) {
+  const source = inventory.findItemById(itemID);
+  const variant = source?.chemistryVariant;
+  return source?.categoryID === 7 && source.ownerID === characterID && source.typeID === typeID &&
+    source.locationID === shipID && source.flagID === CARGO_HOLD &&
+    (variant == null || Number.isSafeInteger(variant.quantity) && variant.quantity > 0);
+}
+
+function boosterPlacementChanges(layout, engineItemID: number) {
+  const partID = 0;
+  const graphicID = layout.template.parts[partID].type_id;
+  const locators = layout.parts[graphicID].hardpoints[SMART_ASSEMBLY_MOBILITY_BOOSTER_LOCATOR_SET];
+  return locators.map(({ position: [x, y, z], rotation: [rx, ry, rz, w] }, hardpointIndex) => ({
+    op: "place", interiorItemID: engineItemID, partID, hardpointIndex,
+    position: { x, y, z }, rotation: { x: rx, y: ry, z: rz, w },
+  }));
+}
+
 export function planSmartAssemblyFittingDraft(host: FittingHost, changes, expectedRevision) {
   const { item, ship, state, layout, characterID } = host;
   const assemblyID = item.itemID;
@@ -228,7 +321,54 @@ export function planSmartAssemblyFittingDraft(host: FittingHost, changes, expect
 
   const draft = [];
   const transferred = new Set<number>();
+  const boosters = new Map<number, Map<number, number | null>>();
+  if (layout.mobility) {
+    for (const point of state.hardpoints) {
+      const slots = boosters.get(point.interiorItemID) ?? new Map();
+      slots.set(point.hardpointIndex, point.attachedItemID ?? null);
+      boosters.set(point.interiorItemID, slots);
+    }
+  }
   for (const change of changes) {
+    if (layout.mobility && ["attach", "detach", "move_attach"].includes(change?.op)) {
+      const { op, attachedItemID, interiorItemID, hardpointIndex } = change;
+      if (!Number.isSafeInteger(attachedItemID) || attachedItemID <= 0 || transferred.has(attachedItemID)) {
+        return rejected("INVALID_ASSEMBLY_DRAFT", change);
+      }
+      const target = boosters.get(interiorItemID);
+      if (op !== "detach" && (!Number.isSafeInteger(interiorItemID) ||
+          !Number.isSafeInteger(hardpointIndex) || target?.get(hardpointIndex) !== null)) {
+        return rejected("ASSEMBLY_BOOSTER_SLOT_UNAVAILABLE", change, "invalid_placement");
+      }
+      if (op === "attach") {
+        if (change.typeID !== SMART_ASSEMBLY_MOBILITY_THRUSTER_TYPE_ID ||
+            !ownedCargoModule(attachedItemID, change.typeID, characterID, ship.itemID)) {
+          return rejected("ASSEMBLY_MODULE_SOURCE_INVALID", change, "item_unavailable");
+        }
+        transferred.add(attachedItemID);
+        target.set(hardpointIndex, attachedItemID);
+        draft.push({ op, attachedItemID, interiorItemID, hardpointIndex, typeID: change.typeID,
+          sourceLocationID: ship.itemID, sourceFlagID: CARGO_HOLD });
+      } else {
+        const fitted = findSmartAssemblyFittedModule(item, attachedItemID);
+        if (fitted?.typeID !== SMART_ASSEMBLY_MOBILITY_THRUSTER_TYPE_ID) {
+          return rejected("ASSEMBLY_MODULE_NOT_FITTED", change, "item_unavailable");
+        }
+        const source = [...boosters.values()].find(slots => [...slots.values()].includes(attachedItemID));
+        if (!source) return rejected("ASSEMBLY_BOOSTER_SLOT_UNAVAILABLE", change, "invalid_placement");
+        for (const [index, attached] of source) {
+          if (attached === attachedItemID) source.set(index, null);
+        }
+        if (op === "move_attach") {
+          target.set(hardpointIndex, attachedItemID);
+          draft.push({ op, attachedItemID, interiorItemID, hardpointIndex });
+        } else {
+          transferred.add(attachedItemID);
+          draft.push({ op, attachedItemID, destLocationID: ship.itemID, destFlagID: CARGO_HOLD });
+        }
+      }
+      continue;
+    }
     if (!Number.isSafeInteger(change?.itemID) || change.itemID <= 0 || !["add", "move", "remove"].includes(change.op)) {
       return rejected("INVALID_ASSEMBLY_DRAFT");
     }
@@ -242,19 +382,34 @@ export function planSmartAssemblyFittingDraft(host: FittingHost, changes, expect
     if (transferred.has(change.itemID)) return rejected("DUPLICATE_MODULE_TRANSFER", change, "duplicate_change");
     transferred.add(change.itemID);
     if (change.op === "add") {
-      const source = inventory.findItemById(change.itemID);
-      const variant = source?.chemistryVariant;
       if (!Number.isSafeInteger(change.typeID) || !Object.hasOwn(layout.modules, change.typeID) ||
-          source?.categoryID !== 7 || source.ownerID !== characterID || source.typeID !== change.typeID ||
-          source.locationID !== ship.itemID || source.flagID !== CARGO_HOLD ||
-          (variant != null && (!Number.isSafeInteger(variant.quantity) || variant.quantity <= 0))) {
+          !ownedCargoModule(change.itemID, change.typeID, characterID, ship.itemID)) {
         return rejected("ASSEMBLY_MODULE_SOURCE_INVALID", change, "item_unavailable");
       }
       draft.push({ ...change, sourceLocationID: ship.itemID, sourceFlagID: CARGO_HOLD });
+      if (change.typeID === SMART_ASSEMBLY_MOBILITY_ENGINE_TYPE_ID) {
+        const points = boosterPlacementChanges(layout, change.itemID);
+        boosters.set(change.itemID, new Map(points.map(point => [point.hardpointIndex, null])));
+        draft.push(...points);
+      }
     } else {
       const fitted = findSmartAssemblyFittedModule(item, change.itemID);
       if (!fitted) {
         return rejected("ASSEMBLY_MODULE_NOT_FITTED", change, "item_unavailable");
+      }
+      if (fitted.typeID === SMART_ASSEMBLY_MOBILITY_THRUSTER_TYPE_ID) {
+        return rejected("ASSEMBLY_BOOSTER_DETACH_REQUIRED", change);
+      }
+      if (fitted.typeID === SMART_ASSEMBLY_MOBILITY_ENGINE_TYPE_ID) {
+        const slots = boosters.get(change.itemID);
+        if (slots && [...slots.values()].some(attached => attached != null)) {
+          return rejected("ASSEMBLY_BOOSTER_DETACH_REQUIRED", change);
+        }
+        boosters.delete(change.itemID);
+      }
+      if (fitted.typeID === SMART_ASSEMBLY_MOBILITY_FUEL_BAY_TYPE_ID &&
+          require("./fuelTankRuntime").getShipFuelCharge(item) > EMPTY_FUEL_TOLERANCE) {
+        return rejected("ASSEMBLY_MOBILITY_FUEL_LOADED", change);
       }
       if (require("./digitalChemistry3712181Hardpoints").hasChemistryHardpointAttachment(fitted)) {
         return rejected("CHEMISTRY_HARDPOINT_ATTACHED", change);
@@ -277,11 +432,18 @@ export function planSmartAssemblyFittingDraft(host: FittingHost, changes, expect
   return { success: true as const, diagnostics: [], data: { staged, options } };
 }
 
-function commitFitting(session, assemblyID: number, changes, expectedRevision, validateBeforeCommit?: ValidateFittingCommit) {
+function commitFitting(session, assemblyID: number, changes, expectedRevision,
+    expectedRelocationRevision: unknown = 0, validateBeforeCommit?: ValidateFittingCommit) {
   const target = resolveSmartAssemblyFittingHost(session, assemblyID, { requireOffline: true });
   if (target.success === false) return rejected(target.errorMsg);
   const blocked = validateBeforeCommit?.(target.data);
   if (blocked) return blocked;
+  const relocationRevision = typeof expectedRelocationRevision === "bigint"
+    ? Number(expectedRelocationRevision) : expectedRelocationRevision;
+  if (!Number.isSafeInteger(relocationRevision) ||
+      relocationRevision !== getAssemblyRelocationState(target.data.item).revision) {
+    return rejected("ASSEMBLY_RELOCATION_STALE");
+  }
   const plan = planSmartAssemblyFittingDraft(target.data, changes, expectedRevision);
   if (plan.success === false) return plan;
   if (!changes.length) return { success: true as const, diagnostics: [], data: { ...target.data, changes: [] } };
@@ -302,16 +464,24 @@ function commitFitting(session, assemblyID: number, changes, expectedRevision, v
     },
   }));
   let committedState;
+  let relocationChanged = false;
   const result = inventory.moveItemsToLocationsAndUpdateItem(requests, assemblyID, (current, transaction) => {
+    const relocation = getAssemblyRelocationState(current);
+    if (relocation.revision !== relocationRevision) {
+      relocationChanged = true;
+      return null;
+    }
     const latest = readSmartAssemblyFittingState(current, layout);
-    if (latest?.revision !== expectedRevision || current.ownerID !== characterID || isAssemblyRelocationSuspended(current) ||
+    if (latest?.revision !== expectedRevision || current.ownerID !== characterID || relocation.phase !== "anchored" ||
         deployment.readConstructionState(current)?.assemblyStatus !== deployment.ASSEMBLY_STATUS_OFFLINE) return null;
     const movedIDs = new Map<number, number>(transaction.moves.map((move, index) =>
       [requests[index].itemID, move.movedItemID]));
     committedState = { ...remapCreationStateItemIDs(staged.state, movedIDs, options), revision: expectedRevision + 1 };
     return { ...current, customInfo: JSON.stringify({ ...customInfo(current), [FITTING_KEY]: committedState }) };
   }, { expectedCategoryID: 22, flush: true });
-  if (!result.success) return rejected(result.errorMsg || "ASSEMBLY_FITTING_WRITE_FAILED");
+  if (!result.success) {
+    return rejected(relocationChanged ? "ASSEMBLY_RELOCATION_STALE" : result.errorMsg || "ASSEMBLY_FITTING_WRITE_FAILED");
+  }
   try {
     const { emitItemsChangedForSession } = require("../character/characterState");
     for (const change of result.data.changes) emitItemsChangedForSession(session, change.item, change.previousData || {});
@@ -323,10 +493,13 @@ function commitFitting(session, assemblyID: number, changes, expectedRevision, v
     state: committedState, changes: result.data.changes } };
 }
 
-export function commitSmartAssemblyFittingDraft(session, assemblyID: number, changes, expectedRevision, validateBeforeCommit?: ValidateFittingCommit) {
+export function commitSmartAssemblyFittingDraft(session, assemblyID: number, changes, expectedRevision,
+    expectedRelocationRevision?: unknown, validateBeforeCommit?: ValidateFittingCommit) {
   const ownerID = resolveSessionCharacterID(session);
   if (!ownerID || inventory.findItemById(assemblyID)?.ownerID !== ownerID) return rejected("ASSEMBLY_ACCESS_DENIED");
-  const result = runWithSmartAssemblyFittingState(assemblyID, () => commitFitting(session, assemblyID, changes, expectedRevision, validateBeforeCommit));
+  const result = runWithSmartAssemblyFittingState(assemblyID, () => commitFitting(
+    session, assemblyID, changes, expectedRevision, expectedRelocationRevision, validateBeforeCommit,
+  ));
   return result instanceof Promise ? result.catch(error => rejected(error.code || "ASSEMBLY_STATE_UNAVAILABLE")) : result;
 }
 
@@ -340,6 +513,10 @@ export function setSmartAssemblyModuleOnlineState(session, assemblyID: number, m
     }
     const serverTime = typeof session?._space?.simFileTime === "bigint" ? session._space.simFileTime : currentFileTime();
     if (module.moduleState?.online === online) return { success: true as const, data: { serverTime } };
+    const grid = online ? optionalInputAssemblyGrid(target.data.item, moduleItemID) : null;
+    if (grid?.exceedsBudget) {
+      return { ...failure("ASSEMBLY_FITTING_RESOURCE_BUDGET_EXCEEDED"), data: grid.resources };
+    }
     if (!online && require("./digitalChemistry3712181Hardpoints").cycleControllerHasExecutingJob(module)) {
       return failure("CHEMISTRY_HARDPOINT_JOB_ACTIVE");
     }

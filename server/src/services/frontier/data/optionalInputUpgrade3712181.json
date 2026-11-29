@@ -1,0 +1,15 @@
+{
+  "typeID": 190000005,
+  "sourceTypeID": 95764,
+  "name": "Optional Input Module",
+  "description": "Uses 5 tf of CPU and 1 MW of Power Grid to enable one optional Digital Chemistry input.",
+  "graphicID": 35860,
+  "iconID": 25435,
+  "mass": 25000,
+  "volume": 20,
+  "occupancy": { "length": 1, "width": 1, "height": 3 },
+  "cpu": 5,
+  "powerGrid": 1,
+  "attributes": { "30": 1, "50": 5 },
+  "effectEntries": [{ "effectID": 16, "isDefault": 0 }]
+}

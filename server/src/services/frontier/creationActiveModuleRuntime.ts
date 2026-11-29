@@ -353,6 +353,10 @@ function applyCreationActiveThrustToResourceState(
   if (!resourceState || !entity || !creationDogmaContext) {
     return null;
   }
+  const powerGrid = creationDogmaContext.modulePowerGrid;
+  if (powerGrid && (powerGrid.powerOutput <= 0 || powerGrid.powerShortfall > 1e-6)) {
+    return null;
+  }
   const previousState = resourceState.creationActiveThrustState || null;
   const previousVelocityDelta = Math.max(
     0,

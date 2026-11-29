@@ -1,6 +1,7 @@
 const config = require("../../config");
 
 export const SMART_ASSEMBLY_TEST_MATERIAL_TYPE_ID = 89794;
+export const SHARED_SMART_ASSEMBLY_CONSTRUCTION_SITE_TYPE_ID = 91713;
 
 // The exact 3712181 finished assembly rows below still have authored models,
 // components and activation timers. They have no dedicated construction site
@@ -24,6 +25,12 @@ export function usesLocalSmartAssemblyBuildCatalog(): boolean {
 
 export function getLegacySmartAssemblyBuild(typeID: number) {
   return usesLocalSmartAssemblyBuildCatalog() ? LEGACY_ASSEMBLIES[typeID] : undefined;
+}
+
+export function getLocalSmartAssemblyAuthoredCollisionRadius(typeID: number): number {
+  if (!usesLocalSmartAssemblyBuildCatalog()) return 0;
+  // Network Node's graphics resolve to a 861.208 m bound in bundle.collision.
+  return typeID === 88092 ? 862 : LEGACY_ASSEMBLIES[typeID]?.footprintRadius || 0;
 }
 
 function isUsableBuildMaterial(typeID: number, getItemMetadata: (typeID: number) => any): boolean {

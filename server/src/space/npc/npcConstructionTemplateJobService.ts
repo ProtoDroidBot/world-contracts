@@ -198,8 +198,6 @@ function tickNpcConstructionTemplateJob(context) {
       continue;
     }
     if (!state.childJobID) {
-      const directPlacement = require("../../services/frontier/deploymentRuntime")
-        .isPortableAssemblyType(node.assemblyTypeID);
       const fuel = Object.fromEntries(
         (node.loadout && node.loadout.initialFuel || [])
           .map((entry) => [String(entry.typeID), entry.quantity]),
@@ -218,9 +216,6 @@ function tickNpcConstructionTemplateJob(context) {
         fuel,
         commandNodeID: payload.commandNodeID,
         activate: node.loadout?.desiredStatus === "online",
-        placementMode: directPlacement
-          ? "directAssembly"
-          : "constructionSite",
         target: { templateJobID: job.jobID, templateNodeID: nodeID },
       });
       if (!created.success) {

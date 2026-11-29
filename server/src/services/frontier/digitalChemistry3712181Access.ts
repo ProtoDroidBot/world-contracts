@@ -96,6 +96,9 @@ function resolveChemistryAccess(session, facilityID, fittedHost: FittedChemistry
   const onboardCargo = assembly ? readSmartAssemblyChemistryCargoBay(assembly) : null;
   const assemblyLaneEffect = fitted ? null : require("./smartAssemblyFittingRuntime")
     .readSmartAssemblyChemistryLaneEffect(facility);
+  const optionalInputModuleIDs: number[] = fitted && !assembly
+    ? require("./creationRuntime").readCreationOptionalInputModuleIDs(ship, characterID)
+    : require("./smartAssemblyFittingRuntime").readSmartAssemblyOptionalInputModuleIDs(assembly || facility);
   // Unfitted facilities measure from the pilot's ship. A fitted facility uses
   // the cargo transfer distance from the hull or assembly carrying its module.
   const range = fitted ? MAX_CARGO_CONTAINER_TRANSFER_DISTANCE_METERS : 5000;
@@ -178,6 +181,7 @@ function resolveChemistryAccess(session, facilityID, fittedHost: FittedChemistry
     characterID, facilityID: facility.itemID, facilityTypeID: facility.typeID,
     laneCount: fitted || isPortableAssemblyType(facility.typeID) ? 1 : industry.configuredLaneCountForType(facility.typeID),
     assemblyLaneEffect,
+    optionalInputModuleIDs,
     assemblyCargoOriginID: assembly?.itemID,
     onboardCargo,
     locationID: anchorID, shipID: ship.itemID,

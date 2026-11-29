@@ -169,6 +169,7 @@ def _evejs_install_legacy_ship_turrets(namespace):
             except Exception:
                 _legacy_turret_log.exception("Could not restore conventional turret locators")
             ship._evejs_turret_fit = None
+            ship._composition = None
             _forget_ship_turrets(ship)
             return native_fit(ship, model)
 
@@ -178,13 +179,13 @@ def _evejs_install_legacy_ship_turrets(namespace):
             from frontier.creation.client.turrets import fit_hardpoint_turrets
             from frontier.creation.common.composition import Composition
 
-            hardpoints = Composition.from_dict(composition).hardpoints
+            parsed = Composition.from_dict(composition)
             if state is None or state.model is not model:
                 state = SimpleNamespace(model=model, composition=None, original_locators=tuple(
                     locator for locator in model.locators if locator.name.startswith(_LEGACY_TURRET_LOCATOR_PREFIX)
                 ))
                 ship._evejs_turret_fit = state
-            fitted = fit_hardpoint_turrets(model, hardpoints, ship.typeData.get("sofFactionName"))
+            fitted = fit_hardpoint_turrets(model, parsed.hardpoints, ship.typeData.get("sofFactionName"))
         except Exception:
             _legacy_turret_log.exception("Could not render the ship's Creation turret attachments")
             if _ship_turret_released(ship) or ship.model is not model or _ship_turret_composition(ship) != composition:
@@ -195,6 +196,7 @@ def _evejs_install_legacy_ship_turrets(namespace):
             except Exception:
                 _legacy_turret_log.exception("Could not restore conventional turret locators after a failed fit")
             ship._evejs_turret_fit = None
+            ship._composition = None
             _forget_ship_turrets(ship)
             return native_fit(ship, model)
 
@@ -205,6 +207,8 @@ def _evejs_install_legacy_ship_turrets(namespace):
         ship.modules.update(fitted)
         ship.turrets = list(fitted.values())
         ship.fitted = True
+        # The native SkillShotWeapon effect reads the composition for muzzle offsets.
+        ship._composition = parsed
         state.composition = composition
         try:
             if ship.turrets and hasattr(model, "GetLocalBoundingBox"):
@@ -235,6 +239,7 @@ def _evejs_install_legacy_ship_turrets(namespace):
                 if getattr(fitting, "alive", False):
                     fitting.kill()
                 ship._evejs_turret_fit = None
+                ship._composition = None
         except Exception:
             _legacy_turret_log.exception("Could not cancel a pending Creation turret fit")
         return native_release(ship, *args, **kwargs)

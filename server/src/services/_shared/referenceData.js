@@ -207,11 +207,28 @@ function normalizeDogmaEffectType(row) {
             .map(normalizeDogmaModifier),
     };
 }
-function normalizeDogmaAttributeValue(value) {
-    const numeric = Number(value);
-    return Number.isFinite(numeric) ? Number(numeric.toFixed(5)) : value;
+function getLegacyShipDogmaPrecision(source) {
+    const config = require("../../config");
+    if (config.clientCompatibilityProfile !== "frontier" || Number(config.clientBuild) !== 3712181)
+        return null;
+    const { build, roundedToAuthoredByTypeID } = require("../frontier/data/legacyShipDogmaPrecision3712181.json");
+    return {
+        byTypeID: roundedToAuthoredByTypeID,
+        // Raw exports and new seeds already carry their intended values.
+        restoreRounded: source?.authority === `eve-frontier-client-static-${build}` &&
+            source.buildNumber === build && source.profile === "frontier" &&
+            source.generatedBy === "tools/DatabaseCreator" && source.legacyShipDogmaPrecisionRevision === undefined,
+    };
 }
-function normalizeTypeDogmaRecord(rawRecord, fallbackTypeID) {
+function normalizeDogmaAttributeValue(value, precision = null, restoreRounded = false) {
+    const numeric = Number(value);
+    if (!Number.isFinite(numeric))
+        return value;
+    if (!precision)
+        return Number(numeric.toFixed(5));
+    return restoreRounded && value === precision[0] ? precision[1] : numeric;
+}
+function normalizeTypeDogmaRecord(rawRecord, fallbackTypeID, precision) {
     if (!rawRecord || typeof rawRecord !== "object") {
         return null;
     }
@@ -220,11 +237,12 @@ function normalizeTypeDogmaRecord(rawRecord, fallbackTypeID) {
         return null;
     }
     const attributes = {};
+    const trackedAttributes = precision?.byTypeID[typeID];
     if (rawRecord.attributes && typeof rawRecord.attributes === "object") {
         for (const [attributeID, value] of Object.entries(rawRecord.attributes)) {
             const numericAttributeID = toInt(attributeID, 0);
             if (numericAttributeID > 0) {
-                attributes[String(numericAttributeID)] = normalizeDogmaAttributeValue(value);
+                attributes[String(numericAttributeID)] = normalizeDogmaAttributeValue(value, trackedAttributes?.[numericAttributeID], precision?.restoreRounded);
             }
         }
     }
@@ -232,7 +250,7 @@ function normalizeTypeDogmaRecord(rawRecord, fallbackTypeID) {
         for (const entry of rawRecord.dogmaAttributes) {
             const attributeID = toInt(entry && entry.attributeID, 0);
             if (attributeID > 0) {
-                attributes[String(attributeID)] = normalizeDogmaAttributeValue(entry.value);
+                attributes[String(attributeID)] = normalizeDogmaAttributeValue(entry.value, trackedAttributes?.[attributeID]);
             }
         }
     }
@@ -269,6 +287,7 @@ function normalizeTypeDogmaRecord(rawRecord, fallbackTypeID) {
     };
 }
 function normalizeTypeDogmaPayload(payload) {
+    const precision = getLegacyShipDogmaPrecision(payload.source);
     const normalizedAttributeTypes = {};
     for (const [attributeID, row] of Object.entries(payload.attributeTypesByID || {})) {
         const record = normalizeDogmaAttributeType(row);
@@ -287,7 +306,7 @@ function normalizeTypeDogmaPayload(payload) {
     let totalAttributes = 0;
     let totalEffects = 0;
     for (const [typeID, row] of Object.entries(payload.typesByTypeID || {})) {
-        const record = normalizeTypeDogmaRecord(row, typeID);
+        const record = normalizeTypeDogmaRecord(row, typeID, precision);
         if (!record) {
             continue;
         }
@@ -309,6 +328,25 @@ function normalizeTypeDogmaPayload(payload) {
             totalEffects,
         },
     };
+}
+function restoreShipDogmaPrecision(payload) {
+    const precision = getLegacyShipDogmaPrecision(payload.source);
+    const rows = payload.shipAttributesByTypeID;
+    if (!precision?.restoreRounded || !rows)
+        return payload;
+    const restored = {};
+    for (const [typeID, pairs] of Object.entries(precision.byTypeID)) {
+        const row = rows[typeID];
+        if (!row?.attributes)
+            continue;
+        for (const [attributeID, [rounded, authored]] of Object.entries(pairs)) {
+            if (row.attributes[attributeID] !== rounded)
+                continue;
+            const replacement = restored[typeID] ??= { ...row, attributes: { ...row.attributes } };
+            replacement.attributes[attributeID] = authored;
+        }
+    }
+    return { ...payload, shipAttributesByTypeID: { ...rows, ...restored } };
 }
 function publishLegacyCreationShips(payload, rowKey) {
     const { supportsLegacyShipCreationFitting, isLegacyShipCreationPublicationType, } = require("../frontier/reflexCreationCandidate");
@@ -333,12 +371,16 @@ function normalizePayload(tableName, payload) {
         payload = require("../frontier/remoteRepair3712181Static").addRemoteRepairDogma(payload);
         payload = require("../frontier/heavyCreationModules3712181").addHeavyCreationModuleDogma(payload);
         payload = require("../frontier/exotronicProcessor3712181").addExotronicProcessorDogma(payload);
+        payload = require("../frontier/optionalInputUpgrade3712181").addOptionalInputUpgradeDogma(payload);
     }
     if (!payload || typeof payload !== "object") {
         return {};
     }
     if (tableName === TABLE.TYPE_DOGMA) {
         return normalizeTypeDogmaPayload(payload);
+    }
+    if (tableName === TABLE.SHIP_DOGMA_ATTRIBUTES) {
+        return restoreShipDogmaPrecision(payload);
     }
     if (tableName === TABLE.ITEM_TYPES || tableName === TABLE.SHIP_TYPES) {
         return publishLegacyCreationShips(payload, ROW_KEY[tableName]);

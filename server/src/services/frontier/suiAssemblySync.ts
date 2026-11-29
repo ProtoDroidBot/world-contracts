@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { createHash } from "node:crypto";
+import { validateSmartAssemblyRelocationFootprint } from "../../space/smartAssemblyRelocationGeometry";
 import { readAssemblyMoveObject } from "./suiAssemblyGrpc";
 import { SUI_GRPC_BASE_URL } from "./suiGrpcClient";
 import { Ed25519Keypair } from "@mysten/sui/keypairs/ed25519";
@@ -16,7 +17,7 @@ import { isDetachedNetworkBinding, NETWORK_BINDING_ASSEMBLY_KINDS, networkBindin
   STORAGE_NETWORK_BINDING_KEY, type NetworkBindingAssemblyKind } from "./storageNetworkBindingState";
 import { bindingActorSystemID, bindingError, createStorageNetworkBindingRuntime, listStorageBindingCandidates,
   registerStorageNetworkBindingRuntime, storageBindingDistance,
-  STORAGE_BINDING_TRANSACTION, type StorageNetworkBindingActor, type StorageNetworkBindingRequest } from "./storageNetworkBindingRuntime";
+  STORAGE_BINDING_TRANSACTION, type StorageNetworkBindingRequest } from "./storageNetworkBindingRuntime";
 import { buildSuiIndustrySnapshot, industryFingerprint } from "./suiIndustrySnapshot";
 import { createSuiIndustryChain } from "./suiIndustryChain";
 import { readSuiIndustryDeployment, assertSuiIndustryDeploymentCurrent } from "./suiIndustryDeployment";
@@ -631,6 +632,155 @@ export async function reconcileSuiAssemblies(snapshot: any, context: any, localI
 }
 
 /** Called once by the native Frontier server after its persistent store is loaded. */
+export async function reconcileSuiAssemblyRelocations(
+  input: SuiAssemblySnapshotInput, context: {
+    state: { relocationReleased?: Record<string, string>; temporaryStatuses?: Record<string, number> };
+    save: () => void;
+    chain: Pick<ReturnType<typeof createSuiAssemblyChain>, "relocateAssembly" | "deriveId">;
+    executor: Pick<ReturnType<typeof createAssemblyTransactionExecutor>, "hasPending" | "getLastTransaction">;
+  }, controls: {
+    currentRelocationDeploymentKey: (typeID: number) => string | null;
+    validDestination: (itemID: number, position: RelocationPosition) => RelocationDestinationResult;
+    trackedNodeDependents: (itemID: number) => AssemblySnapshot[];
+  },
+) {
+  const itemStore = require("../inventory/itemStore");
+  const deploymentRuntime = require("./deploymentRuntime");
+  const space = require("../../space/runtime");
+  const { currentRelocationDeploymentKey, validDestination, trackedNodeDependents } = controls;
+  const failures: string[] = [];
+  for (const itemId of Object.keys(context.state.relocationReleased || {})) {
+    const item = itemStore.findItemById(Number(itemId));
+    if (item && getAssemblyRelocationState(item).phase === "anchored") {
+      const retired = context.state.relocationReleased[itemId];
+      delete context.state.relocationReleased[itemId];
+      try { context.save(); }
+      catch (error) { context.state.relocationReleased[itemId] = retired; throw error; }
+    }
+  }
+  for (const item of Object.values<any>(input.items)) {
+    const relocation = getAssemblyRelocationState(item);
+    const intent = relocation.pendingChain;
+    if (!intent || (relocation.phase !== "unanchoring" && relocation.phase !== "anchoring")) continue;
+    const itemID = Number(item.itemID);
+    const itemId = String(itemID);
+    const label = `assembly:${itemId}:relocation:${intent.action}:${intent.operationID}`;
+    let confirmed = false;
+    try {
+      if (intent.deploymentKey !== currentRelocationDeploymentKey(Number(item.typeID))) {
+        throw new Error("Relocation deployment changed");
+      }
+      if (intent.action !== (relocation.phase === "unanchoring" ? "unanchor" : "anchor") ||
+          !/^[0-9a-f-]{36}$/i.test(intent.operationID) ||
+          intent.expectedChainRevision !== (relocation.chainRevision ?? 0)) {
+        throw new Error("Invalid saved relocation intent");
+      }
+      const snapshot = buildSuiAssemblySnapshot(input, { includeStorageInventory: false, relocationItemId: itemId });
+      const assembly = snapshot.assemblies[0];
+      if (!assembly) throw new Error(snapshot.errors[0]?.message || "Assembly identity is unavailable");
+      let submitting = false;
+      function transactionFailed() {
+        const receipt = context.executor.getLastTransaction();
+        return receipt?.label === label && receipt.status === "failure";
+      }
+      const position = assembly.position;
+      function assertIntentCurrent() {
+        const latest = itemStore.findItemById(itemID);
+        const latestState = getAssemblyRelocationState(latest);
+        if (intent.deploymentKey !== currentRelocationDeploymentKey(Number(item.typeID)) ||
+            !latest || latest.ownerID !== item.ownerID || latest.typeID !== item.typeID || latest.locationID !== item.locationID ||
+            latestState.phase !== relocation.phase || latestState.revision !== relocation.revision ||
+            latestState.pendingChain?.operationID !== intent.operationID ||
+            latestState.pendingChain.deploymentKey !== intent.deploymentKey ||
+            latestState.pendingChain.expectedChainRevision !== intent.expectedChainRevision ||
+            latestState.pendingChain.wasOnline !== intent.wasOnline ||
+            latest.spaceState?.position?.x !== position.x || latest.spaceState?.position?.y !== position.y ||
+            latest.spaceState?.position?.z !== position.z) throw new Error("Assembly relocation changed before confirmation");
+      }
+      function assertCanSubmit(connectedAssemblyIDs: readonly string[]) {
+        if (transactionFailed()) throw Object.assign(new Error("Chain relocation was rejected"), { code: "ASSEMBLY_RELOCATION_CHAIN_REJECTED" });
+        const clearance = validDestination(itemID, assembly.position);
+        if (clearance.success === false) throw Object.assign(new Error(clearance.errorMsg), { code: clearance.errorMsg });
+        if (intent.action === "anchor") {
+          const definition = deploymentRuntime.getBuildDefinition(item.typeID);
+          if (!definition) throw new Error("Assembly placement definition is unavailable");
+          const scene = space.scenes.get(item.locationID);
+          const entity = scene?.getEntityByID(itemID);
+          let radius = deploymentRuntime.getFrontierAssemblyFootprintRadius(definition);
+          if (entity?.kind === "deployable") {
+            const footprint = validateSmartAssemblyRelocationFootprint(scene, entity, position, position, radius);
+            if (footprint.success === false) throw Object.assign(new Error(footprint.errorMsg), { code: footprint.errorMsg });
+            radius = footprint.footprintRadius;
+          }
+          // Deployed footprints are authoritative even when the scene is unloaded.
+          const placement = deploymentRuntime.validateFrontierAssemblyClearance(item.locationID, definition, position, {
+            ignoredItemID: itemID, footprintRadius: radius,
+          });
+          if (placement.success === false) throw Object.assign(new Error(placement.errorMsg), { code: placement.errorMsg });
+        }
+        if (deploymentRuntime.hasAssemblyOccupants(itemStore.findItemById(itemID), { preserveProduction: true }) ||
+            require("./smartAssemblyRequestRuntime").hasClaimedRequestForAssembly(itemID) ||
+            (assembly.kind === "network_node" && (
+              require("./networkNodeEnergyHoldRuntime").getNetworkNodeHeldEnergy(itemID) > 0 ||
+              require("./remoteSystemScanRuntime").hasActiveNetworkNodeScan(itemID)
+            ))) {
+          throw Object.assign(new Error("Assembly has an active commitment"), { code: "ASSEMBLY_OCCUPIED" });
+        }
+        if (assembly.kind === "network_node") {
+          const tracked = new Set(trackedNodeDependents(itemID).map(child => normalizeSuiAddress(context.chain.deriveId(child.itemId))));
+          if (connectedAssemblyIDs.some(id => !tracked.has(id))) {
+            throw Object.assign(new Error("Network Node has an attachment with no verified game binding"), { code: "ASSEMBLY_OCCUPIED" });
+          }
+        }
+        submitting = true;
+      }
+      function complete(chainRevision: number, errorMsg?: string) {
+        const result = require("./smartAssemblyRelocationRuntime").completeSuiAssemblyRelocation(itemID, intent.operationID, { chainRevision, errorMsg });
+        if (!result?.success) throw new Error(result?.errorMsg || "Relocation outcome could not be saved");
+        if (!errorMsg && context.state.temporaryStatuses?.[itemId] !== undefined) {
+          delete context.state.temporaryStatuses[itemId];
+          context.save();
+        }
+        if ((intent.action === "anchor" && !errorMsg) || (intent.action === "unanchor" && errorMsg)) {
+          delete context.state.relocationReleased[itemId];
+          context.save();
+        }
+      }
+
+      // Mark the row before submission so combat destruction during an
+      // uncertain or confirmed release cannot trigger destructive retirement.
+      context.state.relocationReleased ??= {};
+      if (!context.state.relocationReleased[itemId]) {
+        context.state.relocationReleased[itemId] = intent.operationID;
+        try { context.save(); }
+        catch (error) { delete context.state.relocationReleased[itemId]; throw error; }
+      }
+      try {
+        const settlesTemporaryOnline = intent.action === "unanchor" && context.state.temporaryStatuses?.[itemId] !== undefined;
+        const chainIntent = settlesTemporaryOnline ? { ...intent, wasOnline: true } : intent;
+        const chainRevision = await context.chain.relocateAssembly(assembly, chainIntent, assertIntentCurrent, assertCanSubmit);
+        confirmed = true;
+        complete(chainRevision);
+      } catch (error: any) {
+        const confirmedSubmissionFailure = submitting && transactionFailed();
+        if (!context.executor.hasPending() && (confirmedSubmissionFailure || ["ASSEMBLY_MUST_BE_OFFLINE", "ASSEMBLY_OCCUPIED",
+          "NETWORK_NODE_CONNECTION_REQUIRED", "NETWORK_NODE_OUT_OF_RANGE", "ASSEMBLY_RELOCATION_CHAIN_REJECTED",
+          "ASSEMBLY_RELOCATION_EXTENSION_ACTIVE", "ASSEMBLY_PLACEMENT_OCCUPIED"].includes(error?.code))) {
+          complete(intent.expectedChainRevision, confirmedSubmissionFailure ? "ASSEMBLY_RELOCATION_CHAIN_REJECTED" : error.code);
+        } else throw error;
+      }
+    } catch (error: any) {
+      const receipt = context.executor.getLastTransaction();
+      // A confirmed release may have freed the physical draw while its local
+      // power reservation still has the pre-release accounting phase.
+      if (context.executor.hasPending() || confirmed ||
+          (receipt?.label === label && receipt.status === "success")) throw error;
+      failures.push(`${itemId}: ${error?.message || error}`);
+    }
+  }
+  return failures;
+}
+
 export function startSuiAssemblySync() {
   const config = require("../../config");
   if (!assemblySyncEnabled(process.env, config.clientCompatibilityProfile)) return null;
@@ -739,8 +889,10 @@ export function startSuiAssemblySync() {
     return { success: true };
   }
 
-  function currentSnapshotInput(): SuiAssemblySnapshotInput {
-    const npcCharacters = npcPilotIdentityStore.list().map((pilot: any) => ({
+  function currentSnapshotInput(selected?: { items: any[]; tracked: AssemblySnapshot[] }): SuiAssemblySnapshotInput {
+    const ownerIDs = selected ? [...new Set(selected.items.map(item => item.ownerID))] : characterState.listCharacterIDs();
+    const pilots = selected ? ownerIDs.map(id => npcPilotIdentityStore.get(id)).filter(Boolean) : npcPilotIdentityStore.list();
+    const npcCharacters = pilots.map((pilot: any) => ({
       // Snapshot normalization requires an account ID, but NPC signer
       // selection below is keyed by the pilot ledger and never derives a
       // player account key from this compatibility value.
@@ -749,16 +901,20 @@ export function startSuiAssemblySync() {
       characterName: pilot.characterName,
     }));
     return {
-      items: itemStore.getAllItems(),
+      items: selected?.items ?? itemStore.getAllItems(),
       characters: [
-        ...characterState.listCharacterIDs().map((id: number) => ({ ...characterState.getCharacterRecord(id), characterID: id })),
+        ...ownerIDs.flatMap((id: number) => {
+          const character = characterState.getCharacterRecord(id);
+          return character ? [{ ...character, characterID: id }] : [];
+        }),
         ...npcCharacters,
       ],
       components: readStaticRows(TABLE.SPACE_COMPONENTS_BY_TYPE),
       itemTypes: readStaticRows(TABLE.ITEM_TYPES), solarSystems: readStaticRows(TABLE.SOLAR_SYSTEMS),
       getStorageSingletonUnitVolume: Number(config.clientBuild) === 3712181
         ? itemStore.getInventoryItemUnitVolume : undefined,
-      networkNodeBindings: Object.fromEntries(Object.values<any>(context?.state.assemblies || {}).filter(a => a.networkNodeId).map(a => [a.itemId, a.networkNodeId])),
+      networkNodeBindings: Object.fromEntries((selected?.tracked ?? Object.values<AssemblySnapshot>(context?.state.assemblies || {}))
+        .filter(a => a.networkNodeId).map(a => [a.itemId, a.networkNodeId])),
       storageNetworkBindingDeploymentKey: getSuiStorageNetworkBindingDeploymentKey(),
       turretNetworkBindingDeploymentKey: getSuiStorageNetworkBindingDeploymentKey("turret"),
       gateNetworkBindingDeploymentKey: getSuiStorageNetworkBindingDeploymentKey("gate"),
@@ -1203,123 +1359,6 @@ export function startSuiAssemblySync() {
     await refreshSuiAssemblyChainStates(context, currentSnapshotInput, assemblyID, { settleFuel });
   }
 
-  async function reconcileRelocations() {
-    const failures: string[] = [];
-    const input = currentSnapshotInput();
-    for (const itemId of Object.keys(context.state.relocationReleased || {})) {
-      const item = itemStore.findItemById(Number(itemId));
-      if (item && getAssemblyRelocationState(item).phase === "anchored") {
-        const retired = context.state.relocationReleased[itemId];
-        delete context.state.relocationReleased[itemId];
-        try { context.save(); }
-        catch (error) { context.state.relocationReleased[itemId] = retired; throw error; }
-      }
-    }
-    for (const item of Object.values<any>(input.items)) {
-      const relocation = getAssemblyRelocationState(item);
-      const intent = relocation.pendingChain;
-      if (!intent || (relocation.phase !== "unanchoring" && relocation.phase !== "anchoring")) continue;
-      const itemID = Number(item.itemID);
-      const itemId = String(itemID);
-      const label = `assembly:${itemId}:relocation:${intent.action}:${intent.operationID}`;
-      let confirmed = false;
-      try {
-        if (intent.deploymentKey !== currentRelocationDeploymentKey(Number(item.typeID))) {
-          throw new Error("Relocation deployment changed");
-        }
-        if (intent.action !== (relocation.phase === "unanchoring" ? "unanchor" : "anchor") ||
-            !/^[0-9a-f-]{36}$/i.test(intent.operationID) ||
-            intent.expectedChainRevision !== (relocation.chainRevision ?? 0)) {
-          throw new Error("Invalid saved relocation intent");
-        }
-        const snapshot = buildSuiAssemblySnapshot(input, { includeStorageInventory: false, relocationItemId: itemId });
-        const assembly = snapshot.assemblies[0];
-        if (!assembly) throw new Error(snapshot.errors[0]?.message || "Assembly identity is unavailable");
-        let submitting = false;
-        function transactionFailed() {
-          const receipt = context.executor.getLastTransaction();
-          return receipt?.label === label && receipt.status === "failure";
-        }
-        const position = assembly.position;
-        function assertIntentCurrent() {
-          const latest = itemStore.findItemById(itemID);
-          const latestState = getAssemblyRelocationState(latest);
-          if (intent.deploymentKey !== currentRelocationDeploymentKey(Number(item.typeID)) ||
-              !latest || latest.ownerID !== item.ownerID || latest.typeID !== item.typeID || latest.locationID !== item.locationID ||
-              latestState.phase !== relocation.phase || latestState.revision !== relocation.revision ||
-              latestState.pendingChain?.operationID !== intent.operationID ||
-              latestState.pendingChain.deploymentKey !== intent.deploymentKey ||
-              latestState.pendingChain.expectedChainRevision !== intent.expectedChainRevision ||
-              latestState.pendingChain.wasOnline !== intent.wasOnline ||
-              latest.spaceState?.position?.x !== position.x || latest.spaceState?.position?.y !== position.y ||
-              latest.spaceState?.position?.z !== position.z) throw new Error("Assembly relocation changed before confirmation");
-        }
-        function assertCanSubmit(connectedAssemblyIDs: readonly string[]) {
-          if (transactionFailed()) throw Object.assign(new Error("Chain relocation was rejected"), { code: "ASSEMBLY_RELOCATION_CHAIN_REJECTED" });
-          const clearance = validDestination(itemID, assembly.position);
-          if (clearance.success === false) throw Object.assign(new Error(clearance.errorMsg), { code: clearance.errorMsg });
-          if (deploymentRuntime.hasAssemblyOccupants(itemStore.findItemById(itemID), { preserveProduction: true }) ||
-              require("./smartAssemblyRequestRuntime").hasClaimedRequestForAssembly(itemID) ||
-              (assembly.kind === "network_node" && (
-                require("./networkNodeEnergyHoldRuntime").getNetworkNodeHeldEnergy(itemID) > 0 ||
-                require("./remoteSystemScanRuntime").hasActiveNetworkNodeScan(itemID)
-              ))) {
-            throw Object.assign(new Error("Assembly has an active commitment"), { code: "ASSEMBLY_OCCUPIED" });
-          }
-          if (assembly.kind === "network_node") {
-            const tracked = new Set(trackedNodeDependents(itemID).map(child => normalizeSuiAddress(context.chain.deriveId(child.itemId))));
-            if (connectedAssemblyIDs.some(id => !tracked.has(id))) {
-              throw Object.assign(new Error("Network Node has an attachment with no verified game binding"), { code: "ASSEMBLY_OCCUPIED" });
-            }
-          }
-          submitting = true;
-        }
-        function complete(chainRevision: number, errorMsg?: string) {
-          const result = require("./smartAssemblyRelocationRuntime").completeSuiAssemblyRelocation(itemID, intent.operationID, { chainRevision, errorMsg });
-          if (!result?.success) throw new Error(result?.errorMsg || "Relocation outcome could not be saved");
-          if (!errorMsg && context.state.temporaryStatuses?.[itemId] !== undefined) {
-            delete context.state.temporaryStatuses[itemId];
-            context.save();
-          }
-          if ((intent.action === "anchor" && !errorMsg) || (intent.action === "unanchor" && errorMsg)) {
-            delete context.state.relocationReleased[itemId];
-            context.save();
-          }
-        }
-
-        // Mark the row before submission so combat destruction during an
-        // uncertain or confirmed release cannot trigger destructive retirement.
-        context.state.relocationReleased ??= {};
-        if (!context.state.relocationReleased[itemId]) {
-          context.state.relocationReleased[itemId] = intent.operationID;
-          try { context.save(); }
-          catch (error) { delete context.state.relocationReleased[itemId]; throw error; }
-        }
-        try {
-          const settlesTemporaryOnline = intent.action === "unanchor" && context.state.temporaryStatuses?.[itemId] !== undefined;
-          const chainIntent = settlesTemporaryOnline ? { ...intent, wasOnline: true } : intent;
-          const chainRevision = await context.chain.relocateAssembly(assembly, chainIntent, assertIntentCurrent, assertCanSubmit);
-          confirmed = true;
-          complete(chainRevision);
-        } catch (error: any) {
-          const confirmedSubmissionFailure = submitting && transactionFailed();
-          if (!context.executor.hasPending() && (confirmedSubmissionFailure || ["ASSEMBLY_MUST_BE_OFFLINE", "ASSEMBLY_OCCUPIED",
-            "NETWORK_NODE_CONNECTION_REQUIRED", "NETWORK_NODE_OUT_OF_RANGE", "ASSEMBLY_RELOCATION_CHAIN_REJECTED",
-            "ASSEMBLY_RELOCATION_EXTENSION_ACTIVE"].includes(error?.code))) {
-            complete(intent.expectedChainRevision, confirmedSubmissionFailure ? "ASSEMBLY_RELOCATION_CHAIN_REJECTED" : error.code);
-          } else throw error;
-        }
-      } catch (error: any) {
-        const receipt = context.executor.getLastTransaction();
-        // A confirmed release may have freed the physical draw while its local
-        // power reservation still has the pre-release accounting phase.
-        if (context.executor.hasPending() || confirmed ||
-            (receipt?.label === label && receipt.status === "success")) throw error;
-        failures.push(`${itemId}: ${error?.message || error}`);
-      }
-    }
-    return failures;
-  }
   const worker = createAssemblySyncWorker({
     admission: supervisor,
     maxPending: Math.max(1, Number(process.env.EVEJS_SUI_ASSEMBLY_MAX_PENDING) || 64),
@@ -1360,7 +1399,9 @@ export function startSuiAssemblySync() {
       }
       if (hasSponsoredOffer()) return;
       await restoreTemporaryStatuses();
-      const relocationFailures = await reconcileRelocations();
+      const relocationFailures = await reconcileSuiAssemblyRelocations(currentSnapshotInput(), context, {
+        currentRelocationDeploymentKey, validDestination, trackedNodeDependents,
+      });
       await refreshChainStates(undefined, true);
       // Replace the shared cache only after a complete successful read. A
       // transient RPC failure preserves the last valid table for this world.
@@ -1478,10 +1519,23 @@ export function startSuiAssemblySync() {
       Boolean(readSuiAssemblyStatusIntent(item));
   }
 
-  function storageBindingIntent(request: StorageNetworkBindingRequest): SuiStorageNetworkBindingIntent {
-    const snapshot = buildSuiAssemblySnapshot(currentSnapshotInput(), { includeStorageInventory: false });
-    const storage = snapshot.assemblies.find(value => value.itemId === String(request.assemblyID));
+  function storageBindingIntent(request: StorageNetworkBindingRequest, targeted = false): SuiStorageNetworkBindingIntent {
     const item = itemStore.findItemById(request.assemblyID);
+    const selected = targeted ? (() => {
+      const ids = new Set([request.assemblyID, request.sourceNodeID, request.destinationNodeID]);
+      // A regular Smart Gate's reciprocal travel endpoint is part of snapshot validation.
+      const pairedGateID = deploymentRuntime.readConstructionState(item)?.destinationGateID;
+      if (pairedGateID > 0) {
+        ids.add(pairedGateID);
+        ids.add(Number(context.state.assemblies[String(pairedGateID)]?.networkNodeId) || null);
+      }
+      return {
+        items: [...ids].filter(id => id !== null).map(id => id === request.assemblyID ? item : itemStore.findItemById(id)).filter(Boolean),
+        tracked: [...ids].filter(id => id !== null).map(id => context.state.assemblies[String(id)]).filter(Boolean),
+      };
+    })() : undefined;
+    const snapshot = buildSuiAssemblySnapshot(currentSnapshotInput(selected), { includeStorageInventory: false });
+    const storage = snapshot.assemblies.find(value => value.itemId === String(request.assemblyID));
     const kind = storage && networkBindingKindForAssembly(storage);
     if (!storage || !kind || !item) bindingError("ASSEMBLY_NOT_FOUND");
     if (!getSuiStorageNetworkBindingDeploymentKey(kind)) bindingError("DEPLOYMENT_UNAVAILABLE");
@@ -1523,6 +1577,18 @@ export function startSuiAssemblySync() {
   }
   const storageBindingRuntime = createStorageNetworkBindingRuntime({
     runExclusive: worker.runExclusive, getContext: () => context, hasOtherPrepared: () => sponsoredAdmin.hasPrepared(),
+    listNearbyNativeLinkNodes(storage) {
+      const position = itemStore.findItemById(Number(storage.itemId))?.spaceState?.position;
+      if (!position) return [];
+      return itemStore.listSystemSpaceItems(storage.solarSystemId).flatMap(item => {
+        const nodePosition = item.spaceState?.position;
+        if (Number(item.typeID) !== NETWORK_NODE_TYPE_ID || !nodePosition ||
+            context.state.assemblies[String(item.itemID)]?.kind !== "network_node" ||
+            storageBindingTransitionPending(item) || isAssemblyRelocationSuspended(item)) return [];
+        const distance = storageBindingDistance({ position }, { position: nodePosition });
+        return distance <= NETWORK_NODE_RADIUS_METERS ? [{ nodeID: Number(item.itemID), distance }] : [];
+      }).sort((left, right) => left.distance - right.distance || left.nodeID - right.nodeID).map(node => node.nodeID);
+    },
     listCandidates(actor) {
       const { assemblies } = buildSuiAssemblySnapshot(currentSnapshotInput(), { includeStorageInventory: false });
       const isAvailable = (assembly: AssemblySnapshot) => {
@@ -1540,15 +1606,15 @@ export function startSuiAssemblySync() {
         industryFacilities: forFamily("industry"),
       };
     },
-    captureIntent(request: StorageNetworkBindingRequest, actor: StorageNetworkBindingActor) {
-      const intent = storageBindingIntent(request);
+    captureIntent(request, actor, targeted) {
+      const intent = storageBindingIntent(request, targeted);
       if (intent.storage.ownerId !== actor.characterID) bindingError("ACCESS_DENIED");
       return intent;
     },
-    assertIntentCurrent(intent) {
+    assertIntentCurrent(intent, targeted) {
       const current = storageBindingIntent({ operationID: intent.operationId, assemblyID: Number(intent.storage.itemId),
         sourceNodeID: intent.source ? Number(intent.source.itemId) : null,
-        destinationNodeID: intent.destination ? Number(intent.destination.itemId) : null });
+        destinationNodeID: intent.destination ? Number(intent.destination.itemId) : null }, targeted);
       if (storageBindingFingerprint(current) !== storageBindingFingerprint(intent)) bindingError("ASSEMBLY_STATE_CHANGED");
     },
     async assertBindingSettled(intent) {

@@ -78,6 +78,18 @@ function getIndexes() {
         system: "engineering",
       });
     }
+    const optionalInputUpgrade = require("./optionalInputUpgrade3712181").getOptionalInputUpgrade3712181();
+    if (optionalInputUpgrade) {
+      const { typeID, occupancy } = optionalInputUpgrade;
+      indexes.modules.set(typeID, {
+        _key: typeID,
+        typeID,
+        behavior: "generic",
+        occupancy,
+        placement: { must_be_in_root: 0 },
+        system: "engineering",
+      });
+    }
   }
   return indexes;
 }

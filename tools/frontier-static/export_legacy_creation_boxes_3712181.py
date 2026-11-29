@@ -13,6 +13,9 @@ CAPACITOR_MESH = "res:/dx9/model/ui/creation/module_placeholder/capacitor.red"
 MODULE_CATEGORY_ID = 7
 SLOT_EFFECT_NAMES = frozenset(("hiPower", "medPower", "loPower", "rigSlot", "engineSlot"))
 TURRET_EFFECT_NAMES = frozenset(("hiPower", "turretFitted"))
+MINING_EFFECT_NAME = "miningLaser"
+DISINTEGRATOR_EFFECT_NAME = "targetDisintegratorAttack"
+CHARGE_GROUP_NAMES = frozenset(f"chargeGroup{index}" for index in range(1, 6))
 DEFAULT_CATALOG = REPO / "_local/frontier-catalogs/3712181"
 DEFAULT_OUTPUT = REPO / "server/src/services/frontier/data/legacyCreationBoxes3712181.json"
 
@@ -32,7 +35,7 @@ def export(catalog):
     types = {row["_key"]: row for row in read_rows("types")}
     groups = {row["_key"]: row["categoryID"] for row in read_rows("groups")}
     modules = {row["_key"]: row for row in read_rows("creationModules")}
-    effect_names = SLOT_EFFECT_NAMES | TURRET_EFFECT_NAMES
+    effect_names = SLOT_EFFECT_NAMES | TURRET_EFFECT_NAMES | {MINING_EFFECT_NAME, DISINTEGRATOR_EFFECT_NAME}
     effects = {
         row["effectName"]: row["_key"]
         for row in read_rows("dogmaEffects")
@@ -40,6 +43,13 @@ def export(catalog):
     }
     if effects.keys() != effect_names:
         raise ValueError("The catalog is missing a legacy ship fitting effect")
+    charge_groups = {
+        row["name"]: row["_key"]
+        for row in read_rows("dogmaAttributes")
+        if row["name"] in CHARGE_GROUP_NAMES
+    }
+    if charge_groups.keys() != CHARGE_GROUP_NAMES:
+        raise ValueError("The catalog is missing charge group attributes")
 
     capacitor = modules[CAPACITOR_TYPE_ID]
     graphic_id = types[CAPACITOR_TYPE_ID]["graphicID"]
@@ -52,8 +62,12 @@ def export(catalog):
 
     slot_effect_ids = {effects[name] for name in SLOT_EFFECT_NAMES}
     turret_effect_ids = {effects[name] for name in TURRET_EFFECT_NAMES}
+    charge_group_ids = set(charge_groups.values())
     box_ids = []
     turret_ids = []
+    mining_turret_ids = []
+    ammoless_mining_turret_ids = []
+    disintegrator_turret_ids = []
     for row in read_rows("typeDogma"):
         type_id = row["_key"]
         item_type = types.get(type_id)
@@ -62,6 +76,15 @@ def export(catalog):
         item_effect_ids = {effect["effectID"] for effect in row["dogmaEffects"]}
         if turret_effect_ids.issubset(item_effect_ids):
             turret_ids.append(type_id)
+            if effects[MINING_EFFECT_NAME] in item_effect_ids:
+                mining_turret_ids.append(type_id)
+                if not any(
+                    attr["attributeID"] in charge_group_ids and attr["value"] > 0
+                    for attr in row["dogmaAttributes"]
+                ):
+                    ammoless_mining_turret_ids.append(type_id)
+            elif effects[DISINTEGRATOR_EFFECT_NAME] in item_effect_ids:
+                disintegrator_turret_ids.append(type_id)
         elif slot_effect_ids.intersection(item_effect_ids):
             box_ids.append(type_id)
     return {
@@ -71,6 +94,9 @@ def export(catalog):
         "graphic_id": graphic_id,
         "legacy_box_type_ids": sorted(box_ids),
         "legacy_turret_type_ids": sorted(turret_ids),
+        "legacy_mining_turret_type_ids": sorted(mining_turret_ids),
+        "legacy_ammoless_mining_turret_type_ids": sorted(ammoless_mining_turret_ids),
+        "legacy_disintegrator_turret_type_ids": sorted(disintegrator_turret_ids),
     }
 
 

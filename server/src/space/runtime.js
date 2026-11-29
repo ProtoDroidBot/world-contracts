@@ -41,7 +41,7 @@ function traceVisibilityEligibilityResult(scene, session, entity, simulationTime
 const AIR_CIVILIAN_ASTERO_TYPE_ID = 58745;
 const config = require(path.join(__dirname, "../config"));
 const { isCustomStrafingDisabled } = require("../services/ship/strafeCompatibility");
-const { getShipFuelPropertyAttributeEntries } = require("../services/frontier/fuelPropertyCompatibility");
+const { getShipFuelPropertyAttributeEntries, usesNativeShipFuelPropertyAttributes, } = require("../services/frontier/fuelPropertyCompatibility");
 const { usesFrontier3693609WireProfile } = require("./destiny/stream/frontier3693609WireProfile");
 const { getLegacyShipCreationComposition, refreshLegacyShipCreationComposition, usesLegacyShipCreationComposition, } = require("./destiny/presentation/legacyShipCreationComposition");
 const { usesNativeCreationPowerModel } = require("../services/frontier/creationCompatibility");
@@ -51,7 +51,7 @@ const { isFrontierProfile: isFrontierStartupProfile, resolveDefaultStartupSystem
 const { ITEM_FLAGS, updateShipItem, updateInventoryItem, consumeInventoryItemsAndUpdateItem, removeInventoryItem, listContainerItems, listSystemSpaceItems, findItemById, findShipItemById, getShipConditionState, normalizeShipConditionState, getItemMetadata, pruneExpiredSpaceItems, } = require(path.join(__dirname, "../services/inventory/itemStore"));
 const { resolveRuntimeWreckRadius, resolveRuntimeWreckStructureFallbackHP, } = require(path.join(__dirname, "../services/inventory/wreckRadius"));
 const { resolveItemByTypeID, } = require(path.join(__dirname, "../services/inventory/itemTypeRegistry"));
-const { ATTRIBUTE_FUEL_CAPACITY, ATTRIBUTE_FUEL_CHARGE, ATTRIBUTE_FUEL_CONTAINMENT_BURDEN, ATTRIBUTE_FUEL_EFFICIENCY, ATTRIBUTE_FUEL_THERMAL_INEFFICIENCY, ATTRIBUTE_FUEL_VOLATILITY, ATTRIBUTE_WARP_FUEL_RATE, calculateFueledCapacitorRecharge, calculateWarpFuelConsumptionRate, getShipFuelCharge, getShipFuelQueue, getShipFuelProperties, getShipFuelTypeID, normalizeFuelQueue, resolveShipFuelTank, } = require(path.join(__dirname, "../services/frontier/fuelTankRuntime"));
+const { ATTRIBUTE_FUEL_CAPACITY, ATTRIBUTE_FUEL_CHARGE, ATTRIBUTE_FUEL_CONTAINMENT_BURDEN, ATTRIBUTE_FUEL_EFFICIENCY, ATTRIBUTE_FUEL_RATE, ATTRIBUTE_FUEL_THERMAL_INEFFICIENCY, ATTRIBUTE_FUEL_VOLATILITY, ATTRIBUTE_WARP_FUEL_RATE, calculateFueledCapacitorRecharge, calculateWarpFuelConsumptionRate, getShipFuelCharge, getShipFuelQueue, getShipFuelProperties, getShipFuelTypeID, normalizeFuelQueue, resolveShipFuelTank, } = require(path.join(__dirname, "../services/frontier/fuelTankRuntime"));
 const { resolveStargatePhysicalRadius, } = require(path.join(__dirname, "./stargateRadius"));
 const { getStargateVisualOverrideField, } = require(path.join(__dirname, "./stargateVisualOverrides"));
 const { buildDunRotationFromNormalizedDirection: buildStargateDunRotationFromDirection, getStargateSystemForwardDirection, } = require(path.join(__dirname, "./stargateOrientation"));
@@ -563,6 +563,8 @@ const WARP_COMPLETION_DISTANCE_MIN_METERS = 1;
 const WARP_COMPLETION_DISTANCE_MAX_METERS = 1;
 const SESSIONLESS_WARP_INGRESS_DURATION_MS = 1500;
 const SHIP_SPACE_STATE_PERSIST_INTERVAL_MS = 2000;
+const ASSEMBLY_MOTION_CORRECTION_INTERVAL_MS = 1000;
+const ASSEMBLY_MOTION_SETTLE_SPEED = 0.1;
 const ASSEMBLY_TEMPERATURE_SAMPLE_INTERVAL_MS = 250;
 // Keep the prepare-phase pilot seed only slightly above subwarp max. The
 // activation AddBalls2 refresh still resets the ego ball's raw maxVelocity back
@@ -2454,6 +2456,7 @@ function buildRuntimeShipItemFromEntity(entity) {
         itemName: String(entity.itemName || entity.slimName || "Ship"),
         ownerID: toInt(entity.ownerID, 0),
         radius: toFiniteNumber(entity.radius, 0),
+        ...(entity.creationPowerState?.moduleProvidedCapabilities ? { customInfo: entity.customInfo } : {}),
         conditionState: normalizeShipConditionState(entity.conditionState),
     };
 }
@@ -2521,18 +2524,15 @@ function getCreationDogmaShipAttributeModifierEntries(creationDogmaContext) {
 }
 const CREATION_ATTRIBUTE_POWER_OUTPUT = 11;
 const CREATION_ATTRIBUTE_POWER_LOAD = 15;
-const CREATION_ATTRIBUTE_POWER = 30;
 const CREATION_ATTRIBUTE_CPU_OUTPUT = 48;
 const CREATION_ATTRIBUTE_CPU_LOAD = 49;
 const CREATION_ATTRIBUTE_RECHARGE_RATE = 55;
 const CREATION_ATTRIBUTE_CAPACITOR_CAPACITY = 482;
+const CREATION_ATTRIBUTE_WARP_SPEED = 600;
 const CREATION_ATTRIBUTE_SOLAR_CHARGE_RATE = 6355;
 const CREATION_ATTRIBUTE_CONTAINMENT_REDUCTION = 6341;
 const WARP_CAPACITOR_COST_RATIO = 0.15;
 const CREATION_TYPE_BLACKSTART_CELL = 96055;
-const CREATION_EFFECT_ONLINE = 16;
-const CREATION_EFFECT_POWER_OUTPUT_ADD_ONLINE = 3782;
-const CREATION_EFFECT_PROCESS_POWER_ADD_ONLINE = 12326;
 const CREATION_EFFECT_CAPACITOR_CAPACITY_ADD_ONLINE = 3811;
 const CREATION_EFFECT_CAPACITOR_CAPACITY_ADD_PASSIVE = 12921;
 const CREATION_EFFECT_CAPACITOR_BATTERY_ONLINE = 12922;
@@ -2567,6 +2567,7 @@ function calculateCreationPowerState(creationDogmaContext, deps = {}) {
     const resolveEffects = typeof deps.getTypeDogmaEffects === "function"
         ? deps.getTypeDogmaEffects
         : getTypeDogmaEffects;
+    const { getCreationModulePowerGrid } = lazyRequire("../services/frontier/creationRuntime");
     for (const moduleItem of creationDogmaContext.moduleItems) {
         if (!moduleItem || moduleItem.moduleState?.online !== true) {
             continue;
@@ -2579,13 +2580,9 @@ function calculateCreationPowerState(creationDogmaContext, deps = {}) {
         onlineModuleIDs.push(moduleID);
         const attributes = resolveAttributes(moduleItem) || {};
         const effects = resolveEffects(typeID);
-        if (effects.has(CREATION_EFFECT_POWER_OUTPUT_ADD_ONLINE)) {
-            powerOutput += Math.max(0, toFiniteNumber(attributes[CREATION_ATTRIBUTE_POWER_OUTPUT], 0));
-        }
-        if (effects.has(CREATION_EFFECT_PROCESS_POWER_ADD_ONLINE) ||
-            effects.has(CREATION_EFFECT_ONLINE)) {
-            powerLoad += Math.max(0, toFiniteNumber(attributes[CREATION_ATTRIBUTE_POWER], 0));
-        }
+        const grid = getCreationModulePowerGrid(attributes, effects);
+        powerOutput += grid.powerOutput;
+        powerLoad += grid.powerLoad;
         if (effects.has(CREATION_EFFECT_WARP_FUEL_RATE)) {
             warpFuelRate += toFiniteNumber(attributes[ATTRIBUTE_WARP_FUEL_RATE], 0);
             if (moduleID > 0) {
@@ -2622,6 +2619,14 @@ function calculateCreationPowerState(creationDogmaContext, deps = {}) {
         warpFuelRate: roundNumber(warpFuelRate, 6),
         onlineModuleIDs,
         propulsionModuleIDs,
+        ...(creationDogmaContext.reflexPowerState
+            ? { ...creationDogmaContext.reflexPowerState, reflexParity: true }
+            : {}),
+        ...(creationDogmaContext.moduleProvidedCapabilities
+            ? { moduleProvidedCapabilities: true,
+                powerOutput: roundNumber(creationDogmaContext.modulePowerGrid.powerOutput, 6),
+                powerLoad: roundNumber(creationDogmaContext.modulePowerGrid.powerLoad, 6) }
+            : {}),
     };
 }
 function applyCreationPowerStateToResourceState(resourceState, creationDogmaContext) {
@@ -2780,7 +2785,8 @@ function checkEntityWarpFuelAvailability(entity, deps = {}) {
     const warpFuelRate = toFiniteNumber(fuelPowerState && fuelPowerState.warpFuelRate, 0);
     if (!Array.isArray(onlinePropulsionModuleIDs) ||
         onlinePropulsionModuleIDs.length === 0 ||
-        warpFuelRate >= 0) {
+        warpFuelRate >= 0 ||
+        (creationPowerState?.moduleProvidedCapabilities && entity.warpSpeedAU <= 0)) {
         return {
             success: false,
             errorMsg: "PROPULSION_REQUIRED",
@@ -4991,6 +4997,9 @@ function refreshInventoryBackedEntityPresentationFields(entity) {
     if (entity.kind === "deployable") {
         lazyRequire("../services/frontier/deploymentRuntime")
             .hydrateConstructionEntityFromInventoryItem(entity, itemRecord);
+        if (entity.assemblyRelocationMotionPhase === undefined) {
+            hydrateSmartAssemblyMotion(entity, itemRecord, metadata);
+        }
         lazyRequire("../services/frontier/launchBayPayloadRuntime")
             .hydrateLaunchBayPayloadEntityFromInventoryItem(entity, itemRecord);
         deployableCynoRuntime.hydrateMobileCynoDeployableEntityFromInventoryItem(entity, itemRecord);
@@ -7538,7 +7547,7 @@ function buildPassiveShipResourceState(characterID, shipItem, options = {}) {
         // Sessionless runtime ships such as `/fire` dummies still need a real
         // dogma-derived health envelope so targeting, damage, death, and damage
         // state updates all follow the same authoritative combat path.
-        return project3693609ShipFuelResourceState(buildShipResourceState(0, shipItem, {
+        return projectNativeShipFuelResourceState(buildShipResourceState(0, shipItem, {
             ...options,
             fittedItems: Array.isArray(options.fittedItems) ? options.fittedItems : [],
             skillMap: options.skillMap instanceof Map ? options.skillMap : new Map(),
@@ -7547,11 +7556,11 @@ function buildPassiveShipResourceState(characterID, shipItem, options = {}) {
     if (!shipItem.itemID) {
         return null;
     }
-    return project3693609ShipFuelResourceState(buildShipResourceState(numericCharacterID, shipItem, options), shipItem);
+    return projectNativeShipFuelResourceState(buildShipResourceState(numericCharacterID, shipItem, options), shipItem);
 }
-function project3693609ShipFuelResourceState(resourceState, shipItem) {
+function projectNativeShipFuelResourceState(resourceState, shipItem) {
     const profile = { compatibilityProfile: config.clientCompatibilityProfile, clientBuild: config.clientBuild };
-    if (resourceState?.attributes && usesFrontier3693609WireProfile(profile)) {
+    if (resourceState?.attributes && usesNativeShipFuelPropertyAttributes(profile)) {
         const properties = getShipFuelProperties(shipItem);
         for (const [attributeID, propertyName] of getShipFuelPropertyAttributeEntries(profile)) {
             resourceState.attributes[attributeID] = properties[propertyName];
@@ -10626,9 +10635,9 @@ function buildEntityDerivedAttributeSnapshot(entity) {
     const snapshot = Object.fromEntries(Object.entries(attributes)
         .map(([attributeID, value]) => [toInt(attributeID, 0), Number(value)])
         .filter(([attributeID, value]) => attributeID > 0 && Number.isFinite(value)));
-    if (entity.kind === "ship" && usesFrontier3693609WireProfile({
+    if (entity.kind === "ship" && (entity.creationPowerState?.reflexParity || usesFrontier3693609WireProfile({
         compatibilityProfile: config.clientCompatibilityProfile, clientBuild: config.clientBuild,
-    })) {
+    }))) {
         snapshot[ATTRIBUTE_CHARGE] = getEntityCapacitorAmount(entity);
     }
     return snapshot;
@@ -10666,7 +10675,15 @@ function notifyShipDerivedAttributesToSession(session, entity, previousSnapshot,
         ...Object.keys(previousSnapshot).map((attributeID) => toInt(attributeID, 0)),
         ...Object.keys(currentSnapshot).map((attributeID) => toInt(attributeID, 0)),
     ]);
-    for (const attributeID of [...candidateAttributeIDs].sort((left, right) => left - right)) {
+    const refreshReflexCharge = entity.creationPowerState?.reflexParity &&
+        currentSnapshot[CREATION_ATTRIBUTE_CAPACITOR_CAPACITY] !== previousSnapshot[CREATION_ATTRIBUTE_CAPACITOR_CAPACITY];
+    const sortedAttributeIDs = [...candidateAttributeIDs].sort((left, right) => left - right);
+    // Apply the new capacity before reaffirming the absolute charged attribute.
+    if (refreshReflexCharge && candidateAttributeIDs.has(ATTRIBUTE_CHARGE)) {
+        sortedAttributeIDs.splice(sortedAttributeIDs.indexOf(ATTRIBUTE_CHARGE), 1);
+        sortedAttributeIDs.push(ATTRIBUTE_CHARGE);
+    }
+    for (const attributeID of sortedAttributeIDs) {
         if (attributeID <= 0 || excludedAttributeIDs.has(attributeID)) {
             continue;
         }
@@ -10680,7 +10697,8 @@ function notifyShipDerivedAttributesToSession(session, entity, previousSnapshot,
             : null;
         if (hasPreviousValue &&
             Number.isFinite(previousValue) &&
-            nextValue === previousValue) {
+            nextValue === previousValue &&
+            !(refreshReflexCharge && attributeID === ATTRIBUTE_CHARGE)) {
             continue;
         }
         attributeChanges.push(buildAttributeChange(session, shipID, attributeID, nextValue, Number.isFinite(previousValue) ? previousValue : null, timestamp));
@@ -10880,6 +10898,25 @@ function notifyFuelPropertyChangesToSession(session, entity, previousFuelPropert
     });
     notifyAttributeChanges(session, changes);
 }
+function updateShipFuelRate(entity, rate, nowMs) {
+    if (Number(config.clientBuild) !== 3712181 || !usesNativeShipFuelPropertyAttributes({
+        compatibilityProfile: config.clientCompatibilityProfile, clientBuild: config.clientBuild,
+    })) {
+        return;
+    }
+    const hadRate = entity.currentFuelRate !== undefined;
+    entity.currentFuelRate = rate;
+    const session = entity.session;
+    if (!isReadyForDestiny(session))
+        return;
+    const shipID = toInt(entity.itemID, 0);
+    const previous = session._lastFuelRateNotification;
+    if (hadRate && previous?.shipID === shipID && previous.rate === rate)
+        return;
+    const delivered = notifyAttributeChanges(session, [buildAttributeChange(session, shipID, ATTRIBUTE_FUEL_RATE, rate, previous?.shipID === shipID ? previous.rate : 0, resolveSessionNotificationFileTime(session, nowMs))]);
+    if (delivered)
+        session._lastFuelRateNotification = { shipID, rate };
+}
 function cleanupCreationActiveModuleEffectOnDeactivation(scene, entity, effectState) {
     if (effectState && effectState.iffCreationEffect === true) {
         try {
@@ -10983,6 +11020,9 @@ function advanceEntityCapacitorRecharge(entity, deltaSeconds, nowMs = Date.now()
     const usesFrontierFuelRecharge = npcFuelRequirementsEnabled && (fuelTank.creationType || fuelTank.baseCapacity > 0);
     if (usesFrontierFuelRecharge) {
         if (!fuelTank.supported) {
+            if (deltaSeconds > 0 && entity.currentFuelRate !== undefined) {
+                updateShipFuelRate(entity, 0, nowMs);
+            }
             return {
                 mode: "frontier-fueled",
                 changed: false,
@@ -11030,6 +11070,13 @@ function advanceEntityCapacitorRecharge(entity, deltaSeconds, nowMs = Date.now()
                     clientBuild: config.clientBuild }) ? 10 : 1))
                 : 1,
         }, deps);
+        if (deltaSeconds > 0) {
+            // Native Dogma expects a signed change to the tank in units per second.
+            const burnedPerSecond = recharge.nextFuelCharge > 0
+                ? roundNumber(recharge.consumedFuel / deltaSeconds, 6)
+                : 0;
+            updateShipFuelRate(entity, burnedPerSecond > 0 ? -burnedPerSecond : 0, nowMs);
+        }
         if (recharge.rechargedEnergy <= 0 && recharge.consumedFuel <= 0) {
             return {
                 mode: "frontier-fueled",
@@ -11072,6 +11119,9 @@ function advanceEntityCapacitorRecharge(entity, deltaSeconds, nowMs = Date.now()
             fuelTank,
             ...recharge,
         };
+    }
+    if (deltaSeconds > 0 && entity.currentFuelRate !== undefined) {
+        updateShipFuelRate(entity, 0, nowMs);
     }
     // Tankless legacy ships retain the standard nonlinear EVE recharge curve.
     if (capacitorCapacity <= 0) {
@@ -14420,18 +14470,16 @@ function notifyGenericDerivedAttributesToSession(session, effectState, whenMs = 
     if (durationAttributeID > 0) {
         changes.push(buildAttributeChange(session, moduleID, durationAttributeID, roundNumber(toFiniteNumber(effectState.durationMs, 0), 3), null, timestamp));
     }
-    const maxRangeValue = toFiniteNumber(effectState.genericAttributeOverrides &&
-        effectState.genericAttributeOverrides[ATTRIBUTE_MAX_RANGE], Number.NaN);
+    const overrides = effectState.genericAttributeOverrides;
+    const maxRangeValue = Number(overrides?.[ATTRIBUTE_MAX_RANGE] ?? Number.NaN);
     if (Number.isFinite(maxRangeValue)) {
         changes.push(buildAttributeChange(session, moduleID, ATTRIBUTE_MAX_RANGE, roundNumber(maxRangeValue, 6), null, timestamp));
     }
-    const currentSpoolBonus = toFiniteNumber(effectState.genericAttributeOverrides &&
-        effectState.genericAttributeOverrides[ATTRIBUTE_DAMAGE_MULTIPLIER_BONUS_CURRENT], Number.NaN);
+    const currentSpoolBonus = Number(overrides?.[ATTRIBUTE_DAMAGE_MULTIPLIER_BONUS_CURRENT] ?? Number.NaN);
     if (Number.isFinite(currentSpoolBonus)) {
         changes.push(buildAttributeChange(session, moduleID, ATTRIBUTE_DAMAGE_MULTIPLIER_BONUS_CURRENT, roundNumber(currentSpoolBonus, 6), null, timestamp));
     }
-    const maxTimestampMs = toFiniteNumber(effectState.genericAttributeOverrides &&
-        effectState.genericAttributeOverrides[ATTRIBUTE_DAMAGE_MULTIPLIER_BONUS_MAX_TIMESTAMP_RUNTIME], Number.NaN);
+    const maxTimestampMs = Number(overrides?.[ATTRIBUTE_DAMAGE_MULTIPLIER_BONUS_MAX_TIMESTAMP_RUNTIME] ?? Number.NaN);
     if (Number.isFinite(maxTimestampMs)) {
         changes.push(buildAttributeChange(session, moduleID, ATTRIBUTE_DAMAGE_MULTIPLIER_BONUS_MAX_TIMESTAMP_RUNTIME, Math.max(0, roundNumber(maxTimestampMs, 3)), null, timestamp));
     }
@@ -14566,9 +14614,11 @@ function buildShipEntityCore(source, systemID, options = {}) {
     const collisionStableMaxVelocity = toFiniteNumber(source.collisionStableMaxVelocity, 0) > 0
         ? toFiniteNumber(source.collisionStableMaxVelocity, 0)
         : getUnmodifiedShipTypeMaxVelocity(source.typeID, movement) || dogmaMaxVelocity;
-    const warpSpeedAU = toFiniteNumber(movement && movement.warpSpeedMultiplier, 0) > 0
-        ? toFiniteNumber(movement.warpSpeedMultiplier, 0)
-        : 3;
+    const warpSpeedAU = source.creationPowerState?.moduleProvidedCapabilities
+        ? Math.max(0, toFiniteNumber(passiveResourceState.attributes?.[CREATION_ATTRIBUTE_WARP_SPEED]))
+        : toFiniteNumber(movement && movement.warpSpeedMultiplier, 0) > 0
+            ? toFiniteNumber(movement.warpSpeedMultiplier, 0)
+            : 3;
     const resolvedMass = toFiniteNumber(passiveResourceState && passiveResourceState.mass, 0) > 0
         ? toFiniteNumber(passiveResourceState.mass, 0)
         : toFiniteNumber(movement && movement.mass, 0) > 0
@@ -14663,6 +14713,7 @@ function buildShipEntityCore(source, systemID, options = {}) {
         agilitySeconds: deriveAgilitySeconds(alignTime, maxAccelerationTime, resolvedMass, resolvedInertia),
         passiveDerivedState: passiveResourceState,
         creationPowerState: source.creationPowerState || null,
+        ...(source.creationPowerState?.moduleProvidedCapabilities ? { customInfo: source.customInfo } : {}),
         regularFuelPowerState: source.regularFuelPowerState || null,
         maxTargetRange: toFiniteNumber(passiveResourceState && passiveResourceState.maxTargetRange, 0),
         maxLockedTargets: toFiniteNumber(passiveResourceState && passiveResourceState.maxLockedTargets, 0),
@@ -15329,6 +15380,7 @@ function buildRuntimeInventoryEntity(item, systemID, nowMs) {
     if (kind === "deployable") {
         lazyRequire("../services/frontier/deploymentRuntime")
             .hydrateConstructionEntityFromInventoryItem(entity, item);
+        hydrateSmartAssemblyMotion(entity, item, metadata);
         lazyRequire("../services/frontier/launchBayPayloadRuntime")
             .hydrateLaunchBayPayloadEntityFromInventoryItem(entity, item, nowMs);
         deployableCynoRuntime.hydrateMobileCynoDeployableEntityFromInventoryItem(entity, item);
@@ -15487,30 +15539,92 @@ function persistShipEntity(entity, options = {}) {
     entity.nextPersistRetryAt = 0;
     return result;
 }
-function persistInventoryBackedEntity(entity) {
+function isReleasedSmartAssembly(entity) {
+    return entity?.kind === "deployable" && entity.assemblyRelocationMotionPhase === "unanchored";
+}
+function smartAssemblyDirectionFromRotation(rotation) {
+    const yaw = rotation[0] * Math.PI / 180;
+    const pitch = rotation[1] * Math.PI / 180;
+    return { x: Math.sin(yaw) * Math.cos(pitch), y: -Math.sin(pitch), z: Math.cos(yaw) * Math.cos(pitch) };
+}
+function hydrateSmartAssemblyMotion(entity, item, metadata) {
+    if (Number(config.clientBuild) !== 3712181 || !item.spaceState?.position ||
+        ![1, 2].includes(entity.assembly_status))
+        return;
+    entity.assemblyAnchoredMass = entity.mass;
+    const authoredMass = toFiniteNumber(metadata?.mass, 0);
+    const dogmaMass = toFiniteNumber(getTypeAttributeValue(item.typeID, "mass"), 0);
+    entity.assemblyMotionMass = dogmaMass > 0 ? dogmaMass : authoredMass > 0 ? authoredMass : entity.mass;
+    entity.assemblyBaseMaxVelocity = entity.maxVelocity;
+    const { getAssemblyRelocationState } = lazyRequire("../services/frontier/smartAssemblyRelocationState");
+    applySmartAssemblyMotionState(entity, item, getAssemblyRelocationState(item), true);
+}
+function applySmartAssemblyMotionState(entity, item, relocation, replacePose) {
+    entity.assemblyRelocationMotionPhase = relocation.phase;
+    entity.assemblyRelocationMotionRevision = relocation.revision;
+    entity.assemblyRelocationMotionCommandRevision = relocation.lastExpectedRevision;
+    const released = isReleasedSmartAssembly(entity);
+    entity.collisionStatic = !released;
+    entity.destinyForceFree = released;
+    entity.mass = released ? entity.assemblyMotionMass : entity.assemblyAnchoredMass;
+    if (!replacePose) {
+        if (entity.assemblyPropulsion)
+            entity.assemblyPropulsion.revision = relocation.revision;
+        return;
+    }
+    entity.position = cloneVector(item.spaceState.position);
+    entity.dunRotation = coerceDunRotationTuple(item.dunRotation);
+    if (entity.dunRotation)
+        entity.direction = smartAssemblyDirectionFromRotation(entity.dunRotation);
+    resetEntityMotionForHardRelocation(entity);
+    if (released)
+        entity.velocity = cloneVector(item.spaceState.velocity);
+    entity.maxVelocity = entity.assemblyBaseMaxVelocity;
+    delete entity.assemblyPropulsion;
+    delete entity.assemblyMotionCheckpointDue;
+    delete entity.assemblyMotionDirty;
+}
+function persistInventoryBackedEntity(entity, options = {}) {
     if (!isInventoryBackedDynamicEntity(entity) || entity.persistSpaceState !== true) {
         return;
     }
     let staleRelocation = false;
     const result = updateInventoryItem(entity.itemID, (currentItem) => {
+        let savePose = true;
+        const conditionState = normalizeShipConditionState(entity.conditionState);
         if (entity.kind === "deployable") {
             const { getAssemblyRelocationState } = lazyRequire("../services/frontier/smartAssemblyRelocationState");
-            staleRelocation = (entity.assemblyRelocationRevision ?? 0) !== getAssemblyRelocationState(currentItem).revision;
+            const relocation = getAssemblyRelocationState(currentItem);
+            const tracked = entity.assemblyRelocationMotionPhase !== undefined;
+            staleRelocation = tracked
+                ? entity.assemblyRelocationMotionRevision !== relocation.revision ||
+                    entity.assemblyRelocationMotionPhase !== relocation.phase ||
+                    currentItem.locationID !== entity.systemID || currentItem.ownerID !== entity.ownerID || currentItem.flagID !== 0
+                : (entity.assemblyRelocationRevision ?? 0) !== relocation.revision;
             if (staleRelocation)
                 return null;
+            savePose = !tracked || (options.assemblyMotion === true && relocation.phase === "unanchored");
+            if (tracked)
+                copySmartAssemblyFuelCondition(conditionState, currentItem.conditionState);
+        }
+        const spaceState = savePose ? serializeSpaceState(entity) : currentItem.spaceState;
+        if (savePose && options.assemblyMotion === true) {
+            spaceState.mode = "STOP";
+            spaceState.speedFraction = 0;
+            spaceState.targetPoint = spaceState.position;
         }
         return {
             ...currentItem,
             locationID: entity.systemID,
             flagID: 0,
-            spaceState: serializeSpaceState(entity),
-            conditionState: normalizeShipConditionState(entity.conditionState),
+            spaceState,
+            conditionState,
             createdAtMs: toFiniteNumber(entity.createdAtMs, 0) || null,
             expiresAtMs: toFiniteNumber(entity.expiresAtMs, 0) || null,
             launcherID: toInt(entity.launcherID, 0) || null,
-            dunRotation: coerceDunRotationTuple(entity.dunRotation),
+            dunRotation: savePose ? coerceDunRotationTuple(entity.dunRotation) : currentItem.dunRotation,
         };
-    });
+    }, { durable: options.assemblyMotion === true });
     if (staleRelocation)
         return;
     if (!result.success) {
@@ -15518,6 +15632,27 @@ function persistInventoryBackedEntity(entity) {
         return;
     }
     entity.lastPersistAt = Date.now();
+    return true;
+}
+function copySmartAssemblyFuelCondition(destination, source) {
+    if (!destination || !source)
+        return;
+    destination.fuelQueue = source.fuelQueue;
+    destination.fuelCharge = source.fuelCharge;
+    destination.fuelTypeID = source.fuelTypeID;
+}
+function checkpointSmartAssemblyMotion(entity, wallNowMs, force = false) {
+    if (!isReleasedSmartAssembly(entity) || !entity.assemblyMotionDirty)
+        return true;
+    if (!force && !entity.assemblyMotionCheckpointDue &&
+        wallNowMs - (entity.lastAssemblyMotionCheckpointAt ?? -Infinity) < SHIP_SPACE_STATE_PERSIST_INTERVAL_MS) {
+        return true;
+    }
+    entity.lastAssemblyMotionCheckpointAt = wallNowMs;
+    delete entity.assemblyMotionCheckpointDue;
+    if (persistInventoryBackedEntity(entity, { assemblyMotion: true }) !== true)
+        return false;
+    delete entity.assemblyMotionDirty;
     return true;
 }
 function persistSmartAssemblyTemperature(entity, result, wallNowMs) {
@@ -15805,6 +15940,7 @@ function prepareActiveNativeSubwarpPlan(scene) {
         cloneEntity: cloneDynamicEntityForDestinyPresentation,
         previousFrame: scene._nativeSubwarpFrame,
         shouldAdvance: (entity) => (entity.kind !== "regolith" &&
+            entity.assemblyRelocationMotionPhase === undefined &&
             !entity.pendingDock &&
             toInt(entity._lastMovementAdvancedTickSequence, 0) !==
                 activeTickSequence),
@@ -15836,6 +15972,7 @@ function refreshActiveNativeSubwarpPlan(scene) {
         advanceMovement,
         cloneEntity: cloneDynamicEntityForDestinyPresentation,
         shouldAdvance: (entity) => (entity.kind !== "regolith" &&
+            entity.assemblyRelocationMotionPhase === undefined &&
             !entity.pendingDock &&
             toInt(entity._lastMovementAdvancedTickSequence, 0) !==
                 activeTickSequence),
@@ -15897,7 +16034,157 @@ function forgetEntityFromNativeSubwarpPlans(scene, entityOrID) {
     const removedPlan = destinyNativeSubwarpController.forgetSceneIntervalEntity(scene._activeNativeSubwarpPlan, entityOrID);
     return removedFrame || removedPlan;
 }
-function advanceEntityForActiveSceneTick(scene, entity) {
+function stopSmartAssemblyPropulsion(entity) {
+    delete entity.assemblyPropulsion;
+    entity.mode = "STOP";
+    entity.speedFraction = 0;
+    entity.targetPoint = cloneVector(entity.position);
+    entity.maxVelocity = entity.assemblyBaseMaxVelocity;
+}
+function buildSmartAssemblyMotionUpdates(entity, stamp, includeCommand) {
+    const updates = buildPositionVelocityCorrectionUpdates(entity, { stamp, includePosition: true });
+    if (!includeCommand)
+        return updates;
+    const propulsion = entity.assemblyPropulsion;
+    const movement = propulsion
+        ? destiny.buildGotoDirectionPayload(entity.itemID, propulsion.heading)
+        : destiny.buildStopPayload(entity.itemID);
+    return [
+        { stamp, payload: destiny.buildSetMaxSpeedPayload(entity.itemID, entity.maxVelocity) },
+        { stamp, payload: movement },
+        { stamp, payload: destiny.buildSetSpeedFractionPayload(entity.itemID, entity.speedFraction) },
+        ...updates,
+    ];
+}
+function recordSceneMovementCollision(scene, entity, collision, nowMs) {
+    if (!collision || !Array.isArray(scene._collisionContactEvents) || typeof scene.getEntityByID !== "function")
+        return;
+    const candidate = scene.getEntityByID(collision.entityID);
+    if (!candidate)
+        return;
+    const event = { mover: entity, candidate, collision };
+    scene._collisionContactEvents.push(event);
+    try {
+        processSceneCollisionContacts(scene, [event], nowMs, [], { damageOnly: true });
+    }
+    catch (error) {
+        log.warn(`[SpaceRuntime] Immediate collision impact failed entity=${entity.itemID}: ${error.message}`);
+    }
+}
+function advanceReleasedSmartAssembly(scene, entity, interval, sharedUpdates) {
+    const activeTickSequence = scene._activeTickSequence;
+    const { deltaSeconds, endSimTimeMs: nowMs } = interval;
+    entity._lastMovementAdvancedTickSequence = activeTickSequence;
+    entity._lastMovementAdvancedAtMs = nowMs;
+    const propulsion = entity.assemblyPropulsion;
+    if (deltaSeconds <= 0 || (!propulsion && magnitude(entity.velocity) <= 0)) {
+        delete entity.lastMotionDebug;
+        return { advanced: true, result: { changed: false } };
+    }
+    const initialMotion = {
+        position: cloneVector(entity.position),
+        velocity: cloneVector(entity.velocity),
+        direction: cloneVector(entity.direction),
+        dunRotation: coerceDunRotationTuple(entity.dunRotation),
+        lastCollision: entity.lastCollision,
+        lastMotionDebug: entity.lastMotionDebug,
+        lastTurnMetrics: entity.lastTurnMetrics,
+    };
+    const physicalRuntime = lazyRequire("../services/frontier/smartAssemblyPropulsionRuntime");
+    function integrate(drive) {
+        if (drive) {
+            entity.mode = "GOTO";
+            entity.speedFraction = drive.throttle;
+            entity.maxVelocity = drive.maxVelocity;
+            entity.targetPoint = addVectors(entity.position, scaleVector(drive.heading, 1.0e16));
+        }
+        applyDesiredVelocity(entity, drive?.heading ?? initialMotion.direction, drive ? drive.throttle * drive.maxVelocity : 0, deltaSeconds);
+        if (drive) {
+            const rotation = buildDunRotationFromDirection(entity.direction);
+            if (rotation)
+                entity.dunRotation = [rotation[0], rotation[1], initialMotion.dunRotation?.[2] ?? 0];
+        }
+        let collision = null;
+        if (distanceSquared(initialMotion.position, entity.position) > 0) {
+            collision = resolveEntityMovementCollision(entity, scene, initialMotion.position, {
+                activeTickSequence,
+                ignoreSeparatingInitialOverlaps: true,
+            });
+        }
+        const moved = distanceSquared(initialMotion.position, entity.position) > 0;
+        let withinEnvelope = !moved;
+        if (moved && scene.getPublicGridClusterKeyForPosition(initialMotion.position) ===
+            scene.getPublicGridClusterKeyForPosition(entity.position)) {
+            try {
+                withinEnvelope = physicalRuntime.validateSmartAssemblyMotionEnvelope(entity.itemID, entity.position);
+            }
+            catch (error) {
+                log.warn(`[SpaceRuntime] Assembly motion limits could not be checked entity=${entity.itemID}: ${error.message}`);
+            }
+        }
+        return { collision, moved, withinEnvelope };
+    }
+    let candidate = integrate(propulsion);
+    let commandChanged = propulsion?.needsPresentation === true;
+    let thrustCommitted = false;
+    if (propulsion && candidate.withinEnvelope) {
+        try {
+            thrustCommitted = physicalRuntime.commitSmartAssemblyPropulsionStep(entity, propulsion, deltaSeconds, serializeSpaceState(entity)) === true;
+        }
+        catch (error) {
+            log.warn(`[SpaceRuntime] Assembly propulsion could not commit entity=${entity.itemID}: ${error.message}`);
+        }
+    }
+    if (thrustCommitted) {
+        propulsion.needsPresentation = false;
+        copySmartAssemblyFuelCondition(entity.conditionState, findItemById(entity.itemID)?.conditionState);
+        entity.lastAssemblyMotionCheckpointAt = Date.now();
+        delete entity.assemblyMotionDirty;
+        delete entity.assemblyMotionCheckpointDue;
+    }
+    else if (propulsion) {
+        Object.assign(entity, initialMotion);
+        stopSmartAssemblyPropulsion(entity);
+        candidate = integrate(null);
+        commandChanged = true;
+    }
+    if (!candidate.withinEnvelope) {
+        Object.assign(entity, initialMotion);
+        entity.velocity = { x: 0, y: 0, z: 0 };
+        stopSmartAssemblyPropulsion(entity);
+        delete entity.lastMotionDebug;
+        candidate.collision = null;
+        candidate.moved = false;
+        commandChanged = true;
+    }
+    if (!isReleasedSmartAssembly(entity))
+        return { advanced: true, result: { changed: false } };
+    if (!entity.assemblyPropulsion)
+        entity.targetPoint = cloneVector(entity.position);
+    const velocityChanged = distanceSquared(initialMotion.velocity, entity.velocity) > 0;
+    const settled = !entity.assemblyPropulsion && magnitude(initialMotion.velocity) >= ASSEMBLY_MOTION_SETTLE_SPEED &&
+        magnitude(entity.velocity) < ASSEMBLY_MOTION_SETTLE_SPEED;
+    const changed = candidate.moved || velocityChanged || commandChanged || Boolean(candidate.collision);
+    if (!thrustCommitted && (candidate.moved || velocityChanged))
+        entity.assemblyMotionDirty = true;
+    if (settled)
+        entity.assemblyMotionCheckpointDue = true;
+    if (changed && (commandChanged || settled || candidate.collision ||
+        nowMs - (entity.lastAssemblyMotionCorrectionAt ?? -Infinity) >= ASSEMBLY_MOTION_CORRECTION_INTERVAL_MS)) {
+        entity.lastAssemblyMotionCorrectionAt = nowMs;
+        const updates = buildSmartAssemblyMotionUpdates(entity, scene.getMovementStamp(nowMs), commandChanged);
+        if (sharedUpdates)
+            sharedUpdates.push(...updates);
+        else
+            scene.broadcastMovementUpdates(updates);
+    }
+    recordSceneMovementCollision(scene, entity, candidate.collision, nowMs);
+    return {
+        advanced: true,
+        result: { changed, collision: candidate.collision, collisionResolved: Boolean(candidate.collision) },
+    };
+}
+function advanceEntityForActiveSceneTick(scene, entity, sharedUpdates = null) {
     const activeTickSequence = toInt(scene && scene._activeTickSequence, 0);
     const interval = getActiveSceneMovementInterval(scene);
     if (!scene ||
@@ -15912,6 +16199,11 @@ function advanceEntityForActiveSceneTick(scene, entity) {
                 movementAlreadyAdvanced: true,
             },
         };
+    }
+    if (entity.assemblyRelocationMotionPhase !== undefined) {
+        if (isReleasedSmartAssembly(entity))
+            return advanceReleasedSmartAssembly(scene, entity, interval, sharedUpdates);
+        return { advanced: false, result: { changed: false } };
     }
     // Entity-loop module and assistance work can change movement attributes
     // after the shared post-subsystem barrier. Reproject remaining exact sources
@@ -15987,15 +16279,6 @@ function advanceEntityForActiveSceneTick(scene, entity) {
             activeTickSequence,
         })
         : null;
-    let collisionContactEvent = null;
-    if (movementCollision && Array.isArray(scene._collisionContactEvents)) {
-        const candidate = typeof scene.getEntityByID === "function"
-            ? scene.getEntityByID(movementCollision.entityID)
-            : null;
-        if (candidate) {
-            collisionContactEvent = { mover: entity, candidate, collision: movementCollision };
-        }
-    }
     const collision = sweptWeaponOcclusion
         ? {
             entityID: sweptWeaponOcclusion.entityID,
@@ -16036,15 +16319,7 @@ function advanceEntityForActiveSceneTick(scene, entity) {
     }
     entity._lastMovementAdvancedTickSequence = activeTickSequence;
     entity._lastMovementAdvancedAtMs = interval.endSimTimeMs;
-    if (collisionContactEvent) {
-        scene._collisionContactEvents.push(collisionContactEvent);
-        try {
-            processSceneCollisionContacts(scene, [collisionContactEvent], interval.endSimTimeMs, [], { damageOnly: true });
-        }
-        catch (error) {
-            log.warn(`[SpaceRuntime] Immediate collision impact failed entity=${entity.itemID}: ${error.message}`);
-        }
-    }
+    recordSceneMovementCollision(scene, entity, movementCollision, interval.endSimTimeMs);
     return {
         advanced: true,
         result,
@@ -16085,7 +16360,8 @@ function isCollisionPushRecipient(scene, entity, nowMs) {
         !(scene.dynamicEntities instanceof Map) ||
         scene.dynamicEntities.get(entity.itemID) !== entity ||
         entity.anchored === true || entity.isAnchored === true ||
-        ["structure", "orbital", "station", "stargate", "deployable"].includes(entity.kind) ||
+        ["structure", "orbital", "station", "stargate"].includes(entity.kind) ||
+        (entity.kind === "deployable" && !isReleasedSmartAssembly(entity)) ||
         entity.pendingWarp || entity.pendingDock ||
         (entity.kind === "ship" && isShipMovementLockedByRuntime(entity, nowMs))) {
         return false;
@@ -16131,7 +16407,10 @@ function processSceneCollisionContacts(scene, events, nowMs, sharedUpdates = [],
                 return false;
             }
             target.velocity = boundedVelocity;
-            persistDynamicEntity(target);
+            if (isReleasedSmartAssembly(target))
+                target.assemblyMotionDirty = true;
+            else
+                persistDynamicEntity(target);
             if (typeof scene.getMovementStamp === "function") {
                 sharedUpdates.push({
                     stamp: scene.getMovementStamp(nowMs),
@@ -19758,30 +20037,43 @@ class SolarSystemScene {
             },
         };
     }
-    applySmartAssemblyRelocation(entityID) {
+    applySmartAssemblyRelocation(entityID, { replacePose = false } = {}) {
         const entity = this.getEntityByID(entityID);
         const item = findItemById(entityID);
         if (entity?.kind !== "deployable" || !item?.spaceState)
             return;
         const { getAssemblyRelocationState } = lazyRequire("../services/frontier/smartAssemblyRelocationState");
+        const relocation = getAssemblyRelocationState(item);
+        const tracked = entity.assemblyRelocationMotionPhase !== undefined;
+        const projectedRevision = tracked ? entity.assemblyRelocationMotionRevision : entity.assemblyRelocationRevision;
         if (!entity.assemblyRelocationPendingPresentation &&
-            entity.assemblyRelocationRevision === getAssemblyRelocationState(item).revision)
+            projectedRevision === relocation.revision)
             return;
         const position = item.spaceState.position;
         const rotation = coerceDunRotationTuple(item.dunRotation);
-        const moved = entity.assemblyRelocationPendingPresentation === "pose" ||
-            entity.position.x !== position.x || entity.position.y !== position.y ||
-            entity.position.z !== position.z ||
-            JSON.stringify(entity.dunRotation) !== JSON.stringify(rotation);
-        entity.assemblyRelocationPendingPresentation = moved ? "pose" : "state";
-        entity.position = cloneVector(position);
-        entity.targetPoint = cloneVector(position);
-        entity.dunRotation = rotation;
+        const phaseChanged = tracked && entity.assemblyRelocationMotionPhase !== relocation.phase;
+        const missedMove = relocation.lastOperation?.startsWith('["move",') &&
+            entity.assemblyRelocationMotionCommandRevision !== relocation.lastExpectedRevision;
+        const refreshPose = !tracked || phaseChanged || missedMove || (replacePose && projectedRevision !== relocation.revision);
+        const changedPose = refreshPose && (distanceSquared(entity.position, position) > 0 ||
+            (entity.dunRotation || []).some((axis, index) => axis !== rotation?.[index]) ||
+            Boolean(entity.dunRotation) !== Boolean(rotation));
+        const changedMobility = phaseChanged && (isReleasedSmartAssembly(entity) || relocation.phase === "unanchored");
+        const replaceBall = changedMobility || changedPose || entity.assemblyRelocationPendingPresentation === "pose";
+        entity.assemblyRelocationPendingPresentation = replaceBall ? "pose" : "state";
+        if (tracked) {
+            applySmartAssemblyMotionState(entity, item, relocation, refreshPose);
+        }
+        else {
+            entity.position = cloneVector(position);
+            entity.targetPoint = cloneVector(position);
+            entity.dunRotation = rotation;
+        }
         refreshInventoryBackedEntityPresentationFields(entity);
         for (const session of this.sessions.values()) {
             forgetResolvedScanningContact(session, entityID);
         }
-        if (moved) {
+        if (replaceBall || (!tracked && isReleasedSmartAssembly(entity))) {
             this.reconcileEntityPublicGrid(entity);
             this.reconcileEntityBubble(entity);
             this.requestFinalSceneVisibilityReconciliation();
@@ -19791,6 +20083,42 @@ class SolarSystemScene {
             this.broadcastSlimItemChanges([entity]);
         }
         delete entity.assemblyRelocationPendingPresentation;
+    }
+    getSmartAssemblyScenePose(entityID) {
+        const entity = this.dynamicEntities.get(entityID);
+        if (entity?.assemblyRelocationMotionPhase === undefined)
+            return null;
+        return {
+            position: cloneVector(entity.position),
+            velocity: cloneVector(entity.velocity),
+            direction: cloneVector(entity.direction),
+            rotation: coerceDunRotationTuple(entity.dunRotation) ?? [0, 0, 0],
+            throttle: entity.assemblyPropulsion?.throttle ?? 0,
+            phase: entity.assemblyRelocationMotionPhase,
+            revision: entity.assemblyRelocationMotionRevision,
+        };
+    }
+    setSmartAssemblyPropulsion(entityID, propulsion) {
+        const entity = this.dynamicEntities.get(entityID);
+        if (!isReleasedSmartAssembly(entity) || propulsion?.ownerID !== entity.ownerID ||
+            propulsion.revision !== entity.assemblyRelocationMotionRevision ||
+            !Number.isFinite(propulsion.throttle) || propulsion.throttle < 0 || propulsion.throttle > 1)
+            return false;
+        if (propulsion.throttle === 0) {
+            stopSmartAssemblyPropulsion(entity);
+            this.broadcastMovementUpdates(buildSmartAssemblyMotionUpdates(entity, this.getMovementStamp(), true));
+            return true;
+        }
+        const { x, y, z } = propulsion.heading ?? {};
+        if (![x, y, z].every(Number.isFinite) || Math.hypot(x, y, z) < 0.000001 ||
+            !Number.isFinite(propulsion.maxVelocity) || propulsion.maxVelocity <= 0)
+            return false;
+        entity.assemblyPropulsion = {
+            ...propulsion,
+            heading: normalizeVector({ x, y, z }, entity.direction),
+            needsPresentation: true,
+        };
+        return true;
     }
     getShipEntityForSession(session) {
         if (!session || !session._space) {
@@ -20971,9 +21299,9 @@ class SolarSystemScene {
         }
         const previousCommandedSpeedFraction = clamp(toFiniteNumber(entity.speedFraction, 0), 0, MAX_SUBWARP_SPEED_FRACTION);
         const previousDerivedAttributeSnapshot = buildEntityDerivedAttributeSnapshot(entity);
-        if (previousDerivedAttributeSnapshot && usesFrontier3693609WireProfile({
+        if (previousDerivedAttributeSnapshot && (entity.creationPowerState?.reflexParity || usesFrontier3693609WireProfile({
             compatibilityProfile: config.clientCompatibilityProfile, clientBuild: config.clientBuild,
-        })) {
+        }))) {
             previousDerivedAttributeSnapshot[ATTRIBUTE_CHARGE] = previousCapacitorAmount;
         }
         const previousTargetingSnapshot = buildEntityTargetingAttributeSnapshot(entity);
@@ -21052,6 +21380,10 @@ class SolarSystemScene {
         creationActiveModuleRuntime.applyCreationActiveThrustToResourceState(passiveResourceState, entity, creationDogmaContext, { shipItem: shipRecord });
         entity.creationPowerState = creationPowerState;
         entity.regularFuelPowerState = regularFuelPowerState;
+        if (creationPowerState?.moduleProvidedCapabilities) {
+            entity.customInfo = shipRecord.customInfo;
+            entity.warpSpeedAU = Math.max(0, toFiniteNumber(passiveResourceState.attributes?.[CREATION_ATTRIBUTE_WARP_SPEED]));
+        }
         applyPassiveResourceStateToEntity(entity, passiveResourceState, {
             recalculateSpeedFraction: false,
         });
@@ -31784,7 +32116,7 @@ class SolarSystemScene {
                     forgetEntityFromNativeSubwarpPlans(this, entity);
                     continue;
                 }
-                const { result } = advanceEntityForActiveSceneTick(this, entity);
+                const { result } = advanceEntityForActiveSceneTick(this, entity, sharedUpdates);
                 if (this.dynamicEntities.get(entity.itemID) !== entity) {
                     continue;
                 }
@@ -32336,6 +32668,11 @@ class SolarSystemScene {
             }
             catch (error) {
                 log.warn(`[SpaceRuntime] Collision impacts failed for system=${this.systemID}: ${error.message}`);
+            }
+            const checkpointWallNowMs = Date.now();
+            for (const entity of this.dynamicEntities.values()) {
+                if (entity.assemblyMotionDirty)
+                    checkpointSmartAssemblyMotion(entity, checkpointWallNowMs);
             }
             this._collisionContactEvents = [];
             finalizeActiveNativeSubwarpPlan(this);
@@ -33337,6 +33674,17 @@ class SpaceRuntime {
                 systemID: numericSystemID,
                 reason: "scene-bootstrap-pending",
             };
+        }
+        const checkpointWallNowMs = Date.now();
+        for (const entity of scene.dynamicEntities.values()) {
+            if (!checkpointSmartAssemblyMotion(entity, checkpointWallNowMs, true)) {
+                return {
+                    success: false,
+                    unloaded: false,
+                    systemID: numericSystemID,
+                    reason: "assembly-motion-checkpoint-failed",
+                };
+            }
         }
         const pendingReconcile = this._pendingAttachUniverseSiteReconciles.get(numericSystemID);
         if (pendingReconcile && pendingReconcile.timer) {
@@ -34965,11 +35313,15 @@ class SpaceRuntime {
             scanResolution: roundNumber(toFiniteNumber(entity.scanResolution, 0), 6),
             signatureRadius: roundNumber(toFiniteNumber(entity.signatureRadius, 0), 6),
             alignTime: roundNumber(toFiniteNumber(entity.alignTime, 0), 6),
-            attributes: Object.fromEntries(Object.entries((entity.passiveDerivedState &&
-                entity.passiveDerivedState.attributes &&
-                typeof entity.passiveDerivedState.attributes === "object")
-                ? entity.passiveDerivedState.attributes
-                : {})
+            attributes: Object.fromEntries(Object.entries({
+                ...entity.passiveDerivedState?.attributes,
+                ...(entity.creationPowerState?.reflexParity
+                    ? { [ATTRIBUTE_CHARGE]: getEntityCapacitorAmount(entity) }
+                    : {}),
+                ...(Number.isFinite(entity.currentFuelRate)
+                    ? { [ATTRIBUTE_FUEL_RATE]: entity.currentFuelRate }
+                    : {}),
+            })
                 .map(([attributeID, value]) => [Number(attributeID), Number(value)])
                 .filter(([attributeID, value]) => Number.isInteger(attributeID) && Number.isFinite(value))),
         };
@@ -35539,33 +35891,50 @@ runtimeExports.smartTurretInterop = {
 // and presentation primitives used by normal turret cycles.  In particular,
 // the skill-shot service intentionally does not call the target-lock-gated
 // generic module activation path.
+function consumeSkillShotCapacitorAndCharge(entity, moduleItem, chargeItem, capNeed, nowMs, { nested = true, durable = false, } = {}) {
+    const previousCharge = getEntityCapacitorAmount(entity);
+    if (!(entity.capacitorCapacity > 0) || previousCharge + 1e-6 < capNeed) {
+        return { success: false, errorMsg: "NOT_ENOUGH_CAPACITOR" };
+    }
+    const nextRatio = clamp((previousCharge - capNeed) / entity.capacitorCapacity, 0, 1);
+    const flagID = nested ? lazyRequire("../services/frontier/creationChargeRuntime").CREATION_MODULE_CHARGE_FLAG_ID
+        : moduleItem.flagID;
+    const result = consumeInventoryItemsAndUpdateItem([{
+            itemID: chargeItem.itemID,
+            quantity: 1,
+            expected: {
+                ownerID: moduleItem.ownerID, locationID: nested ? moduleItem.itemID : entity.itemID,
+                flagID, typeID: chargeItem.typeID,
+            },
+        }], entity.itemID, ship => ({
+        ...ship, conditionState: { ...ship.conditionState, charge: nextRatio },
+    }), { flush: durable });
+    if (!result.success)
+        return result;
+    setEntityCapacitorRatio(entity, nextRatio);
+    try {
+        const chargeChanges = result.data.changes.filter(change => change.previousData?.itemID === chargeItem.itemID);
+        if (nested) {
+            getCharacterStateService().emitItemsChangedBatchForSession(entity.session, chargeChanges);
+        }
+        else if (entity.session && chargeChanges[0]) {
+            const { previousData, item } = chargeChanges[0];
+            notifyRuntimeChargeTransitionToSession(entity.session, entity.itemID, flagID, { typeID: previousData.typeID, quantity: getChargeItemQuantity(previousData) }, { typeID: previousData.typeID, quantity: getChargeItemQuantity(item) }, previousData.ownerID, { previousChargeItem: previousData, nextChargeItem: item });
+        }
+        notifyCapacitorChangeToSession(entity.session, entity, nowMs, previousCharge);
+    }
+    catch (error) {
+        log.warn(`[SkillShot] Failed to publish paid cycle for module ${moduleItem.itemID}: ${error.message}`);
+    }
+    return { success: true };
+}
 runtimeExports.skillShotInterop = {
     resolveGenericModuleAttributeOverrides,
-    consumeRemoteRepairResources(entity, moduleItem, chargeItem, capNeed, nowMs) {
-        const previousCharge = getEntityCapacitorAmount(entity);
-        if (!(entity.capacitorCapacity > 0) || previousCharge + 1e-6 < capNeed) {
-            return { success: false, errorMsg: "NOT_ENOUGH_CAPACITOR" };
-        }
-        const nextRatio = clamp((previousCharge - capNeed) / entity.capacitorCapacity, 0, 1);
-        const result = consumeInventoryItemsAndUpdateItem([{
-                itemID: chargeItem.itemID,
-                quantity: 1,
-                expected: { ownerID: moduleItem.ownerID, locationID: moduleItem.itemID, flagID: chargeItem.flagID, typeID: chargeItem.typeID },
-            }], entity.itemID, ship => ({
-            ...ship, conditionState: { ...ship.conditionState, charge: nextRatio },
-        }));
-        if (!result.success)
-            return result;
-        setEntityCapacitorRatio(entity, nextRatio);
-        try {
-            const chargeChanges = result.data.changes.filter(change => change.previousData?.itemID === chargeItem.itemID);
-            getCharacterStateService().emitItemsChangedBatchForSession(entity.session, chargeChanges);
-            notifyCapacitorChangeToSession(entity.session, entity, nowMs, previousCharge);
-        }
-        catch (error) {
-            log.warn(`[RemoteRepair] Failed to publish paid cycle for module ${moduleItem.itemID}: ${error.message}`);
-        }
-        return { success: true };
+    consumeRemoteRepairResources: consumeSkillShotCapacitorAndCharge,
+    consumeLegacyTurretResources(entity, moduleItem, chargeItem, capNeed, nowMs) {
+        return capNeed > 0
+            ? consumeSkillShotCapacitorAndCharge(entity, moduleItem, chargeItem, capNeed, nowMs, { nested: moduleItem.flagID === ITEM_FLAGS.CREATION_FITTING, durable: true })
+            : consumeTurretAmmoCharge(entity, moduleItem, chargeItem, nowMs, 1);
     },
     applyRemoteHullRepair(scene, sourceEntity, targetEntity, requestedHP, nowMs) {
         return assistanceModuleRuntime.applyRemoteHullRepair(scene, sourceEntity, targetEntity, requestedHP, nowMs, buildAssistanceModuleRuntimeCallbacks());

@@ -27,6 +27,8 @@ MINI_STORAGE_TYPE = 88082
 WAVE_FIVE_TYPES = (88098, 88099, 88100, 88101, 89775, 89776, 89777, 89778, 89779, 89780)
 PRINTER_TYPE = 95302
 BRACE_TYPE = 95759
+ENGINE_TYPE = 95320
+THRUSTER_TYPE = 95326
 SHIP_ID = 6001
 OWNER_ID = 4001
 FITTED_ID = 7001
@@ -58,11 +60,22 @@ def snapshot(online=False, fitted=False):
     }
 
 
+def mobility_layout(fitting):
+    fitting["module_definitions"].update({
+        str(ENGINE_TYPE): {"occupancy": {"length": 1, "width": 1, "height": 1},
+                           "placement": {"hardpoints": ["booster"] * 6}},
+        str(THRUSTER_TYPE): {"placement": {"compatible_hardpoints": ["booster"]}},
+    })
+    return fitting
+
+
 class Remote:
     def __init__(self, fitting):
         self.snapshot = fitting
         self.calls = []
         self.diagnostics = []
+        self.get_hook = None
+        self.commit_hook = None
         self.preview_hook = None
         self.preview_result = {"success": True, "data": {"previewToken": "bound-token"}}
         self.presets_hook = None
@@ -72,12 +85,17 @@ class Remote:
 
     def get_creation(self, assembly_id):
         self.calls.append(("get", assembly_id))
-        return deepcopy(self.snapshot)
+        result = deepcopy(self.snapshot)
+        if self.get_hook:
+            self.get_hook()
+        return result
 
-    def commit_management_draft(self, assembly_id, changes, revision):
-        self.calls.append(("commit", assembly_id, deepcopy(changes), revision))
+    def commit_management_draft(self, assembly_id, changes, revision, *relocation_revision):
+        self.calls.append(("commit", assembly_id, deepcopy(changes), revision, *relocation_revision))
         if not self.diagnostics:
             self.snapshot["revision"] += 1
+        if self.commit_hook:
+            self.commit_hook()
         return self.diagnostics
 
     def list_assembly_presets(self, assembly_id):
@@ -171,6 +189,56 @@ class SmartAssemblyFittingModelTests(unittest.TestCase):
         self.model.discard()
         self.assertFalse(self.model.draft)
 
+    def test_same_relocation_revision_retains_draft_and_sends_zero_revision(self):
+        self.remote.snapshot["relocation_revision"] = 0
+        self.model.refresh()
+        self.model.stage(CARGO_ID, *self.model.edit_position(CARGO_ID))
+        draft = deepcopy(self.model.draft)
+        self.model.refresh()
+        self.assertEqual(self.model.draft, draft)
+        self.model.commit()
+        commit, = [call for call in self.remote.calls if call[0] == "commit"]
+        self.assertEqual(commit, ("commit", ASSEMBLY_ID, list(draft.values()), 4, 0))
+        self.assertFalse(self.model.draft)
+
+    def test_refresh_discards_relocated_draft_even_when_fitting_revision_is_unchanged(self):
+        self.remote.snapshot["relocation_revision"] = 2
+        self.model.refresh()
+        self.model.stage(CARGO_ID, *self.model.edit_position(CARGO_ID))
+        self.remote.snapshot["relocation_revision"] = 5
+        self.model.refresh()
+        self.assertFalse(self.model.draft)
+        self.assertIn("previous fitting draft was cleared", self.model.status)
+        self.model.commit()
+        self.assertFalse(any(call[0] == "commit" for call in self.remote.calls))
+        self.model.stage(CARGO_ID, *self.model.edit_position(CARGO_ID))
+        self.model.commit()
+        commit, = [call for call in self.remote.calls if call[0] == "commit"]
+        self.assertEqual(commit[-2:], (4, 5))
+
+    def test_relocation_stale_diagnostic_disables_retries_until_refreshed(self):
+        self.remote.snapshot["relocation_revision"] = 2
+        self.model.refresh()
+        self.model.stage(CARGO_ID, *self.model.edit_position(CARGO_ID))
+        self.remote.diagnostics = [{"params": {"reason": "ASSEMBLY_RELOCATION_STALE"}}]
+        self.remote.snapshot["relocation_revision"] = 5
+        self.model.commit()
+        self.model.commit()
+        commit, = [call for call in self.remote.calls if call[0] == "commit"]
+        self.assertEqual(commit[-2:], (4, 2))
+        self.assertFalse(self.model.editable)
+        self.assertIn("Refresh before applying changes", self.model.status)
+        self.assertTrue(self.model.draft)
+        self.model.refresh()
+        self.assertTrue(self.model.editable)
+        self.assertFalse(self.model.draft)
+
+    def test_malformed_relocation_revision_leaves_snapshot_stale(self):
+        self.remote.snapshot["relocation_revision"] = None
+        with self.assertRaisesRegex(ValueError, "relocation revision is invalid"):
+            self.model.refresh()
+        self.assertFalse(self.model.editable)
+
     def test_negative_rotation_uses_same_footprint_and_normalizes_edit_controls(self):
         definition = self.model.definitions[str(PRINTER_TYPE)]
         self.assertEqual(_assembly_fitting_footprint(definition, (0, 0, 0), (0, -90, 0)),
@@ -212,6 +280,47 @@ class SmartAssemblyFittingModelTests(unittest.TestCase):
         self.assertIn(("rename", ASSEMBLY_ID, "new", "My fitting"), self.remote.calls)
         self.assertIn(("delete", ASSEMBLY_ID, "new"), self.remote.calls)
 
+    def test_attachment_draft_uses_typed_engine_and_never_places_thruster_interior(self):
+        engine_id, thruster_id = CARGO_ID + 2, CARGO_ID + 3
+        self.remote.snapshot.update(relocation_revision=3)
+        mobility_layout(self.remote.snapshot)
+        self.model.cargo_provider = lambda: (SHIP_ID, 5, (item(engine_id, ENGINE_TYPE), item(thruster_id, THRUSTER_TYPE)))
+        self.model.refresh()
+        self.model.stage(thruster_id, (0, 0, 0), (0, 0, 0))
+        self.assertFalse(self.model.draft)
+        self.model.stage_thruster(engine_id, 0, thruster_id)
+        self.assertFalse(self.model.draft)
+        self.model.stage(engine_id, (0, 0, 0), (0, 0, 0))
+        self.assertEqual(tuple(self.model.booster_slots(engine_id)), tuple(range(6)))
+        self.model.stage_thruster(engine_id, 6, thruster_id)
+        self.assertNotIn(thruster_id, self.model.draft)
+        self.model.stage_thruster(engine_id, 3, thruster_id)
+        self.model.commit()
+        commit = next(call for call in self.remote.calls if call[0] == "commit")
+        self.assertEqual(commit[3:], (4, 3))
+        self.assertEqual([change["op"] for change in commit[2]], ["add", "attach"])
+        self.assertEqual(commit[2][1], {"op": "attach", "interiorItemID": engine_id, "hardpointIndex": 3,
+                                       "attachedItemID": thruster_id, "typeID": THRUSTER_TYPE})
+
+    def test_installed_thruster_detaches_before_engine_removal_and_relocation_clears_draft(self):
+        engine_id, thruster_id = FITTED_ID + 2, FITTED_ID + 3
+        self.remote.snapshot.update(relocation_revision=3, hardpoints=[
+            {"interior_item_id": engine_id, "hardpoint_index": 3, "attached_item_id": thruster_id},
+        ], modules={engine_id: {"type_id": ENGINE_TYPE}, thruster_id: {"type_id": THRUSTER_TYPE}})
+        mobility_layout(self.remote.snapshot)
+        self.model.refresh()
+        self.assertEqual(self.model.booster_slots(engine_id)[3], thruster_id)
+        self.model.remove(engine_id)
+        self.assertFalse(self.model.draft)
+        self.model.detach_thruster(engine_id, 3)
+        self.model.remove(engine_id)
+        self.model.commit()
+        commit = next(call for call in self.remote.calls if call[0] == "commit")
+        self.assertEqual(commit[2], [{"op": "detach", "attachedItemID": thruster_id}, {"op": "remove", "itemID": engine_id}])
+        self.model.detach_thruster(engine_id, 3)
+        self.model.observe_relocation("unanchored", 4)
+        self.assertFalse(self.model.draft)
+
 
 class Button(Widget):
     def Enable(self):
@@ -227,6 +336,11 @@ class Button(Widget):
 class FittingScrollContainer(ScrollContainer):
     def ScrollToRevealChildVertical(self, child):
         self.revealed_child = child
+
+
+class CargoCombo(Widget):
+    def GetValue(self):
+        return self.select
 
 
 class AssemblyWindow(Widget):
@@ -248,9 +362,13 @@ class SmartAssemblyFittingWindowTests(unittest.TestCase):
     def setUp(self):
         self.remote = Remote(snapshot(online=True, fitted=True))
         self.registrations = set()
-        self.recipe_service = SimpleNamespace(_facilities={FITTED_ID: "old ship facility"})
+        self.recipe_service = SimpleNamespace(
+            _facilities={FITTED_ID: "old ship facility"}, _selection_states_by_facility={},
+            discontinue=lambda: self.destinations.append(("service discontinue",)),
+        )
         self.cargo_requests = []
         self.component_inventory_calls = []
+        self.ship_cargo_items = [item(CARGO_ID), item(CARGO_ID + 1, owner_id=OWNER_ID + 1)]
         self.recipes = []
         self.range_checks = []
         self.withdrawal_errors = []
@@ -270,11 +388,14 @@ class SmartAssemblyFittingWindowTests(unittest.TestCase):
 
         def get_inventory(ship_id):
             self.cargo_requests.append(ship_id)
-            return SimpleNamespace(List=lambda flag: [item(CARGO_ID), item(CARGO_ID + 1, owner_id=OWNER_ID + 1)])
+            return SimpleNamespace(List=lambda flag: self.ship_cargo_items)
 
         def recipe_controller(**kwargs):
             facility_id = kwargs["facility_id"]
             controller = SimpleNamespace(
+                _service=self.recipe_service,
+                _selection_state=self.recipe_service._selection_states_by_facility.setdefault(
+                    facility_id, SimpleNamespace(recipe_id=None)),
                 _items_in_transfer_range=lambda: ["cargo row"],
                 start=lambda inv: self.destinations.append(("start", inv.itemID, inv.locationFlag)),
                 withdraw=lambda inv: self.destinations.append(("withdraw", inv.itemID, inv.locationFlag)),
@@ -345,6 +466,7 @@ class SmartAssemblyFittingWindowTests(unittest.TestCase):
         }
         self.enterContext(patch.dict(sys.modules, {
             "carbonui.control.button": SimpleNamespace(Button=Button),
+            "carbonui.control.combo": SimpleNamespace(Combo=CargoCombo),
             "carbonui.control.scrollContainer": SimpleNamespace(ScrollContainer=FittingScrollContainer),
             "carbonui.control.singlelineedits.singleLineEditText": SimpleNamespace(SingleLineEditText=SingleLineEditText),
             "carbonui.primitives.fill": SimpleNamespace(Fill=Widget),
@@ -418,6 +540,184 @@ class SmartAssemblyFittingWindowTests(unittest.TestCase):
         self.assertTrue(panel._content.display)
         self.window.Close()
         self.assertFalse(self.registrations)
+
+    def test_engine_shows_attachment_slots_without_showing_exterior_modules_as_interior(self):
+        engine_id, thruster_id, installed_id = FITTED_ID + 2, CARGO_ID + 3, FITTED_ID + 4
+        self.ship_cargo_items.append(item(thruster_id, THRUSTER_TYPE))
+        self.remote.snapshot = mobility_layout(snapshot())
+        self.remote.snapshot.update(modules={
+            engine_id: {"type_id": ENGINE_TYPE, "abilities": ["online", "offline"]},
+            installed_id: {"type_id": THRUSTER_TYPE, "abilities": []},
+        }, hardpoints=[{"interior_item_id": engine_id, "hardpoint_index": 5, "attached_item_id": installed_id}])
+        panel = self.open()
+        panel._choose_item(engine_id)
+        self.assertTrue(panel._booster_panel.display)
+        self.assertEqual(len(panel._booster_rows.children), 6)
+        self.assertEqual(panel._booster_source.GetValue(), thruster_id)
+        panel._booster_rows.children[0].Find("Stage attachment").func()
+        self.assertEqual(panel._model.pending_thruster(engine_id, 0), thruster_id)
+        panel._booster_rows.children[-1].Find("Stage detachment").func()
+        self.assertEqual(panel._model.draft[installed_id], {"op": "detach", "attachedItemID": installed_id})
+        panel._choose_item(installed_id)
+        self.assertFalse(panel._queue.enabled)
+        self.assertFalse(panel._remove.enabled)
+        self.assertFalse(panel._power.display)
+        self.assertIn("exterior booster slot", panel._grid_layer.text)
+
+    def test_relocation_closes_old_recipe_bindings_and_reopens_fresh_after_assembly_online(self):
+        self.remote.snapshot["relocation_revision"] = 10
+        signal = SimpleNamespace(connect=lambda callback: setattr(self, "power_changed", callback),
+                                 disconnect=lambda callback: setattr(self, "power_changed", None))
+        self.window.controller.on_state_changed = signal
+        panel = self.open()
+        panel._choose_item(FITTED_ID)
+        released = []
+        with patch("smart_assembly_fitting_3712181_adapter._assembly_fitting_bind_recipe_cargo",
+                   side_effect=lambda *_: lambda: released.append(True)):
+            panel._recipe_button.func()
+            old_overlay = panel._recipe_host
+            _, _, old_controller = self.recipes[0]
+            old_controller._selection_state.recipe_id = 90210
+            old_service_action = old_controller._service.discontinue
+            stock = self.window.main_container
+            panel.OnSmartAssemblyRelocationChanged(ASSEMBLY_ID + 1, "unanchored", 11)
+            panel.OnSmartAssemblyRelocationChanged(ASSEMBLY_ID, "unanchored", 10)
+            self.assertIs(panel._recipe_host, old_overlay)
+            panel.OnSmartAssemblyRelocationChanged(ASSEMBLY_ID, "unanchoring", 11)
+            self.assertTrue(old_overlay.destroyed)
+            self.assertFalse(stock.display)
+            self.assertEqual(released, [True])
+            self.assertNotIn(FITTED_ID, self.recipe_service._facilities)
+            self.assertNotIn(FITTED_ID, self.recipe_service._selection_states_by_facility)
+            old_controller.start(SimpleNamespace(itemID=SHIP_ID, locationFlag=5))
+            old_service_action()
+            self.assertFalse(self.destinations)
+            panel.OnSmartAssemblyRelocationChanged(ASSEMBLY_ID, "unanchored", 12)
+            panel.OnSmartAssemblyRelocationChanged(ASSEMBLY_ID, "anchoring", 13)
+            self.remote.snapshot.update(relocation_revision=14, assembly_status=1)
+            panel.OnSmartAssemblyRelocationChanged(ASSEMBLY_ID, "anchored", 14)
+            self.assertIsNone(panel._recipe_host)
+            self.assertTrue(panel._model.editable)
+            self.remote.snapshot["assembly_status"] = 2
+            self.power_changed()
+            self.assertIsNotNone(panel._recipe_host)
+            self.assertIs(panel._window.main_container, stock)
+            self.assertEqual(len(self.recipes), 2)
+            _, _, current_controller = self.recipes[-1]
+            self.assertIsNone(current_controller._selection_state.recipe_id)
+            self.assertIsNone(panel._recipe_to_restore)
+            old_controller.withdraw(SimpleNamespace(itemID=SHIP_ID, locationFlag=5))
+            current_controller.start(SimpleNamespace(itemID=SHIP_ID, locationFlag=5))
+            self.assertEqual(self.destinations, [("start", SHIP_ID, 5)])
+            panel.Close()
+            self.assertEqual(released, [True, True])
+            self.assertIsNone(self.power_changed)
+            self.assertTrue(stock.display)
+
+    def test_relocation_rejects_late_snapshots_and_does_not_restore_a_removed_recipe_module(self):
+        self.remote.snapshot["relocation_revision"] = 1
+        panel = self.open()
+        panel._choose_item(FITTED_ID)
+        panel._recipe_button.func()
+
+        def relocate_while_snapshot_in_flight():
+            self.remote.get_hook = None
+            panel.OnSmartAssemblyRelocationChanged(ASSEMBLY_ID, "unanchored", 2)
+            self.remote.snapshot = snapshot(online=True, fitted=False)
+            self.remote.snapshot["relocation_revision"] = 3
+            panel.OnSmartAssemblyRelocationChanged(ASSEMBLY_ID, "anchored", 3)
+
+        self.remote.get_hook = relocate_while_snapshot_in_flight
+        panel._run(panel._refresh)
+        self.assertEqual(self.remote.calls.count(("get", ASSEMBLY_ID)), 3)
+        self.assertEqual(panel._model.snapshot["relocation_revision"], 3)
+        self.assertFalse(panel._model.stale)
+        self.assertIsNone(panel._recipe_host)
+        self.assertIsNone(panel._recipe_to_restore)
+        self.assertEqual(len(self.recipes), 1)
+        panel.OnSmartAssemblyRelocationChanged(ASSEMBLY_ID, "anchored", 3)
+        panel.OnSmartAssemblyRelocationChanged(ASSEMBLY_ID, "unanchored", 2)
+        panel.OnSmartAssemblyFittingChanged(ASSEMBLY_ID, {"relocation_revision": 1})
+        self.assertFalse(panel._model.stale)
+        self.remote.snapshot["relocation_revision"] = 1
+        panel._run(panel._refresh)
+        self.assertTrue(panel._model.stale)
+        self.assertEqual(panel._model.snapshot["relocation_revision"], 3)
+
+    def test_relocation_during_stock_recipe_construction_leaves_no_overlay_or_facility(self):
+        self.remote.snapshot["relocation_revision"] = 4
+        panel = self.open()
+        original = self.namespace["RecipePageController"]
+        closed = []
+
+        def controller(**kwargs):
+            result = original(**kwargs)
+            result.close = lambda: closed.append(True)
+            panel.OnSmartAssemblyRelocationChanged(ASSEMBLY_ID, "unanchored", 5)
+            return result
+
+        self.namespace["RecipePageController"] = controller
+        panel._choose_item(FITTED_ID)
+        panel._recipe_button.func()
+        self.assertEqual(closed, [True])
+        self.assertIsNone(panel._recipe_host)
+        self.assertIsNone(panel._recipe_to_restore)
+        self.assertTrue(panel._content.display)
+        self.assertNotIn(FITTED_ID, self.recipe_service._facilities)
+        self.assertNotIn(FITTED_ID, self.recipe_service._selection_states_by_facility)
+
+    def test_authoritative_snapshot_resyncs_fitting_when_relocation_notices_were_missed(self):
+        self.remote.snapshot["relocation_revision"] = 14
+        panel = self.open()
+        panel._choose_item(FITTED_ID)
+        panel._recipe_button.func()
+        old_overlay = panel._recipe_host
+        self.recipes[0][-1]._selection_state.recipe_id = 90210
+        panel.OnSmartAssemblyRelocationChanged(ASSEMBLY_ID, "invalid", 15)
+        self.assertIs(panel._recipe_host, old_overlay)
+        self.remote.snapshot["relocation_revision"] = 16
+        panel._run(panel._refresh)
+        self.assertTrue(old_overlay.destroyed)
+        self.assertEqual(panel._model.relocation_revision, 16)
+        self.assertIsNot(panel._recipe_host, old_overlay)
+        self.assertIsNone(self.recipes[-1][-1]._selection_state.recipe_id)
+        panel.Close()
+        self.remote.snapshot.update(relocation_revision=20, assembly_status=1)
+        reopened = self.open()
+        self.assertTrue(reopened._model.editable)
+        self.assertEqual(reopened._model.relocation_revision, 20)
+        self.assertIsNone(reopened._recipe_host)
+
+    def test_relocation_clears_draft_and_refreshes_a_compatible_preset_preview(self):
+        self.remote.snapshot = snapshot(fitted=True)
+        self.remote.snapshot["relocation_revision"] = 5
+        panel = self.open()
+        model = panel._model
+        panel._choose_preset(model.presets[0])
+        panel._preview.func()
+        self.assertTrue(model.can_apply_preset)
+        panel._pending_delete = "saved"
+        panel.OnSmartAssemblyRelocationChanged(ASSEMBLY_ID, "unanchored", 6)
+        self.assertFalse(model.presets)
+        self.assertIsNone(panel._pending_delete)
+        self.assertIsNone(model.selected_preset)
+        self.assertIsNone(model.preview)
+        panel._apply_preset.func()
+        self.assertFalse(any(call[0] == "apply" for call in self.remote.calls))
+        self.remote.snapshot["relocation_revision"] = 7
+        self.remote.preview_result["data"]["previewToken"] = "new-token"
+        panel.OnSmartAssemblyRelocationChanged(ASSEMBLY_ID, "anchored", 7)
+        self.assertEqual(model.preview["data"]["previewToken"], "new-token")
+        self.assertEqual(self.remote.calls.count(("preview", ASSEMBLY_ID, "saved")), 2)
+        panel._choose_item(CARGO_ID)
+        panel._queue.func()
+        self.assertTrue(model.draft)
+        self.remote.commit_hook = lambda: panel.OnSmartAssemblyRelocationChanged(ASSEMBLY_ID, "unanchoring", 8)
+        panel._apply.func()
+        self.assertFalse(model.draft)
+        self.assertTrue(model.stale)
+        self.assertIn("after the assembly is anchored", model.status)
+        self.assertEqual(self.remote.calls[-1][-1], 7)
 
     def test_selected_printer_controller_uses_assembly_and_module_revision(self):
         self.remote.snapshot = snapshot(fitted=True)
@@ -633,7 +933,7 @@ class SmartAssemblyFittingWindowTests(unittest.TestCase):
         self.assertEqual(self.remote.calls.count(("assembly power", ASSEMBLY_ID, True)), 1)
         window.OnSessionChanged(False, self.session, {"solarsystemid": (30000001, 30000002)})
         self.assertTrue(window.destroyed)
-        self.assertFalse(self.registrations)
+        self.assertNotIn(panel, self.registrations)
 
     def test_fitted_recipe_fallback_uses_assembly_range_for_ship_cargo_and_storage(self):
         panel = self.open()

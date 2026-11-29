@@ -27,6 +27,15 @@ const creationControlAuthority = require(path.join(
 const physicsGunPickup = require(path.join(__dirname, "../../space/physicsGunPickup"));
 const physicsGunMovement = require(path.join(__dirname, "../../space/dungeonPropMovement"));
 const { canEntitiesInteractLocally } = require("../../space/destiny/identity/interactionScope");
+const { hasDamageableHealth } = require("../../space/combat/damage");
+const { isVortonArcTargetKind, resolveVortonArcShot, resolveVortonShot, selectVortonArcTargets } =
+  require("../../space/combat/vortonProjectors");
+const {
+  advancePrecursorTurretSpool,
+  applyPrecursorTurretSpoolToSnapshot,
+  initializePrecursorTurretEffectState,
+} = require("../../space/combat/precursorTurrets");
+const { getLegacyTurretSkillShotProfile } = require("./legacyTurretSkillShot3712181");
 const remoteRepair = require("./data/remoteRepair3712181.json");
 const PHYSICS_GUN_TYPE_ID = 99999;
 
@@ -203,7 +212,78 @@ function getProfile(typeID) {
     if (config.clientCompatibilityProfile !== "frontier" || Number(config.clientBuild) !== remoteRepair.build) return null;
   }
   const profile = SKILL_SHOT_PROFILES.get(id);
-  return profile ? { ...profile } : null;
+  return profile ? { ...profile } : getLegacyTurretSkillShotProfile(id);
+}
+
+function resolveLegacyTurretAuthority(session, scene, entity, moduleItem) {
+  const config = require("../../config");
+  const characterID = toPositiveInt(session.characterID || session.charID || session.charid);
+  if (!characterID || Number(session.clientBuild ?? config.clientBuild) !== 3712181 ||
+    (session.compatibilityProfile ?? config.clientCompatibilityProfile) !== "frontier" ||
+    session._characterControlDisconnected || session.socket?.destroyed ||
+    session.stationid || session.stationid2 || entity.kind !== "ship" || entity.session !== session ||
+    entity.conditionState?.damage >= 1 || entity.pendingDock || entity.mode === "WARP" || entity.pendingWarp ||
+    entity.cloaked || entity.isCloaked > 0 || entity.cloakMode > 0 || entity.stargateJumpCloak) {
+    return failure("LEGACY_TURRET_UNAVAILABLE");
+  }
+  const itemStore = require("../inventory/itemStore");
+  const shipItem = itemStore.findShipItemById(entity.itemID, { readOnly: true });
+  const turret = itemStore.findItemById(moduleItem.itemID);
+  if (!shipItem || shipItem.ownerID !== characterID || !turret ||
+    turret.ownerID !== characterID || turret.locationID !== shipItem.itemID ||
+    turret.singleton !== 1 || turret.typeID !== moduleItem.typeID || turret.flagID !== moduleItem.flagID) {
+    return failure("LEGACY_TURRET_UNAVAILABLE");
+  }
+  if (entity.activeModuleEffects?.has?.(turret.itemID)) {
+    return failure("EFFECT_ALREADY_ACTIVE");
+  }
+
+  const { isLegacyShipCreationFitting } = require("./reflexCreationCandidate");
+  const mounted = isLegacyShipCreationFitting(shipItem);
+  if (mounted) {
+    const creation = require("./creationRuntime");
+    if (!creation.resolveMountedLegacyCreationTurret(shipItem, characterID, creation.readCreationState(shipItem), turret.itemID)) {
+      return failure("LEGACY_TURRET_UNAVAILABLE");
+    }
+    const { getCreationLegacyTurretReadyAtMs } = require("./creationChargeRuntime");
+    const remainingMs = getCreationLegacyTurretReadyAtMs(turret) - (scene.getCurrentSimTimeMs?.() ?? Date.now());
+    if (remainingMs > 0) return failure("MODULE_REACTIVATING", { data: { remainingMs } });
+  } else {
+    const { getFittedModuleItems, getSlotFlagsForFamily } = require("../fitting/liveFittingState");
+    const fitted = getFittedModuleItems(characterID, shipItem.itemID);
+    if (!fitted.some(row => row.itemID === turret.itemID) ||
+      !getSlotFlagsForFamily("high", shipItem.typeID, fitted, shipItem.itemID).includes(turret.flagID)) {
+      return failure("LEGACY_TURRET_UNAVAILABLE");
+    }
+    if (require("../dogma/dogmaService").hasPendingLegacyTurretReload?.(turret.itemID)) {
+      return failure("MODULE_REACTIVATING");
+    }
+  }
+  return success({ shipItem, mounted });
+}
+
+function resolveLegacyTurretSnapshot(context) {
+  const { profile, interop, scene, entity, shipItem, moduleItem, chargeItem } = context;
+  if (!profile.mining) {
+    const snapshot = interop.buildWeaponSnapshotForEntity?.(entity, moduleItem, chargeItem, { shipItem });
+    return snapshot?.activationEffectID === profile.activationEffectID
+      ? { ...snapshot, effectGUID: SKILL_SHOT_EFFECT_GUID, legacySkillShot: true }
+      : null;
+  }
+  const { buildEntityMiningSnapshot } = require("../mining/miningRuntime");
+  const { getEffectTypeRecord, getTypeAttributeValue } = require("../fitting/liveFittingState");
+  const snapshot = buildEntityMiningSnapshot(entity, moduleItem, getEffectTypeRecord(profile.activationEffectID), {
+    chargeItem, nowMs: scene.getCurrentSimTimeMs?.(),
+  });
+  if (!snapshot || !(snapshot.maxRangeMeters > 0)) return null;
+  return {
+    ...snapshot,
+    effectGUID: SKILL_SHOT_EFFECT_GUID,
+    legacySkillShot: true,
+    optimalRange: snapshot.maxRangeMeters,
+    chargeMode: !chargeItem ? "none" :
+      getTypeAttributeValue(chargeItem.typeID, "crystalsGetDamaged") > 0 ? "crystal" : "stack",
+  };
 }
 
 function resolveRemoteRepairSnapshot(interop, characterID, shipItem, moduleItem, chargeItem) {
@@ -233,6 +313,7 @@ function getModuleAttribute(snapshot, attributeID, fallback = 0) {
 }
 
 function resolveCycleDurationMs(snapshot) {
+  if (snapshot?.legacySkillShot) return Math.max(1, toFiniteNumber(snapshot.durationMs, 1000));
   return Math.max(
     1,
     getModuleAttribute(
@@ -461,8 +542,12 @@ class SkillShotRuntime {
     if (!moduleItem || !profile || profile.mode !== expectedMode) {
       return failure("UNSUPPORTED_SKILL_SHOT");
     }
+    if (profile.legacy && state.legacyScene &&
+        (state.legacyScene !== scene || state.legacyShipID !== entity.itemID)) {
+      return failure("LEGACY_TURRET_UNAVAILABLE");
+    }
     const repair = moduleItem.typeID === remoteRepair.typeID;
-    const characterID = toPositiveInt(session.characterID || session.charid);
+    const characterID = toPositiveInt(session.characterID || session.charID || session.charid);
     if (repair && (!characterID || session._characterControlDisconnected || session.socket?.destroyed ||
       session.stationid || session.stationid2 || entity.kind !== "ship" || entity.session !== session ||
       entity.conditionState?.damage >= 1 || entity.pendingDock || entity.mode === "WARP" || entity.pendingWarp ||
@@ -472,33 +557,51 @@ class SkillShotRuntime {
       (state.repairScene && (state.repairScene !== scene || state.repairShipID !== entity.itemID)))) {
       return failure("REPAIR_MODULE_UNAVAILABLE");
     }
+    const legacy = profile.legacy ? resolveLegacyTurretAuthority(session, scene, entity, moduleItem) : null;
+    if (legacy && !legacy.success) return legacy;
     if (
       typeof interop.isEffectivelyOnlineModule === "function" &&
       interop.isEffectivelyOnlineModule(moduleItem) !== true
     ) {
       return failure("MODULE_OFFLINE");
     }
-    const chargeItem = typeof interop.getEntityRuntimeLoadedCharge === "function"
+    const requiresCharge = !profile.legacy || profile.requiresCharge;
+    const chargeItem = requiresCharge && typeof interop.getEntityRuntimeLoadedCharge === "function"
       ? interop.getEntityRuntimeLoadedCharge(entity, moduleItem, moduleItem.flagID)
       : null;
-    if (!chargeItem || toPositiveInt(chargeItem.typeID, 0) <= 0) {
+    if (requiresCharge && (!chargeItem || toPositiveInt(chargeItem.typeID, 0) <= 0)) {
       return failure("NO_CHARGE");
     }
     if (repair && (chargeItem.typeID !== remoteRepair.charge.typeID || chargeItem.ownerID !== characterID ||
       chargeItem.locationID !== moduleItem.itemID || chargeItem.flagID !== require("./creationChargeRuntime").CREATION_MODULE_CHARGE_FLAG_ID)) {
       return failure("NO_CHARGE");
     }
-    const shipItem = typeof interop.getEntityRuntimeShipItem === "function"
+    if (legacy && chargeItem) {
+      const { evaluateModuleChargeCompatibility } = require("../fitting/liveFittingState");
+      const chargeFlag = legacy.data.mounted
+        ? require("./creationChargeRuntime").CREATION_MODULE_CHARGE_FLAG_ID : moduleItem.flagID;
+      const chargeLocation = legacy.data.mounted ? moduleItem.itemID : entity.itemID;
+      const compatibility = evaluateModuleChargeCompatibility(moduleItem.typeID, chargeItem.typeID);
+      const quantity = Number(chargeItem.stacksize ?? chargeItem.quantity);
+      if (chargeItem.ownerID !== characterID || chargeItem.locationID !== chargeLocation ||
+        chargeItem.flagID !== chargeFlag || chargeItem.categoryID !== 8 ||
+        !compatibility.accepted || compatibility.capacityConstraint !== "fits" ||
+        !Number.isSafeInteger(quantity) || quantity <= 0 || quantity > compatibility.maximumQuantity) {
+        return failure("NO_CHARGE");
+      }
+    }
+    const shipItem = legacy ? legacy.data.shipItem : typeof interop.getEntityRuntimeShipItem === "function"
       ? interop.getEntityRuntimeShipItem(entity)
       : null;
     const weaponSnapshot = repair
       ? resolveRemoteRepairSnapshot(interop, characterID, shipItem, moduleItem, chargeItem)
+      : legacy ? resolveLegacyTurretSnapshot({ profile, interop, scene, entity, shipItem, moduleItem, chargeItem })
       : interop.buildWeaponSnapshotForEntity?.(entity, moduleItem, chargeItem, { shipItem });
     if (!weaponSnapshot) {
       return failure("UNSUPPORTED_SKILL_SHOT");
     }
 
-    const nowMs = this._now();
+    const nowMs = legacy ? (scene.getCurrentSimTimeMs?.() ?? this._now()) : this._now();
     const cooldownKey = `${toPositiveInt(entity.itemID, 0)}:${state.moduleID}`;
     const cooldownUntilMs = toFiniteNumber(this._cooldowns.get(cooldownKey), 0);
     if (options.checkCooldown !== false && cooldownUntilMs > nowMs) {
@@ -516,7 +619,7 @@ class SkillShotRuntime {
       return failure("NOT_ENOUGH_CAPACITOR");
     }
     if (
-      weaponSnapshot.chargeMode !== "crystal" &&
+      requiresCharge && weaponSnapshot.chargeMode !== "crystal" &&
       toPositiveInt(weaponSnapshot.chargeQuantity, 0) <= 0
     ) {
       return failure("NO_AMMO");
@@ -618,7 +721,7 @@ class SkillShotRuntime {
       // keeps one activation and changes its endpoint through graphicInfo.
       targetID: repair ? null : targetID,
       chargeTypeID: toPositiveInt(chargeItem && chargeItem.typeID, 0) || null,
-      isOffensive: !repair,
+      isOffensive: !repair && context.profile?.mining !== true,
       start: active === true,
       active: active === true,
       duration,
@@ -662,6 +765,10 @@ class SkillShotRuntime {
       const result = interop.consumeRemoteRepairResources(entity, moduleItem, chargeItem, weaponSnapshot.capNeed, nowMs);
       return result.success ? result : failure(result.errorMsg);
     }
+    if (context.profile.legacy && weaponSnapshot.chargeMode === "stack") {
+      const result = interop.consumeLegacyTurretResources(entity, moduleItem, chargeItem, weaponSnapshot.capNeed, nowMs);
+      return result.success ? result : failure(result.errorMsg);
+    }
     const previousCapacitorAmount = typeof interop.getEntityCapacitorAmount === "function"
       ? interop.getEntityCapacitorAmount(entity)
       : null;
@@ -680,6 +787,7 @@ class SkillShotRuntime {
       );
     }
 
+    if (weaponSnapshot.chargeMode === "none") return success();
     const chargeResult = weaponSnapshot.chargeMode === "crystal"
       ? typeof interop.applyCrystalVolatilityDamage === "function"
         ? interop.applyCrystalVolatilityDamage(
@@ -697,6 +805,54 @@ class SkillShotRuntime {
       return failure(chargeResult && chargeResult.errorMsg || "NO_AMMO");
     }
     return success({ chargeResult });
+  }
+
+  _applyWeaponDamage(context, targetEntity, shotDamage, nowMs, skipWeaponOcclusion = true) {
+    const { scene, entity, moduleItem, chargeItem, weaponSnapshot, interop } = context;
+    if (typeof interop.applyWeaponDamageToTarget !== "function") {
+      return { damageResult: null, destroyResult: null };
+    }
+    const result = interop.applyWeaponDamageToTarget(
+      scene, entity, targetEntity, shotDamage, nowMs, { skipWeaponOcclusion },
+    ) || {};
+    const damageTarget = result.impactTargetEntity || targetEntity;
+    const appliedDamage = interop.getAppliedDamageAmount?.(result.damageResult) ?? 0;
+    if (appliedDamage > 0) {
+      interop.noteKillmailDamage?.(entity, damageTarget, appliedDamage, {
+        whenMs: nowMs, weaponSnapshot, moduleItem, chargeItem,
+      });
+    }
+    if (result.destroyResult?.success === true) {
+      interop.recordKillmailFromDestruction?.(damageTarget, result.destroyResult, {
+        attackerEntity: entity, victimSession: result.victimSession,
+        whenMs: nowMs, weaponSnapshot, moduleItem, chargeItem,
+      });
+    }
+    if (!result.occlusion || result.damageResult) {
+      interop.notifyWeaponDamageMessages?.(
+        entity, damageTarget, moduleItem, shotDamage, appliedDamage,
+        interop.getCombatMessageHitQuality?.({ hit: true, quality: 1 }) ?? 4,
+      );
+    }
+    return result;
+  }
+
+  _applyVortonHit(context, targetEntity, nowMs) {
+    const { scene, entity, weaponSnapshot } = context;
+    const primary = resolveVortonShot({ attackerEntity: entity, targetEntity, weaponSnapshot });
+    if (!primary.hit || !hasDamageableHealth(targetEntity)) return { damageResult: null, destroyResult: null };
+    const result = this._applyWeaponDamage(context, targetEntity, primary.shotDamage, nowMs);
+    const candidates = this._collision.getSceneCollisionCandidates(scene).filter(candidate =>
+      isVortonArcTargetKind(candidate.kind) && hasDamageableHealth(candidate) &&
+      canEntitiesInteractLocally(entity, candidate));
+    const chain = selectVortonArcTargets({
+      attackerEntity: entity, primaryTargetEntity: targetEntity, candidateEntities: candidates, weaponSnapshot,
+    });
+    const vortonArcResults = chain.flatMap(link => {
+      const shot = resolveVortonArcShot({ targetEntity: link.entity, weaponSnapshot });
+      return shot.hit ? [this._applyWeaponDamage(context, link.entity, shot.shotDamage, nowMs, false)] : [];
+    });
+    return { ...result, vortonArcResults };
   }
 
   _applyHit(context, trace, nowMs, options: Record<string, any> = {}) {
@@ -783,8 +939,8 @@ class SkillShotRuntime {
         utilityResult,
       };
     }
-    if (typeof interop.applyWeaponDamageToTarget !== "function") {
-      return { damageResult: null, destroyResult: null, utilityResult };
+    if (context.profile.legacy && weaponSnapshot.family === "vortonProjector") {
+      return { ...this._applyVortonHit(context, targetEntity, nowMs), utilityResult };
     }
     const shotDamage = Object.fromEntries(
       Object.entries<any>(weaponSnapshot.rawShotDamage || {}).map(([key, value]) => [
@@ -792,53 +948,30 @@ class SkillShotRuntime {
         toFiniteNumber(value, 0) * damageMultiplier,
       ]),
     );
-    const result = interop.applyWeaponDamageToTarget(
-      scene,
-      entity,
-      targetEntity,
-      shotDamage,
-      nowMs,
-      { skipWeaponOcclusion: true },
-    ) || {};
-    const appliedDamage = typeof interop.getAppliedDamageAmount === "function"
-      ? interop.getAppliedDamageAmount(result.damageResult)
-      : 0;
-    if (appliedDamage > 0 && typeof interop.noteKillmailDamage === "function") {
-      interop.noteKillmailDamage(entity, targetEntity, appliedDamage, {
-        whenMs: nowMs,
-        weaponSnapshot,
-        moduleItem,
-        chargeItem,
-      });
+    return { ...this._applyWeaponDamage(context, targetEntity, shotDamage, nowMs), utilityResult };
+  }
+
+  _prepareLegacyPrecursorSpool(state, context, trace, nowMs) {
+    const snapshot = context.weaponSnapshot;
+    if (!context.profile.disintegrator || snapshot.family !== "precursorTurret") return null;
+    const targetID = trace.entity?.itemID;
+    if (!targetID || !hasDamageableHealth(trace.entity)) {
+      state.precursorSpool = null;
+      return null;
     }
-    if (
-      result.destroyResult &&
-      result.destroyResult.success === true &&
-      typeof interop.recordKillmailFromDestruction === "function"
-    ) {
-      interop.recordKillmailFromDestruction(targetEntity, result.destroyResult, {
-        attackerEntity: entity,
-        victimSession: result.victimSession,
-        whenMs: nowMs,
-        weaponSnapshot,
-        moduleItem,
-        chargeItem,
-      });
+    let spool = state.precursorSpool;
+    if (!spool || spool.targetID !== targetID || spool.chargeItemID !== context.chargeItem.itemID ||
+      spool.chargesRemaining !== snapshot.chargeQuantity) {
+      spool = {
+        weaponFamily: snapshot.family,
+        targetID, chargeItemID: context.chargeItem.itemID,
+      };
+      initializePrecursorTurretEffectState(spool, snapshot, nowMs);
+      state.precursorSpool = spool;
     }
-    if (typeof interop.notifyWeaponDamageMessages === "function") {
-      const hitQuality = typeof interop.getCombatMessageHitQuality === "function"
-        ? interop.getCombatMessageHitQuality({ hit: true, quality: 1 })
-        : 4;
-      interop.notifyWeaponDamageMessages(
-        entity,
-        targetEntity,
-        moduleItem,
-        shotDamage,
-        appliedDamage,
-        hitQuality,
-      );
-    }
-    return { ...result, utilityResult };
+    context.weaponSnapshot = applyPrecursorTurretSpoolToSnapshot(snapshot, spool);
+    spool.chargesRemaining = snapshot.chargeQuantity - 1;
+    return spool;
   }
 
   _executeShot(session, state, expectedMode, options: Record<string, any> = {}) {
@@ -865,7 +998,8 @@ class SkillShotRuntime {
         return authorityResult;
       }
     }
-    const nowMs = this._now();
+    const nowMs = context.profile.legacy
+      ? (context.scene.getCurrentSimTimeMs?.() ?? this._now()) : this._now();
     const resourceResult = this._consumeShotResources(context, nowMs);
     if (!resourceResult.success) {
       return resourceResult;
@@ -896,8 +1030,9 @@ class SkillShotRuntime {
         context.entity,
         state.direction,
         context.weaponSnapshot.optimalRange,
-        context.moduleItem.typeID === remoteRepair.typeID,
+        context.profile.legacy || context.moduleItem.typeID === remoteRepair.typeID,
       );
+      const spool = this._prepareLegacyPrecursorSpool(state, context, trace, nowMs);
       hitResult = this._applyHit(context, trace, nowMs, {
         session,
         heldState: state,
@@ -909,6 +1044,13 @@ class SkillShotRuntime {
             )
           : 1,
       });
+      if (spool) {
+        if (context.interop.getAppliedDamageAmount?.(hitResult.damageResult) > 0) {
+          advancePrecursorTurretSpool(spool, context.weaponSnapshot, nowMs);
+        } else {
+          state.precursorSpool = null;
+        }
+      }
     }
     this._cooldowns.set(
       context.cooldownKey,
@@ -919,6 +1061,10 @@ class SkillShotRuntime {
       ),
     );
     if (options.broadcast !== false) {
+      if (expectedMode === "held_beam" && context.profile.legacy && state.lastEffect &&
+          state.lastEffect.trace.entity?.itemID !== trace.entity?.itemID) {
+        this._broadcastEffect(state.lastEffect.context, state.lastEffect.trace, false, true);
+      }
       this._broadcastEffect(context, trace, true, expectedMode === "held_beam");
     }
     return success({
@@ -1020,7 +1166,12 @@ class SkillShotRuntime {
       }
       const fireAtMs = this._now() + contextResult.data.profile.fireDelayMs;
       firstCycleMs = Math.max(firstCycleMs, fireAtMs);
-      preparedStates.push({ ...state, fireAtMs, fired: false, timer: null });
+      preparedStates.push({
+        ...state, fireAtMs, fired: false, timer: null,
+        ...(contextResult.data.profile.legacy ? {
+          legacyScene: contextResult.data.scene, legacyShipID: contextResult.data.entity.itemID,
+        } : {}),
+      });
     }
 
     const firingSession = {
@@ -1108,6 +1259,11 @@ class SkillShotRuntime {
     return heldMap || null;
   }
 
+  isModuleFiring(session, moduleID) {
+    const single = this._singleSessions.get(session)?.states.get(moduleID);
+    return Boolean((single && !single.fired && !single.cancelled) || this._getHeldMap(session)?.has(moduleID));
+  }
+
   _stopHeldState(session, state, options: Record<string, any> = {}) {
     if (!state || state.stopped) {
       return false;
@@ -1157,7 +1313,14 @@ class SkillShotRuntime {
     return true;
   }
 
-  _scheduleHeldTick(session, state, delayMs) {
+  _scheduleHeldTick(session, state, delayMs, cycleDueAtMs = null) {
+    const legacyHeld = state.legacyScene !== undefined;
+    const sceneNow = () => state.legacyScene?.getCurrentSimTimeMs?.() ?? this._now();
+    const delayUntilCycle = Math.max(0, delayMs);
+    const dueAtMs = cycleDueAtMs ?? (legacyHeld ? sceneNow() : this._now()) + delayUntilCycle;
+    const waitMs = legacyHeld
+      ? Math.max(0, Math.min(dueAtMs - sceneNow(), state.lastAimUpdateMs + SKILL_SHOT_AIM_GRACE_MS - this._now()))
+      : delayUntilCycle;
     state.timer = this._schedule(() => {
       state.timer = null;
       if (state.stopped) {
@@ -1166,16 +1329,23 @@ class SkillShotRuntime {
       // The client may keep a held beam active while the reticle is unchanged.
       // A carried prop still needs to follow ship movement in that case; the
       // module and ship are revalidated on every cycle and on every scene tick.
-      if (!state.grabbedWorldEntityID &&
-          this._now() - state.lastAimUpdateMs > SKILL_SHOT_AIM_GRACE_MS) {
+      const aimAgeMs = this._now() - state.lastAimUpdateMs;
+      const aimExpired = legacyHeld ? aimAgeMs >= SKILL_SHOT_AIM_GRACE_MS : aimAgeMs > SKILL_SHOT_AIM_GRACE_MS;
+      if (!state.grabbedWorldEntityID && aimExpired) {
         this._stopHeldState(session, state);
+        return;
+      }
+      if (legacyHeld && sceneNow() < dueAtMs) {
+        const contextResult = this._resolveModuleContext(session, state, "held_beam", { checkCooldown: false });
+        if (!contextResult.success) this._stopHeldState(session, state, { failure: contextResult });
+        else this._scheduleHeldTick(session, state, 0, dueAtMs);
         return;
       }
       let result;
       try {
         result = this._executeShot(session, state, "held_beam", {
           checkCooldown: false,
-          broadcast: state.lastEffect === null,
+          broadcast: state.lastEffect === null || legacyHeld,
           rampStartedAtMs: state.rampStartedAtMs,
         });
       } catch (error) {
@@ -1212,7 +1382,7 @@ class SkillShotRuntime {
         state,
         resolveCycleDurationMs(result.data.context.weaponSnapshot),
       );
-    }, Math.max(0, delayMs));
+    }, waitMs);
   }
 
   beginHeldBeam(session, rawStates) {
@@ -1240,10 +1410,18 @@ class SkillShotRuntime {
         rampDurationMs,
         resolveHeldBeamRampDurationMs(contextResult.data.weaponSnapshot),
       );
+      const { profile, scene, entity, weaponSnapshot } = contextResult.data;
       preparedStates.push({
         ...state,
         ...(contextResult.data.moduleItem.typeID === remoteRepair.typeID
           ? { repairScene: contextResult.data.scene, repairShipID: contextResult.data.entity.itemID } : {}),
+        ...(profile.legacy ? {
+          legacyScene: scene, legacyShipID: entity.itemID,
+          ...(profile.mining ? {
+            miningFirstCycleMs: resolveCycleDurationMs(weaponSnapshot),
+            initialContext: contextResult.data,
+          } : {}),
+        } : {}),
         lastAimUpdateMs: this._now(),
         rampStartedAtMs: 0,
         lastEffect: null,
@@ -1257,12 +1435,18 @@ class SkillShotRuntime {
     for (const state of preparedStates) {
       state.rampStartedAtMs = rampStartedAtMs;
       heldMap.set(state.moduleID, state);
-      // The client performs the authored spool-up before BeginHeldBeam.  The
-      // first authoritative damage/effect cycle can therefore begin now.
-      this._scheduleHeldTick(session, state, 0);
+      if (state.initialContext) {
+        const context = state.initialContext;
+        const trace = this._traceShot(context.scene, context.entity, state.direction, context.weaponSnapshot.optimalRange, true);
+        this._broadcastEffect(context, trace, true, true);
+        state.lastEffect = { context, trace };
+        delete state.initialContext;
+      }
+      // Legacy mining completes its first authored cycle before awarding yield.
+      this._scheduleHeldTick(session, state, state.miningFirstCycleMs ?? 0);
     }
     return success({
-      tFirstCycleMs: rampStartedAtMs,
+      tFirstCycleMs: rampStartedAtMs + Math.min(...preparedStates.map(state => state.miningFirstCycleMs ?? 0)),
       rampStartedAtMs,
       rampCurveID: 0,
       rampDurationMs,
@@ -1311,8 +1495,11 @@ class SkillShotRuntime {
           contextResult.data.entity,
           current.direction,
           contextResult.data.weaponSnapshot.optimalRange,
-          current.repairScene != null,
+          contextResult.data.profile.legacy || current.repairScene != null,
         );
+        if (current.precursorSpool && current.precursorSpool.targetID !== trace.entity?.itemID) {
+          current.precursorSpool = null;
+        }
         if (current.lastEffect && !current.repairScene) {
           this._broadcastEffect(
             current.lastEffect.context,
@@ -1323,6 +1510,8 @@ class SkillShotRuntime {
         }
         this._broadcastEffect(contextResult.data, trace, true, true);
         current.lastEffect = { context: contextResult.data, trace };
+      } else {
+        current.precursorSpool = null;
       }
     }
     return success({ updated });

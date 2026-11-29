@@ -12,7 +12,7 @@ Object.defineProperty(exports, "__esModule", { value: true });
  */
 const assert = require("node:assert/strict");
 const test = require("node:test");
-const { ATTRIBUTE_FUEL_CAPACITY, ATTRIBUTE_FUEL_CHARGE, ATTRIBUTE_FUEL_CONTAINMENT_BURDEN, ATTRIBUTE_FUEL_EFFICIENCY, ATTRIBUTE_FUEL_THERMAL_INEFFICIENCY, ATTRIBUTE_FUEL_VOLATILITY, ATTRIBUTE_WARP_FUEL_RATE, appendFuelQueueBatch, appendFuelQueueBatchByReserveCapacity, calculateContinuousFuelPowerFactor, calculateFuelQueueProperties, calculateFueledCapacitorRecharge, calculateWarpFuelConsumptionRate, collectFuelSourceStacks, getFuelEfficiency, getShipFuelCharge, getShipFuelQueue, getShipFuelProperties, getShipFuelTypeID, initializeNewShipFuelTank, loadFuelIntoShipTank, normalizeFuelQueue, normalizeRequestedFuelItemIDs, partitionFuelQueueByReserveCapacity, resolveInitialShipFuelCapacity, resolveShipFuelTank, } = require("../src/services/frontier/fuelTankRuntime");
+const { ATTRIBUTE_FUEL_CAPACITY, ATTRIBUTE_FUEL_CHARGE, ATTRIBUTE_FUEL_CONTAINMENT_BURDEN, ATTRIBUTE_FUEL_EFFICIENCY, ATTRIBUTE_FUEL_RATE, ATTRIBUTE_FUEL_THERMAL_INEFFICIENCY, ATTRIBUTE_FUEL_VOLATILITY, ATTRIBUTE_WARP_FUEL_RATE, appendFuelQueueBatch, appendFuelQueueBatchByReserveCapacity, calculateContinuousFuelPowerFactor, calculateFuelQueueProperties, calculateFueledCapacitorRecharge, calculateWarpFuelConsumptionRate, collectFuelSourceStacks, getFuelEfficiency, getShipFuelCharge, getShipFuelQueue, getShipFuelProperties, getShipFuelTypeID, initializeNewShipFuelTank, loadFuelIntoShipTank, normalizeFuelQueue, normalizeRequestedFuelItemIDs, partitionFuelQueueByReserveCapacity, resolveInitialShipFuelCapacity, resolveShipFuelTank, } = require("../src/services/frontier/fuelTankRuntime");
 const itemStore = require("../src/services/inventory/itemStore");
 const { FREE_STATION_FUEL_CUSTOM_INFO, } = itemStore;
 const DogmaService = require("../src/services/dogma/dogmaService");
@@ -1078,7 +1078,15 @@ test("native NPC fuel consumption remains opt-in until tanks are provisioned", (
     assert.ok(provisionedResult.consumedWarpFuel > 0);
     assert.ok(provisionedNpc.conditionState.fuelCharge < 1);
 });
-test("space fuel tick drains powered ships while the capacitor is full", () => {
+test("3712181 publishes continuous fuel burn and resets the rate when power draw stops", t => {
+    const config = require("../src/config");
+    const originalProfile = {
+        clientBuild: config.clientBuild,
+        clientCompatibilityProfile: config.clientCompatibilityProfile,
+    };
+    Object.assign(config, { clientBuild: 3712181, clientCompatibilityProfile: "frontier" });
+    t.after(() => Object.assign(config, originalProfile));
+    const fuelRateChanges = [];
     const entity = {
         kind: "ship",
         itemID: SHIP_ID,
@@ -1088,6 +1096,16 @@ test("space fuel tick drains powered ships while the capacitor is full", () => {
         capacitorCapacity: 100,
         capacitorRechargeRate: 1.2,
         capacitorChargeRatio: 1,
+        session: {
+            characterID: OWNER_ID,
+            socket: { destroyed: false },
+            _space: { initialStateSent: true },
+            sendNotification(name, _scope, [changes]) {
+                if (name !== "OnModuleAttributeChanges")
+                    return;
+                fuelRateChanges.push(...changes.items.filter(change => change[3] === ATTRIBUTE_FUEL_RATE));
+            },
+        },
         conditionState: {
             charge: 1,
             fuelCharge: 10,
@@ -1106,12 +1124,22 @@ test("space fuel tick drains powered ships while the capacitor is full", () => {
         },
         persistSpaceState: false,
     };
-    const result = advanceEntityCapacitorRechargeForTesting(entity, 1, 1000, buildFakeStore().deps);
+    const deps = buildFakeStore().deps;
+    const result = advanceEntityCapacitorRechargeForTesting(entity, 1, 1000, deps);
     assert.equal(result.mode, "frontier-fueled");
     assert.equal(result.changed, true);
     assert.equal(result.rechargedEnergy, 0);
     assert.equal(entity.capacitorChargeRatio, 1);
     assert.equal(entity.conditionState.fuelCharge, 9.375);
+    assert.equal(entity.currentFuelRate, -0.625);
+    advanceEntityCapacitorRechargeForTesting(entity, 1, 2000, deps);
+    advanceEntityCapacitorRechargeForTesting(entity, 0, 2000, deps);
+    assert.deepEqual(fuelRateChanges.map(change => [change[5], change[6]]), [[-0.625, 0]]);
+    entity.passiveDerivedState.powerLoad = 0;
+    const stopped = advanceEntityCapacitorRechargeForTesting(entity, 1, 3000, deps);
+    assert.equal(stopped.consumedFuel, 0);
+    assert.equal(entity.currentFuelRate, 0);
+    assert.deepEqual(fuelRateChanges.map(change => [change[5], change[6]]), [[-0.625, 0], [0, -0.625]]);
 });
 test("space recharge advances a live ship to the next queued fuel batch", () => {
     const deps = buildFakeStore().deps;
@@ -1153,7 +1181,12 @@ test("space recharge advances a live ship to the next queued fuel batch", () => 
     assert.equal(entity.conditionState.fuelQueue.length, 1);
     assert.equal(entity.conditionState.fuelQueue[0].fuelTypeID, FUEL_TYPE_EU_40);
     assert.ok(Math.abs(entity.conditionState.fuelQueue[0].quantity - 7.9) < 1e-9);
-    assert.equal(entity.passiveDerivedState.attributes[ATTRIBUTE_FUEL_EFFICIENCY], 40);
+    const config = require("../src/config");
+    const { usesNativeShipFuelPropertyAttributes } = require("../src/services/frontier/fuelPropertyCompatibility");
+    const fuelEfficiencyAttribute = usesNativeShipFuelPropertyAttributes({
+        compatibilityProfile: config.clientCompatibilityProfile, clientBuild: config.clientBuild,
+    }) ? 6493 : ATTRIBUTE_FUEL_EFFICIENCY;
+    assert.equal(entity.passiveDerivedState.attributes[fuelEfficiencyAttribute], 40);
 });
 test("LoadFuel: drains multiple stacks oldest-first across cargo and fuel bay", () => {
     const store = buildFakeStore({

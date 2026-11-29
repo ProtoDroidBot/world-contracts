@@ -23,6 +23,27 @@ function distance(left: Vector3, right: Vector3): number {
   return Math.hypot(left.x - right.x, left.y - right.y, left.z - right.z);
 }
 
+export function validateSmartAssemblyRelocationFootprint(
+  scene: any, assembly: any, source: Vector3, destination: Vector3, footprintRadius: number,
+) {
+  const movingRadius = Math.max(footprintRadius, getEntityCollisionRadius(assembly),
+    getEntityCollisionBroadphaseRadius(assembly));
+  if (!Number.isFinite(movingRadius) || movingRadius <= 0) {
+    return { success: false as const, errorMsg: "ASSEMBLY_RELOCATION_INVALID_POSE" };
+  }
+  for (const candidate of getSceneCollisionCandidates(scene)) {
+    if (!canEntitiesCollide(assembly, candidate, { ignoreBubble: true }) ||
+        !canEntitiesInteractLocally(assembly, candidate)) continue;
+    const obstacle = finiteVector(candidate.position);
+    if (obstacle && findSweptEntityCollision(
+      assembly, candidate, source, destination, obstacle, obstacle, { movingRadius },
+    )) {
+      return { success: false as const, errorMsg: "ASSEMBLY_PLACEMENT_OCCUPIED" };
+    }
+  }
+  return { success: true as const, footprintRadius: movingRadius };
+}
+
 function validateSmartAssemblyRelocationGeometry(
   scene: any,
   ship: any,
@@ -68,16 +89,8 @@ function validateSmartAssemblyRelocationGeometry(
   }
 
   if (destination) {
-    for (const candidate of getSceneCollisionCandidates(scene)) {
-      if (!canEntitiesCollide(assembly, candidate, { ignoreBubble: true }) ||
-          !canEntitiesInteractLocally(assembly, candidate)) continue;
-      const obstacle = finiteVector(candidate.position);
-      if (obstacle && findSweptEntityCollision(
-        assembly, candidate, source, destination, obstacle, obstacle, { movingRadius },
-      )) {
-        return { success: false as const, errorMsg: "ASSEMBLY_PLACEMENT_OCCUPIED" };
-      }
-    }
+    const footprint = validateSmartAssemblyRelocationFootprint(scene, assembly, source, destination, movingRadius);
+    if (footprint.success === false) return footprint;
   }
 
   return { success: true as const, data: { source, destination, footprintRadius: movingRadius } };

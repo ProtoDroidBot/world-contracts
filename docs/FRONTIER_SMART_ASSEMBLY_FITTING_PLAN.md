@@ -4,7 +4,9 @@ Give every buildable Smart Assembly its own Creation layout and **Fit Modules** 
 
 ## In-game deployment catalog
 
-The 3712181 build menu offers 49 completed Smart Assembly types. The 39 assemblies with usable stock costs keep their authored costs, placement modes and activation times. The table below lists the ten test assemblies with a flat cost of **1 Defiled Crude Matter** (`89794`) each. They place directly as completed local assemblies and use their authored activation times. The catalog has 15 direct placements and 34 construction-site placements. [Deployment runtime](../server/src/services/frontier/deploymentRuntime.ts) · [Deployment service](../server/src/services/frontier/deploymentMgrService.ts)
+The 3712181 Build Menu offers 49 Smart Assemblies. Refuge, Field Refinery, Field Printer, Field Storage, and Network Node place a construction-site hologram when the selected point is within 80 km of a completed, anchored Network Node you own. Outside that zone, they place directly from the ship's 2,500 m build range, take the materials at placement, and start the activation timer. The first Network Node uses this direct path. [Deployment runtime](../server/src/services/frontier/deploymentRuntime.ts) · [Deployment service](../server/src/services/frontier/deploymentMgrService.ts)
+
+The other 44 assemblies use construction sites at every valid placement location. The site's **Deposit** window shows the bill of materials. A fully funded site becomes the completed assembly and starts its activation timer. The four Field Assemblies use their authored site types. Network Node and the ten test assemblies share depot type `91713`, with the intended assembly and exact materials saved on each site. The 39 stock costs carry over. Each test assembly below requires **1 Defiled Crude Matter** (`89794`). [Build catalog](../server/src/services/frontier/smartAssemblyBuildCatalog3712181.ts) · [Windows client adapter](../tools/frontier-client/assembly_construction_3712181_adapter.py)
 
 | Assembly | Exact type ID | Activation |
 | --- | ---: | ---: |
@@ -19,13 +21,13 @@ The 3712181 build menu offers 49 completed Smart Assembly types. The 39 assembli
 | Crude Lift | `88103` | 5 s |
 | Large Crude Lift | `88104` | 5 s |
 
-The Windows stage reads the server’s Build Menu costs, placement modes and building pack eligibility. The ordinary range and clearance rules apply when placing an assembly. Berth deployment is available with either setting of the ship-production opt-in. The exact-store test checked all 49 catalog rows and placed all ten fallback assemblies with one material debited each. The test provisions Defiled Crude Matter, and its ordinary fresh-world source remains unverified. [Deployment integration](../server/tests/frontier3712181SmartAssemblyDeploymentCatalog.test.ts) · [Windows staging](../PatchFrontierClientTrust.ps1) · [Shipyard production](FRONTIER_3712181_SHIPYARD_PRODUCTION_PLAN.md#digital-chemistry-implementation)
+Refresh the Windows stage with `PatchFrontierClientTrust.ps1 -Build 3712181 -StagedRoot <stage-root>` to pick up the hologram and Deposit-window adapter. The Build Menu reads the server's costs and building pack eligibility. Berth deployment is available with either setting of the ship-production opt-in. The exact-store integration covers direct placement and deposits for the radius-based assemblies and verifies that test assemblies still use sites. The test provisions Defiled Crude Matter. Its ordinary fresh-world source remains unverified. [Deployment integration](../server/tests/frontier3712181SmartAssemblyDeploymentCatalog.test.ts) · [Windows staging](../PatchFrontierClientTrust.ps1) · [Shipyard production](FRONTIER_3712181_SHIPYARD_PRODUCTION_PLAN.md#digital-chemistry-implementation)
 
 ## Buildable assembly roster
 
-The Stillness 3712181 export and composed server data each contain 39 completed types with a nonempty, positive `smartDeployable.constructionCost`. All 39 are in Deployable category 22. Of these, 30 are published and nine are unpublished. Five follow the direct placement path and 34 use construction sites. The 11 stock `creationTemplates` belong to ship types. Waves 1 through 5 add fitting layouts and mesh previews for all 30 published assembly types. Reproduce the roster with `npm run frontier:catalogs-3712181`. Join `spaceComponentsByType._key` to `types._key`, retain the rows the deployment runtime uses to build its definition map, then read the exact graphic, publication flag, and site ID. Compare the result against the composed server seed. The audited export manifest SHA-256 is `e87df188c2127ce7a4668afb072ade1796c8625de5aaf5456920602e24e23de6`. [Deployment definitions](../server/src/services/frontier/deploymentRuntime.ts) · [3712181 static seed workflow](FRONTIER_BUILD_3712181_PORT_PLAN.md#implementation-sequence) · [Current assembly layout lookup](../server/src/services/frontier/smartAssemblyLayouts.ts)
+The Stillness 3712181 export and composed server data each contain 39 completed types with a nonempty, positive `smartDeployable.constructionCost`. All 39 are in Deployable category 22. The stock export marks 30 as published and nine as unpublished. It supplies authored site types for 38 of these assemblies. The 11 stock `creationTemplates` belong to ship types. Waves 1 through 5 enable fitting and mesh previews for the 30 published types. Wave 6 authors the remaining nine layouts for isolated fixtures. Reproduce the roster with `npm run frontier:catalogs-3712181`. Join `spaceComponentsByType._key` to `types._key`, retain the rows the deployment runtime uses to build its definition map, then read the exact graphic, publication flag, and site ID. Compare the result against the composed server seed. The audited export manifest SHA-256 is `e87df188c2127ce7a4668afb072ade1796c8625de5aaf5456920602e24e23de6`. [Deployment definitions](../server/src/services/frontier/deploymentRuntime.ts) · [3712181 static seed workflow](FRONTIER_BUILD_3712181_PORT_PLAN.md#implementation-sequence) · [Authored and player fitting layouts](../server/src/services/frontier/smartAssemblyLayouts.ts)
 
-The last column specifies what to author or protect for each exact layout. Fit candidates and mount positions require geometry and behavior tests before release. A site ID in parentheses is present in the catalog. Portable assemblies use the direct path under the current deployment rules.
+The last column specifies what to author or protect for each exact layout. Fit candidates and mount positions require geometry and behavior tests before release.
 
 | Wave | Assembly | Completed type | Graphic | Placement | Layout work and first assembly-specific check |
 | --- | --- | ---: | ---: | --- | --- |
@@ -34,14 +36,14 @@ The last column specifies what to author or protect for each exact layout. Fit c
 | 2 | Heavy Printer | 87120 | 28048 | Site 91702 | Author its own production bay and reserve clear factory geometry. Test concurrent base and fitted work. |
 | 2 | Refinery | 88063 | 28052 | Site 91703 | Author a processor bay and test the fitted refining path from inputs to collected output. |
 | 2 | Heavy Refinery | 88064 | 28051 | Site 91704 | Author the bay on the heavy frame. Test refining and preserve the stock hull's damage and repair behavior. |
-| 2 | Field Storage | 87566 | 27959 | Direct (91756) | Place a utility bay outside the hold's interaction area. Verify the existing portable hold and its inventory routing. |
+| 2 | Field Storage | 87566 | 27959 | Site 91756 in zone | Place a utility bay outside the hold's interaction area. Verify the existing portable hold and its inventory routing. |
 | 2 | Relay | 90184 | 28941 | Site 91717 | Reserve a separate utility bay. Keep the hidden transaction hold within the existing Relay authority. |
 | 3 | Mini Storage | 88082 | 27959 | Site 91713 | Author a utility bay separately from Field Storage despite the shared graphic. Preserve Smart Storage access and inventory. |
 | 3 | Storage | 88083 | 28063 | Site 91714 | Fit within its own silo geometry. Check owner and delegated storage access with a fitted module. |
 | 3 | Heavy Storage | 77917 | 26307 | Site 91715 | Fit on the heavy silo model. Verify existing storage capacity and authorized large transfers. |
-| 3 | Refuge | 87160 | 28046 | Direct (91751) | Keep fitting cells clear of berthing and the existing service for fitting visiting ships. Verify both fitting workflows target the correct item. |
+| 3 | Refuge | 87160 | 28046 | Site 91751 in zone | Keep fitting cells clear of berthing and the existing service for fitting visiting ships. Verify both fitting workflows target the correct item. |
 | 3 | Nest | 91871 | 29353 | Site 92166 | Author a service bay outside the Shell berthing envelope and verify Shell entry and exit. |
-| 3 | Network Node | 88092 | 28034 | Direct | Place modules around the central structure while preserving the construction radius, fuel, energy and respawn behavior. |
+| 3 | Network Node | 88092 | 28034 | Site 91713 in zone | Place modules around the central structure while preserving the construction radius, fuel, energy and respawn behavior. |
 | 4 | Mini Gate | 88086 | 28064 | Site 91711 | Keep mounts clear of the gate aperture. Verify link, jump, and operation after fitting. |
 | 4 | Heavy Gate | 84955 | 26510 | Site 91712 | Map the heavy gate's aperture and clearances. Verify fitting restrictions while a gate link exists. |
 | 4 | Mini Catapult | 95627 | 28064 | Site 95628 | Author a separate layout from Mini Gate and keep the launch corridor clear. Verify destination selection and launch. |
@@ -59,8 +61,8 @@ The last column specifies what to author or protect for each exact layout. Fit c
 | 5 | HARBINGER II | 89778 | 28397 | Site 91725 | Author a separate utility volume and verify its legal orientations and bounds. |
 | 5 | RAINMAKER I | 89780 | 28399 | Site 91722 | Author a utility volume from the first model and verify a passive module's effect on the assembly. |
 | 5 | RAINMAKER II | 89779 | 28398 | Site 91723 | Verify the second model's own fitting volume, passive effect, and native entry point. |
-| 6 | Field Refinery | 87161 | 28053 | Direct (91752) | Author a compact processor bay and validate in an unpublished fixture with the direct placement path. |
-| 6 | Field Printer | 87162 | 28050 | Direct (91753) | Author a separate portable frame from the Mini Printer. Audit the stock fitting service and verify no inherited Mini Printer lane bonus. |
+| 6 | Field Refinery | 87161 | 28053 | Site 91752 in zone | Author a compact processor bay and validate the processing workflow after construction. |
+| 6 | Field Printer | 87162 | 28050 | Site 91753 in zone | Author a separate portable frame from the Mini Printer. Audit the stock fitting service and verify no inherited Mini Printer lane bonus. |
 | 6 | Assembler | 88068 | 28033 | Site 91708 | Author a utility volume and qualify a real fitted module independently of any future native production recipes. |
 | 6 | Mini Berth | 88069 | 28056 | Site 91705 | Author a bay outside the small ship launch envelope. Verify the first supported launch workflow when available. |
 | 6 | Berth | 88070 | 28055 | Site 91706 | Author independent clearance for its ship size tier and exercise the same fitted production boundary. |
@@ -69,7 +71,7 @@ The last column specifies what to author or protect for each exact layout. Fit c
 | 6 | Heavy Shelter | 88094 | 28044 | Site 91710 | Author the heavy model's bay with its own hangar clearance and verify occupant restrictions. |
 | 6 | Nursery | 91978 | 29354 | Site 92165 | Author a module volume on the Nursery frame and verify the native actions the build exposes. |
 
-Wave 6 layouts are part of the coverage target. Exercise them with isolated fixtures. Preserve source publication flags and existing build claims. Player access follows the separate availability decision for each type because the deployment definition map includes unpublished rows. Construction sites, packed items, ship construction recipes, non-buildable art props, and Launch Bay payloads such as Field Sentry (`96099`) are outside the roster. Use component and runtime evidence to identify the actual services of SEER, HARBINGER, and RAINMAKER. [Unpublished Berths and ship production](FRONTIER_UNPUBLISHED_SHIPS_AND_BERTHS_PLAN.md#berths-and-shipyards-in-the-catalog) · [Deployment build claims](../server/src/services/frontier/deploymentMgrService.ts) · [Assembly deployment and site realization](../server/src/services/frontier/deploymentRuntime.ts)
+Wave 6 fitting is qualified in isolated fixtures. Its source publication flags and existing deployment build claims apply independently of fitting. Construction sites, packed items, ship construction recipes, non-buildable art props, and Launch Bay payloads such as Field Sentry (`96099`) are outside the roster. Use component and runtime evidence to identify the actual services of SEER, HARBINGER, and RAINMAKER. [Unpublished Berths and ship production](FRONTIER_UNPUBLISHED_SHIPS_AND_BERTHS_PLAN.md#berths-and-shipyards-in-the-catalog) · [Deployment build claims](../server/src/services/frontier/deploymentMgrService.ts) · [Assembly deployment and site realization](../server/src/services/frontier/deploymentRuntime.ts)
 
 ## Map the stock mesh to the Creation layout
 
@@ -184,6 +186,33 @@ python tools/frontier-static/extract-wave5-assembly-render-meshes-3712181.py 'cl
 node tools/frontier-static/derive-wave5-assembly-layouts.mjs $meshFile
 ```
 
+### Wave 6 unpublished assemblies
+
+The shared two-metre grid sampler maps all nine layouts to their indexed 3712181 LOD0 meshes. Field Refinery fits an Emergency Processor (`95486`), and Field Printer fits an Emergency Printer (`95302`). Field Printer uses a separate bay and preset fingerprint from Mini Printer. Its fitted printer runs its own module recipes. The extra host lane belongs to the Mini Printer. Assembler, Mini Berth, Berth, Heavy Berth, Shelter, Heavy Shelter, and Nursery each fit one passive Structural Brace (`95759`) in the fixture. [Wave 6 mesh mapping](../server/src/services/frontier/data/wave6AssemblyMeshes3712181.json)
+
+| Assembly | Fitting cells |
+| --- | ---: |
+| Field Refinery | 125 |
+| Field Printer | 80 |
+| Assembler | 54 |
+| Mini Berth | 54 |
+| Berth | 112 |
+| Heavy Berth | 54 |
+| Shelter | 54 |
+| Heavy Shelter | 112 |
+| Nursery | 175 |
+
+The Berth bays use side structures away from their launch approaches. The Shelter bays use solid sections outside the berthing approaches. Existing shipyard production uses its own opt-in. The Field facilities retain their built-in recipes, Assembler keeps its production catalog, Shelters retain visiting-ship fitting and cargo access, and Nursery retains its Shell recipes. [Local production audit](FRONTIER_3712181_SMART_ASSEMBLY_PRODUCTION_AUDIT.md) · [Unpublished Berth policy](FRONTIER_UNPUBLISHED_SHIPS_AND_BERTHS_PLAN.md#berths-and-shipyards-in-the-catalog)
+
+The authored catalog supplies these layouts to isolated tests. The player fitting lookup and Windows fitting entry points continue to expose the 30 published layouts. The 49-entry deployment catalog and its existing claims rules apply independently. [Server fitting lookup](../server/src/services/frontier/smartAssemblyLayouts.ts) · [Wave 6 integration fixture](../server/tests/frontierSmartAssemblyFittingWave6.test.ts)
+
+```powershell
+npm run build:tools
+$meshFile = '_local/wave6-assembly-render-meshes-3712181.json'
+python tools/frontier-static/extract-wave6-assembly-render-meshes-3712181.py 'clientbuilds/EF-3712181/EVE Frontier' > $meshFile
+node tools/frontier-static/derive-wave6-assembly-layouts.mjs $meshFile
+```
+
 ### Mapping process for each assembly type
 
 1. **Resolve the completed type to its indexed assets.** Follow `assemblyTypeID → types.graphicID → graphics` and resolve the stock render model through its Space Object Factory fields or direct resource reference. Pin each input to the 3712181 resource index and record the logical resource path, hash, model transforms, and the separate collision ID. For the Mini Printer pilot, type `87119` resolves to graphic `28050` and the indexed `dep_printer_s_01v01.cmf` model. Generalize the Reflex extractor to verify each asset's geometry streams and decoder version before reading model-space triangles. Use the highest-detail stock mesh and apply any component transforms. Run extraction offline and emit only the fitting data needed by the runtime and Windows stage. [Reflex extractor](../tools/frontier-static/extract-reflex-render-mesh-3712181.py) · [Target catalog exporter](../tools/frontier-static/export_frontier_catalogs_3693609.py)
@@ -200,6 +229,8 @@ node tools/frontier-static/derive-wave5-assembly-layouts.mjs $meshFile
 The retail 3712181 built-in Digital Chemistry facilities are Mini Printer, Printer, Heavy Printer, Refinery, and Heavy Refinery. Retail fitted Chemistry uses four module recipe catalogs. The local catalog also supports Heavy Printer and Heavy Processor fittings. The local Field Printer and Field Refinery expose their historical and Emergency module recipes as built-in production, separate from the assembly fitting layout. [Retail recipe catalog](../server/src/services/frontier/data/chemistry3712181.json) · [Local production audit](FRONTIER_3712181_SMART_ASSEMBLY_PRODUCTION_AUDIT.md)
 
 ## Runtime, inventory, and presets
+
+The [fitted relocation follow-on](FRONTIER_SMART_ASSEMBLY_RELOCATION.md#follow-on-plan-for-relocating-fitted-assemblies) covers moving a fitted assembly to a new anchor, including collision movement, fitted propulsion, stale drafts, shared custody, and service restoration.
 
 - Extend the Mini Printer's assembly-targeted Creation RPCs and atomic fit, move, remove and module power operations. Resolve the exact enabled layout and an owned completed assembly in the correct scene and interaction range. Edits and preset application require an offline, anchored, transition-free host. Validate the draft revision, applicable anchoring revision, real fitted children, cargo ownership, and capacity again under the assembly state queue. Commit transforms and physical fitted singletons together with flag `183`. Validate occupancy, mount type, and post-commit state before writing. Multiple copies from one stack must reserve the full quantity and create one singleton per placement in the same transaction. [Assembly fitting runtime](../server/src/services/frontier/smartAssemblyFittingRuntime.ts) · [Creation service](../server/src/services/frontier/creationService.ts)
 - Use the assembly's authorized onboard cargo for fitted recipes when it has a cargo hold or owner storage partition, even when empty. With no onboard cargo, use eligible ship cargo, storage, or containers within 2,500 m of the assembly. Field Storage uses the portable inventory runtime and flag `0`, and Smart Storage Units use their owner partition at flag `66`. Relay's hidden hold, Smart Hangar, fuel, and ammunition retain their dedicated uses. Check take and add permissions, hidden status, capacity, and range at both discovery and execution. If multiple assemblies participate in a transfer, refresh them together and commit through the authorized inventory path. [Assembly chemistry inventory access](../server/src/services/frontier/digitalChemistry3712181Access.ts) · [Field Storage inventory](../server/src/services/frontier/fieldStorageInventoryRuntime.ts) · [Smart Storage Unit runtime](../server/src/services/frontier/smartStorageUnitRuntime.ts)

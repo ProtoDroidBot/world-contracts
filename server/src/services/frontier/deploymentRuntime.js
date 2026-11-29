@@ -7,7 +7,7 @@ const { TABLE, readStaticRows, } = require(path.join(__dirname, "../_shared/refe
 const itemStore = require(path.join(__dirname, "../inventory/itemStore"));
 const { getAssemblyRelocationState, isAssemblyRelocationSuspended, resumeAnchoredAssemblyWork, } = require("./smartAssemblyRelocationState");
 const { getLocalShipyardFootprintRadius } = require("./localShipyard3712181");
-const { getEffectiveSmartAssemblyBuildCost, getLegacySmartAssemblyBuild, usesLocalSmartAssemblyBuildCatalog } = require("./smartAssemblyBuildCatalog3712181");
+const { SHARED_SMART_ASSEMBLY_CONSTRUCTION_SITE_TYPE_ID, getEffectiveSmartAssemblyBuildCost, getLegacySmartAssemblyBuild, getLocalSmartAssemblyAuthoredCollisionRadius, usesLocalSmartAssemblyBuildCatalog } = require("./smartAssemblyBuildCatalog3712181");
 const { isSlingshotGateType } = require("./suiGateSync");
 const { ROLEMASK_VIEW, normalizeRoleValue, } = require(path.join(__dirname, "../account/accountRoleProfiles"));
 const ASSEMBLY_STATUS_OFFLINE = 1;
@@ -48,11 +48,19 @@ let solarSystemsByID = null;
 function isPortableAssemblyType(typeID) {
     return PORTABLE_ASSEMBLY_TYPE_IDS.has(toInt(typeID, 0));
 }
+function usesNetworkNodePlacementMode(typeID) {
+    const assemblyTypeID = toInt(typeID, 0);
+    return usesLocalSmartAssemblyBuildCatalog() && (assemblyTypeID === NETWORK_NODE_ASSEMBLY_TYPE_ID ||
+        isPortableAssemblyType(assemblyTypeID));
+}
+function isLegacyDirectAssemblyNowSiteBacked(typeID) {
+    return Boolean(getLegacySmartAssemblyBuild(toInt(typeID, 0)));
+}
 /** Assemblies that consume their build materials immediately instead of spawning a depot. */
 function isConstructionDepotExemptAssemblyType(typeID) {
     const assemblyTypeID = toInt(typeID, 0);
-    return assemblyTypeID === NETWORK_NODE_ASSEMBLY_TYPE_ID ||
-        isPortableAssemblyType(assemblyTypeID) || Boolean(getLegacySmartAssemblyBuild(assemblyTypeID));
+    return !usesLocalSmartAssemblyBuildCatalog() &&
+        (assemblyTypeID === NETWORK_NODE_ASSEMBLY_TYPE_ID || isPortableAssemblyType(assemblyTypeID));
 }
 function toInt(value, fallback = 0) {
     const numeric = Number(value);
@@ -238,8 +246,12 @@ function resolveDeploymentPosition(clientPosition, shipPosition, options = {}) {
         return null;
     }
     const networkNodeAnchors = normalizeBuildAnchors(options.networkNodeAnchors);
+    const worldCandidate = assessDeploymentCandidate("world", submitted, ship, networkNodeAnchors);
+    if (options.positionFrame === "world") {
+        return worldCandidate;
+    }
     const candidates = [
-        assessDeploymentCandidate("world", submitted, ship, networkNodeAnchors),
+        worldCandidate,
         assessDeploymentCandidate("ship-relative", addWorldVectors(ship, submitted), ship, networkNodeAnchors),
     ];
     const validCandidates = candidates.filter((candidate) => candidate.withinRange);
@@ -312,7 +324,7 @@ function readConstructionState(item) {
 function getFrontierAssemblyFootprintRadius(definition) {
     const assembly = itemStore.getItemMetadata(definition && definition.assemblyTypeID);
     const site = itemStore.getItemMetadata(definition && definition.constructionSiteTypeID);
-    return Math.max(FRONTIER_ASSEMBLY_RADIUS_FALLBACK_METERS, getLocalShipyardFootprintRadius(definition?.assemblyTypeID), getLegacySmartAssemblyBuild(definition?.assemblyTypeID)?.footprintRadius || 0, toFiniteNumber(assembly && assembly.radius, 0), toFiniteNumber(site && site.radius, 0));
+    return Math.max(FRONTIER_ASSEMBLY_RADIUS_FALLBACK_METERS, getLocalShipyardFootprintRadius(definition?.assemblyTypeID), getLocalSmartAssemblyAuthoredCollisionRadius(definition?.assemblyTypeID), toFiniteNumber(assembly && assembly.radius, 0), toFiniteNumber(site && site.radius, 0));
 }
 function listFrontierAssemblyObstacles(solarSystemID) {
     return itemStore.listSystemSpaceItems(solarSystemID).flatMap((item) => {
@@ -482,7 +494,10 @@ function buildDefinitionsFromRows(rows, useLocalCatalog = false) {
         const constructionCost = useLocalCatalog
             ? getEffectiveSmartAssemblyBuildCost(rawCost, itemStore.getItemMetadata)
             : normalizeQuantityMap(rawCost);
-        const constructionSiteTypeID = toInt(smartDeployable?.constructionSite, 0);
+        const authoredSiteTypeID = toInt(smartDeployable?.constructionSite, 0);
+        const constructionSiteTypeID = authoredSiteTypeID ||
+            (useLocalCatalog && (legacy || assemblyTypeID === NETWORK_NODE_ASSEMBLY_TYPE_ID)
+                ? SHARED_SMART_ASSEMBLY_CONSTRUCTION_SITE_TYPE_ID : 0);
         if (Object.keys(constructionCost).length === 0) {
             continue;
         }
@@ -538,6 +553,58 @@ function listAssemblyDefinitions() {
     })
         .sort((left, right) => (left.name.localeCompare(right.name) ||
         left.assemblyTypeID - right.assemblyTypeID));
+}
+function getSharedConstructionSiteAssemblyMetadata(state) {
+    return state?.constructionSiteTypeID === SHARED_SMART_ASSEMBLY_CONSTRUCTION_SITE_TYPE_ID &&
+        (isLegacyDirectAssemblyNowSiteBacked(state.assemblyTypeID) || usesNetworkNodePlacementMode(state.assemblyTypeID))
+        ? itemStore.getItemMetadata(state.assemblyTypeID) : null;
+}
+function getLocalConstructionSiteForSystem(itemID, solarSystemID) {
+    const item = itemStore.findItemById(itemID);
+    const state = readConstructionState(item);
+    if (!item || !state || state.assemblyStatus !== ASSEMBLY_STATUS_UNDER_CONSTRUCTION ||
+        state.constructionKind === "creation-ship" || !getAssemblyBuildDefinitions().has(state.assemblyTypeID) ||
+        toInt(item.categoryID, 0) !== 22 || toInt(item.groupID, 0) !== 5021 ||
+        toInt(item.flagID, -1) !== 0 || state.solarSystemID !== solarSystemID ||
+        toInt(item.locationID, 0) !== solarSystemID || state.constructionSiteTypeID !== toInt(item.typeID, 0)) {
+        return null;
+    }
+    return { item, state };
+}
+function getLocalConstructionSiteDetails(session, itemID) {
+    const characterID = getCharacterID(session);
+    const solarSystemID = getSolarSystemID(session);
+    if (!usesLocalSmartAssemblyBuildCatalog() || characterID <= 0 || solarSystemID <= 0)
+        return null;
+    const site = getLocalConstructionSiteForSystem(itemID, solarSystemID);
+    if (!site || toInt(site.item.ownerID, 0) !== characterID)
+        return null;
+    return {
+        assemblyTypeID: site.state.assemblyTypeID,
+        constructionSiteTypeID: site.state.constructionSiteTypeID,
+        constructionCost: site.state.constructionCost,
+    };
+}
+function getLocalConstructionSiteRenderTypes(session, rawItemIDs) {
+    const solarSystemID = getSolarSystemID(session);
+    if (!usesLocalSmartAssemblyBuildCatalog() || getCharacterID(session) <= 0 || solarSystemID <= 0)
+        return null;
+    const itemIDs = sequenceItems(rawItemIDs);
+    const scene = getSpaceRuntime().getSceneForSession(session);
+    if (!itemIDs || itemIDs.length > 64 || !scene)
+        return [];
+    const visibleTypes = [];
+    for (const itemID of new Set(itemIDs.map(Number))) {
+        if (!Number.isSafeInteger(itemID) || itemID <= 0)
+            continue;
+        const entity = scene.getEntityByID(itemID);
+        if (!entity || !scene.canSessionSeeDynamicEntity(session, entity))
+            continue;
+        const site = getLocalConstructionSiteForSystem(itemID, solarSystemID);
+        if (site)
+            visibleTypes.push([itemID, site.state.assemblyTypeID]);
+    }
+    return visibleTypes;
 }
 function buildAssemblyRecord(item, state = readConstructionState(item)) {
     if (!item || !state) {
@@ -667,6 +734,10 @@ function isWithinNetworkNodeBuildZone(position, networkNodeAnchors) {
     if (!worldPosition)
         return false;
     return normalizeBuildAnchors(networkNodeAnchors).some((anchor) => (vectorDistance(worldPosition, anchor.position) <= NETWORK_NODE_BUILD_RADIUS_METERS));
+}
+function resolvesToDirectAssemblyPlacement(typeID, position, networkNodeAnchors) {
+    return isConstructionDepotExemptAssemblyType(typeID) ||
+        (usesNetworkNodePlacementMode(typeID) && !isWithinNetworkNodeBuildZone(position, networkNodeAnchors));
 }
 function getItemQuantity(item) {
     return toInt(item && item.singleton, 0) === 1
@@ -2126,7 +2197,7 @@ function placeDirectAssembly({ characterID, definition, deploymentDistance, dunR
         },
     };
 }
-function buildDeployable(session, assemblyTypeID, rawPosition, rawRotation) {
+function buildDeployable(session, assemblyTypeID, rawPosition, rawRotation, options = {}) {
     const characterID = getCharacterID(session);
     const solarSystemID = getSolarSystemID(session);
     if (characterID <= 0 || solarSystemID <= 0) {
@@ -2149,11 +2220,13 @@ function buildDeployable(session, assemblyTypeID, rawPosition, rawRotation) {
         toInt(shipItem.flagID, -1) !== 0) {
         return { success: false, errorMsg: "SHIP_NOT_IN_SPACE" };
     }
-    const networkNodeAnchors = definition.assemblyTypeID === NETWORK_NODE_ASSEMBLY_TYPE_ID
+    const networkNodeAnchors = definition.assemblyTypeID === NETWORK_NODE_ASSEMBLY_TYPE_ID &&
+        !usesNetworkNodePlacementMode(definition.assemblyTypeID)
         ? []
         : listCompletedNetworkNodeBuildAnchors(session, characterID, solarSystemID);
     const placement = resolveDeploymentPosition(clientPosition, shipEntity.position, {
         networkNodeAnchors,
+        positionFrame: options.positionFrame,
     });
     if (!placement || !placement.position) {
         return { success: false, errorMsg: "INVALID_DEPLOYMENT_PLACEMENT" };
@@ -2176,7 +2249,7 @@ function buildDeployable(session, assemblyTypeID, rawPosition, rawRotation) {
     const clearance = validateFrontierAssemblyClearance(solarSystemID, definition, position);
     if (!clearance.success)
         return clearance;
-    const directPlacement = isConstructionDepotExemptAssemblyType(definition.assemblyTypeID);
+    const directPlacement = resolvesToDirectAssemblyPlacement(definition.assemblyTypeID, position, networkNodeAnchors);
     if (directPlacement) {
         return placeDirectAssembly({
             characterID,
@@ -2222,6 +2295,7 @@ function buildDeployable(session, assemblyTypeID, rawPosition, rawRotation) {
         customInfo: writeConstructionState(null, state),
         durable: true,
         dunRotation,
+        itemName: getSharedConstructionSiteAssemblyMetadata(state)?.name,
         mode: "STOP",
         position,
     });
@@ -2287,14 +2361,15 @@ function previewDeployablePlacement(session, assemblyTypeID, rawPosition, rawRot
         toInt(shipItem.flagID, -1) !== 0) {
         return { success: false, errorMsg: "SHIP_NOT_IN_SPACE" };
     }
-    const networkNodeAnchors = definition.assemblyTypeID === NETWORK_NODE_ASSEMBLY_TYPE_ID
-        ? []
-        : [
-            ...listCompletedNetworkNodeBuildAnchors(session, characterID, solarSystemID),
-            ...normalizeBuildAnchors(options.additionalNetworkNodeAnchors),
-        ];
+    const legacyNetworkNode = definition.assemblyTypeID === NETWORK_NODE_ASSEMBLY_TYPE_ID &&
+        !usesNetworkNodePlacementMode(definition.assemblyTypeID);
+    const networkNodeAnchors = legacyNetworkNode ? [] : [
+        ...listCompletedNetworkNodeBuildAnchors(session, characterID, solarSystemID),
+        ...normalizeBuildAnchors(options.additionalNetworkNodeAnchors),
+    ];
     const placement = resolveDeploymentPosition(clientPosition, shipEntity.position, {
         networkNodeAnchors,
+        positionFrame: options.positionFrame,
     });
     if (!placement || !placement.position) {
         return { success: false, errorMsg: "INVALID_DEPLOYMENT_PLACEMENT" };
@@ -2316,7 +2391,7 @@ function previewDeployablePlacement(session, assemblyTypeID, rawPosition, rawRot
     const clearance = validateFrontierAssemblyClearance(solarSystemID, definition, placement.position);
     if (!clearance.success)
         return clearance;
-    const directPlacement = isConstructionDepotExemptAssemblyType(definition.assemblyTypeID);
+    const directPlacement = resolvesToDirectAssemblyPlacement(definition.assemblyTypeID, placement.position, networkNodeAnchors);
     if (!directPlacement) {
         const siteMetadata = itemStore.getItemMetadata(definition.constructionSiteTypeID);
         if (!siteMetadata || toInt(siteMetadata.typeID, 0) <= 0) {
@@ -2428,6 +2503,17 @@ function listNpcNetworkNodeBuildAnchors(ownerPrincipalID, solarSystemID) {
                 position,
             }] : [];
     });
+}
+function getNpcConstructionBuildAnchors(actor, typeID) {
+    return typeID === NETWORK_NODE_ASSEMBLY_TYPE_ID && !usesNetworkNodePlacementMode(typeID)
+        ? []
+        : listNpcNetworkNodeBuildAnchors(actor.ownerPrincipalID, actor.solarSystemID);
+}
+function resolveNpcConstructionDirectPlacement(actor, typeID, worldPosition) {
+    if (!usesNetworkNodePlacementMode(typeID))
+        return isConstructionDepotExemptAssemblyType(typeID);
+    const position = normalizeWorldVector(worldPosition);
+    return Boolean(actor && position && resolvesToDirectAssemblyPlacement(typeID, position, getNpcConstructionBuildAnchors(actor, toInt(typeID, 0))));
 }
 function normalizeNpcPlacementAnchors(value) {
     return (Array.isArray(value) ? value : []).flatMap((entry) => {
@@ -2603,23 +2689,27 @@ function planNpcConstructionSitePlacement(actorInput, input) {
     const definition = getNewPlacementDefinition(input && input.assemblyTypeID);
     if (!definition)
         return { success: false, errorMsg: "ASSEMBLY_TYPE_NOT_SUPPORTED" };
-    if (input?.allowDirect === true &&
+    const conditionalPlacement = usesNetworkNodePlacementMode(definition.assemblyTypeID);
+    if (input?.allowDirect === true && !conditionalPlacement &&
         !isConstructionDepotExemptAssemblyType(definition.assemblyTypeID)) {
         return { success: false, errorMsg: "DIRECT_ASSEMBLY_PORTABLE_ONLY" };
     }
-    const networkNodeAnchors = definition.assemblyTypeID === NETWORK_NODE_ASSEMBLY_TYPE_ID
-        ? []
-        : listNpcNetworkNodeBuildAnchors(actor.ownerPrincipalID, actor.solarSystemID);
+    const networkNodeAnchors = getNpcConstructionBuildAnchors(actor, definition.assemblyTypeID);
+    const resolvesDirect = (position) => conditionalPlacement
+        ? resolvesToDirectAssemblyPlacement(definition.assemblyTypeID, position, networkNodeAnchors)
+        : input?.allowDirect === true;
     const systemAnchors = definition.assemblyTypeID === NETWORK_NODE_ASSEMBLY_TYPE_ID
         ? listNpcSystemPlacementAnchors(actor.solarSystemID)
         : [];
     const attempts = normalizeWorldVector(input && input.position) ? 1 : NPC_PLACEMENT_ATTEMPTS;
-    if (input?.allowDirect === true &&
+    if ((input?.allowDirect === true || conditionalPlacement ||
+        isLegacyDirectAssemblyNowSiteBacked(definition.assemblyTypeID)) &&
         definition.assemblyTypeID !== NETWORK_NODE_ASSEMBLY_TYPE_ID) {
         const shipPosition = normalizeWorldVector(input && input.shipPosition);
         const requestedPosition = normalizeWorldVector(input && input.position) || shipPosition;
         const directPlacement = resolveDeploymentPosition(requestedPosition, shipPosition, {
             networkNodeAnchors,
+            positionFrame: conditionalPlacement ? "world" : undefined,
         });
         if (!directPlacement || !directPlacement.withinRange) {
             return { success: false, errorMsg: "DEPLOYMENT_TOO_FAR", data: directPlacement };
@@ -2627,6 +2717,7 @@ function planNpcConstructionSitePlacement(actorInput, input) {
         const clearance = validateFrontierAssemblyClearance(actor.solarSystemID, definition, directPlacement.position);
         if (!clearance.success)
             return clearance;
+        const placementIsDirect = resolvesDirect(directPlacement.position);
         return {
             success: true,
             data: {
@@ -2636,13 +2727,11 @@ function planNpcConstructionSitePlacement(actorInput, input) {
                 buildAnchorItemID: directPlacement.buildAnchorItemID,
                 deploymentDistance: directPlacement.deploymentDistance,
                 maxDeploymentDistance: directPlacement.maxDeploymentDistance,
-                placementPreference: directPlacement.buildAnchor === "network-node"
-                    ? "direct-near-network-node"
-                    : "direct-near-ship",
+                placementPreference: `${placementIsDirect ? "direct" : "site"}-near-${directPlacement.buildAnchor === "network-node" ? "network-node" : "ship"}`,
                 position: directPlacement.position,
                 unrestrictedInSystem: false,
                 placementAttempt: 0,
-                directPlacement: true,
+                directPlacement: placementIsDirect,
                 clearance: clearance.data,
             },
         };
@@ -2671,7 +2760,7 @@ function planNpcConstructionSitePlacement(actorInput, input) {
                 success: true,
                 data: {
                     ...placementResult.data,
-                    directPlacement: input?.allowDirect === true,
+                    directPlacement: resolvesDirect(placementResult.data.position),
                     clearance: clearance.data,
                     placementAttempt,
                 },
@@ -2708,12 +2797,21 @@ function placeNpcDirectAssembly(actorInput, input) {
         if (metadata?.operator?.actorID !== actor.actorID || metadata?.factionKey !== actor.factionKey) {
             return { success: false, errorMsg: "NPC_CONSTRUCTION_JOB_CONFLICT" };
         }
-        return { success: true, data: { item: existing, directPlacement: true, idempotent: true } };
+        return {
+            success: true,
+            data: {
+                item: existing,
+                directPlacement: !readConstructionState(existing)?.constructionSiteTypeID,
+                idempotent: true,
+                placement: metadata?.placement || null,
+            },
+        };
     }
     const definition = getNewPlacementDefinition(input && input.assemblyTypeID);
     if (!definition)
         return { success: false, errorMsg: "ASSEMBLY_TYPE_NOT_SUPPORTED" };
-    if (!isConstructionDepotExemptAssemblyType(definition.assemblyTypeID)) {
+    if (!isConstructionDepotExemptAssemblyType(definition.assemblyTypeID) &&
+        !usesNetworkNodePlacementMode(definition.assemblyTypeID)) {
         return { success: false, errorMsg: "DIRECT_ASSEMBLY_PORTABLE_ONLY" };
     }
     if (Boolean(definition.createOnChain) && (!actor.suiProfileObjectID || !actor.suiWalletAddress)) {
@@ -2730,16 +2828,22 @@ function placeNpcDirectAssembly(actorInput, input) {
     if (!placementResult.success)
         return placementResult;
     const plannedPlacement = placementResult.data;
-    const anchors = definition.assemblyTypeID === NETWORK_NODE_ASSEMBLY_TYPE_ID
-        ? []
-        : listNpcNetworkNodeBuildAnchors(actor.ownerPrincipalID, actor.solarSystemID);
+    const anchors = getNpcConstructionBuildAnchors(actor, definition.assemblyTypeID);
     const placement = resolveDeploymentPosition(plannedPlacement.position, shipPosition, {
         networkNodeAnchors: anchors,
+        positionFrame: usesNetworkNodePlacementMode(definition.assemblyTypeID) ? "world" : undefined,
     });
     if (!placement || !placement.position)
         return { success: false, errorMsg: "INVALID_DEPLOYMENT_PLACEMENT" };
     if (!placement.withinRange)
         return { success: false, errorMsg: "DEPLOYMENT_TOO_FAR", data: placement };
+    if (!resolvesToDirectAssemblyPlacement(definition.assemblyTypeID, placement.position, anchors)) {
+        return {
+            success: false,
+            errorMsg: "NPC_CONSTRUCTION_PLACEMENT_MODE_CHANGED",
+            data: { position: placement.position, directPlacement: false },
+        };
+    }
     const clearance = validateFrontierAssemblyClearance(actor.solarSystemID, definition, placement.position);
     if (!clearance.success)
         return clearance;
@@ -2881,7 +2985,12 @@ function placeNpcConstructionSite(actorInput, input) {
         }
         return {
             success: true,
-            data: { item: existing, idempotent: true, placement: metadata?.placement || null },
+            data: {
+                item: existing,
+                directPlacement: !readConstructionState(existing)?.constructionSiteTypeID,
+                idempotent: true,
+                placement: metadata?.placement || null,
+            },
         };
     }
     const definition = getNewPlacementDefinition(input && input.assemblyTypeID);
@@ -2907,10 +3016,11 @@ function placeNpcConstructionSite(actorInput, input) {
     if (!placementResult.success)
         return placementResult;
     const plannedPlacement = placementResult.data;
-    const anchors = definition.assemblyTypeID === NETWORK_NODE_ASSEMBLY_TYPE_ID
-        ? []
-        : listNpcNetworkNodeBuildAnchors(actor.ownerPrincipalID, actor.solarSystemID);
-    if (definition.assemblyTypeID !== NETWORK_NODE_ASSEMBLY_TYPE_ID) {
+    const anchors = getNpcConstructionBuildAnchors(actor, definition.assemblyTypeID);
+    const conditionalPlacement = usesNetworkNodePlacementMode(definition.assemblyTypeID);
+    if (definition.assemblyTypeID !== NETWORK_NODE_ASSEMBLY_TYPE_ID &&
+        !conditionalPlacement &&
+        !isLegacyDirectAssemblyNowSiteBacked(definition.assemblyTypeID)) {
         const selectedNodeID = toInt(plannedPlacement.networkNodeID, 0);
         const selectedNode = anchors.find((entry) => entry.itemID === selectedNodeID);
         if (!selectedNode) {
@@ -2922,12 +3032,21 @@ function placeNpcConstructionSite(actorInput, input) {
     }
     const placement = resolveDeploymentPosition(plannedPlacement.position, shipPosition, {
         networkNodeAnchors: anchors,
+        positionFrame: conditionalPlacement ? "world" : undefined,
     });
     if (!placement || !placement.position) {
         return { success: false, errorMsg: "INVALID_DEPLOYMENT_PLACEMENT" };
     }
     if (!placement.withinRange) {
         return { success: false, errorMsg: "DEPLOYMENT_TOO_FAR", data: placement };
+    }
+    if (conditionalPlacement &&
+        resolvesToDirectAssemblyPlacement(definition.assemblyTypeID, placement.position, anchors)) {
+        return {
+            success: false,
+            errorMsg: "NPC_CONSTRUCTION_PLACEMENT_MODE_CHANGED",
+            data: { position: placement.position, directPlacement: true },
+        };
     }
     const clearance = validateFrontierAssemblyClearance(actor.solarSystemID, definition, placement.position);
     if (!clearance.success)
@@ -2986,6 +3105,7 @@ function placeNpcConstructionSite(actorInput, input) {
     const createResult = itemStore.createSpaceItemForOwner(actor.ownerPrincipalID, actor.solarSystemID, metadata, {
         customInfo: JSON.stringify(constructionInfo),
         dunRotation: rotation,
+        itemName: getSharedConstructionSiteAssemblyMetadata(state)?.name,
         mode: "STOP",
         position: placement.position,
     });
@@ -4464,6 +4584,11 @@ function hydrateConstructionEntityFromInventoryItem(entity, item) {
         require("./smartTurretRuntime").clearSmartTurretSignatureActivity(entity);
     }
     if (state.assemblyStatus === ASSEMBLY_STATUS_UNDER_CONSTRUCTION) {
+        const constructionTarget = getSharedConstructionSiteAssemblyMetadata(state);
+        if (constructionTarget && toInt(item.typeID, 0) === state.constructionSiteTypeID) {
+            entity.graphicID = constructionTarget.graphicID || entity.graphicID;
+            entity.radius = Math.max(toFiniteNumber(constructionTarget.radius, 0), getLocalSmartAssemblyAuthoredCollisionRadius(state.assemblyTypeID));
+        }
         delete entity.component_activate;
         delete entity.activate_comp_durationSeconds;
         delete entity.activationState;
@@ -4688,9 +4813,14 @@ module.exports = {
     isAssemblyActivationPending,
     hasPendingAssemblyStateTransition,
     isConstructionDepotExemptAssemblyType,
+    isLegacyDirectAssemblyNowSiteBacked,
+    usesNetworkNodePlacementMode,
+    resolveNpcConstructionDirectPlacement,
     isPortableAssemblyType,
     depositItems,
     getDepositedItemsByType,
+    getLocalConstructionSiteDetails,
+    getLocalConstructionSiteRenderTypes,
     getAssemblyRecord,
     getAvailableCatapultSystems,
     getSmartGateLinkStatus,

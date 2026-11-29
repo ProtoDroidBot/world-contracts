@@ -38,6 +38,7 @@ const itemStore = require(path.join(__dirname, "../inventory/itemStore"));
 const { resolveItemByTypeID } = require(path.join(__dirname, "../inventory/itemTypeRegistry"));
 const { applyModifierGroups, buildEffectiveItemAttributeMap, getTypeDogmaAttributes, } = require(path.join(__dirname, "../fitting/liveFittingState"));
 const { getCreationTemplate, getCreationTemplateForItem } = require(path.join(__dirname, "./creationStaticData"));
+const { usesConvertedCreationModuleCapabilities } = require("./reflexCreationCandidate");
 const ATTRIBUTE_FUEL_EFFICIENCY = 5607;
 const ATTRIBUTE_FUEL_CAPACITY = 5633;
 const ATTRIBUTE_FUEL_RATE = 5634;
@@ -153,12 +154,17 @@ function resolveShipFuelTank(shipItem, effectiveCapacity, deps = {}) {
     const typeRecord = typeID > 0 ? resolveType(typeID) : null;
     const categoryID = toInt(typeRecord && typeRecord.categoryID, toInt(shipItem && shipItem.categoryID, 0));
     const isShip = typeID > 0 && categoryID === SHIP_CATEGORY_ID;
-    const typeAttributes = isShip ? resolveDogmaAttributes(typeID) : null;
+    // The active 3712181 conversion is a Creation fuel host even when its
+    // current layout has no tank. Keep the legacy Dogma value out of fallback
+    // paths, which otherwise restore the removed hull capacity in space.
+    const converted = isShip && Boolean(shipItem?.customInfo) &&
+        usesConvertedCreationModuleCapabilities(shipItem);
+    const typeAttributes = isShip && !converted ? resolveDogmaAttributes(typeID) : null;
     const baseCapacity = Math.max(0, toFiniteNumber(typeAttributes && (typeAttributes[ATTRIBUTE_FUEL_CAPACITY] ??
         typeAttributes[String(ATTRIBUTE_FUEL_CAPACITY)]), 0));
-    const creationType = isShip && Boolean(typeof deps.getCreationTemplate === "function"
+    const creationType = Boolean(converted || (isShip && (typeof deps.getCreationTemplate === "function"
         ? deps.getCreationTemplate(typeID)
-        : getCreationTemplateForItem(shipItem));
+        : getCreationTemplateForItem(shipItem))));
     const capacity = Math.max(0, toFiniteNumber(effectiveCapacity, 0));
     const source = creationType
         ? "creation-module"
@@ -874,9 +880,19 @@ function loadFuelIntoShipTank({ characterID, shipID, fuelTypeID, quantity, fuelI
             params: { allowedFuelGroupIDs, fuelGroupID },
         };
     }
+    // A converted save may retain more fuel than its current layout can hold.
+    // Refuse fuel intake before partitioning or consuming anything.
+    const previousFuelCharge = getShipFuelCharge(shipItem);
+    const remainingCapacity = Math.max(0, Math.floor(tankCapacity - previousFuelCharge));
+    if (requestedQuantity > remainingCapacity) {
+        return {
+            success: false,
+            errorMsg: "FUEL_TANK_OVERFLOW",
+            params: { remainingCapacity, tankCapacity },
+        };
+    }
     const reserveFuelCapacity = resolveCreationReserveFuelCapacity(shipItem, fuelTank, deps);
-    const previousFuelCharge = Math.min(getShipFuelCharge(shipItem), tankCapacity);
-    let previousFuelQueue = partitionFuelQueueByReserveCapacity(trimFuelQueueToQuantity(getShipFuelQueue(shipItem), previousFuelCharge), tankCapacity, reserveFuelCapacity);
+    let previousFuelQueue = partitionFuelQueueByReserveCapacity(getShipFuelQueue(shipItem), tankCapacity, reserveFuelCapacity);
     // An old save can contain charge without a type. Adopt that charge as the
     // first newly loaded type, matching the prior migration behavior.
     if (previousFuelCharge > FUEL_EPSILON &&
@@ -885,14 +901,6 @@ function loadFuelIntoShipTank({ characterID, shipID, fuelTypeID, quantity, fuelI
                 fuelTypeID: numericTypeID,
                 quantity: previousFuelCharge,
             }];
-    }
-    const remainingCapacity = Math.floor(tankCapacity - previousFuelCharge);
-    if (requestedQuantity > remainingCapacity) {
-        return {
-            success: false,
-            errorMsg: "FUEL_TANK_OVERFLOW",
-            params: { remainingCapacity, tankCapacity },
-        };
     }
     const sourceStacks = collectFuelSourceStacks({
         characterID: ownerID,

@@ -21,7 +21,8 @@ class Widget:
         self.text = attrs.get("text")
         self.options = attrs.get("options", [])
         self.callback = attrs.get("callback")
-        self.value = 0
+        self.value = attrs.get("select", attrs.get("setvalue", 0))
+        self.mainCont = self
 
     def Hide(self):
         self.display = False
@@ -44,13 +45,23 @@ class Widget:
         if triggerCallback:
             self.callback(self, "", value)
 
-    def GetValue(self):
+    def GetValue(self, **_kwargs):
         return self.value
+
+    def SetValue(self, value):
+        self.value = value
+        callback = getattr(self, "OnChange", None)
+        if callback:
+            callback(value)
+
+    def Flush(self):
+        pass
 
 
 UI = {
     "eveui": SimpleNamespace(ContainerAutoSize=Widget, EveLabelSmallBold=Widget,
-                             Combo=Widget, Button=Widget, EveLabelSmall=Widget),
+                             Combo=Widget, Button=Widget, EveLabelSmall=Widget,
+                             ScrollContainer=Widget, SingleLineEditText=Widget),
     "Align": SimpleNamespace(TOTOP="top"),
 }
 MATERIALS = {"choices": [{"type_id": 77801, "quantity_per_run": 2, "bonus_percent": 4,
@@ -356,6 +367,124 @@ class OptionalProductionTests(TestCase):
             mock.call(1, 2, "industry_get_optional_pilot_blueprint", lane_id=1),
         ])
 
+
+class ChemistryOptionalSlotTests(TestCase):
+    def setUp(self):
+        self.remote = mock.Mock()
+        self.remote.list_optional_input_slots.return_value = {
+            "slots": [{"module_item_id": 101}, {"module_item_id": 102}],
+            "items": [{"item_id": 201, "type_id": 77801, "quantity": 8, "quantity_kind": "discrete"},
+                      {"item_id": 202, "type_id": 12345, "quantity": 3.5, "quantity_kind": "continuous"}],
+        }
+        self.remote.preview_with_optional_input_slots.side_effect = self._plan
+        self.remote.start_with_optional_input_slots.return_value = {"recipe_job_id": 1}
+        self.original_start = mock.Mock(return_value=True)
+
+        class Controller:
+            start = self.original_start
+
+        class Outcome:
+            _build_action = Close = refresh_job = mock.Mock()
+
+        class RecipePanel:
+            _on_recipe_changed = _on_plan_changed = _on_runs_changed = _on_jobs_changed = mock.Mock()
+
+        adapter._patch_optional_chemistry(Controller, {**UI, "OutcomePanel": Outcome, "ActiveRecipePanel": RecipePanel})
+        self.controller = Controller()
+        self.controller._facility = SimpleNamespace(facility_id=320, _remote_service=self.remote,
+                                                     _evejs_chemistry_lane_id=2)
+        self.controller._facility_id = 320
+        self.controller.recipe_id = 80
+        self.controller.multiplier = 2
+        self.controller.block_reason = None
+        self.controller.assignments = {0: SimpleNamespace(item_ids=[99])}
+        self.controller._rederive = self.controller.refresh_jobs = self.controller.on_plan_changed = mock.Mock()
+        self.outcome = Outcome()
+        self.outcome._controller = self.controller
+        self.outcome._action_box = Widget()
+        self.destination = SimpleNamespace(itemID=900, locationFlag=5)
+        self.outcome._build_action()
+        self.section = self.outcome._evejs_optional_slots
+
+    def _plan(self, _facility, _recipe, _inputs, _runs, selected, _lane):
+        types = {201: 77801, 202: 12345}
+        return {"optional_inputs": [{**row, "type_id": types[row["item_id"]]} for row in selected],
+                "optional_stats": [{"name": "Repair amount", "base_value": 300, "value": 324}]}
+
+    def test_two_slots_preview_total_quantities_and_start_against_correct_lane(self):
+        self.remote.list_optional_input_slots.assert_called_once_with(320, 80, 2)
+        self.remote.list_optional_inputs.assert_not_called()
+        self.assertTrue(self.controller.start(self.destination))
+        self.original_start.assert_called_once()
+        first, second = (self.section.rows[key] for key in (101, 102))
+        first[0].SelectItemByValue(201)
+        first[1].SetValue("4")
+        second[0].SelectItemByValue(202)
+        second[1].SetValue("1.2500")
+        self.assertTrue(self.section.verify())
+        self.assertIn("300 → 324", self.section.status.text)
+        selected = [{"module_item_id": 101, "item_id": 201, "quantity": 4},
+                    {"module_item_id": 102, "item_id": 202, "quantity": 1.25}]
+        self.remote.preview_with_optional_input_slots.assert_called_once_with(320, 80, {0: [99]}, 2, selected, 2)
+        self.assertTrue(self.controller.start(self.destination))
+        self.remote.start_with_optional_input_slots.assert_called_once_with(320, 80, {0: [99]}, 2, selected, 2)
+        self.assertFalse(self.section.selection())
+
+    def test_invalid_quantity_never_starts_standard_until_cleared(self):
+        combo, edit = self.section.rows[101]
+        combo.SelectItemByValue(201)
+        edit.SetValue("1.25")
+        self.assertFalse(self.controller.start(self.destination))
+        self.remote.preview_with_optional_input_slots.assert_not_called()
+        self.original_start.assert_not_called()
+        self.section.clear()
+        self.assertTrue(self.controller.start(self.destination))
+        self.original_start.assert_called_once()
+
+    def test_neutral_preview_is_accepted_and_explains_the_stat_result(self):
+        def plan(*args):
+            return {**self._plan(*args), "optional_stats": [{"name": "Repair amount", "base_value": 300, "value": 300}]}
+
+        self.remote.preview_with_optional_input_slots.side_effect = plan
+        self.section.rows[101][0].SelectItemByValue(201)
+        self.assertTrue(self.section.verify())
+        self.assertEqual(self.section.status.text, "No stat change")
+        self.assertTrue(self.section.ready_to_start())
+
+    def test_paid_job_displays_saved_choices_and_hides_picker_until_withdrawal(self):
+        self.outcome._job = SimpleNamespace(frozen_plan=self._plan(320, 80, {}, 2, [
+            {"module_item_id": 101, "item_id": 201, "quantity": 4},
+        ], 2))
+        self.outcome.refresh_job()
+        summary = self.outcome._evejs_paid_optional_inputs
+        self.assertTrue(summary.display)
+        self.assertIn("× 4", summary.text)
+        self.assertIn("300 → 324", summary.text)
+        self.assertFalse(self.section.box.display)
+        self.outcome._job = None
+        self.outcome.refresh_job()
+        self.assertFalse(summary.display)
+        self.assertTrue(self.section.box.display)
+
+    def test_fitted_wire_sends_optional_slot_selection_only(self):
+        crew = mock.Mock()
+        crew.activate_ability.side_effect = [
+            {"optional_input_slots": {"slots": [], "items": []}}, {"plan": {}}, {"recipe_job_id": 3},
+        ]
+        self.controller._facility = SimpleNamespace(facility_id=320, _creation_id=300, _creation_service=crew)
+        self.assertEqual(adapter._chemistry_slot_catalog(self.controller), {"slots": [], "items": []})
+        selection = ((101, 201, 2),)
+        adapter._chemistry_preview(self.controller, selection)
+        adapter._chemistry_start(self.controller, self.destination, selection, "existing quote")
+        self.assertEqual([call.args[2] for call in crew.activate_ability.call_args_list], [
+            "digital_chemistry_list_optional_input_slots", "digital_chemistry_preview", "digital_chemistry_start",
+        ])
+        for call in crew.activate_ability.call_args_list[1:]:
+            self.assertNotIn("optional_input_item_id", call.kwargs)
+            self.assertEqual(call.kwargs["optional_input_slots"], [{"module_item_id": 101, "item_id": 201, "quantity": 2}])
+        self.assertEqual(crew.activate_ability.call_args.kwargs["hardpoint_quote"], "existing quote")
+
+class IndustryRecoveryTests(TestCase):
     def test_recovery_reads_migrated_blueprint_metadata_without_restoring_new_job_choices(self):
         legacy = SimpleNamespace(evejsMigratedIndustry=True, primaryTypeID=95317, nameID=123456)
         stock = SimpleNamespace(primaryTypeID=82221, nameID=123457)

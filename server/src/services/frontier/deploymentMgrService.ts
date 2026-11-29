@@ -82,8 +82,26 @@ class DeploymentMgrService extends BaseService {
         ["construction_cost", buildDict(Object.entries(definition.constructionCost)
           .map(([materialTypeID, quantity]) => [Number(materialTypeID), quantity]))],
         ["build_enabled", claims.canBuild(session, typeID)],
+        ...(deployment.usesNetworkNodePlacementMode(typeID) ? [["uses_network_node_placement_mode", true]] : []),
       ]);
     }));
+  }
+
+  Handle_get_local_construction_site_details(args, session) {
+    const itemID = Number(args?.[0]);
+    if (!Number.isSafeInteger(itemID) || itemID <= 0) return null;
+    const details = getDeploymentRuntime().getLocalConstructionSiteDetails(session, itemID);
+    return details ? buildDict([
+      ["assembly_type_id", details.assemblyTypeID],
+      ["construction_site_type_id", details.constructionSiteTypeID],
+      ["construction_cost", buildDict(Object.entries(details.constructionCost)
+        .map(([typeID, quantity]) => [Number(typeID), quantity]))],
+    ]) : null;
+  }
+
+  Handle_get_local_construction_site_render_types(args, session) {
+    const entries = getDeploymentRuntime().getLocalConstructionSiteRenderTypes(session, args?.[0]);
+    return entries ? buildDict(entries) : null;
   }
 
   Handle_get_local_shipyard_profile(_args, session) {

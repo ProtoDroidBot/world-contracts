@@ -13,7 +13,7 @@ const MAX_JOB_LANES = 16;
 const HARDPOINT_QUOTE_LIFETIME_MS = 5 * 60 * 1000;
 const {
   preparePlan, recipesAtFacility, getChemistryMaterialFacts, isNeotype, quantityKind, roundDiscrete, floorToRealUnits, chemistryVariantID,
-  optionalInputStackQuantity,
+  optionalInputStackQuantity, optionalInputMaterial, readOptionalInputSlots,
 } = require("./digitalChemistry3712181Plan");
 const { getOptionalProductionDefinition } = require("./optionalProductionInputs");
 const { runWithSuiAssemblyStates } = require("./suiAssemblyState");
@@ -228,7 +228,8 @@ function createDigitalChemistry3712181Runtime(options: Record<string, any> = {})
     }
     function listOptionalInputs(recipeID) {
       const definition = getOptionalProductionDefinition("chemistry", Number(recipeID));
-      if (!definition || !recipesAtFacility(catalog, access.facilityTypeID).some(recipe => recipe.recipe_id === Number(recipeID))) {
+      if (!access.optionalInputModuleIDs?.length || !definition || !admitsNewWork() ||
+          !recipesAtFacility(catalog, access.facilityTypeID).some(recipe => recipe.recipe_id === Number(recipeID))) {
         return null;
       }
       const { locationID, flagID } = optionalCargoSource(access);
@@ -240,9 +241,25 @@ function createDigitalChemistry3712181Runtime(options: Record<string, any> = {})
           return quantity && access.canReadItem(item) ? [{ item_id: item.itemID, quantity }] : [];
         }) })) };
     }
-    function prepare(recipeID, inputs, multiplier, optionalInputItemID, readItem = resolveItem, currentAccess = access) {
+    function listOptionalInputSlots(recipeID) {
+      const moduleIDs = access.optionalInputModuleIDs;
+      if (!moduleIDs?.length || !admitsNewWork() || laneID > laneCapacity(access).count ||
+          !recipesAtFacility(catalog, access.facilityTypeID).some(recipe => recipe.recipe_id === Number(recipeID))) return null;
+      const { locationID, flagID } = optionalCargoSource(access);
+      const items = inventory.listContainerItems(access.characterID, locationID, flagID).flatMap(item => {
+        const material = optionalInputMaterial(catalog, item);
+        if (!material || !access.canReadItem(item)) return [];
+        const { type_id, quantity, quantity_kind } = material;
+        return [{ item_id: item.itemID, type_id, quantity, quantity_kind }];
+      });
+      return { slots: moduleIDs.map(module_item_id => ({ module_item_id })), items };
+    }
+    function prepare(recipeID, inputs, multiplier, optionalInputItemID, readItem = resolveItem, currentAccess = access,
+      optionalInputSlots = null) {
+      const optionalInputModuleIDs = currentAccess.optionalInputModuleIDs ?? [];
+      if (optionalInputItemID != null && !optionalInputModuleIDs.length) fail("DigitalChemistryInputError_SlotMismatch");
       const prepared = preparePlan(catalog, { recipeID, facilityTypeID: currentAccess.facilityTypeID, inputs, multiplier,
-        resolveItem: readItem, wholeUnitStack: isPlainStorageStack, optionalInputItemID,
+        resolveItem: readItem, wholeUnitStack: isPlainStorageStack, optionalInputItemID, optionalInputSlots, optionalInputModuleIDs,
         resolveOptionalItem(itemID) {
           const result = readItem(itemID);
           const { locationID, flagID } = optionalCargoSource(currentAccess);
@@ -273,9 +290,13 @@ function createDigitalChemistry3712181Runtime(options: Record<string, any> = {})
       assertCanBeginWork();
       return prepare(recipeID, inputs, multiplier, optionalInputItemID).plan;
     }
-    function previewFitted(recipeID, inputs, multiplier = null, optionalInputItemID = null) {
+    function previewWithOptionalInputSlots(recipeID, inputs, multiplier = null, optionalInputSlots = null) {
       assertCanBeginWork();
-      const prepared = prepare(recipeID, inputs, multiplier, optionalInputItemID);
+      return prepare(recipeID, inputs, multiplier, null, resolveItem, access, optionalInputSlots).plan;
+    }
+    function previewFitted(recipeID, inputs, multiplier = null, optionalInputItemID = null, optionalInputSlots = null) {
+      assertCanBeginWork();
+      const prepared = prepare(recipeID, inputs, multiplier, optionalInputItemID, resolveItem, access, optionalInputSlots);
       const { plan, chemistryHardpoint } = prepared;
       if (!chemistryHardpoint) return { plan };
       return { plan, hardpoint: {
@@ -314,9 +335,13 @@ function createDigitalChemistry3712181Runtime(options: Record<string, any> = {})
       });
     }
     function start(recipeID, inputs, multiplier = null, destinationID = null, destinationFlagID = null,
-      optionalInputItemID = null, hardpointQuote = null) {
+      optionalInputItemID = null, hardpointQuote = null, requestedOptionalSlots = null) {
       assertCanBeginWork();
-      const capacity = assertLaneAvailable(access);
+      const optionalInputSlots = readOptionalInputSlots(requestedOptionalSlots);
+      const hasOptionalSelection = optionalInputItemID != null || optionalInputSlots.length > 0;
+      const startAccess = hasOptionalSelection ? resolve(session, facilityID, fittedHost) : access;
+      if (startAccess.characterID !== access.characterID) fail("DigitalChemistryInputError_AccessDenied");
+      const capacity = assertLaneAvailable(startAccess);
       function commitQuotedStart(currentAccess, prepared) {
         if (hardpointQuote !== null || prepared.chemistryHardpoint) {
           const match = typeof hardpointQuote === "string" && /^(\d{1,16})\.[\w-]{43}$/.exec(hardpointQuote);
@@ -330,22 +355,25 @@ function createDigitalChemistry3712181Runtime(options: Record<string, any> = {})
       }
       const selected = new Map<number, { locationID: number; flagID: number }>();
       const planned = prepare(recipeID, inputs, multiplier, optionalInputItemID, itemID => {
-        const resolved = resolveItem(itemID, access, true);
+        const resolved = resolveItem(itemID, startAccess, true);
         const { locationID, flagID } = resolved.item;
         selected.set(itemID, { locationID, flagID });
         return resolved;
-      });
+      }, startAccess, optionalInputSlots);
       const storageIDs = [...new Set([...selected.values()].filter(source => source.flagID === SMART_STORAGE_FLAG)
         .map(source => source.locationID))];
       if (assemblyHostID && Number(destinationFlagID) === SMART_STORAGE_FLAG) {
         const storageID = Number(destinationID);
         if (!Number.isSafeInteger(storageID) || storageID <= 0) fail("DigitalChemistryJobError_DestinationNotFound");
-        access.resolveStorageDestination(storageID, true);
+        startAccess.resolveStorageDestination(storageID, true);
         storageIDs.push(storageID);
       }
-      const authorityID = suiAssemblyHostID ?? (capacity.extraLaneModuleID ? access.assemblyLaneEffect.assemblyID : null);
+      const optionalAssemblyHostID = hasOptionalSelection && fittedHost === null &&
+        require("./smartAssemblyFittingRuntime").smartAssemblyFittingUsesSui(startAccess.facilityID) ? startAccess.facilityID : null;
+      const authorityID = suiAssemblyHostID ?? optionalAssemblyHostID ??
+        (capacity.extraLaneModuleID ? startAccess.assemblyLaneEffect.assemblyID : null);
       const authorityIDs = authorityID ? [authorityID, ...storageIDs] : storageIDs;
-      if (!authorityIDs.length) return commitQuotedStart(access, planned);
+      if (!authorityIDs.length) return commitQuotedStart(startAccess, planned);
       return runWithSuiAssemblyStates(authorityIDs, () => {
         const currentAccess = resolve(session, facilityID, fittedHost);
         if (currentAccess.characterID !== access.characterID) fail("DigitalChemistryInputError_AccessDenied");
@@ -362,7 +390,7 @@ function createDigitalChemistry3712181Runtime(options: Record<string, any> = {})
             fail("DigitalChemistryInputError_MaterialChanged");
           }
           return resolveItem(itemID, currentAccess);
-        }, currentAccess);
+        }, currentAccess, optionalInputSlots);
         return commitQuotedStart(currentAccess, refreshed);
       });
     }
@@ -405,6 +433,7 @@ function createDigitalChemistry3712181Runtime(options: Record<string, any> = {})
         }
         return { itemID: item.itemID, typeID: entry.typeID, quantity: entry.quantity,
           expected: { ...entry.expected, ownerID: item.ownerID },
+          ...(entry.allowSingleton ? { allowSingleton: true } : {}),
           ...(facts && !plainStorageStack && !entry.plainStack
             ? { chemistryDebit: { availableQuantity: facts.quantity, properties: facts.properties } } : {}) };
       });
@@ -454,7 +483,19 @@ function createDigitalChemistry3712181Runtime(options: Record<string, any> = {})
         for (const [index, slot] of Object.entries<any>(job.frozen_plan.inputs)) {
           deliverSlot(index, slot.type_id, slot.properties, slot.consumed * (1 - fraction), true);
         }
-        if (job.optionalProduction) {
+        if (job.optionalProduction?.debits) {
+          for (const debit of job.optionalProduction.debits) {
+            const scale = debit.quantityKind === "continuous" ? 10000 : 1;
+            const unused = Number.isSafeInteger(job.multiplier) && Number.isSafeInteger(job.runs_produced)
+              ? Number(BigInt(debit.steps) * BigInt(job.multiplier - job.runs_produced) / BigInt(job.multiplier))
+              : Math.floor(debit.steps * (1 - fraction));
+            if (!unused) continue;
+            const quantity = unused / scale;
+            deliveries.push({ index: `optional:${debit.itemID}`, typeID: debit.typeID, quantity, refund: true,
+              properties: debit.properties, refundSingleton: debit.singleton, refundVariant: debit.variant ??
+                (Number.isSafeInteger(quantity) ? null : { properties: debit.properties }) });
+          }
+        } else if (job.optionalProduction) {
           const optional = job.frozen_plan.optional_input;
           const consumed = Math.ceil(job.optionalProduction.quantityPerRun * job.runs_produced);
           deliverSlot("optional", optional.type_id, {}, optional.quantity - consumed, true);
@@ -465,11 +506,16 @@ function createDigitalChemistry3712181Runtime(options: Record<string, any> = {})
       // Charges have one fixed property (mass 1), recoverable by GetVariantDetails.
       const deliveriesToGrant = deliveries.map(output => {
         const { typeID, quantity, properties } = output;
-        if (typeID === 98325 || output.index === "optional" || !isNeotype(catalog, typeID)) {
+        const optionalRefund = output.index === "optional" || output.index.startsWith("optional:");
+        if (output.refundSingleton) {
+          if (storageDelivery) fail("DigitalChemistryJobError_DestinationRefused");
+          return { output, grant: { ...output.refundSingleton, typeID, quantity, singleton: true }, count: 1 };
+        }
+        if (!output.refundVariant && (optionalRefund || typeID === 98325 || !isNeotype(catalog, typeID))) {
           return { output, grant: { typeID, quantity, singleton: false, forceNewStack: true }, count: 1 };
         }
         const grant = { typeID, quantity: 1, singleton: true, chemistryVariant: {
-          quantity: storageDelivery ? 1 : quantity, properties,
+          ...output.refundVariant, quantity: storageDelivery ? 1 : quantity, properties,
           ...(!output.refund && job.optionalProduction?.outputIndex === Number(output.index) ? { optionalProduction: true } : {}),
         } };
         if (storageDelivery && (quantityKind(catalog, typeID) !== "discrete" ||
@@ -543,8 +589,11 @@ function createDigitalChemistry3712181Runtime(options: Record<string, any> = {})
       preview, previewFitted,
       previewWithOptionalInputs: preview,
       startWithOptionalInputs: (recipeID, inputs, multiplier, optionalInputItemID) => start(recipeID, inputs, multiplier, null, null, optionalInputItemID),
+      previewWithOptionalInputSlots,
+      startWithOptionalInputSlots: (recipeID, inputs, multiplier, optionalInputSlots) =>
+        start(recipeID, inputs, multiplier, null, null, null, null, optionalInputSlots),
       getFacilityJob: () => { const job = currentJob(); return !job || job.state === STOPPED ? null : clientJob(job); },
-      getJobLanes, getStorageInventory, listOptionalInputs, start, discontinue, complete, jettison,
+      getJobLanes, getStorageInventory, listOptionalInputs, listOptionalInputSlots, start, discontinue, complete, jettison,
     };
   }
   function getActiveJob(facilityID: number, extraLaneModuleID?: number) {

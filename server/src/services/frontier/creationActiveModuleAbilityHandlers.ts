@@ -9,15 +9,11 @@ const creationRuntime = require(path.join(__dirname, "./creationRuntime"));
 const activeRuntime = require(path.join(__dirname, "./creationActiveModuleRuntime"));
 const { LEGACY_CREATION_TURRET_TYPE_IDS } = require("./legacyCreationBoxes3712181");
 const { supportsLegacyShipCreationFitting } = require("./reflexCreationCandidate");
-const { getTypeEffectRecords } = require("../fitting/liveFittingState");
 const {
   ABILITY_ACTIVATE_EFFECT,
   ABILITY_DEACTIVATE_EFFECT,
   registerCreationTypeAbilityHandler,
 } = require(path.join(__dirname, "./creationAbilityRuntime"));
-
-// Authored default effects for all nine legacy turret groups in 3712181.
-const LEGACY_TURRET_EFFECT_IDS = new Set([10, 34, 67, 6995, 8037]);
 
 function toInt(value, fallback = 0) {
   const numeric = Number(value);
@@ -402,40 +398,11 @@ function deactivateModule(context, options: Record<string, any> = {}) {
   return { success: true, data };
 }
 
-function getMountedLegacyTurret(context) {
-  return creationRuntime.resolveMountedLegacyCreationTurret(
-    context.creationItem, context.characterID, context.creationState, context.moduleItemID,
-  );
-}
-
-function activateLegacyTurret(context) {
-  const space = resolveInSpaceContext(context);
-  if (!space.success) return space;
-  const mount = getMountedLegacyTurret(context);
-  if (!mount) return { success: false, errorMsg: "MODULE_NOT_FOUND" };
-
-  const { getCreationLegacyTurretReadyAtMs } = require("./creationChargeRuntime");
-  if (getCreationLegacyTurretReadyAtMs(mount.turret) > space.data.scene.getCurrentSimTimeMs()) {
-    return { success: false, errorMsg: "CREATION_MODULE_RELOADING" };
-  }
-  const online = requireOnlineModule(context);
-  if (!online.success) return online;
-  const effect = getTypeEffectRecords(mount.turret.typeID)
-    .find(record => LEGACY_TURRET_EFFECT_IDS.has(record.effectID));
-  if (!effect?.name) return { success: false, errorMsg: "NO_ACTIVATABLE_EFFECT" };
-
-  const targetID = getTargetID(context);
-  const started = startEffect(context, online.data.moduleItem, effect.name, targetID);
-  if (!started.success) return started;
-  return { success: true, data: { durationMs: started.data.effectState.durationMs, targetID } };
-}
-
-function deactivateLegacyTurret(context) {
-  const space = resolveInSpaceContext(context);
-  if (!space.success) return space;
-  if (!getMountedLegacyTurret(context)) return { success: false, errorMsg: "MODULE_NOT_FOUND" };
-  return deactivateModule(context);
-}
+// Keep the activation affordance for the native HUD. The Skillshot controller
+// owns firing and stopping, and the target-ID compatibility RPC cannot shoot.
+const legacyTurretRequiresAim = {
+  execute: () => ({ success: false as const, errorMsg: "SKILL_SHOT_AIM_REQUIRED" }),
+};
 
 const HANDLERS = Object.freeze({
   [activeRuntime.TYPE_HULL_REPAIRER]: Object.freeze({
@@ -509,8 +476,8 @@ function registerCreationActiveModuleAbilityHandlers() {
   }
   if (supportsLegacyShipCreationFitting()) {
     for (const typeID of LEGACY_CREATION_TURRET_TYPE_IDS) {
-      registerCreationTypeAbilityHandler(typeID, ABILITY_ACTIVATE_EFFECT, { execute: activateLegacyTurret });
-      registerCreationTypeAbilityHandler(typeID, ABILITY_DEACTIVATE_EFFECT, { execute: deactivateLegacyTurret });
+      registerCreationTypeAbilityHandler(typeID, ABILITY_ACTIVATE_EFFECT, legacyTurretRequiresAim);
+      registerCreationTypeAbilityHandler(typeID, ABILITY_DEACTIVATE_EFFECT, legacyTurretRequiresAim);
     }
   }
 }

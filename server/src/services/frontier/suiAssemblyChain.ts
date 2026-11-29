@@ -6,6 +6,7 @@ import { Transaction, type TransactionArgument } from "@mysten/sui/transactions"
 import { deriveObjectID, normalizeStructTag, normalizeSuiAddress } from "@mysten/sui/utils";
 import { assemblyDynamicFieldName, assertUnclaimedAssemblyObject, isMissingSuiObject, readAssemblyDynamicField, readAssemblyMoveObject } from "./suiAssemblyGrpc";
 import type { AssemblySnapshot } from "./suiAssemblySnapshot";
+import { normalizeAssemblyRelocationCallPackageID } from "./smartAssemblyRelocationState";
 import { isDetachedNetworkBinding, networkBindingKindForAssembly } from "./storageNetworkBindingState";
 
 export type SuiAssemblyKind = AssemblySnapshot["kind"];
@@ -41,6 +42,7 @@ export type SuiAssemblyRelocationIntent = {
   action: "unanchor" | "anchor";
   operationID: string;
   expectedChainRevision: number;
+  callPackageID?: string;
   wasOnline?: boolean;
 };
 export type SuiAssemblyChainOptions = {
@@ -204,8 +206,8 @@ export function createSuiAssemblyChain(options: SuiAssemblyChainOptions) {
     callback: (caps: TransactionArgument[]) => void) =>
     withOwnerCaps(tx, client, world, deriveId(String(ownerId)), refs, callback);
 
-  const callPackage = (state: SuiAssemblyChainObject) =>
-    state.travelRevision ? world.relocation!.packageId : world.packageId;
+  const callPackage = (state: SuiAssemblyChainObject, relocationPackageID?: string) =>
+    state.travelRevision ? relocationPackageID ?? world.relocation!.packageId : world.packageId;
 
   async function readRelocationMarker(id: string, type: string) {
     const field = await readAssemblyDynamicField(client, id, { type, bcs: Uint8Array.of(0) }, true);
@@ -371,6 +373,13 @@ export function createSuiAssemblyChain(options: SuiAssemblyChainOptions) {
             : transitLocationHash(id, beforeRevision))) {
       throw new Error(`Assembly ${id} has an unexpected relocation phase, revision, or location`);
     }
+    // The type origin remains fenced by the deployment key. The executable
+    // package can advance independently while this accepted intent is pending.
+    const relocationPackageID = normalizeAssemblyRelocationCallPackageID(intent.callPackageID);
+    if (!relocationPackageID) {
+      throw Object.assign(new Error(`Assembly ${assembly.itemId} relocation has no verified original call package`),
+        { code: "ASSEMBLY_RELOCATION_CALL_PACKAGE_UNKNOWN" });
+    }
     if (state.online && (!releasing || !intent.wasOnline)) {
       throw Object.assign(new Error(`Assembly ${id} must be offline before relocation`), { code: "ASSEMBLY_MUST_BE_OFFLINE" });
     }
@@ -393,7 +402,7 @@ export function createSuiAssemblyChain(options: SuiAssemblyChainOptions) {
     if (state.online) {
       // Release and energy settlement must succeed together. The local
       // relocation state independently tracks the moving assembly's power.
-      await addStatusCalls(tx, assembly, state, false);
+      await addStatusCalls(tx, assembly, state, false, relocationPackageID);
     }
     const args: TransactionArgument[] = [tx.object(id), tx.object(world.locationRegistryId), tx.object(world.adminAclId),
       tx.pure.u64(beforeRevision), tx.pure.u64(revision)];
@@ -404,7 +413,7 @@ export function createSuiAssemblyChain(options: SuiAssemblyChainOptions) {
     if (assembly.kind === "network_node") args.push(tx.pure.vector("address", connectedAssemblyIDs));
     const selector = travel ? (releasing ? "release_for_travel_relocation" : "anchor_after_travel_relocation")
       : (releasing ? "release_for_relocation" : "anchor_after_relocation");
-    tx.moveCall({ target: `${relocation.packageId}::${assembly.kind}::${selector}`, arguments: args });
+    tx.moveCall({ target: `${relocationPackageID}::${assembly.kind}::${selector}`, arguments: args });
     await execute(`assembly:${assembly.itemId}:relocation:${intent.action}:${intent.operationID}`, tx, state.online ? assembly.ownerId : undefined, () => {
       assertIntentCurrent();
       assertCanSubmit(connectedAssemblyIDs);
@@ -746,7 +755,8 @@ export function createSuiAssemblyChain(options: SuiAssemblyChainOptions) {
       .sort((a, b) => a.typeID - b.typeID);
   }
 
-  async function addStatusCalls(tx: Transaction, assembly: AssemblySnapshot, state: SuiAssemblyChainObject, desiredOnline: boolean) {
+  async function addStatusCalls(tx: Transaction, assembly: AssemblySnapshot, state: SuiAssemblyChainObject, desiredOnline: boolean,
+    relocationPackageID?: string) {
     let connected: SuiAssemblyChainObject[] = [];
     if (assembly.kind === "network_node" && !desiredOnline) {
       for (const rawId of state.fields.connected_assembly_ids ?? []) {
@@ -795,7 +805,7 @@ export function createSuiAssemblyChain(options: SuiAssemblyChainOptions) {
             tx.object(state.id), tx.object(world.fuelConfigId), cap, tx.object("0x6"),
           ] });
           for (const item of connected) {
-            [hotPotato] = tx.moveCall({ target: `${callPackage(item)}::${item.kind}::offline_connected_${item.kind}`,
+            [hotPotato] = tx.moveCall({ target: `${callPackage(item, relocationPackageID)}::${item.kind}::offline_connected_${item.kind}`,
               arguments: [tx.object(item.id), hotPotato, tx.object(state.id), tx.object(world.energyConfigId)] });
           }
           tx.moveCall({ target: `${world.packageId}::network_node::destroy_offline_assemblies`, arguments: [hotPotato] });
@@ -808,7 +818,7 @@ export function createSuiAssemblyChain(options: SuiAssemblyChainOptions) {
         const status = desiredOnline ? "online" : "offline";
         const args = [tx.object(state.id), tx.object(state.networkNodeId!), tx.object(world.energyConfigId), cap];
         if (state.travelRevision) args.push(tx.pure.u64(state.travelRevision));
-        tx.moveCall({ target: `${callPackage(state)}::${assembly.kind}::${status}${state.travelRevision ? "_at_travel_revision" : ""}`,
+        tx.moveCall({ target: `${callPackage(state, relocationPackageID)}::${assembly.kind}::${status}${state.travelRevision ? "_at_travel_revision" : ""}`,
           arguments: args });
       }
     });

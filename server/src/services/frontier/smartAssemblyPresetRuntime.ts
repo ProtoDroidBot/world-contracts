@@ -6,6 +6,11 @@ import {
   runWithSmartAssemblyFittingState,
 } from "./smartAssemblyFittingRuntime";
 import { getAssemblyRelocationState } from "./smartAssemblyRelocationState";
+import {
+  SMART_ASSEMBLY_MOBILITY_BOOSTER_LOCATOR_SET,
+  SMART_ASSEMBLY_MOBILITY_ENGINE_TYPE_ID,
+  SMART_ASSEMBLY_MOBILITY_THRUSTER_TYPE_ID,
+} from "./smartAssemblyLayouts";
 
 const inventory = require("../inventory/itemStore");
 const { resolveSessionCharacterID } = require("./creationCompatibility");
@@ -24,6 +29,7 @@ type PresetPreview = {
   presetID: string;
   presetRevision: number;
   revision: number;
+  relocationRevision: number;
   planHash: string;
   draft: object[];
   expiresAtMs: number;
@@ -49,7 +55,8 @@ function summarizePreset(preset, host: FittingHost) {
   const cellCount = modules.reduce((total, module) => total +
     (moduleCells369(host.layout.modules[module?.typeID])?.length ?? 0), 0);
   return { ...preset, summary: {
-    moduleCount: modules.length,
+    moduleCount: modules.length +
+      (preset.composition.hardpoints || []).filter(point => point.attachedExteriorTypeID != null).length,
     cellCount,
     sdeCompatible: fingerprintMatches(preset, host),
     schemaCompatible: preset.schemaVersion === CREATION_PRESET_SCHEMA_VERSION,
@@ -69,7 +76,7 @@ export function saveSmartAssemblyPreset(session, assemblyID: number, name: strin
   const host = resolveSmartAssemblyFittingHost(session, assemblyID);
   if (host.success === false) return failure(host.errorMsg, "item_unavailable");
   const { characterID, state, layout } = host.data;
-  const composition = buildCanonicalComposition(state, layout.template);
+  const composition = buildCanonicalComposition(state, layout.template, (graphicID: number) => layout.parts[graphicID]);
   if (!composition.success) return composition;
   const saved = createCreationPreset(characterID, {
     ...presetScope(host.data), name, description,
@@ -104,6 +111,21 @@ function draftPlacement(descriptor) {
     rotation: { x: descriptor.rotationX, y: descriptor.rotationY, z: descriptor.rotationZ } };
 }
 
+function validPresetHardpoints(composition, layout) {
+  const engines = composition.interiorModules.filter(entry => entry.typeID === SMART_ASSEMBLY_MOBILITY_ENGINE_TYPE_ID);
+  if (!engines.length) return !composition.hardpoints.length;
+  if (!layout.mobility || engines.length !== 1) return false;
+  const provider = engines[0];
+  const count = layout.modules[provider.typeID].placement.hardpoints.length;
+  const points = composition.hardpoints;
+  return points.length === count && new Set(points.map(point => point?.providerIndex)).size === count &&
+    points.every(point => point?.providerNodeID === provider.nodeID &&
+      Number.isSafeInteger(point.providerIndex) && point.providerIndex >= 0 && point.providerIndex < count &&
+      point.partID === 0 && point.locatorSet === SMART_ASSEMBLY_MOBILITY_BOOSTER_LOCATOR_SET &&
+      point.locatorIndex === point.providerIndex &&
+      (point.attachedExteriorTypeID === null || point.attachedExteriorTypeID === SMART_ASSEMBLY_MOBILITY_THRUSTER_TYPE_ID));
+}
+
 function buildPresetPlan(host: FittingHost, preset) {
   if (!preset) return failure("PRESET_NOT_FOUND", "item_unavailable");
   if (!fingerprintMatches(preset, host)) return failure("PRESET_SDE_STALE");
@@ -111,10 +133,12 @@ function buildPresetPlan(host: FittingHost, preset) {
   if (preset.schemaVersion !== CREATION_PRESET_SCHEMA_VERSION ||
     preset.compositionHash !== hashValue(composition) ||
     !Array.isArray(composition.interiorModules) || !Array.isArray(composition.hardpoints) ||
-    composition.hardpoints.length > 0 || composition.interiorModules.some(descriptor =>
+    composition.interiorModules.some(descriptor =>
       !descriptor || !Object.hasOwn(host.layout.modules, descriptor.typeID) ||
+      host.layout.modules[descriptor.typeID].placement?.compatible_hardpoints ||
       ![descriptor.typeID, descriptor.partID, descriptor.x, descriptor.y, descriptor.z,
-        descriptor.rotationX, descriptor.rotationY, descriptor.rotationZ].every(Number.isSafeInteger))) {
+        descriptor.rotationX, descriptor.rotationY, descriptor.rotationZ].every(Number.isSafeInteger)) ||
+    !validPresetHardpoints(composition, host.layout)) {
     return failure("PRESET_INVALID");
   }
 
@@ -124,6 +148,7 @@ function buildPresetPlan(host: FittingHost, preset) {
     (candidate.chemistryVariant == null || Number.isSafeInteger(candidate.chemistryVariant.quantity) &&
       candidate.chemistryVariant.quantity > 0));
   const positions = new Map(state.interiorPlacements.map(point => [point.itemID, point]));
+  const selectedByNode = new Map<string, number>();
   const used = new Set<number>();
   const descriptors = composition.interiorModules;
   const exact = descriptors.map(descriptor => takeCandidate(state.modules, used, candidate =>
@@ -132,22 +157,68 @@ function buildPresetPlan(host: FittingHost, preset) {
   const placements = [];
   const missing = [];
   descriptors.forEach((descriptor, index) => {
-    if (exact[index]) return;
+    if (exact[index]) {
+      selectedByNode.set(descriptor.nodeID, exact[index].itemID);
+      return;
+    }
     const fitted = takeCandidate(state.modules, used, candidate => candidate.typeID === descriptor.typeID);
     if (fitted) {
+      selectedByNode.set(descriptor.nodeID, fitted.itemID);
       placements.push({ op: "move", itemID: fitted.itemID, ...draftPlacement(descriptor) });
       return;
     }
     const candidate = takeCandidate(cargoModules, used, item => item.typeID === descriptor.typeID);
     if (candidate) {
+      selectedByNode.set(descriptor.nodeID, candidate.itemID);
       additions.push({ itemID: candidate.itemID, sourceItemID: candidate.itemID, typeID: candidate.typeID });
       placements.push({ op: "add", itemID: candidate.itemID, typeID: candidate.typeID, ...draftPlacement(descriptor) });
     } else {
       missing.push({ typeID: descriptor.typeID });
     }
   });
+  const installedByID = new Map<number, any>(state.modules.map(module => [module.itemID, module]));
+  const mounted = state.hardpoints.filter(point => point.attachedItemID != null);
+  const wanted = composition.hardpoints.flatMap(point => {
+    const provider = selectedByNode.get(point.providerNodeID);
+    return provider && point.attachedExteriorTypeID != null ? [{
+      interiorItemID: provider, hardpointIndex: point.providerIndex, typeID: point.attachedExteriorTypeID,
+    }] : [];
+  });
+  const pending = wanted.filter(slot => {
+    const current = mounted.find(point => point.interiorItemID === slot.interiorItemID &&
+      point.hardpointIndex === slot.hardpointIndex);
+    if (current && installedByID.get(current.attachedItemID)?.typeID === slot.typeID) {
+      used.add(current.attachedItemID);
+      return false;
+    }
+    return true;
+  });
+  const attachments = [];
+  for (const slot of pending) {
+    const recycled = mounted.find(point => !used.has(point.attachedItemID) &&
+      installedByID.get(point.attachedItemID)?.typeID === slot.typeID);
+    if (recycled) {
+      used.add(recycled.attachedItemID);
+      attachments.push({ op: "move_attach", attachedItemID: recycled.attachedItemID, ...slot });
+      continue;
+    }
+    const candidate = takeCandidate(cargoModules, used, item => item.typeID === slot.typeID);
+    if (candidate) {
+      additions.push({ itemID: candidate.itemID, sourceItemID: candidate.itemID, typeID: candidate.typeID });
+      attachments.push({ op: "attach", attachedItemID: candidate.itemID, ...slot });
+    } else {
+      missing.push({ typeID: slot.typeID });
+    }
+  }
   const removals = state.modules.filter(module => !used.has(module.itemID));
-  const draft = [...removals.map(({ itemID }) => ({ op: "remove", itemID })), ...placements];
+  const mountedIDs = new Set(mounted.map(point => point.attachedItemID));
+  // Clear unused exterior modules before removing their providers.
+  const draft = [
+    ...removals.filter(({ itemID }) => mountedIDs.has(itemID)).map(({ itemID }) => ({ op: "detach", attachedItemID: itemID })),
+    ...removals.filter(({ itemID }) => !mountedIDs.has(itemID)).map(({ itemID }) => ({ op: "remove", itemID })),
+    ...placements,
+    ...attachments,
+  ];
   const data = { assemblyID: item.itemID, revision: state.revision, preset: summarizePreset(preset, host),
     additions: countTypes(additions), removals: countTypes(removals), missing: countTypes(missing), moduleChanges: [] };
   if (missing.length > 0) return { ...failure("PRESET_COMPONENTS_MISSING", "item_unavailable"), data };
@@ -161,11 +232,12 @@ function buildPresetPlan(host: FittingHost, preset) {
   // Bind the token to the same ship, fitted modules and cargo rows used in the preview.
   const cargoState = cargo.map(candidate => [candidate.itemID, candidate.typeID, candidate.singleton,
     candidate.stacksize, candidate.chemistryVariant ?? null]).sort(([left], [right]) => left - right);
+  const relocationRevision = getAssemblyRelocationState(item).revision;
   const planHash = hashValue({ shipID: ship.itemID, assemblyID: item.itemID, revision: state.revision,
-    relocationRevision: getAssemblyRelocationState(item).revision,
+    relocationRevision,
     fingerprint: host.layout.fingerprint, presetRevision: preset.revision, compositionHash: preset.compositionHash,
     state, draft, cargoState });
-  return { success: true as const, diagnostics: [], data, draft, planHash };
+  return { success: true as const, diagnostics: [], data, draft, planHash, relocationRevision };
 }
 
 function expiryTime() {
@@ -187,7 +259,7 @@ export async function previewSmartAssemblyPreset(session, assemblyID: number, pr
       const token = randomUUID();
       const expiresAtMs = expiryTime();
       previews.set(assemblyID, { token, expiresAtMs, ownerID, presetID, presetRevision: preset.revision,
-        revision: plan.data.revision, draft: plan.draft, planHash: plan.planHash });
+        revision: plan.data.revision, relocationRevision: plan.relocationRevision, draft: plan.draft, planHash: plan.planHash });
       return { success: true as const, diagnostics: [], data: { ...plan.data, previewToken: token, expiresAtMs } };
     });
   } catch (error) {
@@ -203,12 +275,15 @@ export async function applySmartAssemblyPreset(session, assemblyID: number, pres
 
   previews.delete(assemblyID);
   let preset;
-  const result = await commitSmartAssemblyFittingDraft(session, assemblyID, preview.draft, preview.revision, host => {
-    if (preview.expiresAtMs <= Date.now()) return failure("PRESET_PREVIEW_TOKEN_INVALID");
-    preset = getCreationPreset(ownerID, presetID, presetScope(host));
-    if (!preset || preset.revision !== preview.presetRevision) return failure("PRESET_REVISION_CHANGED");
-    const plan = buildPresetPlan(host, preset);
-    return plan.success && plan.planHash === preview.planHash ? null : failure("PRESET_PREVIEW_STALE");
-  });
+  const result = await commitSmartAssemblyFittingDraft(
+    session, assemblyID, preview.draft, preview.revision, preview.relocationRevision,
+    host => {
+      if (preview.expiresAtMs <= Date.now()) return failure("PRESET_PREVIEW_TOKEN_INVALID");
+      preset = getCreationPreset(ownerID, presetID, presetScope(host));
+      if (!preset || preset.revision !== preview.presetRevision) return failure("PRESET_REVISION_CHANGED");
+      const plan = buildPresetPlan(host, preset);
+      return plan.success && plan.planHash === preview.planHash ? null : failure("PRESET_PREVIEW_STALE");
+    },
+  );
   return result.success ? { ...result, data: { ...result.data, preset, changed: preview.draft.length > 0 } } : result;
 }

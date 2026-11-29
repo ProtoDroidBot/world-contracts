@@ -83,6 +83,28 @@ test("Crude Extractor never falls through to combat damage", () => {
   assert.equal(result.utilityKind, "crude_extraction");
 });
 
+test("3712181 legacy mining turrets use the utility path and never damage an obstruction", {
+  skip: process.env.EVEJS_CLIENT_BUILD !== "3712181",
+}, () => {
+  const {
+    legacy_mining_turret_type_ids: miningTypeIDs,
+    legacy_disintegrator_turret_type_ids: disintegratorTypeIDs,
+  } = require(
+    "../src/services/frontier/data/legacyCreationBoxes3712181.json"
+  );
+  assert.equal(miningTypeIDs.length, 7);
+  for (const typeID of miningTypeIDs) {
+    const { calls, result } = runUtilityHit(typeID, { matched: false });
+    assert.equal(calls.length, 1, `mining executor for ${typeID}`);
+    assert.equal(result.utilityKind, "legacy_mining");
+    assert.equal(result.blockCombatDamage, true);
+  }
+  for (const typeID of disintegratorTypeIDs) {
+    assert.equal(getHeldBeamUtilityProfile(typeID), null, `combat beam ${typeID}`);
+  }
+  assert.equal(getHeldBeamUtilityProfile(92402), null);
+});
+
 test("Cutting Laser and Needle may damage only a non-mineable first collision", () => {
   for (const moduleTypeID of [TYPE_CUTTING_LASER, TYPE_NEEDLE]) {
     const { result } = runUtilityHit(moduleTypeID, { matched: false });

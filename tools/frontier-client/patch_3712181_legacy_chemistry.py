@@ -32,13 +32,16 @@ PREVIOUS_SHA256 = frozenset((
     "5d3f85467a49be713cd5acac690b8637eafafed6b83c005fc5da92266d24a30b",
     "d4f69ce4817568d5eb0fdc35e0ecebe5738f8ae9144931bc4ae5abf527b902eb",
 ))
-PREVIOUS_PATCHED_PAIR = (
-    "d4f69ce4817568d5eb0fdc35e0ecebe5738f8ae9144931bc4ae5abf527b902eb",
-    "bd2c84af95a0620f0d28bbaad91b678f4e778123da3c758f0657c0a4505e8bbd",
-)
+PREVIOUS_PATCHED_PAIRS = frozenset((
+    ("d4f69ce4817568d5eb0fdc35e0ecebe5738f8ae9144931bc4ae5abf527b902eb",
+     "bd2c84af95a0620f0d28bbaad91b678f4e778123da3c758f0657c0a4505e8bbd"),
+    ("3cca2d16e1a5f77ffb2a22ecf2b09e7b0103f70b8d35379b86975161d0af64f3",
+     "bd2c84af95a0620f0d28bbaad91b678f4e778123da3c758f0657c0a4505e8bbd"),
+))
 ADAPTER = Path(__file__).with_name("legacy_chemistry_3712181_adapter.py")
 RECIPE_ADAPTER = Path(__file__).with_name("legacy_chemistry_3712181_recipe_adapter.py")
 FRONTIER = Path(__file__).resolve().parents[2] / "server/src/services/frontier"
+LOCAL_MANUFACTURING_RECIPES = ("data/exotronicProcessorRecipe3712181.json", "data/optionalInputUpgradeRecipe3712181.json")
 SOURCE_SENTINEL = b"EVEJS_3712181_LEGACY_CHEMISTRY_ORIGINAL_V1"
 ADAPTER_SENTINEL = b"EVEJS_3712181_LEGACY_CHEMISTRY_ADAPTER_V1"
 CATALOG_SENTINEL = b"EVEJS_3712181_LEGACY_CHEMISTRY_CATALOG_V1"
@@ -134,17 +137,21 @@ def local_recipe_catalog():
         for recipe_id, row in catalog[source_id].items():
             field_rows.setdefault(recipe_id, row)
 
-    processor = _read_catalog("data/exotronicProcessorRecipe3712181.json")
-    recipe_id = processor["recipeID"]
-    facility_id = processor["facilityTypeID"]
-    if (recipe_id in retail_ids or recipe_id in definitions or str(recipe_id) in legacy["blueprints"]
-            or str(facility_id) not in retail["facilities"]):
-        raise ValueError(f"Invalid Exotronic Processor recipe {recipe_id} at facility {facility_id}")
-    row = {"duration": processor["duration"], "nameID": None, "name": processor["name"],
-           "recipeType": "manufacturing", "inputs": processor["inputs"], "outputs": processor["outputs"],
-           "transforms": [], "maxMultiplier": processor["maxMultiplier"]}
-    # The fitted Printer only inherits historical conversions from this host.
-    catalog[facility_id] = {**catalog.get(facility_id, {}), recipe_id: row}
+    # Add new recipes after historical assignments have been shared with fitted printers.
+    for filename in LOCAL_MANUFACTURING_RECIPES:
+        recipe = _read_catalog(filename)
+        recipe_id = recipe["recipeID"]
+        if recipe_id in retail_ids or recipe_id in definitions or str(recipe_id) in legacy["blueprints"]:
+            raise ValueError(f"Duplicate local manufacturing recipe {recipe_id}")
+        facility_ids = recipe["facilityTypeIDs"] if "facilityTypeIDs" in recipe else [recipe["facilityTypeID"]]
+        row = {"duration": recipe["duration"], "nameID": None, "name": recipe["name"],
+               "recipeType": "manufacturing", "inputs": recipe["inputs"], "outputs": recipe["outputs"],
+               "transforms": [], "maxMultiplier": recipe["maxMultiplier"]}
+        definitions[recipe_id] = row
+        for facility_id in facility_ids:
+            if facility_id not in catalog and str(facility_id) not in retail["facilities"]:
+                raise ValueError(f"Invalid local manufacturing recipe {recipe_id} at facility {facility_id}")
+            catalog[facility_id] = {**catalog.get(facility_id, {}), recipe_id: row}
     return catalog
 
 
@@ -229,7 +236,7 @@ def _inspect_archive(archive, build):
             originals = {MEMBER: original, RECIPE_MEMBER: recipe_original}
             if patched_member(original) == catalog and patched_recipe_member(recipe_original) == recipe:
                 return "patched", originals
-            if (catalog_hash, recipe_hash) == PREVIOUS_PATCHED_PAIR:
+            if (catalog_hash, recipe_hash) in PREVIOUS_PATCHED_PAIRS:
                 return "outdated", originals
     raise ValueError("Digital Chemistry catalog differs from the exact 3712181 source and patch")
 

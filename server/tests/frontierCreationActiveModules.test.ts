@@ -421,6 +421,40 @@ test("a Hull Repairer made with an optional input uses its frozen amount on the 
   assert.ok(Math.abs(entity.conditionState.damage - 0.276) < 0.000001);
 });
 
+test("Hull Repairer activation only sends relevant module Dogma attributes", () => {
+  const systemID = 30000004;
+  const shipItem = { itemID: 3001, typeID: 97520, categoryID: 6 };
+  const moduleItem = {
+    itemID: 3101,
+    locationID: shipItem.itemID,
+    flagID: itemStore.ITEM_FLAGS.CREATION_FITTING,
+    typeID: runtime.TYPE_HULL_REPAIRER,
+    moduleState: { online: true },
+    chemistryVariant: { quantity: 1, properties: { 114: 324 }, optionalProduction: true },
+  };
+  const notices = [];
+  const session = {
+    _space: { shipID: shipItem.itemID, systemID },
+    sendNotification(name, _idType, payload) { notices.push({ name, payload }); },
+  };
+  const scene = new spaceRuntime._testing.SolarSystemScene(systemID);
+  const entity = spaceRuntime._testing.buildShipEntityForTesting(session, shipItem, systemID);
+  entity.capacitorCapacity = 200;
+  entity.capacitorChargeRatio = 1;
+  scene.dynamicEntities.set(entity.itemID, entity);
+
+  const activation = scene.activateGenericModule(session, moduleItem, runtime.EFFECT_HULL_REPAIRER);
+  assert.equal(activation.success, true, activation.errorMsg);
+  const attributeIDs = notices
+    .filter((notice) => notice.name === "OnModuleAttributeChanges")
+    .flatMap((notice) => notice.payload[0].items)
+    .filter((change) => change[2] === moduleItem.itemID)
+    .map((change) => change[3]);
+  assert.deepEqual(attributeIDs, [6, 73]);
+  assert.ok(notices.some(({ name, payload }) =>
+    name === "OnGodmaShipEffect" && payload[0] === moduleItem.itemID && payload[1] === 26));
+});
+
 test("handlers reject ship-wide power-off and remote owned Creation activation", () => {
   const poweredOff = buildHandlerFixture({ poweredOff: true });
   const powerResult = handlers.activatePropulsion(

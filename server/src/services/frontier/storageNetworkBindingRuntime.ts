@@ -3,7 +3,7 @@ import { TransactionDataBuilder } from "@mysten/sui/transactions";
 import { NETWORK_NODE_RADIUS_METERS } from "./networkNodeEnergyConfig";
 import { verifySponsoredAssemblySignature } from "./suiAssemblyAdmin";
 import type { AssemblySnapshot } from "./suiAssemblySnapshot";
-import { networkBindingKindForAssembly, type NetworkBindingAssemblyKind } from "./storageNetworkBindingState";
+import { isDetachedNetworkBinding, networkBindingKindForAssembly, type NetworkBindingAssemblyKind } from "./storageNetworkBindingState";
 import type { SuiStorageNetworkBindingIntent } from "./suiStorageNetworkBinding";
 
 export interface StorageNetworkBindingActor {
@@ -12,6 +12,9 @@ export interface StorageNetworkBindingActor {
   session: any;
   reauthenticate(): void;
 }
+
+type StorageNetworkBindingReader = Omit<StorageNetworkBindingActor, "walletAddress">;
+type NativePowerBindingAction = "link" | "delink";
 
 export interface StorageNetworkBindingRequest {
   operationID: string;
@@ -34,7 +37,7 @@ export interface StorageNetworkBindingCandidate {
   destinations: StorageNetworkBindingNodeCandidate[];
 }
 
-export function storageBindingDistance(storage: AssemblySnapshot, node: AssemblySnapshot): number {
+export function storageBindingDistance(storage: Pick<AssemblySnapshot, "position">, node: Pick<AssemblySnapshot, "position">): number {
   return Math.hypot(storage.position.x - node.position.x, storage.position.y - node.position.y, storage.position.z - node.position.z);
 }
 
@@ -96,7 +99,7 @@ function requester(operation: BindingOperation, actor: StorageNetworkBindingActo
   return operation.intent.storage.ownerId === actor.characterID && operation.walletAddress === actor.walletAddress;
 }
 
-export function bindingActorSystemID(actor: StorageNetworkBindingActor): number {
+export function bindingActorSystemID(actor: Pick<StorageNetworkBindingReader, "session">): number {
   const { session } = actor;
   return Number(session.solarsystemid2 || session._space?.systemID || session.solarsystemid || session.locationid);
 }
@@ -112,14 +115,15 @@ export function createStorageNetworkBindingRuntime(options: {
   runExclusive: <T>(action: () => Promise<T>) => Promise<T>;
   getContext: () => any;
   hasOtherPrepared: () => boolean;
-  captureIntent: (request: StorageNetworkBindingRequest, actor: StorageNetworkBindingActor) => SuiStorageNetworkBindingIntent;
+  captureIntent: (request: StorageNetworkBindingRequest, actor: StorageNetworkBindingReader, targeted?: boolean) => SuiStorageNetworkBindingIntent;
+  listNearbyNativeLinkNodes?: (storage: AssemblySnapshot) => number[];
   listCandidates: (actor: StorageNetworkBindingActor) => {
     storageUnits: StorageNetworkBindingCandidate[];
     turrets: StorageNetworkBindingCandidate[];
     gates: StorageNetworkBindingCandidate[];
     industryFacilities: StorageNetworkBindingCandidate[];
   };
-  assertIntentCurrent: (intent: SuiStorageNetworkBindingIntent) => void;
+  assertIntentCurrent: (intent: SuiStorageNetworkBindingIntent, targeted?: boolean) => void;
   assertBindingSettled?: (intent: SuiStorageNetworkBindingIntent) => Promise<void>;
   inventoryFingerprint: (intent: SuiStorageNetworkBindingIntent) => string;
   project: (context: any, intent: SuiStorageNetworkBindingIntent, revision: number) => void;
@@ -159,7 +163,7 @@ export function createStorageNetworkBindingRuntime(options: {
     }
   }
 
-  async function withActor<T>(actor: StorageNetworkBindingActor, action: (context: any) => Promise<T>) {
+  async function withActor<T>(actor: StorageNetworkBindingReader, action: (context: any) => Promise<T>) {
     return options.runExclusive(async () => {
       actor.reauthenticate();
       const context = options.getContext();
@@ -168,6 +172,16 @@ export function createStorageNetworkBindingRuntime(options: {
       actor.reauthenticate();
       return action(context);
     });
+  }
+
+  async function confirmCurrentTopology(context: any, intent: SuiStorageNetworkBindingIntent) {
+    const affected = [intent.source, intent.destination].filter(node => node !== null);
+    const topology = await context.storageBinding.readTopology(intent.storage, affected);
+    const expectedNode = intent.source ? context.chain.deriveId(intent.source.itemId) : null;
+    if (topology.revision !== intent.expectedRevision || topology.nodeId !== expectedNode ||
+        affected.some(node => topology.members[node.itemId] !== (node === intent.source))) {
+      bindingError("ASSEMBLY_STATE_CHANGED");
+    }
   }
 
   function find(context: any, actor: StorageNetworkBindingActor, operationID: string) {
@@ -273,12 +287,7 @@ export function createStorageNetworkBindingRuntime(options: {
         if (normalizeSuiAddress(character.address) !== actor.walletAddress) bindingError("ACCESS_DENIED");
         const operation: BindingOperation = { ...request, intent, deploymentKey: context.storageBindingDeploymentKey,
           walletAddress: actor.walletAddress, approvals: {} };
-        const topology = await context.storageBinding.readTopology(intent.storage, nodes(operation));
-        const expectedNode = intent.source ? context.chain.deriveId(intent.source.itemId) : null;
-        if (topology.revision !== intent.expectedRevision || topology.nodeId !== expectedNode ||
-            nodes(operation).some(node => topology.members[node.itemId] !== (node === intent.source))) {
-          bindingError("ASSEMBLY_STATE_CHANGED");
-        }
+        await confirmCurrentTopology(context, intent);
         assertCurrent(operation, actor, true);
         save(context, operation);
         return describe(context, operation);
@@ -292,6 +301,35 @@ export function createStorageNetworkBindingRuntime(options: {
     },
     candidates(actor: StorageNetworkBindingActor) {
       return withActor(actor, async () => ({ characterID: actor.characterID, ...options.listCandidates(actor) }));
+    },
+    nativeCandidate(actor: StorageNetworkBindingReader, assemblyID: number, action: NativePowerBindingAction) {
+      return withActor(actor, async context => {
+        const tracked: AssemblySnapshot | undefined = context.state.assemblies?.[String(assemblyID)];
+        if (!tracked || tracked.ownerId !== actor.characterID || tracked.status !== 1 ||
+            tracked.solarSystemId !== bindingActorSystemID(actor) || isFenced(assemblyID)) return false;
+
+        const linking = action === "link";
+        if (linking && !isDetachedNetworkBinding(tracked)) return false;
+        const endpoints = linking ? options.listNearbyNativeLinkNodes?.(tracked) ?? [] : [Number(tracked.networkNodeId)];
+        for (const nodeID of endpoints) {
+          actor.reauthenticate();
+          if (bindingActorSystemID(actor) !== tracked.solarSystemId) return false;
+          if (!Number.isSafeInteger(nodeID) || nodeID <= 0 || isFenced(nodeID)) continue;
+          try {
+            const request = { operationID: "", assemblyID,
+              sourceNodeID: linking ? null : nodeID, destinationNodeID: linking ? nodeID : null };
+            const intent = options.captureIntent(request, actor, true);
+            if (intent.storage.solarSystemId !== tracked.solarSystemId ||
+                (linking && (!isDetachedNetworkBinding(intent.storage) ||
+                  intent.expectedRevision !== tracked.networkBindingRevision))) return false;
+            await confirmCurrentTopology(context, intent);
+            actor.reauthenticate();
+            options.assertIntentCurrent(intent, true);
+            return bindingActorSystemID(actor) === intent.storage.solarSystemId;
+          } catch { /* An unavailable endpoint cannot establish native eligibility. */ }
+        }
+        return false;
+      });
     },
     status(actor: StorageNetworkBindingActor, operationID: string) {
       return withActor(actor, async context => {
@@ -477,7 +515,7 @@ export function createStorageNetworkBindingRuntime(options: {
 }
 
 type Runtime = ReturnType<typeof createStorageNetworkBindingRuntime>;
-type Route = Exclude<keyof Runtime, "hasPrepared" | "isFenced" | "reconcileSponsored" | "reconcileSponsoredFailure">;
+type Route = Exclude<keyof Runtime, "hasPrepared" | "isFenced" | "nativeCandidate" | "reconcileSponsored" | "reconcileSponsoredFailure">;
 let active: Runtime | null = null;
 
 export function registerStorageNetworkBindingRuntime(runtime: Runtime) {
@@ -487,6 +525,13 @@ export function registerStorageNetworkBindingRuntime(runtime: Runtime) {
 
 export function isStorageNetworkBindingFenced(itemID: number): boolean {
   return active?.isFenced(itemID) ?? false;
+}
+
+export async function getNativeAssemblyPowerBindingCandidate(
+  actor: StorageNetworkBindingReader, assemblyID: number, action: NativePowerBindingAction,
+) {
+  try { return await active?.nativeCandidate(actor, assemblyID, action) === true; }
+  catch { return false; }
 }
 
 export async function callStorageNetworkBinding<M extends Route>(method: M, ...args: Parameters<Runtime[M]>) {

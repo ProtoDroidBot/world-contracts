@@ -32,6 +32,7 @@ const TYPE_TRANSPONDER = 95988;
 const TYPE_BEACON = 96039;
 const TYPE_FUEL_BAY = 95324;
 const TYPE_CAPACITOR = 95325;
+const TYPE_HULL_REPAIRER = 95316;
 const TYPE_CUTTING_LASER = 95317;
 const TYPE_RECYCLED_MINING_LENS = 83463;
 const TYPE_SYNTHETIC_MINING_LENS = 95639;
@@ -835,6 +836,53 @@ test("ship-wide Creation power state refreshes the live entity", (t) => {
     assert.equal(creationRuntime.getCreationDogmaContext(itemStore.findItemById(ship.itemID), OWNER_ID).data.moduleItems.every((item) => item.moduleState.online === false), true);
     assert.notEqual(service.Handle_set_power_state([ship.itemID, false], session), false);
     assert.equal(refreshCalls.length, 2);
+});
+test("repeated Set Online resyncs the Hull Repairer's effective power state", (t) => {
+    t.mock.property(serverConfig, "clientBuild", 3712181);
+    t.mock.property(serverConfig, "clientCompatibilityProfile", "frontier");
+    const fixture = buildCreationChargeFixture();
+    const shipID = fixture.ship.itemID;
+    t.after(() => itemStore.removeInventoryItem(shipID, { removeContents: true }));
+    fixture.session.clientBuild = 3712181;
+    fixture.session._space.shipID = shipID;
+    const module = addCreationModuleToFixture(fixture, TYPE_HULL_REPAIRER);
+    const enhancedVariant = { quantity: 1, properties: { 114: 324 }, optionalProduction: true };
+    const seeded = itemStore.updateInventoryItem(module.itemID, (item) => ({
+        ...item,
+        moduleState: { ...item.moduleState, online: true },
+        chemistryVariant: enhancedVariant,
+    }));
+    assert.equal(seeded.success, true, seeded.errorMsg);
+    const time = fixture.session._space.simFileTime;
+    const isOnlineAttributeID = liveFittingState.getAttributeIDByNames("isOnline") || 2;
+    function assertResync(effectiveOnline) {
+        fixture.notifications.length = 0;
+        const response = fixture.service.Handle_activate_ability([shipID, module.itemID, "online"], fixture.session, {});
+        assert.equal(unwrapMarshalValue(response).server_time, time);
+        const events = fixture.notifications.filter((notification) => notification.name === "OnMultiEvent");
+        assert.equal(events.length, 1);
+        assert.equal(events[0].idType, "clientID");
+        const [[attribute, attributeTime], [effect, effectTime]] = unwrapMarshalValue(events[0].payload)[0];
+        assert.equal(events[0].payload[0].items.length, 2);
+        assert.deepEqual(attribute, [
+            "OnModuleAttributeChange", OWNER_ID, module.itemID, isOnlineAttributeID,
+            time, effectiveOnline, effectiveOnline, time,
+        ]);
+        assert.deepEqual(effect.slice(0, 7), [
+            "OnGodmaShipEffect", module.itemID, 16, time, effectiveOnline, effectiveOnline,
+            [module.itemID, OWNER_ID, shipID, null, null, [], 16, null],
+        ]);
+        assert.equal(attributeTime, time);
+        assert.equal(effectTime, time);
+        assert.ok(!fixture.notifications.some((notification) => notification.name === "OnCreationChanged"));
+        const persisted = itemStore.findItemById(module.itemID);
+        assert.equal(persisted.moduleState.online, true);
+        assert.deepEqual(persisted.chemistryVariant, enhancedVariant);
+    }
+    assertResync(1);
+    assertResync(1);
+    assert.notEqual(fixture.service.Handle_set_power_state([shipID, true], fixture.session), false);
+    assertResync(0);
 });
 test("Creation industry modules cannot be removed while their job is active", () => {
     const shipGrant = itemStore.grantItemToCharacterLocation(OWNER_ID, 64000001, itemStore.ITEM_FLAGS.HANGAR, 95276, 1, { individualItems: true, singleton: 1 });

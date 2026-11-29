@@ -156,6 +156,21 @@ function diagnostic(code, nodeID = null, params: Record<string, any> = {}) {
   return { code, nodeID, severity: "blocker", params };
 }
 
+function resolveTemplatePlacementMode(assemblyTypeID, placementMode) {
+  if (PLACEMENT_MODES.has(placementMode) && deployment.usesNetworkNodePlacementMode(assemblyTypeID)) {
+    return "auto";
+  }
+  if (placementMode === "constructionSite" &&
+      deployment.isConstructionDepotExemptAssemblyType(assemblyTypeID)) {
+    return "directAssembly";
+  }
+  if (placementMode === "directAssembly" &&
+      deployment.isLegacyDirectAssemblyNowSiteBacked(assemblyTypeID)) {
+    return "constructionSite";
+  }
+  return placementMode;
+}
+
 function normalizeConstructionTemplate(input) {
   const name = String(input && input.name || "").trim().slice(0, CONSTRUCTION_TEMPLATE_NAME_LIMIT);
   const description = String(input && input.description || "")
@@ -208,10 +223,7 @@ function normalizeConstructionTemplate(input) {
     if (!placementMode || !PLACEMENT_MODES.has(placementMode)) {
       diagnostics.push(diagnostic("CONSTRUCTION_TEMPLATE_PLACEMENT_MODE_INVALID", nodeID));
     }
-    if (placementMode === "constructionSite" &&
-        deployment.isConstructionDepotExemptAssemblyType(assemblyTypeID)) {
-      placementMode = "directAssembly";
-    }
+    placementMode = resolveTemplatePlacementMode(assemblyTypeID, placementMode);
     if (placementMode === "directAssembly" &&
         !deployment.isConstructionDepotExemptAssemblyType(assemblyTypeID)) {
       diagnostics.push(diagnostic("DIRECT_ASSEMBLY_PORTABLE_ONLY", nodeID, { assemblyTypeID }));
@@ -370,6 +382,7 @@ function compileNodePlacement(node, anchor) {
   const relative = rotateVector(node.relativePosition, anchor.rotation);
   return {
     ...cloneValue(node),
+    placementMode: resolveTemplatePlacementMode(node.assemblyTypeID, node.placementMode),
     position: {
       x: anchor.position.x + relative.x,
       y: anchor.position.y + relative.y,
@@ -457,15 +470,25 @@ function previewConstructionTemplate(session, templateID, rawAnchor, options: Re
   const diagnostics: any[] = [];
   const virtualNetworkAnchors = compiledNodes
     .filter((node) => node.assemblyTypeID === NETWORK_NODE_TYPE_ID)
-    .map((node, index) => ({ itemID: -(index + 1), position: node.position }));
+    .map((node, index) => ({ itemID: -(index + 1), nodeID: node.nodeID, position: node.position }));
+  const dependenciesByNodeID = new Map<string, Set<string>>();
   let availableSiteSlots = deployment.getConstructionSiteCapacity(toInt(principal.id, 0)).available;
   for (const node of compiledNodes) {
+    const dependencies = new Set<string>(node.dependsOn);
+    for (const dependency of node.dependsOn) {
+      for (const inherited of dependenciesByNodeID.get(dependency) || []) dependencies.add(inherited);
+    }
+    dependenciesByNodeID.set(node.nodeID, dependencies);
+    const usesNetworkNodeMode = deployment.usesNetworkNodePlacementMode(node.assemblyTypeID);
+    const additionalNetworkNodeAnchors = usesNetworkNodeMode
+      ? virtualNetworkAnchors.filter((anchor) => dependencies.has(anchor.nodeID))
+      : virtualNetworkAnchors;
     const placement = deployment.previewDeployablePlacement(
       session,
       node.assemblyTypeID,
       node.position,
       node.rotation,
-      { additionalNetworkNodeAnchors: virtualNetworkAnchors },
+      { additionalNetworkNodeAnchors, positionFrame: usesNetworkNodeMode ? "world" : undefined },
     );
     if (!placement.success) {
       diagnostics.push(diagnostic(placement.errorMsg, node.nodeID, placement.data || {}));
@@ -476,11 +499,10 @@ function previewConstructionTemplate(session, templateID, rawAnchor, options: Re
     node.resolvedPlacementMode = placement.data.directPlacement
       ? "directAssembly"
       : "constructionSite";
-    const requestedPlacementMode = deployment.isConstructionDepotExemptAssemblyType(
+    const requestedPlacementMode = resolveTemplatePlacementMode(
       node.assemblyTypeID,
-    ) && node.placementMode !== "auto"
-      ? "directAssembly"
-      : node.placementMode;
+      node.placementMode,
+    );
     if (requestedPlacementMode !== "auto" &&
         requestedPlacementMode !== node.resolvedPlacementMode) {
       diagnostics.push(diagnostic("CONSTRUCTION_TEMPLATE_PLACEMENT_MODE_MISMATCH", node.nodeID, {
@@ -829,11 +851,14 @@ function advancePlayerConstructionPlan(session, planID) {
       continue;
     }
 
+    const usesNetworkNodeMode = deployment.usesNetworkNodePlacementMode(node.assemblyTypeID);
+    const placementOptions = usesNetworkNodeMode ? { positionFrame: "world" } : {};
     const preview = deployment.previewDeployablePlacement(
       session,
       node.assemblyTypeID,
       node.position,
       node.rotation,
+      placementOptions,
     );
     if (!preview.success) {
       state.status = preview.errorMsg === "DEPLOYMENT_TOO_FAR"
@@ -843,11 +868,10 @@ function advancePlayerConstructionPlan(session, planID) {
       continue;
     }
     const resolvedMode = preview.data.directPlacement ? "directAssembly" : "constructionSite";
-    const requestedPlacementMode = deployment.isConstructionDepotExemptAssemblyType(
+    const requestedPlacementMode = resolveTemplatePlacementMode(
       node.assemblyTypeID,
-    ) && node.placementMode !== "auto"
-      ? "directAssembly"
-      : node.placementMode;
+      node.placementMode,
+    );
     if (requestedPlacementMode !== "auto" && requestedPlacementMode !== resolvedMode) {
       state.status = "blocked";
       state.errorMsg = "CONSTRUCTION_TEMPLATE_PLACEMENT_MODE_MISMATCH";
@@ -868,6 +892,7 @@ function advancePlayerConstructionPlan(session, planID) {
       node.assemblyTypeID,
       node.position,
       node.rotation,
+      placementOptions,
     );
     if (!placed.success) {
       state.status = placed.errorMsg === "TOO_MANY_CONSTRUCTION_SITES"

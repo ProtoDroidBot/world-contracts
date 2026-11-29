@@ -40,11 +40,13 @@ test("3712181 assembly jobs debit variant stocks atomically, survive reopen, and
   inventory.resetInventoryStoreForTests();
 
   let at = 1700000000000, capacity = 1e12, laneCount = 1;
+  let optionalInputModuleIDs: number[] = [];
   const completed = [], ready = [];
   const options = { repo, inventory, catalog, now: () => at, timers: false,
     resolveAccess(session, facilityID) {
       assert.equal(facilityID, install);
       return { characterID: session.characterID, facilityID, facilityTypeID: 87119, locationID: ship, shipID: ship, laneCount,
+        optionalInputModuleIDs,
         canReadItem: item => item.ownerID === session.characterID && item.locationID === ship && item.flagID === 5,
         sourceLocationIDs: [ship], sourceFlagIDs: [5], accessibleLocationIDs: [ship], getDestinationCapacity: () => capacity,
         validateDestination(id, flag) { if (id !== ship || flag !== 5) throw new Error("DigitalChemistryJobError_DestinationRefused"); } };
@@ -220,6 +222,11 @@ test("3712181 assembly jobs debit variant stocks atomically, survive reopen, and
   inventory.resetInventoryStoreForTests();
 
   const call = (method, args) => unwrapMarshalValue(service["Handle_" + method]([install, ...args], session));
+  assert.equal(call("list_optional_input_slots", [80, 2]), null);
+  assert.equal(call("list_optional_inputs", [80, 2]), null);
+  assert.throws(() => call("start_with_optional_inputs", [80, repairInputs, 1, silica, 2]), /SlotMismatch/);
+  const firstOptionalModule = 299971240, secondOptionalModule = 299971241;
+  optionalInputModuleIDs = [firstOptionalModule, secondOptionalModule];
   const listed = call("list_optional_inputs", [80, 2]);
   assert.deepEqual(listed.choices.map(choice => [choice.type_id, choice.items]), [
     [89259, [{ item_id: silica, quantity: 9 }]], [77801, [{ item_id: nickel, quantity: 5 }]],
@@ -243,6 +250,7 @@ test("3712181 assembly jobs debit variant stocks atomically, survive reopen, and
   assert.equal(inventory.findItemById(repairInputs[0][0]).stacksize, 4);
   assert.equal(inventory.findItemById(nickel).stacksize, 5);
 
+  optionalInputModuleIDs = [];
   const standard = call("start", [80, repairInputs, 1]);
   assert.equal(standard.frozen_plan.optional_input, undefined);
   assert.equal(inventory.findItemById(silica).stacksize, 9);
@@ -250,6 +258,7 @@ test("3712181 assembly jobs debit variant stocks atomically, survive reopen, and
   const standardDelivery = call("complete", [ship, 5]);
   assert.equal(inventory.findItemById(standardDelivery.minted_item_ids[0]).chemistryVariant.optionalProduction, undefined);
 
+  optionalInputModuleIDs = [firstOptionalModule, secondOptionalModule];
   const enhanced = call("start_with_optional_inputs", [80, repairInputs, 3, silica, 2]);
   assert.deepEqual(enhanced.frozen_plan.optional_input, modified.optional_input);
   assert.equal(enhanced.optionalProduction, undefined);
@@ -289,6 +298,91 @@ test("3712181 assembly jobs debit variant stocks atomically, survive reopen, and
   assert.equal(laser.chemistryVariant.optionalProduction, true);
   assert.equal(lens.typeID, 83463);
   assert.deepEqual(lens.chemistryVariant, { quantity: 1, properties: laserJob.frozen_plan.outputs[1].properties });
+
+  const variantID = 299971242, variantType = 96713;
+  const variantProperties = { ...catalog.defaultProperties[variantType], 4: 8200 };
+  stock.write("items", "/" + variantID, inventory.buildInventoryItem({
+    itemID: variantID, typeID: variantType, ownerID: actor, locationID: ship, flagID: 5, singleton: 1,
+    chemistryVariant: { quantity: 1.1234, properties: variantProperties },
+  }));
+  const batchInputs = Object.fromEntries(catalog.recipes.find(recipe => recipe.recipe_id === 80).inputs.map(input => {
+    const itemID = 299971243 + input.index;
+    seed(itemID, input.typeID, input.quantity * 2 + 3, ship);
+    return [input.index, [itemID]];
+  }));
+  database.flushAllSync();
+  inventory.resetInventoryStoreForTests();
+  const sharedStack = batchInputs[3][0];
+  const slots = [
+    { module_item_id: firstOptionalModule, item_id: sharedStack, quantity: 2 },
+    { module_item_id: secondOptionalModule, item_id: variantID, quantity: 0.5002 },
+  ];
+  const configured = call("list_optional_input_slots", [80, 2]);
+  assert.deepEqual(configured.slots, slots.map(({ module_item_id }) => ({ module_item_id })));
+  assert.deepEqual(configured.items.find(row => row.item_id === variantID),
+    { item_id: variantID, type_id: variantType, quantity: 1.1234, quantity_kind: "continuous" });
+  const batchArgs = [80, batchInputs, 2];
+  const unmodified = call("preview", [...batchArgs, 2]);
+  assert.deepEqual(call("preview_with_optional_input_slots", [...batchArgs, [], 2]), unmodified);
+  const enhancedBatch = call("preview_with_optional_input_slots", [...batchArgs, slots, 2]);
+  assert.deepEqual(enhancedBatch.optional_inputs, [
+    { ...slots[0], type_id: 98214, quantity_kind: "discrete" },
+    { ...slots[1], type_id: variantType, quantity_kind: "continuous" },
+  ]);
+  assert.ok(enhancedBatch.optional_stats[0].value > 300);
+  assert.equal(enhancedBatch.outputs[0].properties[114], enhancedBatch.optional_stats[0].value);
+  assert.throws(() => call("start_with_optional_input_slots", [...batchArgs, [{ ...slots[0], quantity: 4 }], 2]), /NotEnoughMaterial/);
+  assert.throws(() => call("start_with_optional_input_slots", [...batchArgs, [slots[0], slots[0]], 2]), /SlotMismatch/);
+  assert.throws(() => call("start_with_optional_input_slots", [...batchArgs, [{ ...slots[1], quantity: 0.12345 }], 2]), /NotEnoughMaterial/);
+  optionalInputModuleIDs = [firstOptionalModule];
+  assert.throws(() => call("start_with_optional_input_slots", [...batchArgs, slots, 2]), /SlotMismatch/);
+  assert.equal(inventory.findItemById(sharedStack).stacksize, 3421);
+  assert.equal(inventory.findItemById(variantID).chemistryVariant.quantity, 1.1234);
+  optionalInputModuleIDs = [firstOptionalModule, secondOptionalModule];
+  const paidBatch = call("start_with_optional_input_slots", [...batchArgs, slots, 2]);
+  assert.deepEqual(paidBatch.frozen_plan, enhancedBatch);
+  assert.equal(inventory.findItemById(sharedStack).chemistryVariant.quantity, 1);
+  assert.equal(inventory.findItemById(variantID).chemistryVariant.quantity, 0.6232);
+  optionalInputModuleIDs = [];
+  const resumedBatch = createDigitalChemistry3712181Runtime(options).forFacility(session, install, null, 2);
+  assert.deepEqual(resumedBatch.getFacilityJob().frozen_plan, enhancedBatch);
+  assert.equal(resumedBatch.discontinue().runs_produced, 1);
+  at += paidBatch.run_seconds * 1000;
+  const deliveredBatch = resumedBatch.complete(ship, 5);
+  assert.deepEqual(inventory.findItemById(deliveredBatch.refunded_item_ids[`optional:${variantID}`]).chemistryVariant,
+    { quantity: 0.2501, properties: variantProperties });
+  const sharedRefund = inventory.findItemById(deliveredBatch.refunded_item_ids[`optional:${sharedStack}`]);
+  assert.deepEqual([sharedRefund.typeID, sharedRefund.stacksize, sharedRefund.singleton], [98214, 1, 0]);
+  const enhancedItem = inventory.findItemById(deliveredBatch.minted_item_ids[0]);
+  assert.equal(enhancedItem.chemistryVariant.optionalProduction, true);
+  assert.equal(enhancedItem.chemistryVariant.properties[114], enhancedBatch.optional_stats[0].value);
+
+  const silicaSingleton = 299971247;
+  seed(silicaSingleton, 89259, 1, ship, 1);
+  const nextLaserInputs = Object.fromEntries(catalog.recipes.find(recipe => recipe.recipe_id === 82).inputs.map(input => {
+    const itemID = 299971248 + input.index;
+    seed(itemID, input.typeID, input.quantity, ship);
+    return [input.index, [itemID]];
+  }));
+  database.flushAllSync();
+  inventory.resetInventoryStoreForTests();
+  optionalInputModuleIDs = [firstOptionalModule];
+  assert.deepEqual(call("list_optional_input_slots", [82, 2]).items.find(row => row.item_id === silicaSingleton),
+    { item_id: silicaSingleton, type_id: 89259, quantity: 1, quantity_kind: "discrete" });
+  const laserArgs = [82, nextLaserInputs, 1];
+  const laserSlots = [{ module_item_id: firstOptionalModule, item_id: silicaSingleton, quantity: 1 }];
+  const standardLaser = call("preview", [...laserArgs, 2]);
+  const optionalLaser = call("preview_with_optional_input_slots", [...laserArgs, laserSlots, 2]);
+  assert.ok(optionalLaser.optional_stats[0].value > 13);
+  assert.deepEqual(optionalLaser.outputs[1], standardLaser.outputs[1]);
+  const paidLaser = call("start_with_optional_input_slots", [...laserArgs, laserSlots, 2]);
+  assert.equal(inventory.findItemById(silicaSingleton), null);
+  assert.deepEqual(paidLaser.frozen_plan, optionalLaser);
+  at += paidLaser.run_seconds * 1000;
+  const deliveredLaser = call("complete", [ship, 5, 2]);
+  assert.equal(inventory.findItemById(deliveredLaser.minted_item_ids[0]).chemistryVariant.properties[183],
+    optionalLaser.optional_stats[0].value);
+  assert.equal(inventory.findItemById(deliveredLaser.minted_item_ids[1]).chemistryVariant.optionalProduction, undefined);
 });
 
 test("paid retail standard and Emergency module jobs deliver their frozen outputs after catalog expansion", t => {
