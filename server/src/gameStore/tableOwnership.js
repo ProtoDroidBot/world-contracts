@@ -291,6 +291,10 @@ define(["smartAssemblyConstructionTemplates", "smartAssemblyDeploymentPlans"], {
     tier: TIERS.RUNTIME, domain: "service:frontier", confidence: CONFIDENCE.SCANNER,
     note: "Owned by services/frontier/smartAssemblyConstructionTemplateStore.js. Player-owned records participate in character deletion and transfer; NPC/faction principals remain server-owned.",
 });
+define(["smartAssemblyRetirements"], {
+    tier: TIERS.RUNTIME, domain: "service:frontier", confidence: CONFIDENCE.SCANNER,
+    note: "Server-owned receipts for combat destruction and Sui retirement of released assemblies.",
+});
 // ── Static · read-only SDE / reference data ──────────────────────────
 define([
     "agentAuthority", "asteroidBelts", "asteroidFieldStyles", "asteroidTypesBySolarSystemID",

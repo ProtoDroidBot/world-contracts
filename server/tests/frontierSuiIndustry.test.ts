@@ -124,7 +124,7 @@ function chainFixture(industryPackageId?: string, industryTypeOrigin?: string, i
   const world = { packageId: address(80), objectRegistryId: address(81), adminAclId: address(82), energyConfigId: address(83), fuelConfigId: address(84) };
   const current = { facility: facility(), fields: null as any, productionField: null as any,
     laneProductionField: null as any, laneStateField: null as any,
-    executions: [] as any[], apply: true, checks: 0, online: true };
+    executions: [] as any[], apply: true, checks: 0, online: true, released: false };
   const assembly: any = { itemId: "5000000001", kind: "assembly", typeId: 87119, ownerId: 140001, solarSystemId: 30002479 };
   const assemblyID = address(100);
   const industryId = deriveSuiIndustryId(
@@ -164,7 +164,10 @@ function chainFixture(industryPackageId?: string, industryTypeOrigin?: string, i
       } };
     },
   };
-  const chain = { deriveId: () => assemblyID, readAssembly: async () => ({ online: current.online }) };
+  const chain = { deriveId: () => assemblyID, async readAssembly() {
+    if (current.released) throw new Error("Cannot read released Assembly through the anchored status path");
+    return { online: current.online };
+  } };
   const adapter = () => createSuiIndustryChain({ client: objects as any, world, chain, tenant: "dev", industryPackageId, industryTypeOrigin, industryRegistryId, now: () => 1700000000000,
     assertSnapshotCurrent(expected) { current.checks++; assert.deepEqual(expected, current.facility, "stale snapshot"); },
     async execute(label, tx, ownerId, assertCurrent, gasPayerOwnerId) {
@@ -228,6 +231,56 @@ test("Smart Industry cannot recreate a missing sidecar whose derived ID is perma
     return { object: { objectId, json: { value: { "@variant": "Reserved" } } } };
   };
   await assert.rejects(f.adapter().sync(f.current.facility, f.assembly),
+    (error: any) => error.code === "CHAIN_ASSEMBLY_TOMBSTONE");
+  assert.equal(f.current.executions.length, 0);
+});
+
+test("released Assembly retirement checks Industry custody without modifying or anchoring its companion", async () => {
+  const f = chainFixture();
+  f.current.facility = buildSuiIndustrySnapshot(source().slice(0, 1)).facilities[0];
+  const industry = f.adapter();
+  await industry.sync(f.current.facility, f.assembly);
+  f.current.released = true;
+  const clearLanes = structuredClone(f.current.laneStateField);
+  const lane = (index: number) => f.current.laneStateField.value.fields.lanes[index].fields;
+  await industry.assertRetirementCustodyClear(f.assembly);
+
+  const rootInputs = [{ type_id: "95345", quantity: "1" }];
+  f.current.fields.snapshot.fields.inputs = rootInputs;
+  lane(0).snapshot.fields.inputs = rootInputs;
+  await assert.rejects(industry.assertRetirementCustodyClear(f.assembly), /input or output custody/);
+  f.current.fields.snapshot.fields.inputs = [];
+  f.current.laneStateField = structuredClone(clearLanes);
+
+  lane(1).snapshot.fields.outputs = [{ type_id: "83463", quantity: "1" }];
+  await assert.rejects(industry.assertRetirementCustodyClear(f.assembly), /input or output custody/);
+  f.current.laneStateField = structuredClone(clearLanes);
+
+  lane(1).snapshot.fields.blueprint_id = "1007";
+  lane(1).production.fields = { ...running(), state: 1, stop_reason: "" };
+  await assert.rejects(industry.assertRetirementCustodyClear(f.assembly), /unfinished production/);
+  f.current.laneStateField = structuredClone(clearLanes);
+
+  lane(1).snapshot.fields.owner_id = "140002";
+  await assert.rejects(industry.assertRetirementCustodyClear(f.assembly), /does not match the Assembly owner and system/);
+  f.current.laneStateField = structuredClone(clearLanes);
+  f.current.laneStateField.value.fields.revision = "2";
+  await assert.rejects(industry.assertRetirementCustodyClear(f.assembly), /lane state revision changed/);
+  f.current.laneStateField = null;
+  await assert.rejects(industry.assertRetirementCustodyClear(f.assembly), /requires authoritative lane snapshots/);
+  assert.equal(f.current.executions.length, 1, "only the initial fixture sync may write on chain");
+});
+
+test("released Assembly retirement requires an unclaimed registry proof when its Industry companion is absent", async () => {
+  const f = chainFixture();
+  f.current.released = true;
+  await f.adapter().assertRetirementCustodyClear(f.assembly);
+  const industryId = deriveSuiIndustryId(f.world, f.assemblyID);
+  f.objects.getObject = async ({ objectId }: any) => {
+    if (objectId === industryId) throw new ObjectError("NOT_FOUND", "Object not found", { reason: "notFound", objectId });
+    return { object: { objectId, json: { value: { "@variant": "Reserved" } } } };
+  };
+  await assert.rejects(f.adapter().assertRetirementCustodyClear(f.assembly),
     (error: any) => error.code === "CHAIN_ASSEMBLY_TOMBSTONE");
   assert.equal(f.current.executions.length, 0);
 });

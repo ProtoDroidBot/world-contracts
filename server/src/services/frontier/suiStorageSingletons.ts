@@ -5,7 +5,7 @@ import { bcs } from "@mysten/sui/bcs";
 import type { SuiGrpcClient } from "@mysten/sui/grpc";
 import { Transaction, type TransactionArgument, type TransactionObjectArgument } from "@mysten/sui/transactions";
 import { deriveObjectID, normalizeSuiAddress, normalizeStructTag } from "@mysten/sui/utils";
-import { readAssemblyMoveObject, readAssemblyDynamicField } from "./suiAssemblyGrpc";
+import { assertUnclaimedAssemblyObject, readAssemblyMoveObject, readAssemblyDynamicField } from "./suiAssemblyGrpc";
 import { suiAssemblyFields, suiAssemblyOption } from "./suiAssemblyChain";
 
 type World = { chainId: string; packageId: string; objectRegistryId: string;
@@ -616,6 +616,14 @@ export function createSuiStorageSingletons({ client, deployment: d, adminAddress
     }
   }
 
-  return { sync, hasChanges, readStatus,
+  async function assertRetirementCustodyClear(assembly: StorageSingletonAssembly) {
+    const companion = await readCompanion(assembly);
+    if (!companion) return assertUnclaimedAssemblyObject(client, d.objectRegistry, deriveStorageSingletonEntityID(d, assembly.itemId));
+    if ([...companion.partitions.values()].some(partition => partition.singletons.size > 0)) {
+      throw new Error("Modular storage still contains singleton assets");
+    }
+  }
+
+  return { sync, hasChanges, readStatus, assertRetirementCustodyClear,
     isReady(storageID: number, characterID: number) { return ready.get(String(storageID))?.has(characterID) === true; } };
 }

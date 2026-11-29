@@ -398,12 +398,13 @@ function writeItems(data, options = {}) {
     }
     return false;
 }
-function commitStagedInventoryRows(items, changes) {
+function commitStagedInventoryRows(items, changes, additionalRows = []) {
     if (!restorePendingLogisticsRollback()) {
         return { success: false, errorMsg: "PERSISTENCE_FLUSH_ERROR" };
     }
     const itemIDs = new Set(changes.map(change => String(change.removed ? change.previousData.itemID : change.item.itemID)));
-    const commit = repo.commitAtomicRowWrites([...itemIDs].map(id => repo.prepareAtomicRowWrite(ITEMS_TABLE, id, items[id])));
+    const itemRows = [...itemIDs].map(id => repo.prepareAtomicRowWrite(ITEMS_TABLE, id, items[id]));
+    const commit = repo.commitAtomicRowWrites([...itemRows, ...additionalRows]);
     if (commit.success)
         useLogisticsRollbackSnapshot(repo.read(ITEMS_TABLE, "/").data);
     return commit;
@@ -2966,8 +2967,8 @@ function removeInventoryItem(itemId, options = {}) {
             errorMsg: "ITEM_NOT_FOUND",
         };
     }
-    const items = options.durable === true ? { ...readItems() } : readItems();
-    const rootItem = normalizeInventoryItem(items[String(numericItemId)]);
+    const currentItems = readItems();
+    const rootItem = normalizeInventoryItem(currentItems[String(numericItemId)]);
     if (!rootItem) {
         return {
             success: false,
@@ -2975,6 +2976,10 @@ function removeInventoryItem(itemId, options = {}) {
         };
     }
     const removeContents = options.removeContents !== false;
+    const retirementRow = removeContents && options.destroyAssemblyContents === true
+        ? require("../frontier/smartAssemblyRetirementStore").prepareReleasedAssemblyDestruction(rootItem) : null;
+    const durable = options.durable === true || Boolean(retirementRow);
+    const items = durable ? { ...currentItems } : currentItems;
     if ((isChemistryHardpointAttachment(rootItem) && options.chemistryHardpointDeathDisposition !== true) ||
         (!removeContents && (hasChemistryHardpointChildren(items, rootItem) || hasShipChemistryHardpoints(items, rootItem)))) {
         return { success: false, errorMsg: CHEMISTRY_HARDPOINT_RESERVED };
@@ -3026,8 +3031,8 @@ function removeInventoryItem(itemId, options = {}) {
         removedItems.push(cloneValue(currentItem));
         removedIDs.push(removalID);
     }
-    if (options.durable === true) {
-        const commit = commitStagedInventoryRows(items, changes);
+    if (durable) {
+        const commit = commitStagedInventoryRows(items, changes, retirementRow ? [retirementRow] : []);
         if (!commit.success)
             return commit;
     }

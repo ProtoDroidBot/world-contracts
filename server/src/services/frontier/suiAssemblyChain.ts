@@ -870,6 +870,154 @@ export function createSuiAssemblyChain(options: SuiAssemblyChainOptions) {
       () => { assertAnchored(); assertPowerBudget(); if (assembly.kind === "network_node") options.assertFuelSnapshotCurrent?.(assembly); });
   }
 
+  async function retireReleasedAssembly(
+    assembly: AssemblySnapshot,
+    expectedReleasedRevision: number,
+    retirementPackageID: string,
+    assertStillDestroyed: () => void,
+  ): Promise<"retired" | "never-created"> {
+    const { relocation, locationRegistryId } = world;
+    if (!relocation || !locationRegistryId || !/^0x[0-9a-f]{1,64}$/i.test(retirementPackageID) ||
+        BigInt(retirementPackageID) === 0n) {
+      throw new Error(`Assembly ${assembly.itemId} has no configured released retirement deployment`);
+    }
+    if (!Number.isSafeInteger(expectedReleasedRevision) || expectedReleasedRevision < 0) {
+      throw new Error(`Assembly ${assembly.itemId} has an invalid released retirement revision`);
+    }
+    const id = deriveId(assembly.itemId);
+    const packageID = normalizeSuiAddress(retirementPackageID);
+    const markerName = { type: "vector<u8>", bcs: bcs.vector(bcs.u8()).serialize([
+      ...Buffer.from("evejs:assembly-retirement:v1"), ...Buffer.from(normalizeSuiAddress(id).slice(2), "hex"),
+    ]).toBytes() };
+
+    async function hasRetirementProof() {
+      const marker = await readAssemblyDynamicField(client, locationRegistryId, markerName, true);
+      if (!marker) return false;
+      if (expectedReleasedRevision === 0 ||
+          localFuelInteger(marker.json.value, "Released retirement revision") !== expectedReleasedRevision) {
+        throw new Error(`Assembly ${assembly.itemId} has a different terminal retirement revision`);
+      }
+      return true;
+    }
+
+    assertStillDestroyed();
+    if (await hasRetirementProof()) {
+      assertStillDestroyed();
+      return "retired";
+    }
+    let state: SuiAssemblyChainObject | null;
+    try { state = await readObject(id, true); }
+    catch (error) {
+      if (error?.code !== "CHAIN_ASSEMBLY_TOMBSTONE") throw error;
+      // The index may expose the deletion before the LocationRegistry field.
+      if (!await hasRetirementProof()) throw new Error(`Assembly ${assembly.itemId} is missing without a released retirement proof`);
+      assertStillDestroyed();
+      return "retired";
+    }
+    if (!state) {
+      if (expectedReleasedRevision > 0) throw new Error(`Previously released assembly ${assembly.itemId} is missing without retirement proof`);
+      assertStillDestroyed();
+      return "never-created";
+    }
+
+    const marker = state.kind === "gate"
+      ? { released: Boolean(state.released), revision: state.travelRevision ?? 0 }
+      : await readRelocationMarker(id, `${relocation.typeOrigin}::location::RelocationKey`);
+    if (expectedReleasedRevision === 0 || !state.released || state.online || !marker?.released ||
+        marker.revision !== expectedReleasedRevision || !sameLocationHash(state.locationHash, transitLocationHash(id, expectedReleasedRevision))) {
+      throw new Error(`Assembly ${assembly.itemId} differs from its recorded released phase or revision`);
+    }
+    await assertAssemblyIdentity(assembly, state);
+    const cap = await readAssemblyMoveObject(client, state.ownerCapId);
+    if (!sameId(objectId(cap!.json.authorized_object_id), id) ||
+        !sameId(cap!.owner?.AddressOwner ?? cap!.owner?.ObjectOwner, deriveId(String(assembly.ownerId)))) {
+      throw new Error(`OwnerCap ${state.ownerCapId} no longer authorizes assembly ${assembly.itemId}`);
+    }
+    if (state.kind === "storage_unit" || state.kind === "gate" || state.kind === "turret") {
+      if (!Object.hasOwn(state.fields, "extension") || suiAssemblyOption(state.fields.extension) !== null) {
+        throw releasedRetirementBlocked(`Assembly ${assembly.itemId} has an active or unverified extension`);
+      }
+    }
+    if (state.kind === "storage_unit") {
+      if (!Array.isArray(state.fields.inventory_keys)) throw releasedRetirementBlocked(`Storage ${assembly.itemId} inventories are unverified`);
+      await assertStorageInventoriesEmpty(assembly.itemId, state, state.fields.inventory_keys);
+    }
+    if (state.kind === "network_node") {
+      const fuel = suiAssemblyFields(state.fields.fuel);
+      if (localFuelInteger(fuel?.quantity, "Network Node retirement fuel") !== 0) {
+        throw releasedRetirementBlocked(`Network Node ${assembly.itemId} still contains fuel; preserving custody`);
+      }
+      if (!Array.isArray(state.fields.connected_assembly_ids) || state.fields.connected_assembly_ids.length > 0) {
+        throw releasedRetirementBlocked(`Network Node ${assembly.itemId} still has, or may have, connected assemblies`);
+      }
+      if (hasActiveRetirementEnergy(state)) {
+        throw releasedRetirementBlocked(`Network Node ${assembly.itemId} still has active fuel or energy`);
+      }
+    }
+
+    const tx = new Transaction();
+    if (state.kind === "gate") {
+      if (!Object.hasOwn(state.fields, "linked_gate_id")) throw releasedRetirementBlocked(`Gate ${assembly.itemId} link is unverified`);
+      const linked = suiAssemblyOption(state.fields.linked_gate_id);
+      if (linked !== null) {
+        const linkedID = objectId(linked);
+        const other = linkedID && !sameId(linkedID, id) ? await readObject(linkedID, true) : null;
+        if (other?.kind !== "gate" || !sameId(objectId(suiAssemblyOption(other.fields.linked_gate_id)), id)) {
+          throw releasedRetirementBlocked(`Gate ${assembly.itemId} has an inconsistent chain link`);
+        }
+        tx.moveCall({ target: `${packageID}::gate::unlink_gates_by_admin`, arguments: [
+          tx.object(id), tx.object(other.id), tx.object(world.adminAclId),
+        ] });
+      }
+    }
+
+    const args = [tx.object(id)];
+    if (state.networkNodeId && state.kind !== "network_node") {
+      const node = await readObject(state.networkNodeId, true);
+      const dependents = node?.fields.connected_assembly_ids;
+      if (node?.kind !== "network_node" || !Array.isArray(dependents) ||
+          !dependents.some(dependent => sameId(objectId(dependent), id))) {
+        throw releasedRetirementBlocked(`Assembly ${assembly.itemId} bound Network Node membership is unverified`);
+      }
+      if (node.released && hasActiveRetirementEnergy(node)) {
+        throw releasedRetirementBlocked(`Assembly ${assembly.itemId} is attached to a released Network Node with active fuel or energy`);
+      }
+      args.push(tx.object(node.id));
+    }
+    const variant = args.length === 2 ? "retire_released_with_node" : "retire_released";
+    tx.moveCall({ target: `${packageID}::${state.kind}::${variant}`, arguments: [
+      ...args, tx.object(locationRegistryId), tx.object(world.adminAclId), tx.pure.u64(expectedReleasedRevision),
+    ] });
+    assertStillDestroyed();
+    await execute(`assembly:${assembly.itemId}:retire-released:${expectedReleasedRevision}`, tx, undefined, assertStillDestroyed, assembly.ownerId);
+    if (!await hasRetirementProof()) throw new Error(`Assembly ${assembly.itemId} released retirement is not yet confirmed`);
+    assertStillDestroyed();
+    return "retired";
+  }
+
+  function releasedRetirementBlocked(message: string) {
+    return Object.assign(new Error(message), { code: "CHAIN_ASSEMBLY_RETIREMENT_BLOCKED" });
+  }
+
+  function hasActiveRetirementEnergy(state: SuiAssemblyChainObject) {
+    const fuel = suiAssemblyFields(state.fields.fuel);
+    const energy = suiAssemblyFields(state.fields.energy_source);
+    return fuel?.is_burning !== false || localFuelInteger(energy?.current_energy_production, "Retirement energy production") !== 0 ||
+      localFuelInteger(energy?.total_reserved_energy, "Retirement energy reservations") !== 0;
+  }
+
+  async function assertStorageInventoriesEmpty(itemId: string, state: SuiAssemblyChainObject, inventoryKeys: unknown[]) {
+    for (const keyValue of inventoryKeys) {
+      const key = objectId(keyValue);
+      if (!key) throw new Error(`Storage ${itemId} contains an invalid inventory key`);
+      const inventory = await readInventory(state.id, key);
+      const items = suiAssemblyFields(inventory.items)?.contents;
+      if (!Array.isArray(items) || items.length !== 0 || BigInt(inventory.used_capacity) !== 0n) {
+        throw releasedRetirementBlocked(`Storage ${itemId} contains chain inventory; refusing destructive removal`);
+      }
+    }
+  }
+
   /** Only call for a previously confirmed mirror which has disappeared locally. */
   async function removeAssembly(assembly: AssemblySnapshot): Promise<void> {
     const assertAnchored = () => options.assertAssemblyAnchored?.(assembly, true);
@@ -888,15 +1036,7 @@ export function createSuiAssemblyChain(options: SuiAssemblyChainOptions) {
       throw new Error(`Gate ${assembly.itemId} must be unlinked before removal`);
     }
     if (state.kind === "storage_unit") {
-      for (const keyValue of state.fields.inventory_keys ?? []) {
-        const key = objectId(keyValue);
-        if (!key) throw new Error(`Storage ${assembly.itemId} contains an invalid inventory key`);
-        const inventory = await readInventory(state.id, key);
-        const items = suiAssemblyFields(inventory.items)?.contents;
-        if (!Array.isArray(items) || items.length !== 0 || BigInt(inventory.used_capacity) !== 0n) {
-          throw new Error(`Storage ${assembly.itemId} contains chain inventory; refusing destructive removal`);
-        }
-      }
+      await assertStorageInventoriesEmpty(assembly.itemId, state, state.fields.inventory_keys ?? []);
     }
     if (state.kind === "network_node") {
       if (BigInt(suiAssemblyFields(state.fields.fuel).quantity) !== 0n) {
@@ -926,7 +1066,7 @@ export function createSuiAssemblyChain(options: SuiAssemblyChainOptions) {
     await execute(`assembly:${assembly.itemId}:unanchor`, tx, undefined, assertAnchored, assembly.ownerId);
   }
 
-  return { deriveId, readAssembly, readObject, relocateAssembly, ensureAssembly, syncMetadata, configureFuelEfficiency, readEnergyRequirements,
+  return { deriveId, readAssembly, readObject, relocateAssembly, retireReleasedAssembly, ensureAssembly, syncMetadata, configureFuelEfficiency, readEnergyRequirements,
     readFuelState, readEnergyState, updateFuel, syncFuel, syncStatus, buildStatusTransaction, removeAssembly, withCaps };
 }
 export type SuiAssemblyChain = ReturnType<typeof createSuiAssemblyChain>;

@@ -9,6 +9,8 @@ import { normalizeStructTag, normalizeSuiAddress } from "@mysten/sui/utils";
 import { buildSuiAssemblySnapshot, type AssemblySnapshot, type SuiAssemblySnapshotInput } from "./suiAssemblySnapshot";
 import { createSuiAssemblyChain, suiAssemblyFields, suiAssemblyOption } from "./suiAssemblyChain";
 import { getAssemblyRelocationState, isAssemblyRelocationSuspended } from "./smartAssemblyRelocationState";
+import { acknowledgeReleasedAssemblyRetirement, getDestroyedReleasedAssembly,
+  listDestroyedReleasedAssemblies } from "./smartAssemblyRetirementStore";
 import { createSuiAssemblyContents } from "./suiAssemblyContents";
 import { createSuiStorageSingletons, readSuiStorageSingletonDeployment } from "./suiStorageSingletons";
 import { registerSuiStorageSingletonAvailability } from "./suiStorageSingletonState";
@@ -75,6 +77,7 @@ type RelocationDestinationResult = { success: true } | { success: false; errorMs
 type RelocationPosition = AssemblySnapshot["position"];
 type RelocationSupport = {
   deploymentKey: (typeID?: number) => string | null;
+  callPackageID: (typeID?: number) => string | null;
   supports: (typeID: number) => boolean;
   validateDestination: (itemID: number, position: RelocationPosition) => RelocationDestinationResult;
   requestSync: () => void;
@@ -83,6 +86,10 @@ let relocationSupport: RelocationSupport | null = null;
 
 export function getSuiAssemblyRelocationDeploymentKey(typeID?: number): string | null {
   return relocationSupport?.deploymentKey(typeID) ?? null;
+}
+
+export function getSuiAssemblyRelocationCallPackageID(typeID?: number): string | null {
+  return relocationSupport?.callPackageID(typeID) ?? null;
 }
 
 export function isSuiAssemblyRelocationSupported(typeID: number): boolean {
@@ -133,6 +140,7 @@ function readRelocationDeployment(env: NodeJS.ProcessEnv, synced: SuiWorldSyncCo
     .map(value => value.trim()).filter(value => /^[1-9]\d*$/.test(value))
     .map(Number).filter(Number.isSafeInteger));
   return { packageId, typeOrigin, typeIDs, localTravelTypeIDs: new Set(readLocalTravelRelocationTypes(synced)),
+    retirementPackageId: address("EVEJS_SUI_ASSEMBLY_RETIREMENT_PACKAGE_ID"),
     travelTypeOrigin: address("EVEJS_SUI_TRAVEL_RELOCATION_TYPE_ORIGIN", published?.travelTypeOrigin),
     gateRouteTypeOrigin: address("EVEJS_SUI_GATE_ROUTE_TYPE_ORIGIN", published?.gateRouteTypeOrigin),
     catapultTravelTypeOrigin: address("EVEJS_SUI_CATAPULT_ROUTE_TYPE_ORIGIN", published?.catapultTravelTypeOrigin) };
@@ -436,11 +444,83 @@ export async function refreshSuiAssemblyChainStates(
   }
 }
 
+export function createReleasedAssemblyRetirementRunner(options: {
+  packageID?: string;
+  currentRelocationDeploymentKey(typeID: number): string | null;
+  storageSingletons?: Pick<ReturnType<typeof createSuiStorageSingletons>, "assertRetirementCustodyClear"> | null;
+  industry?: { assertRetirementCustodyClear(assembly: AssemblySnapshot): Promise<void> };
+}) {
+  return {
+    list: listDestroyedReleasedAssemblies,
+    async retire(assembly: AssemblySnapshot, context) {
+      const itemID = Number(assembly.itemId);
+      const proof = getDestroyedReleasedAssembly(itemID);
+      if (!proof || proof.ownerID !== assembly.ownerId || proof.typeID !== assembly.typeId ||
+          proof.solarSystemID !== assembly.solarSystemId ||
+          proof.deploymentKey !== options.currentRelocationDeploymentKey(assembly.typeId)) {
+        throw new Error("Released destruction receipt does not match the tracked World assembly");
+      }
+      const inventory = require("../inventory/itemStore");
+      function assertStillDestroyed() {
+        const current = getDestroyedReleasedAssembly(itemID);
+        if (inventory.findItemById(itemID) || current?.destroyedAtMs !== proof.destroyedAtMs ||
+            current?.ownerID !== proof.ownerID || current?.typeID !== proof.typeID || current?.solarSystemID !== proof.solarSystemID ||
+            current?.relocationRevision !== proof.relocationRevision || current?.chainRevision !== proof.chainRevision ||
+            current?.deploymentKey !== proof.deploymentKey ||
+            options.currentRelocationDeploymentKey(assembly.typeId) !== proof.deploymentKey) {
+          throw new Error("Released destruction receipt changed before retirement");
+        }
+      }
+      assertStillDestroyed();
+      if (!proof.outcome) {
+        if (!options.packageID) throw new Error("The relocation retirement package is unavailable");
+        await context.assertCurrent();
+        if (assembly.kind === "storage_unit") {
+          if (!options.storageSingletons) throw new Error("Cannot verify modular storage custody");
+          await options.storageSingletons.assertRetirementCustodyClear({ ...assembly, status: 1, singletons: [] });
+        }
+        if (assembly.kind === "assembly" && require("./industryBlueprints").isIndustryFacilityType(assembly.typeId)) {
+          if (!options.industry) throw new Error("Cannot verify Smart Industry escrow");
+          await options.industry.assertRetirementCustodyClear(assembly);
+        }
+        const outcome = await context.chain.retireReleasedAssembly(assembly, proof.chainRevision, options.packageID,
+          assertStillDestroyed);
+        await context.assertCurrent();
+        assertStillDestroyed();
+        if ((outcome !== "retired" && !(outcome === "never-created" && proof.chainRevision === 0)) ||
+            !acknowledgeReleasedAssemblyRetirement(itemID, outcome)) {
+          throw new Error("Released assembly retirement could not be acknowledged");
+        }
+      }
+      const { state } = context;
+      const marker = state.relocationReleased?.[assembly.itemId];
+      const temporary = state.temporaryStatuses?.[assembly.itemId];
+      if (state.relocationReleased) delete state.relocationReleased[assembly.itemId];
+      if (state.temporaryStatuses) delete state.temporaryStatuses[assembly.itemId];
+      delete state.assemblies[assembly.itemId];
+      try { context.save(); }
+      catch (error) {
+        state.assemblies[assembly.itemId] = assembly;
+        if (marker !== undefined) state.relocationReleased[assembly.itemId] = marker;
+        if (temporary !== undefined) state.temporaryStatuses[assembly.itemId] = temporary;
+        throw error;
+      }
+    },
+  };
+}
+
 /** Mirror game contents while changing chain status only for explicit lifecycle requests. */
 export async function reconcileSuiAssemblies(snapshot: any, context: any, localItemIds: Set<string>) {
   await context.assertCurrent();
   await context.executor.recover();
   const failures = snapshot.errors.map((error: any) => error.message);
+  const destructionReceipts = new Map<string, { outcome?: string }>(
+    (context.relocationRetirements?.list() ?? []).map(receipt => [String(receipt.itemID), receipt]));
+  for (const [itemId, receipt] of destructionReceipts) {
+    if (!receipt.outcome && !context.state.assemblies[itemId]) {
+      failures.push(`Assembly ${itemId} has no tracked identity for relocation retirement`);
+    }
+  }
   const ready: any[] = [];
   const statusRequests = new Map<string, string | null>();
   const temporary = context.state.temporaryStatuses ??= {};
@@ -480,6 +560,7 @@ export async function reconcileSuiAssemblies(snapshot: any, context: any, localI
   };
   for (const assembly of snapshot.assemblies) {
     if (await attempt(assembly.itemId, async () => {
+      if (destructionReceipts.has(assembly.itemId)) throw new Error("Assembly identity has a destruction receipt");
       if (assembly.kind !== "network_node" && !isDetachedNetworkBinding(assembly) &&
           !ready.some(a => a.itemId === assembly.networkNodeId && a.kind === "network_node")) {
         throw new Error("Parent Network Node has not synchronized successfully");
@@ -506,7 +587,12 @@ export async function reconcileSuiAssemblies(snapshot: any, context: any, localI
   }
   const removed: any[] = [];
   const retirementNodes: any[] = [];
-  for (const assembly of Object.values<any>(context.state.assemblies).filter(a => !localItemIds.has(a.itemId))) {
+  for (const assembly of Object.values<AssemblySnapshot>(context.state.assemblies).filter(a => !localItemIds.has(a.itemId))
+    .sort((a, b) => Number(a.kind === "network_node") - Number(b.kind === "network_node"))) {
+    if (destructionReceipts.has(assembly.itemId)) {
+      await attempt(`retire released ${assembly.itemId}`, () => context.relocationRetirements.retire(assembly, context));
+      continue;
+    }
     if (assembly.networkNodeId && context.state.relocationReleased?.[assembly.networkNodeId]) continue;
     if (context.state.relocationReleased?.[assembly.itemId]) {
       failures.push(`Assembly ${assembly.itemId} disappeared while released and requires relocation-aware retirement`);
@@ -634,7 +720,8 @@ export async function reconcileSuiAssemblies(snapshot: any, context: any, localI
 /** Called once by the native Frontier server after its persistent store is loaded. */
 export async function reconcileSuiAssemblyRelocations(
   input: SuiAssemblySnapshotInput, context: {
-    state: { relocationReleased?: Record<string, string>; temporaryStatuses?: Record<string, number> };
+    state: { assemblies?: Record<string, AssemblySnapshot>; relocationReleased?: Record<string, string>;
+      temporaryStatuses?: Record<string, number> };
     save: () => void;
     chain: Pick<ReturnType<typeof createSuiAssemblyChain>, "relocateAssembly" | "deriveId">;
     executor: Pick<ReturnType<typeof createAssemblyTransactionExecutor>, "hasPending" | "getLastTransaction">;
@@ -692,6 +779,7 @@ export async function reconcileSuiAssemblyRelocations(
             latestState.phase !== relocation.phase || latestState.revision !== relocation.revision ||
             latestState.pendingChain?.operationID !== intent.operationID ||
             latestState.pendingChain.deploymentKey !== intent.deploymentKey ||
+            latestState.pendingChain.callPackageID !== intent.callPackageID ||
             latestState.pendingChain.expectedChainRevision !== intent.expectedChainRevision ||
             latestState.pendingChain.wasOnline !== intent.wasOnline ||
             latest.spaceState?.position?.x !== position.x || latest.spaceState?.position?.y !== position.y ||
@@ -751,9 +839,18 @@ export async function reconcileSuiAssemblyRelocations(
       // uncertain or confirmed release cannot trigger destructive retirement.
       context.state.relocationReleased ??= {};
       if (!context.state.relocationReleased[itemId]) {
+        // An assembly can be released before the ordinary mirror has tracked it.
+        // Keep the verified snapshot available if destruction removes the item row.
+        const assemblies = context.state.assemblies;
+        const addedAssembly = assemblies && !Object.hasOwn(assemblies, itemId);
+        if (addedAssembly) assemblies[itemId] = assembly;
         context.state.relocationReleased[itemId] = intent.operationID;
         try { context.save(); }
-        catch (error) { delete context.state.relocationReleased[itemId]; throw error; }
+        catch (error) {
+          delete context.state.relocationReleased[itemId];
+          if (addedAssembly) delete assemblies[itemId];
+          throw error;
+        }
       }
       try {
         const settlesTemporaryOnline = intent.action === "unanchor" && context.state.temporaryStatuses?.[itemId] !== undefined;
@@ -762,7 +859,8 @@ export async function reconcileSuiAssemblyRelocations(
         confirmed = true;
         complete(chainRevision);
       } catch (error: any) {
-        const confirmedSubmissionFailure = submitting && transactionFailed();
+        const confirmedSubmissionFailure = (submitting || error?.code === "ASSEMBLY_RELOCATION_CALL_PACKAGE_UNKNOWN") &&
+          transactionFailed();
         if (!context.executor.hasPending() && (confirmedSubmissionFailure || ["ASSEMBLY_MUST_BE_OFFLINE", "ASSEMBLY_OCCUPIED",
           "NETWORK_NODE_CONNECTION_REQUIRED", "NETWORK_NODE_OUT_OF_RANGE", "ASSEMBLY_RELOCATION_CHAIN_REJECTED",
           "ASSEMBLY_RELOCATION_EXTENSION_ACTIVE", "ASSEMBLY_PLACEMENT_OCCUPIED"].includes(error?.code))) {
@@ -1230,6 +1328,9 @@ export function startSuiAssemblySync() {
     return {
       synced, world, client, adminSigner, chain, contents, storageSingletons, industry, industryDeployment, accessDeployment,
       accessVerifier, executor, state, assertCurrent, getCharacter, storageBinding, storageBindingDeploymentKey,
+      relocationRetirements: createReleasedAssemblyRetirementRunner({
+        packageID: relocationDeployment?.retirementPackageId, currentRelocationDeploymentKey, storageSingletons, industry,
+      }),
       supportedBindingFamilies,
       relocationDeploymentKey, relocationTypeIDs, travelRelocationDeploymentKey, travelTypeIDs,
       storageBindingProbeAt: Date.now() + 30_000,
@@ -1316,6 +1417,8 @@ export function startSuiAssemblySync() {
       let assembly = restoration.assembly;
       const item = itemStore.findItemById(Number(assembly.itemId));
       const node = assembly.networkNodeId ? itemStore.findItemById(Number(assembly.networkNodeId)) : null;
+      if ((!item && context.state.relocationReleased?.[assembly.itemId]) ||
+          (!node && assembly.networkNodeId && context.state.relocationReleased?.[assembly.networkNodeId])) continue;
       const phase = getAssemblyRelocationState(item).phase;
       const nodePhase = getAssemblyRelocationState(node).phase;
       if (phase !== "anchored" || nodePhase !== "anchored") {
@@ -1392,10 +1495,10 @@ export function startSuiAssemblySync() {
       try { await context.executor.recover(); }
       catch (error) {
         const receipt = context.executor.getLastTransaction();
-        // A definitive failed relocation needs local rollback in addition to
-        // clearing its signed transaction journal. Unknown outcomes stay pending.
+        // A definitive failed relocation needs local rollback, and a failed
+        // retirement needs fresh custody checks. Unknown outcomes stay pending.
         if (context.executor.hasPending() || receipt?.status !== "failure" ||
-            !/^assembly:\d+:relocation:(?:unanchor|anchor):/.test(receipt.label)) throw error;
+            !/^assembly:\d+:(?:relocation:(?:unanchor|anchor):|retire-released:\d+$)/.test(receipt.label)) throw error;
       }
       if (hasSponsoredOffer()) return;
       await restoreTemporaryStatuses();
@@ -1457,6 +1560,7 @@ export function startSuiAssemblySync() {
   });
   relocationSupport = {
     deploymentKey: currentRelocationDeploymentKey,
+    callPackageID: typeID => currentRelocationDeploymentKey(typeID) ? context.world.relocation?.packageId ?? null : null,
     supports: typeID => Boolean(currentRelocationDeploymentKey(typeID) && context.relocationTypeIDs.has(typeID)),
     validateDestination: validDestination,
     requestSync() { void worker.runOnce().catch(error => log.warn(`[SuiAssemblySync] Relocation wakeup failed: ${error.message}`)); },

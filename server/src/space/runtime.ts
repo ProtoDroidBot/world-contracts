@@ -33762,6 +33762,15 @@ class SolarSystemScene {
       };
     }
 
+    const removeOptions = { removeContents: options.removeContents !== false, destroyAssemblyContents: true };
+    const released = removeOptions.removeContents && entity.kind === "deployable" &&
+      lazyRequire("../services/frontier/smartAssemblyRetirementStore")
+        .isDestroyedSuiRetirementCandidate(findItemById(entity.itemID));
+    // Keep the scene entity available for retry if the atomic destruction
+    // and retirement receipt cannot both be committed.
+    const durableRemoval = released ? removeInventoryItem(entity.itemID, removeOptions) : null;
+    if (durableRemoval?.success === false) return durableRemoval;
+
     dischargeHeatTrapBeforeDestruction(
       this,
       entity,
@@ -33779,14 +33788,12 @@ class SolarSystemScene {
     mobileSiphonUnitRuntime.clearMobileSiphonUnit(entity.itemID, "destroyed");
     mobileTractorUnitRuntime.clearMobileTractorUnit(entity.itemID, "destroyed");
     mobileWarpDisruptorRuntime.clearMobileWarpDisruptor(entity.itemID, "destroyed");
-    this.unregisterDynamicEntity(entity, options);
-    const removeResult = removeInventoryItem(entity.itemID, {
-      removeContents: options.removeContents !== false,
-      destroyAssemblyContents: true,
-    });
+    this.unregisterDynamicEntity(entity, durableRemoval ? { ...options, persistSpaceState: false } : options);
+    const removeResult = durableRemoval ?? removeInventoryItem(entity.itemID, removeOptions);
     if (!removeResult.success) {
       return removeResult;
     }
+    if (released) lazyRequire("../services/frontier/suiAssemblySync").requestSuiAssemblyRelocationSync();
 
     return {
       success: true,

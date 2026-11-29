@@ -349,15 +349,8 @@ export function createSuiIndustryChain(options: {
     laneStateType = datatype.typeName;
     return laneStateType;
   }
-  async function read(facility: IndustryFacilitySnapshot, assembly: AssemblySnapshot, repairProduction = false) {
-    if (assembly.itemId !== facility.itemId || assembly.kind !== "assembly" || assembly.typeId !== facility.typeId ||
-        String(assembly.ownerId) !== facility.snapshot.owner_id || String(assembly.solarSystemId) !== facility.snapshot.solar_system_id) {
-      throw new Error("Smart Industry snapshot does not match its Assembly");
-    }
-    const underlying = await chain.readAssembly(assembly);
-    if (!underlying) throw new Error("Industry Assembly has not synchronized yet");
-    if (underlying.online !== (facility.status === 2)) throw new Error("Industry Assembly status changed; retry current snapshot");
-    const assemblyId = chain.deriveId(facility.itemId);
+  async function readCompanion(assembly: AssemblySnapshot, repairProduction = false) {
+    const assemblyId = chain.deriveId(assembly.itemId);
     const industryObjectID = deriveSuiIndustryId(world, assemblyId, typeOrigin, registryId);
     const object = await readAssemblyMoveObject(client, industryObjectID, true);
     if (!object) {
@@ -369,8 +362,8 @@ export function createSuiIndustryChain(options: {
     }
     const fields = object.json;
     const key = suiAssemblyFields(fields.assembly_key);
-    if (!sameID(objectID(fields.assembly_id), assemblyId) || String(key?.id ?? key?.item_id) !== facility.itemId || key?.tenant !== options.tenant ||
-        industryU64(fields.type_id, "Chain facility type") !== String(facility.typeId)) throw new Error("Smart Industry object belongs to a different Assembly");
+    if (!sameID(objectID(fields.assembly_id), assemblyId) || String(key?.id ?? key?.item_id) !== assembly.itemId || key?.tenant !== options.tenant ||
+        industryU64(fields.type_id, "Chain facility type") !== String(assembly.typeId)) throw new Error("Smart Industry object belongs to a different Assembly");
     const rootSnapshot = readSnapshot(fields.snapshot);
     const state = {
       revision: industryU64(fields.revision, "Chain revision"), observedAtMs: industryU64(fields.observed_at_ms, "Chain observation time", true),
@@ -380,6 +373,35 @@ export function createSuiIndustryChain(options: {
     };
     if (![1, 2].includes(state.status)) throw new Error("Smart Industry assembly status is invalid");
     return { industryObjectID, assemblyObjectID: assemblyId, state };
+  }
+  async function read(facility: IndustryFacilitySnapshot, assembly: AssemblySnapshot, repairProduction = false) {
+    if (assembly.itemId !== facility.itemId || assembly.kind !== "assembly" || assembly.typeId !== facility.typeId ||
+        String(assembly.ownerId) !== facility.snapshot.owner_id || String(assembly.solarSystemId) !== facility.snapshot.solar_system_id) {
+      throw new Error("Smart Industry snapshot does not match its Assembly");
+    }
+    const underlying = await chain.readAssembly(assembly);
+    if (!underlying) throw new Error("Industry Assembly has not synchronized yet");
+    if (underlying.online !== (facility.status === 2)) throw new Error("Industry Assembly status changed; retry current snapshot");
+    return readCompanion(assembly, repairProduction);
+  }
+  async function assertRetirementCustodyClear(assembly: AssemblySnapshot): Promise<void> {
+    if (assembly.kind !== "assembly") throw new Error("Smart Industry retirement requires an Assembly identity");
+    // The companion's Move writes require an anchored parent. Its verified
+    // snapshot is still readable while that parent is released or retired.
+    const { state } = await readCompanion(assembly);
+    if (!state) return;
+    if (!state.laneStatesMirrored) throw new Error("Smart Industry retirement requires authoritative lane snapshots");
+    for (const snapshot of [state.snapshot, ...state.lanes.map(lane => lane.snapshot)]) {
+      if (snapshot.owner_id !== String(assembly.ownerId) || snapshot.solar_system_id !== String(assembly.solarSystemId)) {
+        throw new Error("Smart Industry retirement snapshot does not match the Assembly owner and system");
+      }
+      if (snapshot.inputs.length || snapshot.outputs.length) {
+        throw new Error("Smart Industry retirement is blocked by input or output custody");
+      }
+    }
+    if (state.lanes.some(lane => lane.production && lane.production.state !== "STOPPED")) {
+      throw new Error("Smart Industry retirement is blocked by unfinished production");
+    }
   }
   const matches = (state: Awaited<ReturnType<typeof read>>["state"], facility: IndustryFacilitySnapshot) =>
     Boolean(state && state.laneStatesMirrored && state.status === facility.status &&
@@ -419,5 +441,5 @@ export function createSuiIndustryChain(options: {
       () => options.assertSnapshotCurrent(facility), Number(facility.snapshot.owner_id));
     if (!(await status(facility, assembly)).synchronized) throw new Error("Smart Industry snapshot was not confirmed");
   }
-  return { read, status, sync };
+  return { read, status, sync, assertRetirementCustodyClear };
 }

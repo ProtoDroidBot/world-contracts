@@ -123,7 +123,7 @@ function fixture(t: test.TestContext) {
   let gasVersion = 1;
   const gasRef = () => ({ objectId: GAS_ID, version: String(gasVersion),
     digest: TransactionDataBuilder.getDigestFromBytes(Buffer.from(`fixture gas ${gasVersion}`)) });
-  let mode: "respond" | "response-lost" | "fail-before-commit" | "rejected" = "respond";
+  let mode: "respond" | "response-lost" | "fail-before-commit" | "rejected" | "rejected-response-lost" = "respond";
   const observedMarkerTypes: string[] = [];
   const submitted: Array<{ signature: string[]; digest: string; bytes: string; call: string; callPackageID: string }> = [];
   const receipts = new Map<string, any>();
@@ -185,7 +185,7 @@ function fixture(t: test.TestContext) {
       mode = "respond";
       if (outcome === "fail-before-commit") throw new Error("transport down before commit");
       assert.deepEqual(data.gasData.payment, [gasRef()]);
-      const success = outcome !== "rejected";
+      const success = outcome !== "rejected" && outcome !== "rejected-response-lost";
       if (success) {
         assert.equal(revisionAt(3), BigInt(marker?.revision ?? 0));
         const revision = Number(revisionAt(4));
@@ -209,6 +209,7 @@ function fixture(t: test.TestContext) {
         : { $kind: "FailedTransaction", FailedTransaction: result };
       receipts.set(digest, response);
       if (outcome === "response-lost") throw new Error("connection lost after commit");
+      if (outcome === "rejected-response-lost") throw new Error("connection lost after chain rejection");
       return response;
     },
     async waitForTransaction(input) { return this.getTransaction(input); },
@@ -427,4 +428,29 @@ test("an unsigned legacy intent without original call package evidence remains p
   assert.equal(worker.executor.hasPending(), false);
   assert.deepEqual(f.submitted, []);
   assert.equal(f.readChain(), null);
+});
+
+test("a definitive failure receipt resolves a legacy unpinned signed intent", exactBuild, async t => {
+  const f = fixture(t);
+  const operationID = f.intent("unanchor", ORIGIN);
+  let worker = f.openWorker();
+  f.failNext("rejected-response-lost");
+  await assert.rejects(worker.run(), /lost after chain rejection/);
+  assert.equal(worker.executor.hasPending(), true);
+  f.omitLegacyCallPackagePin();
+  f.setActiveCallPackageID(UPGRADED_CALL_PACKAGE);
+  worker = f.openWorker();
+  await assert.rejects(worker.executor.recover(), /Move abort/);
+  assert.equal(worker.executor.hasPending(), false);
+  const receipt = worker.executor.getLastTransaction();
+  assert.equal(receipt.label, `assembly:${STORAGE_ID}:relocation:unanchor:${operationID}`);
+  const unrelated = t.mock.method(worker.executor, "getLastTransaction", () => ({ ...receipt, label: "other-operation" }));
+  assert.match((await worker.run())[0], /no verified original call package/);
+  assert.equal(f.read().phase, "unanchoring");
+  unrelated.mock.restore();
+  assert.deepEqual(await worker.run(), []);
+  assert.deepEqual([f.read().phase, f.read().lastChainOperationID, f.read().lastChainError],
+    ["anchored", operationID, "ASSEMBLY_RELOCATION_CHAIN_REJECTED"]);
+  assert.equal(f.readChain(), null);
+  assert.equal(f.submitted.length, 1);
 });
