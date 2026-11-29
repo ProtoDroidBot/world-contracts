@@ -3,14 +3,18 @@
 const crypto = require("node:crypto");
 const staticData = require("./industryStaticData.json");
 const {
-  MINI_BERTH_TYPE_ID,
+  BERTH_TYPE_ID,
+  HEAVY_BERTH_TYPE_ID,
+  MAUL_BLUEPRINT_ID,
   RUNNER_BLUEPRINT_ID,
-  RUNNER_BLUEPRINT,
-  LOCAL_MINI_BERTH_BLUEPRINT_IDS,
+  RUNNER_HULL_TYPE_ID,
+  getLocalShipyardBlueprint,
+  getLocalShipyardBlueprintIDs,
   isLocalShipyardPolicyType,
   localShipyardProductionEnabled,
   usesLocalShipyardProfile,
 } = require("./localShipyard3712181");
+const { getCreationShipyardHullTypeID } = require("./creationShipyardRecipes3712181");
 
 // Extracted with the client's native industry_*Loader modules, build 3502403.
 // Source resource hashes live alongside the authored rows in the JSON file.
@@ -42,9 +46,12 @@ function getStoredBlueprintForFacility(facilityTypeID, blueprintID) {
   if (!isPositiveInteger(numericBlueprintID)) {
     return null;
   }
-  const localRecipe = usesLocalShipyardProfile() && numericFacilityTypeID === MINI_BERTH_TYPE_ID &&
-    numericBlueprintID === RUNNER_BLUEPRINT_ID ? RUNNER_BLUEPRINT : null;
-  const configuration = localRecipe?.configuration ?? staticData.facilities[numericFacilityTypeID]?.blueprints.find(
+  const localRecipe = getLocalShipyardBlueprint(numericFacilityTypeID, numericBlueprintID);
+  // The regular Berth uses the same MAUL blueprint and run limits as Heavy
+  // Berth on 3712181, including when recovering a saved selection.
+  const sourceFacilityTypeID = usesLocalShipyardProfile() && numericFacilityTypeID === BERTH_TYPE_ID &&
+    numericBlueprintID === MAUL_BLUEPRINT_ID ? HEAVY_BERTH_TYPE_ID : numericFacilityTypeID;
+  const configuration = localRecipe?.configuration ?? staticData.facilities[sourceFacilityTypeID]?.blueprints.find(
     (entry) => entry.blueprintID === numericBlueprintID,
   );
   const source = localRecipe?.source ?? staticData.blueprints[numericBlueprintID];
@@ -71,25 +78,50 @@ function getBlueprintForFacility(facilityTypeID, blueprintID) {
   if (!isLocalShipyardPolicyType(numericFacilityTypeID)) {
     return getStoredBlueprintForFacility(numericFacilityTypeID, numericBlueprintID);
   }
-  if (!localShipyardProductionEnabled() || numericFacilityTypeID !== MINI_BERTH_TYPE_ID ||
-      !LOCAL_MINI_BERTH_BLUEPRINT_IDS.includes(numericBlueprintID)) {
+  if (!localShipyardProductionEnabled() || !getLocalShipyardBlueprintIDs(numericFacilityTypeID).includes(numericBlueprintID)) {
     return null;
   }
-  return getValidatedLocalMiniBerthBlueprint(numericBlueprintID);
+  return getValidatedLocalShipyardBlueprint(numericFacilityTypeID, numericBlueprintID);
 }
 
-function getLocalMiniBerthBlueprints() {
-  return LOCAL_MINI_BERTH_BLUEPRINT_IDS.map(getValidatedLocalMiniBerthBlueprint).filter(Boolean);
+function listBlueprintsForFacility(facilityTypeID) {
+  const typeID = Number(facilityTypeID);
+  const blueprintIDs = isLocalShipyardPolicyType(typeID) ? getLocalShipyardBlueprintIDs(typeID) :
+    staticData.facilities[typeID]?.blueprints.map(assignment => assignment.blueprintID) || [];
+  return blueprintIDs.map(blueprintID => getBlueprintForFacility(typeID, blueprintID)).filter(Boolean).map(withPrimaryTypeID);
 }
 
-function getValidatedLocalMiniBerthBlueprint(blueprintID) {
-  const blueprint = getStoredBlueprintForFacility(MINI_BERTH_TYPE_ID, blueprintID);
+function withPrimaryTypeID(blueprint) {
+  const blueprintID = blueprint.blueprint_id;
+  const primaryTypeID = blueprintID === RUNNER_BLUEPRINT_ID ? RUNNER_HULL_TYPE_ID :
+    getCreationShipyardHullTypeID(blueprintID) ?? staticData.blueprints[blueprintID].primaryTypeID;
+  return { ...blueprint, primary_type_id: primaryTypeID };
+}
+
+// The stage still needs display metadata for a selected or paid recipe after
+// disabling new work. Production admission uses getBlueprintForFacility.
+function getLocalShipyardBlueprints(facilityTypeID) {
+  return getLocalShipyardBlueprintIDs(facilityTypeID)
+    .map(blueprintID => getValidatedLocalShipyardBlueprint(facilityTypeID, blueprintID)).filter(Boolean).map(withPrimaryTypeID);
+}
+
+function getValidatedLocalShipyardBlueprint(facilityTypeID, blueprintID) {
+  const blueprint = getStoredBlueprintForFacility(facilityTypeID, blueprintID);
   const { getItemMetadata } = require("../inventory/itemStore");
-  const facility = getItemMetadata(MINI_BERTH_TYPE_ID);
+  const facility = getItemMetadata(facilityTypeID);
   if (!blueprint || facility.categoryID !== 22 || facility.groupID !== 4848 ||
       Object.keys(blueprint.inputs).some(typeID => getItemMetadata(Number(typeID)).groupID <= 0) ||
       Object.keys(blueprint.outputs).some(typeID => getItemMetadata(Number(typeID)).categoryID !== 6)) {
     return null;
+  }
+  const hullTypeID = getCreationShipyardHullTypeID(blueprintID);
+  if (hullTypeID !== null) {
+    const template = require("./creationStaticData").getCreationTemplate(hullTypeID);
+    if (getItemMetadata(hullTypeID).groupID !== 5128 ||
+        Number(template?.typeID ?? template?._key) !== hullTypeID ||
+        !Object.keys(template?.parts || {}).length || !template?.interior_modules?.length) {
+      return null;
+    }
   }
   return blueprint;
 }
@@ -173,7 +205,9 @@ module.exports = {
   isIndustryFacilityType,
   getBlueprintForFacility,
   getBlueprintContentHash,
-  getLocalMiniBerthBlueprints,
+  getLocalShipyardBlueprints,
+  getStoredBlueprintForFacility,
+  listBlueprintsForFacility,
   getSelectedBlueprint,
   parseCustomInfo,
   withSelectedBlueprint,

@@ -66,6 +66,8 @@ const {
   mergeItemStacks,
   updateInventoryItem,
 } = require(path.join(__dirname, "./itemStore"));
+const { isShelterCargoHull, isShelterInventoryType, validateShelterCargoAccess } =
+  require("../frontier/shelterInventoryRuntime");
 const {
   SHELL_EQUIPMENT_FLAG_ID,
   SHELL_EQUIPMENT_KIND,
@@ -123,6 +125,7 @@ const {
   STRUCTURE_FUEL_BAY_FLAG,
   TYPE_UPWELL_AUTO_MOON_MINER,
 } = require(path.join(__dirname, "./fuelBayInventory"));
+const { isLegacyShipCreationFitting } = require("../frontier/reflexCreationCandidate");
 const {
   SPECIAL_SHIP_HOLD_FLAGS,
   isSpecialShipHoldFlag,
@@ -422,6 +425,20 @@ function isMobileDepotItemRecord(item) {
   }
   const typeRecord = resolveItemByTypeID(item.typeID) || {};
   return Number(item.groupID || typeRecord.groupID) === MOBILE_DEPOT_GROUP_ID;
+}
+
+function getLegacyShipCreationFittingHost(locationID, flagID) {
+  const flag = Number(flagID);
+  let shipID = locationID;
+  if (!isShipFittingFlag(flag) && flag !== ITEM_FLAGS.CREATION_FITTING) {
+    const { CREATION_MODULE_CHARGE_FLAG_ID } = require("../frontier/creationChargeRuntime");
+    if (flag !== CREATION_MODULE_CHARGE_FLAG_ID) return null;
+    const fittedModule = findItemById(locationID);
+    if (Number(fittedModule?.flagID) !== ITEM_FLAGS.CREATION_FITTING) return null;
+    shipID = fittedModule.locationID;
+  }
+  const ship = findShipItemById(shipID);
+  return isLegacyShipCreationFitting(ship) ? ship : null;
 }
 
 function appendInventoryDebug(entry) {
@@ -821,16 +838,34 @@ class InvBrokerService extends BaseService {
     }
 
     const context = this._boundContexts.get(session.currentBoundObjectID) || null;
-    this._assert369CreationInventoryOwner(session, context && context.inventoryID);
+    this._assertCreationInventoryOwner(session, context && context.inventoryID);
     this._assertAnchoredAssemblyInventoryContext(context);
+    if (context?.kind === "container") {
+      const shelter = findItemById(context.inventoryID);
+      if (isShelterInventoryType(shelter?.typeID)) {
+        const access = validateShelterCargoAccess(session, shelter, "take");
+        if (!access.success) this._throwSpaceContainerScopeAccessError(access.errorMsg);
+      }
+    }
     return context;
   }
 
-  _assert369CreationInventoryOwner(session, inventoryID) {
+  _assertCreationInventoryOwner(session, inventoryID) {
     const config = require("../../config");
-    if (Number(config.clientBuild) !== 3693609 ||
+    const build = Number(config.clientBuild);
+    if (![3693609, 3712181].includes(build) ||
         String(config.clientCompatibilityProfile).trim().toLowerCase() !== "frontier") return;
-    const ship = findShipItemById(this._normalizeInventoryId(inventoryID, 0));
+    const itemID = this._normalizeInventoryId(inventoryID, 0);
+    if (itemID <= 0) return;
+    const ship = findShipItemById(itemID);
+    if (build === 3712181) {
+      const { CREATION_MODULE_CHARGE_FLAG_ID } = require("../frontier/creationChargeRuntime");
+      const host = ship || getLegacyShipCreationFittingHost(itemID, CREATION_MODULE_CHARGE_FLAG_ID);
+      if (isLegacyShipCreationFitting(host) && Number(host.ownerID) !== this._getCharacterId(session)) {
+        throwWrappedUserError("FakeItemNotFound");
+      }
+      return;
+    }
     if (!ship || Number(ship.ownerID) === this._getCharacterId(session) ||
         Number(getActiveShipRecord(ship.ownerID)?.itemID) !== Number(ship.itemID)) return;
     const creation = require("../frontier/creationRuntime");
@@ -2754,11 +2789,16 @@ class InvBrokerService extends BaseService {
       : accessResult.errorMsg || "ACCESS_DENIED";
   }
 
-  _getSpaceContainerScopeAccessError(session, containerID) {
+  _getSpaceContainerScopeAccessError(session, containerID, action: "add" | "take" = "take") {
     if (this._isAssemblyRelocationInventorySuspended(containerID)) return "ASSEMBLY_RELOCATION_SUSPENDED";
     const dockingAccessError = require("../frontier/dockingPointRuntime")
       .getCargoAccessError(session, containerID);
     if (dockingAccessError) return dockingAccessError;
+    const item = findItemById(this._normalizeInventoryId(containerID, 0));
+    if (isShelterInventoryType(item?.typeID)) {
+      const access = validateShelterCargoAccess(session, item, action);
+      return access.success ? null : access.errorMsg;
+    }
 
     const systemID = this._normalizeInventoryId(
       session && session._space && session._space.systemID,
@@ -2814,10 +2854,12 @@ class InvBrokerService extends BaseService {
     sourceContainerID,
     destinationContainerID,
   ) {
-    for (const containerID of [sourceContainerID, destinationContainerID]) {
+    const containers = [[sourceContainerID, "take"], [destinationContainerID, "add"]] as const;
+    for (const [containerID, action] of containers) {
       const accessError = this._getSpaceContainerScopeAccessError(
         session,
         containerID,
+        action,
       ) || (
         require("../frontier/deploymentRuntime").isAssemblyActivationPending(
           findItemById(this._normalizeInventoryId(containerID, 0)),
@@ -2895,8 +2937,8 @@ class InvBrokerService extends BaseService {
   }
 
   _validateShipServiceTransferAccess(session, sourceItem, destination) {
-    this._assert369CreationInventoryOwner(session, sourceItem && sourceItem.locationID);
-    this._assert369CreationInventoryOwner(session, destination && destination.locationID);
+    this._assertCreationInventoryOwner(session, sourceItem && sourceItem.locationID);
+    this._assertCreationInventoryOwner(session, destination && destination.locationID);
     const sourceLocationID = this._normalizeInventoryId(
       sourceItem && sourceItem.locationID,
       0,
@@ -2926,6 +2968,15 @@ class InvBrokerService extends BaseService {
       destination && destination.flagID,
       0,
     );
+    const host = getLegacyShipCreationFittingHost(sourceLocationID, sourceFlagID) ||
+      getLegacyShipCreationFittingHost(destinationLocationID, destinationFlagID);
+    if (host) {
+      return {
+        success: false as const,
+        errorMsg: "LEGACY_SHIP_CREATION_FITTING_REQUIRED",
+        shipID: host.itemID,
+      };
+    }
     const destinationAccessError = this._getShipServiceAccessError(
       session,
       destinationLocationID,
@@ -2946,6 +2997,8 @@ class InvBrokerService extends BaseService {
     const notifyByError = {
       SHIP_SERVICE_ACCESS_DENIED:
         "You do not have access to this ship service bay.",
+      LEGACY_SHIP_CREATION_FITTING_REQUIRED:
+        "Use the Creation fitting window to change this ship's fitting or loaded charges.",
     };
 
     throwWrappedUserError("CustomNotify", {
@@ -4806,6 +4859,9 @@ class InvBrokerService extends BaseService {
       fitValidation && fitValidation.data && typeof fitValidation.data === "object"
         ? fitValidation.data
         : {};
+    if (errorMsg === "LEGACY_SHIP_CREATION_FITTING_REQUIRED") {
+      this._throwShipServiceAccessError(errorMsg);
+    }
     if (errorMsg === "REACTION_MODULE_BANNED_IN_HIGHSEC") {
       throwWrappedUserError("CantInHighSecSpace");
     }
@@ -5061,8 +5117,17 @@ class InvBrokerService extends BaseService {
     if (itemID === activeShipID) {
       return false;
     }
+    // Shelter teardown belongs to the assembly lifecycle, which preserves
+    // stored hulls. Ordinary trash may only remove accessible cargo rows.
+    if (isShelterInventoryType(item.typeID)) return false;
+    const shelter = findItemById(item.locationID);
+    if (isShelterInventoryType(shelter?.typeID) &&
+        (Number(item.flagID) !== ITEM_FLAGS.CARGO_HOLD || !validateShelterCargoAccess(session, shelter, "take").success)) {
+      return false;
+    }
 
-    if (isShipFittingFlag(item.flagID) || isAssemblyInventoryReserved(item) ||
+    if (isShipFittingFlag(item.flagID) || getLegacyShipCreationFittingHost(item.locationID, item.flagID) ||
+        isAssemblyInventoryReserved(item) ||
         this._isAssemblyRelocationInventorySuspended(item)) {
       return false;
     }
@@ -5123,6 +5188,23 @@ class InvBrokerService extends BaseService {
     }
 
     const sourceItem = sourceItemDescriptor.item;
+    const shelterSource = findItemById(sourceItem.locationID);
+    const shelterDestination = findItemById(destination.locationID);
+    const characterID = this._getCharacterId(session);
+    if (isShelterInventoryType(shelterSource?.typeID) &&
+        (Number(sourceItem.flagID) !== ITEM_FLAGS.CARGO_HOLD || Number(sourceItem.ownerID) !== characterID ||
+          !validateShelterCargoAccess(session, shelterSource, "take").success)) {
+      return { success: false as const, errorMsg: "ACCESS_DENIED" };
+    }
+    if (isShelterInventoryType(shelterDestination?.typeID) &&
+        (Number(destination.flagID) !== ITEM_FLAGS.CARGO_HOLD || Number(sourceItem.ownerID) !== characterID ||
+          !isShelterCargoHull(sourceItem) || !validateShelterCargoAccess(session, shelterDestination, "add").success)) {
+      return { success: false as const, errorMsg: "ACCESS_DENIED" };
+    }
+    if (getLegacyShipCreationFittingHost(sourceItem.locationID, sourceItem.flagID) ||
+        getLegacyShipCreationFittingHost(destination.locationID, destination.flagID)) {
+      return { success: false as const, errorMsg: "LEGACY_SHIP_CREATION_FITTING_REQUIRED" };
+    }
     if (this._isAssemblyRelocationInventorySuspended(sourceItem) ||
         this._isAssemblyRelocationInventorySuspended(destination.locationID)) {
       return { success: false as const, errorMsg: "ASSEMBLY_RELOCATION_SUSPENDED" };
@@ -5997,6 +6079,10 @@ class InvBrokerService extends BaseService {
       if (this._getSpaceContainerScopeAccessError(session, containerID)) {
         return [];
       }
+      if (isShelterInventoryType(genericContainerRecord.typeID)) {
+        return numericFlag === null || numericFlag === ITEM_FLAGS.CARGO_HOLD
+          ? listContainerItems(charId, containerID, ITEM_FLAGS.CARGO_HOLD) : [];
+      }
       const mobileDepotAccessError = this._getMobileDepotCargoAccessError(
         session,
         containerID,
@@ -6062,6 +6148,41 @@ class InvBrokerService extends BaseService {
     };
   }
 
+  _getCreationShipHoldCapacity(session, shipRecord, flagID) {
+    const config = require("../../config");
+    const characterID = this._getCharacterId(session);
+    if (![3693609, 3712181].includes(Number(config.clientBuild)) ||
+        String(config.clientCompatibilityProfile).trim().toLowerCase() !== "frontier" ||
+        Number(shipRecord.ownerID) !== characterID) {
+      return null;
+    }
+    const isCargo = flagID === ITEM_FLAGS.CARGO_HOLD;
+    const isConvertedLegacyShip = isLegacyShipCreationFitting(shipRecord);
+    if (!isConvertedLegacyShip &&
+        (!isCargo || Number(getActiveShipRecord(characterID)?.itemID) !== Number(shipRecord.itemID))) {
+      return null;
+    }
+
+    const creation = require("../frontier/creationRuntime");
+    const state = creation.readCreationState(shipRecord);
+    const template = require("../frontier/creationStaticData").getCreationTemplateForItem(shipRecord);
+    if (!state || !template || Number(state.templateTypeID) !== Number(shipRecord.typeID) ||
+        Number(template.typeID ?? template._key) !== Number(shipRecord.typeID)) {
+      return isConvertedLegacyShip ? 0 : null;
+    }
+    const capacityState = { ...state, modules: state.modules.filter(module => {
+      const item = findItemById(module.itemID);
+      return item && Number(item.ownerID) === characterID &&
+        Number(item.locationID) === Number(shipRecord.itemID) &&
+        Number(item.flagID) === creation.CREATION_FITTING_FLAG_ID &&
+        Number(item.typeID) === Number(module.typeID);
+    }) };
+    const derived = creation.getCreationStateCapacities(shipRecord, characterID, capacityState);
+    const capacity = isCargo ? derived?.cargoCapacity : derived?.fuelCapacity;
+    if (Number.isFinite(capacity)) return Math.max(0, capacity);
+    return isConvertedLegacyShip ? 0 : null;
+  }
+
   _buildInventoryRowDescriptor(
     columns = INVENTORY_ROW_DESCRIPTOR_COLUMNS,
     virtualColumns = INVENTORY_ROW_DESCRIPTOR_VIRTUAL_COLUMNS,
@@ -6083,6 +6204,15 @@ class InvBrokerService extends BaseService {
       )
     ) {
       this._throwPendingStructureUnanchorContainerInventoryError();
+    }
+    const shelter = boundContext?.kind === "container" && findItemById(boundContext.inventoryID);
+    if (isShelterInventoryType(shelter?.typeID)) {
+      const flag = Number(requestedFlag ?? boundContext.flagID ?? ITEM_FLAGS.CARGO_HOLD);
+      const access = validateShelterCargoAccess(session, shelter, "take");
+      if (flag !== ITEM_FLAGS.CARGO_HOLD || !access.success) return this._buildCapacityInfo(0, 0);
+      const used = listContainerItems(null, shelter.itemID, ITEM_FLAGS.CARGO_HOLD)
+        .reduce((total, item) => total + this._getItemMoveVolume(item, item.singleton ? 1 : item.stacksize ?? item.quantity), 0);
+      return this._buildCapacityInfo(access.data.capacity, used);
     }
     const items = this._resolveContainerItems(session, requestedFlag, boundContext);
     const used = items.reduce((sum, item) => {
@@ -6143,37 +6273,11 @@ class InvBrokerService extends BaseService {
         : {};
 
       if (numericFlag === ITEM_FLAGS.CARGO_HOLD) {
-        capacity = Number(resourceState.cargoCapacity) || 0;
-        const config = require("../../config");
-        const characterID = this._getCharacterId(session);
-        if ([3693609, 3712181].includes(Number(config.clientBuild)) &&
-            String(config.clientCompatibilityProfile).trim().toLowerCase() === "frontier" &&
-            Number(shipRecord.ownerID) === characterID &&
-            Number(getActiveShipRecord(characterID)?.itemID) === Number(shipRecord.itemID)) {
-          // Modular hulls obtain cargo capacity from their owned Creation
-          // modules, which are not classic fitting-slot items. Use the same
-          // authored dogma calculation as Creation management; the stored
-          // hull capacity and legacy fitting snapshot are both zero.
-          const creation = require("../frontier/creationRuntime");
-          const state = creation.readCreationState(shipRecord);
-          const template = require("../frontier/creationStaticData").getCreationTemplate(shipRecord.typeID);
-          if (state && template && Number(state.templateTypeID) === Number(shipRecord.typeID) &&
-              Number(template.typeID ?? template._key) === Number(shipRecord.typeID)) {
-            const capacityState = { ...state, modules: state.modules.filter(module => {
-              const item = findItemById(module.itemID);
-              return item && Number(item.ownerID) === characterID &&
-                Number(item.locationID) === Number(shipRecord.itemID) &&
-                Number(item.flagID) === creation.CREATION_FITTING_FLAG_ID &&
-                Number(item.typeID) === Number(module.typeID);
-            }) };
-            const derived = creation.getCreationStateCapacities(shipRecord, characterID, capacityState);
-            if (derived && Number.isFinite(derived.cargoCapacity)) {
-              capacity = Math.max(0, derived.cargoCapacity);
-            }
-          }
-        }
+        capacity = this._getCreationShipHoldCapacity(session, shipRecord, numericFlag) ??
+          (Number(resourceState.cargoCapacity) || 0);
       } else if (isFuelBayFlag(numericFlag)) {
-        capacity = Number(getFuelBayCapacity(resourceState)) || 0;
+        capacity = this._getCreationShipHoldCapacity(session, shipRecord, numericFlag) ??
+          (Number(getFuelBayCapacity(resourceState)) || 0);
       } else if (MINING_SHIP_BAY_FLAGS.includes(numericFlag)) {
         capacity = Number(getShipHoldCapacityByFlag(resourceState, numericFlag)) || 0;
       } else if (numericFlag === ITEM_FLAGS.DRONE_BAY) {
@@ -6619,7 +6723,7 @@ class InvBrokerService extends BaseService {
           :
         numericItemId === stationId
           ? ITEM_FLAGS.HANGAR
-          : boundShip
+          : boundShip || isShelterInventoryType(genericItem?.typeID)
             ? ITEM_FLAGS.CARGO_HOLD
             : null,
       kind:
@@ -7304,6 +7408,9 @@ class InvBrokerService extends BaseService {
       log.warn(`[InvBroker] StripFitting failed: could not resolve ship record from bound context`);
       return null;
     }
+    if (isLegacyShipCreationFitting(shipRecord)) {
+      this._throwShipServiceAccessError("LEGACY_SHIP_CREATION_FITTING_REQUIRED");
+    }
 
     const charID = this._getCharacterId(session);
     const fittedItems = listFittedItems(charID, shipRecord.itemID);
@@ -7428,6 +7535,9 @@ class InvBrokerService extends BaseService {
     if (!SLOT_FAMILY_FLAGS.rig.includes(item.flagID)) {
       log.debug(`[InvBroker] DestroyFitting rejected: itemID=${itemID} flagID=${item.flagID} is not a rig slot`);
       return null;
+    }
+    if (getLegacyShipCreationFittingHost(item.locationID, item.flagID)) {
+      this._throwShipServiceAccessError("LEGACY_SHIP_CREATION_FITTING_REQUIRED");
     }
     if (
       !boundContext ||
@@ -7763,6 +7873,8 @@ class InvBrokerService extends BaseService {
               numericContainerID,
               null,
             )
+        : isShelterInventoryType(genericContainerRecord?.typeID)
+          ? listContainerItems(this._getCharacterId(session), numericContainerID, ITEM_FLAGS.CARGO_HOLD)
         : listContainerItems(
             this._getGenericContainerContentsOwnerID(session, genericContainerRecord),
             numericContainerID,
@@ -7816,6 +7928,9 @@ class InvBrokerService extends BaseService {
           ? this._normalizeInventoryId(boundContext.flagID, ITEM_FLAGS.HANGAR)
           : ITEM_FLAGS.HANGAR
         : this._normalizeInventoryId(requestedFlag, ITEM_FLAGS.HANGAR);
+    if (getLegacyShipCreationFittingHost(containerID, flagID)) {
+      this._throwShipServiceAccessError("LEGACY_SHIP_CREATION_FITTING_REQUIRED");
+    }
     const items = this._resolveContainerItems(session, flagID, {
       ...(boundContext || {}),
       inventoryID: containerID,
@@ -7878,8 +7993,26 @@ class InvBrokerService extends BaseService {
     for (const op of ops) {
       const sourceItem = findItemById(op.sourceItemID);
       const destinationItem = findItemById(op.destinationItemID);
-      this._assert369CreationInventoryOwner(session, sourceItem && sourceItem.locationID);
-      this._assert369CreationInventoryOwner(session, destinationItem && destinationItem.locationID);
+      const sourceContainer = findItemById(sourceItem?.locationID);
+      const destinationContainer = findItemById(destinationItem?.locationID);
+      if (isShelterInventoryType(sourceContainer?.typeID) || isShelterInventoryType(destinationContainer?.typeID)) {
+        const characterID = this._getCharacterId(session);
+        // Cross-inventory moves use Add/MultiAdd so the destination capacity
+        // and both endpoints' access are checked before moving a stack.
+        if (sourceContainer?.itemID !== destinationContainer?.itemID ||
+            Number(sourceItem?.flagID) !== ITEM_FLAGS.CARGO_HOLD || Number(destinationItem?.flagID) !== ITEM_FLAGS.CARGO_HOLD ||
+            Number(sourceItem?.ownerID) !== characterID || Number(destinationItem?.ownerID) !== characterID ||
+            !validateShelterCargoAccess(session, sourceContainer, "take").success ||
+            !validateShelterCargoAccess(session, destinationContainer, "add").success) {
+          this._throwSpaceContainerScopeAccessError("ACCESS_DENIED");
+        }
+      }
+      this._assertCreationInventoryOwner(session, sourceItem && sourceItem.locationID);
+      this._assertCreationInventoryOwner(session, destinationItem && destinationItem.locationID);
+      if (getLegacyShipCreationFittingHost(sourceItem?.locationID, sourceItem?.flagID) ||
+          getLegacyShipCreationFittingHost(destinationItem?.locationID, destinationItem?.flagID)) {
+        this._throwShipServiceAccessError("LEGACY_SHIP_CREATION_FITTING_REQUIRED");
+      }
       if (this._isAssemblyRelocationInventorySuspended(sourceItem) ||
           this._isAssemblyRelocationInventorySuspended(destinationItem)) {
         this._throwSpaceContainerScopeAccessError("ASSEMBLY_RELOCATION_SUSPENDED");
@@ -8786,6 +8919,9 @@ class InvBrokerService extends BaseService {
       findCharacterShip(this._getCharacterId(session), shipID) ||
       findShipItemById(shipID) ||
       this._getStructureFitHostRecord(session, shipID);
+    if (modulesByFlag.length > 0 && isLegacyShipCreationFitting(shipRecord)) {
+      this._throwShipServiceAccessError("LEGACY_SHIP_CREATION_FITTING_REQUIRED");
+    }
     const fittedItemsSnapshot = shipRecord
       ? this._listFittedItemsForFitHost(session, shipRecord)
         .map((item) => ({ ...item }))

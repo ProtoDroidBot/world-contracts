@@ -17,10 +17,14 @@ function supportsCreationShipConstruction(clientBuild) {
   return clientBuild === 3693609 || clientBuild === 3712181;
 }
 
+function getAuthoredCreationShipBuildRecipe(typeID) {
+  return RECIPES[Number(typeID)] || null;
+}
+
 function getCreationShipBuildDefinition(typeID) {
   const clientBuild = Number(require("../../config").clientBuild);
   if (!supportsCreationShipConstruction(clientBuild)) return null;
-  const recipe = RECIPES[Number(typeID)];
+  const recipe = getAuthoredCreationShipBuildRecipe(typeID);
   if (!recipe) return null;
   const inventory = require("../inventory/itemStore");
   const metadata = inventory.getItemMetadata(Number(typeID));
@@ -47,4 +51,4 @@ function getCreationShipBuildDefinition(typeID) {
   };
 }
 
-module.exports = { getCreationShipBuildDefinition, supportsCreationShipConstruction };
+module.exports = { getAuthoredCreationShipBuildRecipe, getCreationShipBuildDefinition, supportsCreationShipConstruction };

@@ -27,12 +27,13 @@ function optionalProductionValue(value) {
         ]));
     return value;
 }
-function blueprintDict(blueprint) {
+function blueprintDict(blueprint, includePrimaryType = false) {
     if (!blueprint)
         return null;
     return buildDict([
         ["blueprint_id", blueprint.blueprint_id],
         ["run_time", blueprint.run_time],
+        ...(includePrimaryType ? [["primary_type_id", blueprint.primary_type_id]] : []),
         ...["inputs", "outputs"].map(side => [side, buildDict(Object.entries(blueprint[side]).map(([typeID, slot]) => [Number(typeID), buildDict(Object.entries(slot))]))]),
     ]);
 }
@@ -289,6 +290,10 @@ class IndustryService extends BaseService {
     }
     Handle_get_optional_pilot_blueprint(args, session) {
         return blueprintDict(requireSuccess(runtime.getOptionalPilotBlueprint(session, args?.[0], { laneID: args?.[1] })));
+    }
+    Handle_get_optional_blueprints(args, session) {
+        const available = requireSuccess(runtime.getOptionalBlueprints(session, args?.[0], { laneID: args?.[1] }));
+        return buildList(available.map(blueprint => blueprintDict(blueprint, true)));
     }
     Handle_preview_with_optional_inputs(args, session) {
         return optionalProductionValue(requireSuccess(runtime.previewProduction(session, args?.[0], args?.[1], args?.[2], args?.[3], { optionalInputs: args?.[4], laneID: args?.[5] })));

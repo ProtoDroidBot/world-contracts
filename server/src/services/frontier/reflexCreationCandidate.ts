@@ -1,5 +1,3 @@
-const { validateCreationTemplateLayout } = require("./creationLayoutValidation");
-
 type Placement = {
   part_id: number;
   position: [number, number, number];
@@ -11,61 +9,145 @@ type InteriorModule = Placement & {
   hardpoints: unknown[];
 };
 
-const candidate = require("./data/reflexCreation3712181.json") as {
-  build: number;
-  revision: number;
-  template: { _key: number; interior_modules: InteriorModule[] };
+type LegacyBoxItem = { itemID: number; typeID: number; flagID: number };
+
+type ShipLayout = {
+  template: { _key: number; parts: Record<string, { type_id: number }>; interior_modules: InteriorModule[] };
   parts: Record<number, unknown>;
   legacyLayout: {
     limits: Record<string, number>;
-    repairerPlacement: Placement;
+    repairerPlacement?: Placement | null;
   };
 };
 
-export const REFLEX_CREATION_TYPE_ID = candidate.template._key;
-export const REFLEX_CREATION_CANDIDATE_REVISION = candidate.revision;
+type ShipCandidate = ShipLayout & { build: number; revision: number };
+
+const reflex = require("./data/reflexCreation3712181.json") as ShipCandidate;
+type ShipRoster = {
+  build: number;
+  revision: number;
+  ships: Record<number, ShipLayout>;
+};
+
+export const REFLEX_CREATION_TYPE_ID = reflex.template._key;
+export const REFLEX_CREATION_CANDIDATE_REVISION = reflex.revision;
 export const REFLEX_CREATION_REPAIRER_TYPE_ID = 95316;
+export const REFLEX_CREATION_REVISION_KEY = "evejsReflexCreationRevision";
+export const LEGACY_SHIP_CREATION_REVISION_KEY = "evejsLegacyShipCreationRevision";
+const PUBLISHED_LEGACY_SHIP_CREATION_TYPES = new Set([
+  81609, 81611, 81808, 81904, 82424, 82425, 82426, 82430,
+  87698, 87846, REFLEX_CREATION_TYPE_ID, 87848, 91106, 91107,
+]);
+
+function getUnpublishedShipRoster(): ShipRoster {
+  return require("./data/unpublishedLegacyShipCreations3712181.json");
+}
 
 const validationProfile = {
-  clientBuild: candidate.build,
+  clientBuild: reflex.build,
   compatibilityProfile: "frontier",
 };
 
-export function supportsReflexCreationPreview() {
+export function supportsLegacyShipCreationFitting() {
   const config = require("../../config");
   return Number(config.clientBuild) === validationProfile.clientBuild &&
     config.clientCompatibilityProfile === validationProfile.compatibilityProfile;
 }
 
-export function previewReflexCreationLayout(repairerItemID?: number) {
+export function isLegacyShipCreationType(typeID: unknown) {
+  const id = Number(typeID);
+  return Number.isSafeInteger(id) && id > 0 &&
+    (PUBLISHED_LEGACY_SHIP_CREATION_TYPES.has(id) || Object.hasOwn(getUnpublishedShipRoster().ships, id));
+}
+
+export function getLegacyShipCreationCandidate(typeID: number): ShipCandidate | null {
+  if (typeID === REFLEX_CREATION_TYPE_ID) return reflex;
+  if (!Number.isSafeInteger(typeID) || typeID <= 0) return null;
+  const roster: ShipRoster = PUBLISHED_LEGACY_SHIP_CREATION_TYPES.has(typeID)
+    ? require("./data/legacyShipCreations3712181.json")
+    : getUnpublishedShipRoster();
+  const layout = roster.ships[typeID];
+  return layout ? { ...layout, build: roster.build, revision: roster.revision } : null;
+}
+
+export function getLegacyShipCreationRevision(item: { typeID?: unknown; customInfo?: unknown }) {
+  if (typeof item?.customInfo !== "string" || item.customInfo.length === 0) {
+    return undefined;
+  }
+  let info;
+  try {
+    info = JSON.parse(item.customInfo);
+  } catch {
+    return undefined;
+  }
+  const revision = info?.[LEGACY_SHIP_CREATION_REVISION_KEY] ?? (
+    Number(item.typeID) === REFLEX_CREATION_TYPE_ID ? info?.[REFLEX_CREATION_REVISION_KEY] : undefined
+  );
+  return revision !== undefined && isLegacyShipCreationType(item.typeID) ? revision : undefined;
+}
+
+export function isLegacyShipCreationFitting(item: { typeID?: unknown; customInfo?: unknown }) {
+  const revision = getLegacyShipCreationRevision(item);
+  return Number.isSafeInteger(revision) && revision > 0;
+}
+
+export const supportsReflexCreationPreview = supportsLegacyShipCreationFitting;
+
+export function isReflexCreationFitting(item: { typeID?: unknown; customInfo?: unknown }) {
+  return Number(item?.typeID) === REFLEX_CREATION_TYPE_ID && isLegacyShipCreationFitting(item);
+}
+
+export function previewLegacyShipCreationLayout(typeID: number, repairerItemID?: number, boxItems: LegacyBoxItem[] = []) {
+  const { validateCreationTemplateLayout } = require("./creationLayoutValidation");
+  const { getCreationModuleForTemplate } = require("./creationStaticData");
+  const { planLegacyCreationBoxPlacements } = require("./legacyCreationPlacement3712181");
+  const candidate = getLegacyShipCreationCandidate(typeID);
+  if (!candidate) return null;
   const { limits, repairerPlacement } = candidate.legacyLayout;
   const template = structuredClone(candidate.template);
-  const reusedModule = repairerItemID === undefined ? null : {
+  const reusedModules: Array<Placement & { itemID: number; interiorIndex: number; type_id: number }> = [];
+  const reusedModule = repairerItemID === undefined || !repairerPlacement ? null : {
     ...structuredClone(repairerPlacement),
     itemID: repairerItemID,
     type_id: REFLEX_CREATION_REPAIRER_TYPE_ID,
   };
   if (reusedModule) {
+    reusedModules.push({ ...reusedModule, interiorIndex: template.interior_modules.length });
     template.interior_modules.push({
       ...structuredClone(repairerPlacement),
       type_id: reusedModule.type_id,
       hardpoints: [],
     });
   }
+  const getModule = (moduleTypeID: number) => getCreationModuleForTemplate(moduleTypeID, typeID);
+  const { placements, blockers: placementBlockers } = planLegacyCreationBoxPlacements(
+    template, candidate.parts, boxItems, getModule,
+  );
+  for (const { itemID, ...placement } of placements) {
+    reusedModules.push({ ...placement, itemID, interiorIndex: template.interior_modules.length });
+    template.interior_modules.push(placement);
+  }
 
-  // Candidate parts are only visible to this preview. Global template lookups
-  // can seed an unconverted ship, so they must not see the pilot template.
+  // Preview the candidate without classifying an unconverted inventory item.
   const diagnostics = validateCreationTemplateLayout(template, {
     ...validationProfile,
     getPart: (typeID: number) => candidate.parts[typeID] ?? null,
+    getModule,
   });
   return {
     build: candidate.build,
     revision: candidate.revision,
     status: "draft",
     template,
+    parts: structuredClone(candidate.parts),
     reusedModule,
+    reusedModules,
+    placementBlockers,
     limits: { ...limits },
     diagnostics,
   };
+}
+
+export function previewReflexCreationLayout(repairerItemID?: number, boxItems: LegacyBoxItem[] = []) {
+  return previewLegacyShipCreationLayout(REFLEX_CREATION_TYPE_ID, repairerItemID, boxItems);
 }

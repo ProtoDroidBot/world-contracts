@@ -1,6 +1,7 @@
 """Native 3712181 controls for optional materials in Digital Chemistry and Industry."""
 
 import logging
+import math
 from collections.abc import Mapping
 
 
@@ -373,6 +374,28 @@ def _industry_scope(controller):
     return (blueprint.blueprint_id, blueprint.content_hash, _lane(_industry_strategy(controller))) if blueprint else None
 
 
+def _industry_optional_blueprints(strategy, lane_id):
+    fitted = hasattr(strategy, "_creation_service")
+    try:
+        if fitted:
+            result = _fitted_call(strategy, "industry_get_optional_blueprints", lane_id=lane_id)
+            rows = result.get("blueprints") if isinstance(result, Mapping) else None
+        else:
+            rows = strategy._remote_service.get_optional_blueprints(strategy.facility_id, lane_id)
+        if isinstance(rows, (list, tuple)):
+            return rows
+    except Exception:
+        _optional_logger.debug("Industry optional blueprint list unavailable", exc_info=True)
+
+    # Older servers publish the Hull Repairer alone through this endpoint.
+    if fitted:
+        result = _fitted_call(strategy, "industry_get_optional_pilot_blueprint", lane_id=lane_id)
+        pilot = result.get("blueprint") if isinstance(result, Mapping) else None
+    else:
+        pilot = strategy._remote_service.get_optional_pilot_blueprint(strategy.facility_id, lane_id)
+    return [pilot] if isinstance(pilot, Mapping) else []
+
+
 def _patch_optional_industry_blueprints(controller_type):
     from types import SimpleNamespace
     from frontier.industry.client import utility
@@ -380,14 +403,14 @@ def _patch_optional_industry_blueprints(controller_type):
 
     native_available = controller_type.available_blueprints
     native_data = utility.get_blueprint_data
-    pilot_display_data = {}
+    optional_display_data = {}
 
     def get_display_data(blueprint_id):
-        if blueprint_id in pilot_display_data:
+        if blueprint_id in optional_display_data:
             try:
                 return native_data(blueprint_id)
             except KeyError:
-                return pilot_display_data[blueprint_id]
+                return optional_display_data[blueprint_id]
         return native_data(blueprint_id)
 
     def available_blueprints(self):
@@ -395,22 +418,30 @@ def _patch_optional_industry_blueprints(controller_type):
         try:
             strategy = _industry_strategy(self)
             lane_id = _lane(strategy)
-            cached = getattr(self, "_evejs_optional_pilot", None)
+            cached = getattr(self, "_evejs_optional_blueprints", None)
             if cached is None or cached[0] != lane_id:
-                if hasattr(strategy, "_creation_service"):
-                    data = _fitted_call(strategy, "industry_get_optional_pilot_blueprint", lane_id=lane_id).get("blueprint")
-                else:
-                    data = strategy._remote_service.get_optional_pilot_blueprint(strategy.facility_id, lane_id)
-                pilot = FacilityBlueprint.from_dict(data) if data else None
-                if pilot is not None:
-                    pilot_display_data[pilot.blueprint_id] = SimpleNamespace(
-                        primaryTypeID=next(iter(pilot.outputs)), name=None, icon=None,
-                    )
-                self._evejs_optional_pilot = (lane_id, pilot)
+                optional_blueprints = {}
+                rows = _industry_optional_blueprints(strategy, lane_id)
+                if lane_id != _lane(_industry_strategy(self)):
+                    return native
+                for data in rows:
+                    try:
+                        blueprint = FacilityBlueprint.from_dict(data)
+                        primary_type_id = data.get("primary_type_id")
+                        if primary_type_id not in blueprint.outputs:
+                            primary_type_id = next(iter(blueprint.outputs))
+                        optional_display_data[blueprint.blueprint_id] = SimpleNamespace(
+                            primaryTypeID=primary_type_id, name=None, icon=None,
+                        )
+                        optional_blueprints[blueprint.blueprint_id] = blueprint
+                    except (AttributeError, KeyError, TypeError, ValueError, StopIteration):
+                        _optional_logger.debug("Unable to display an optional Industry blueprint", exc_info=True)
+                self._evejs_optional_blueprints = (lane_id, optional_blueprints)
             else:
-                pilot = cached[1]
-            if pilot is not None and all(blueprint.blueprint_id != pilot.blueprint_id for blueprint in native):
-                return [*native, pilot]
+                optional_blueprints = cached[1]
+            native_ids = {blueprint.blueprint_id for blueprint in native}
+            return [*native, *(blueprint for blueprint_id, blueprint in optional_blueprints.items()
+                               if blueprint_id not in native_ids)]
         except Exception:
             _optional_logger.debug("Unable to load the optional Industry blueprint", exc_info=True)
         return native
@@ -535,10 +566,15 @@ class _IndustryOptionalOutputs:
             for row in rows:
                 try:
                     item_id = int(row["item_id"])
-                    amount = row["properties"].get(114)
-                    text = _type_label(row["type_id"])
-                    if amount is not None:
-                        text += " · {:g} repair".format(amount)
+                    type_id = row["type_id"]
+                    text = _type_label(type_id)
+                    stat = row.get("stat")
+                    if stat is None and type_id == 95316 and isinstance(row.get("properties"), Mapping):
+                        stat = {"name": "Repair amount", "value": row["properties"].get(114)}
+                    if isinstance(stat, Mapping):
+                        name, value = stat.get("name"), stat.get("value")
+                        if isinstance(name, str) and name and isinstance(value, (int, float)) and math.isfinite(value):
+                            text += " · {} {:g}".format(name, value)
                     output_options.append(("{} · #{}".format(text, str(item_id)[-5:]), item_id))
                 except (KeyError, TypeError, ValueError):
                     _optional_logger.debug("Unable to display modified output", exc_info=True)

@@ -20,23 +20,26 @@ const deployment = require("../src/services/frontier/deploymentRuntime");
 const fuel = require("../src/services/frontier/networkNodeFuelRuntime");
 const sync = require("../src/services/frontier/suiAssemblySync");
 const requests = require("../src/services/frontier/smartAssemblyRequestRuntime");
+const { STORAGE_NETWORK_BINDING_KEY } = require("../src/services/frontier/storageNetworkBindingState");
 const NOW = 1700000000000;
 const OWNER = 140000003;
 const SYSTEM = 30000004;
 const SESSION = { characterID: OWNER, solarsystemid2: SYSTEM };
 const SIGNATURE = Buffer.alloc(66, 7).toString("base64");
+const BINDING_DEPLOYMENT = "chain:package:registry";
 let items = new Map<number, any>();
 let heldEnergy = 0;
 
 function assembly(itemID, typeID = 88092, options: Record<string, any> = {}) {
   const { ownerID = OWNER, systemID = SYSTEM, status = typeID === 88092 ? 2 : 1,
-    x = 0, y = 0, z = 0, quantity = 100, binding, industry, ...rest } = options;
+    x = 0, y = 0, z = 0, quantity = 100, binding, industry, storageBinding, ...rest } = options;
   const item = { itemID, typeID, itemName: `Assembly ${itemID}`, ownerID, locationID: systemID,
     spaceState: { position: { x, y, z } },
     customInfo: JSON.stringify({
       evejsFrontierConstruction: { assemblyTypeID: typeID, assemblyStatus: status, ownerID, solarSystemID: systemID },
       ...(typeID === 88092 ? { evejsFrontierNetworkNodeFuel: { typeID: 88335, quantity, burnUpdatedAtMs: NOW } } : {}),
       ...(binding ? { [energy.ENERGY_INFO_KEY]: binding } : {}),
+      ...(storageBinding ? { [STORAGE_NETWORK_BINDING_KEY]: storageBinding } : {}),
       ...(industry ? { evejsFrontierIndustry: industry } : {}),
     }), ...rest };
   items.set(itemID, item);
@@ -380,6 +383,46 @@ test("verified blockchain connections cannot detach or migrate to a different gr
   assert.equal(energy.disconnectAssembly(SESSION, 3, 2).errorMsg, "NETWORK_NODE_BINDING_LOCKED");
   assert.equal(energy.connectAssembly(SESSION, 3, 1).errorMsg, "NETWORK_NODE_BINDING_LOCKED");
   assert.equal(energy.getAssemblyEnergyState(3).networkNodeID, 2);
+});
+
+test("the legacy topology route cannot change a chain-backed Storage Unit or Smart Turret before its first chain anchor", () => {
+  assembly(1); assembly(2, 77917); assembly(3, 92404);
+  for (const itemID of [2, 3]) {
+    const original = items.get(itemID).customInfo;
+    assert.equal(energy.connectAssembly(SESSION, itemID, 1).errorMsg, "NETWORK_NODE_OWNER_APPROVAL_REQUIRED");
+    assert.equal(energy.disconnectAssembly(SESSION, itemID, 1).errorMsg, "NETWORK_NODE_OWNER_APPROVAL_REQUIRED");
+    assert.equal(items.get(itemID).customInfo, original);
+    assert.equal(status().connectedAssemblies.find(row => row.itemID === itemID).canDisconnect, false);
+  }
+});
+
+test("power and topology read the verified foreign binding, preserve detach, and reject stale owner state", t => {
+  const receipt = { deploymentKey: BINDING_DEPLOYMENT, assemblyOwnerID: OWNER, revision: 1,
+    operationID: "e98e35f8-9f19-43d7-a5a1-7cff485f8656" };
+  assembly(1); assembly(2, 88092, { ownerID: OWNER + 1, x: 1000 });
+  assembly(3, 77917, { storageBinding: { ...receipt, networkNodeID: 2, networkNodeOwnerID: OWNER + 1 } });
+  assembly(4, 77917, { storageBinding: { ...receipt, networkNodeID: null, networkNodeOwnerID: null },
+    binding: { networkNodeID: 1, autoConnect: true } });
+  t.mock.method(sync, "getSuiStorageNetworkBindingDeploymentKey", () => BINDING_DEPLOYMENT);
+  t.mock.method(sync, "getTrackedSuiAssemblyNetworkNodeID", id => Number(id) >= 3 ? "1" : null);
+  useChainEnergy(t);
+  energy.projectSuiNetworkNodeEnergy(2, { maxEnergy: 1000, currentEnergyProduction: 1000, energyUsed: 0, observedAtMs: NOW });
+
+  assert.equal(energy.getAssemblyEnergyState(3).networkNodeID, 2);
+  assert.equal(energy.validateAssemblyOnline(items.get(3)).success, true);
+  assert.equal(energy.getNetworkNodeEnergyStatus(OWNER + 1, 2).data.connectedAssemblies[0].itemID, 3);
+  assert.equal(energy.getAssemblyEnergyState(4).networkNodeID, 0);
+  assert.equal(energy.validateAssemblyOnline(items.get(4)).errorMsg, "NETWORK_NODE_CONNECTION_REQUIRED");
+  assert.equal(status().connectedAssemblies.length, 0);
+
+  const runtime = require("../src/services/frontier/storageNetworkBindingRuntime");
+  const bindingFence = t.mock.method(runtime, "isStorageNetworkBindingFenced", id => id === 3);
+  assert.equal(energy.validateAssemblyOnline(items.get(3)).errorMsg, "STORAGE_BINDING_PENDING");
+  bindingFence.mock.restore();
+
+  assembly(2, 88092, { ownerID: OWNER + 2, x: 1000 });
+  assert.equal(energy.getAssemblyEnergyState(3).networkNodeID, 0);
+  assert.equal(energy.validateAssemblyOnline(items.get(3)).errorMsg, "NETWORK_NODE_CONNECTION_REQUIRED");
 });
 
 test("connection writes require the owner in the node's solar system", () => {

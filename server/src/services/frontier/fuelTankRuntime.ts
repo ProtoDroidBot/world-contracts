@@ -46,7 +46,7 @@ const {
   __dirname,
   "../fitting/liveFittingState",
 ));
-const { getCreationTemplate } = require(path.join(
+const { getCreationTemplate, getCreationTemplateForItem } = require(path.join(
   __dirname,
   "./creationStaticData",
 ));
@@ -184,9 +184,6 @@ function resolveShipFuelTank(
   const resolveDogmaAttributes = typeof deps.getTypeDogmaAttributes === "function"
     ? deps.getTypeDogmaAttributes
     : getTypeDogmaAttributes;
-  const resolveCreationTemplate = typeof deps.getCreationTemplate === "function"
-    ? deps.getCreationTemplate
-    : getCreationTemplate;
   const typeID = toInt(shipItem && shipItem.typeID, 0);
   const typeRecord = typeID > 0 ? resolveType(typeID) : null;
   const categoryID = toInt(
@@ -205,7 +202,9 @@ function resolveShipFuelTank(
       0,
     ),
   );
-  const creationType = isShip && Boolean(resolveCreationTemplate(typeID));
+  const creationType = isShip && Boolean(typeof deps.getCreationTemplate === "function"
+    ? deps.getCreationTemplate(typeID)
+    : getCreationTemplateForItem(shipItem));
   const capacity = Math.max(0, toFiniteNumber(effectiveCapacity, 0));
   const source = creationType
     ? "creation-module"

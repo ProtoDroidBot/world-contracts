@@ -227,6 +227,14 @@ test("Industry supplies output lanes and accepts only blueprint input slots; gen
   const other = request({ requestID: "22222222-2222-4222-8222-222222222222",
     logistics: { version: 1, actor: { kind: "player", actorID: OWNER + 1 } } });
   assert.equal((await f.runtime.execute(other, claim)).errorMsg, "JOB_LANE_ACCESS_DENIED");
+  const selected = f.deps.blueprints.getSelectedBlueprint;
+  const admissionChecks: boolean[] = [];
+  f.deps.blueprints.getSelectedBlueprint = (_item, _laneID, options) => {
+    admissionChecks.push(options.admitNewWork);
+    return options.admitNewWork ? null : selected();
+  };
+  assert.equal(f.runtime.authorizeRequest(command).errorMsg, "BLUEPRINT_NOT_LOADED");
+  assert.deepEqual(admissionChecks, [false, true]);
   f.deps.blueprints.getSelectedBlueprint = () => ({ inputs: {}, outputs: {} });
   assert.equal(f.runtime.authorizeRequest(command).errorMsg, "INVALID_INPUT_TYPE");
 });

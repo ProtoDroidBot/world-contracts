@@ -28,7 +28,7 @@ test("deployed Mini Printer enforces owner, online and range checks and jettison
     return { customInfo: JSON.stringify({ evejsFrontierConstruction: { assemblyStatus, assemblyTypeID: 87119,
       ownerID: actor, solarSystemID: system } }) };
   }
-  seed(ship, 606, system);
+  seed(ship, 97520, system);
   seed(printer, 87119, system, 1, actor, construction(2));
   seed(offlinePrinter, 87119, system, 1, actor, construction(1));
   seed(inputCan, 23, system);

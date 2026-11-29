@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Install local Mini Berth support into the verified 3712181 client."""
+"""Install local shipyard support into the verified 3712181 client."""
 
 import argparse
 import hashlib
@@ -22,6 +22,16 @@ MEMBERS = {
     "frontier/industry/common/data_loader.pyc": (
         "industry", "b1f4f4975069a02265f6715fe8095d17a77ed37c6a7b0305b95fb500efec5fbf",
     ),
+}
+PREVIOUS_SHA256 = {
+    "build": frozenset((
+        "2a23b7baec778c53c1bc69e2640b03e2f3035b8cb6fd77b5f9a5d26f50979333",
+        "c5320d7448c20b84ca6b9d5a9c63038582f6177cdc59cdb6815083719f737652",
+    )),
+    "industry": frozenset((
+        "9595b4301f884f913a615de03dba20ba8e16d1600e9aedfd629c077f4df3dcae",
+        "de23f38c718b09cf811ac2b86d3b772aa4adfa7ba780ac863383a5c5632bb517",
+    )),
 }
 SOURCE_SENTINEL = b"EVEJS_3712181_LOCAL_SHIPYARD_ORIGINAL"
 ADAPTER_SENTINEL = b"EVEJS_3712181_LOCAL_SHIPYARD_ADAPTER"
@@ -46,21 +56,26 @@ def patched_member(source, member):
 
 def _inspect_member(data, member, expected):
     if len(data) < 16 or data[:4] != importlib.util.MAGIC_NUMBER:
-        raise ValueError("Unexpected local Mini Berth module header")
-    if hashlib.sha256(data).hexdigest() == expected:
+        raise ValueError("Unexpected local shipyard module header")
+    digest = hashlib.sha256(data).hexdigest()
+    if digest == expected:
         return "source", data
     wrapper = marshal.loads(data[16:])
     if isinstance(wrapper, types.CodeType):
         originals = [value for value in wrapper.co_consts if isinstance(value, bytes)
                      and hashlib.sha256(value).hexdigest() == expected]
-        if len(originals) == 1 and patched_member(originals[0], member) == data:
-            return "patched", originals[0]
-    raise ValueError("Local Mini Berth module differs from the exact 3712181 source and patch")
+        if len(originals) == 1:
+            original = originals[0]
+            if digest in PREVIOUS_SHA256[member]:
+                return "outdated", original
+            if patched_member(original, member) == data:
+                return "patched", original
+    raise ValueError("Local shipyard module differs from the exact 3712181 source and patch")
 
 
 def _inspect_archive(archive, build):
     if build != BUILD or sys.version_info[:2] != (3, 12):
-        raise ValueError("Local Mini Berth requires build 3712181 and Python 3.12")
+        raise ValueError("Local shipyards require build 3712181 and Python 3.12")
     members = {}
     with zipfile.ZipFile(archive) as source:
         for name, (member, expected) in MEMBERS.items():
@@ -70,7 +85,7 @@ def _inspect_archive(archive, build):
             members[name] = _inspect_member(source.read(entries[0]), member, expected)
     states = {state for state, _ in members.values()}
     if len(states) != 1:
-        raise ValueError("Local Mini Berth support is only partially installed")
+        raise ValueError("Local shipyard support is only partially installed")
     return states.pop(), members
 
 
@@ -80,13 +95,13 @@ def inspect_archive(archive, build=BUILD):
 
 def patch_archive(archive, build=BUILD):
     state, originals = _inspect_archive(archive, build)
-    if state == "source":
+    if state in {"source", "outdated"}:
         rewrite_archive(archive, {
             name: patched_member(source, MEMBERS[name][0])
             for name, (_, source) in originals.items()
         })
     if inspect_archive(archive, build) != "patched":
-        raise ValueError("Local Mini Berth patch verification failed")
+        raise ValueError("Local shipyard patch verification failed")
 
 
 def main():

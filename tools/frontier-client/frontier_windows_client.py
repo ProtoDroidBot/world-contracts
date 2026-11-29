@@ -39,6 +39,7 @@ FEATURE_PATCHER = SCRIPT_DIR / "patch_frontier_features.py"
 STATION_CACHE_PATCHER = SCRIPT_DIR / "patch_3712181_station_cache.py"
 DAPP_CONFIG_PATCHER = SCRIPT_DIR / "patch_3712181_dapp_config.py"
 CREATION_PRESETS_PATCHER = SCRIPT_DIR / "patch_3712181_creation_presets.py"
+LEGACY_SHIP_CREATION_PATCHER = SCRIPT_DIR / "patch_3712181_reflex_creation.py"
 ASSEMBLY_FITTING_PATCHER = SCRIPT_DIR / "patch_3712181_smart_assembly_fitting.py"
 ASSEMBLY_RELOCATION_PATCHER = SCRIPT_DIR / "patch_3712181_smart_assembly_relocation.py"
 CHEMISTRY_LANES_PATCHER = SCRIPT_DIR / "patch_3712181_chemistry_lanes.py"
@@ -774,9 +775,9 @@ CODE_PATCH_ADAPTERS = {
     "chemistryStorage": _code_patch_adapter("chemistryStorage", CHEMISTRY_STORAGE_PATCHER, "Digital Chemistry storage",
         ("source", "patched", "outdated"), ("source", "outdated")),
     "optionalProduction": _code_patch_adapter("optionalProduction", OPTIONAL_PRODUCTION_PATCHER, "Optional production",
-        ("source", "patched")),
-    "localShipyard": _code_patch_adapter("localShipyard", LOCAL_SHIPYARD_PATCHER, "Local Mini Berth",
-        ("source", "patched")),
+        ("source", "patched", "outdated"), ("source", "outdated")),
+    "localShipyard": _code_patch_adapter("localShipyard", LOCAL_SHIPYARD_PATCHER, "Local shipyards",
+        ("source", "patched", "outdated"), ("source", "outdated")),
     "storageTransfer": _code_patch_adapter("storageTransfer", STORAGE_TRANSFER_PATCHER, "Smart Storage transfer",
         ("source", "patched", "outdated"), ("source", "outdated")),
     "storageSingletons": _code_patch_adapter("storageSingletons", STORAGE_SINGLETONS_PATCHER, "Smart Storage singletons",
@@ -1516,6 +1517,35 @@ def transaction_paths(paths: dict[str, Path]) -> list[Path]:
     ]
 
 
+def verify_legacy_ship_fitting_receipt(stage_root, marker, paths, code_states, expected_states):
+    receipt = marker.get("legacyShipCreationFitting")
+    if receipt is None:
+        return None
+
+    from patch_3712181_reflex_creation import catalog_identity, is_previous_archive, is_previous_receipt
+
+    if (marker.get("build") != 3712181 or not isinstance(receipt, dict)
+            or marker.get("reflexCreationFitting") is not None or marker.get("reflexCreationPreview") is not None):
+        raise FrontierWindowsError("Invalid legacy ship Creation fitting stage receipt.")
+    if is_previous_receipt("previous-published-fitting", receipt):
+        archive_matches = is_previous_archive(paths["code"], "previous-published-fitting")
+    elif all(receipt.get(key) == value for key, value in catalog_identity().items()):
+        archive_matches = run_python_patcher(LEGACY_SHIP_CREATION_PATCHER, paths["code"], 3712181, check=True) == "patched"
+    else:
+        archive_matches = False
+    if not archive_matches:
+        raise FrontierWindowsError("Invalid legacy ship Creation fitting stage receipt.")
+    verify_backup(stage_root, receipt, [paths["code"], paths["manifest"], paths["marker"]])
+    backup_code = Path(receipt["clientPatchBackup"]) / paths["code"].relative_to(stage_root)
+    for key in ("optionalProduction", "localShipyard"):
+        if code_states[key] == "source" and marker.get(f"{key}Upgrade") is None:
+            # A fitting-only transaction can retain these exact retail members.
+            adapter = CODE_PATCH_ADAPTERS[key]
+            if run_python_patcher(adapter["script"], backup_code, 3712181, check=True) == "source":
+                expected_states[key] = "source"
+    return receipt
+
+
 def check_stage(
     stage_root: Path,
     profile_path: Path | None = None,
@@ -1562,6 +1592,9 @@ def check_stage(
         raise FrontierWindowsError(f"Native blue patch state is {blue_state}, not target.")
     code_states = code_patch_states(paths["code"], build)
     expected_states = expected_code_states(build, "patched")
+    legacy_ship_fitting = verify_legacy_ship_fitting_receipt(
+        stage_root, marker, paths, code_states, expected_states,
+    )
     if allow_industry_storage_source and build == 3502403 and code_states.get("industryStorage") == "source":
         expected_states["industryStorage"] = "source"
     if allow_industry_storage_outdated and build == 3502403 and code_states.get("industryStorage") == "outdated":
@@ -1694,6 +1727,7 @@ def check_stage(
         "retailHashes": retail_after,
         "stage": str(stage_root),
         "valid": True,
+        **({"legacyShipCreationFitting": legacy_ship_fitting} if legacy_ship_fitting else {}),
         **({"xmppPort": xmpp_port["port"], "xmppPortAdapter": xmpp_port} if xmpp_port else {}),
         **({"strafeInputDisabled": strafe_input["disabled"], "strafeInputAdapter": strafe_input} if strafe_input else {}),
     }
@@ -2191,6 +2225,88 @@ def upgrade_3712181_stage(stage_root: Path, **check_options) -> dict:
         raise FrontierWindowsError(f"3712181 client update failed and {outcome}; backup {backup_root}: {error}") from error
 
 
+def configure_legacy_ship_creation_fitting(stage_root: Path, profile_path: Path | None = None) -> dict:
+    """Install or upgrade legacy ship fitting on a stopped 3712181 stage."""
+    from patch_3712181_reflex_creation import catalog_identity, is_previous_receipt
+
+    stage_root = stage_root.resolve()
+    marker_path, marker = load_stage(stage_root)
+    if (marker.get("build") != 3712181 or marker.get("patchState") != "complete"
+            or marker.get("sourceSync") is not None):
+        raise FrontierWindowsError("Legacy ship fitting requires an isolated, completed 3712181 stage.")
+    operation = "legacy ship Creation fitting"
+    assert_stage_stopped(stage_root, operation)
+    paths = stage_paths(stage_root, marker)
+    assert_protected_stage_paths(stage_root, paths)
+    _, profile = resolve_profile(3712181, str(marker["nativeBlue"]), profile_path)
+
+    touched = [paths["code"], paths["manifest"], marker_path]
+    verified = {path.relative_to(stage_root).as_posix(): sha256_file(path) for path in touched}
+    current = marker.get("currentHashes")
+    if not isinstance(current, dict) or any(
+        current.get(path.relative_to(stage_root).as_posix()) != verified[path.relative_to(stage_root).as_posix()]
+        for path in touched[:-1]
+    ):
+        raise FrontierWindowsError("Stage marker hashes do not match the code archive and manifest.")
+
+    identity = catalog_identity()
+    state = run_python_patcher(LEGACY_SHIP_CREATION_PATCHER, paths["code"], 3712181, check=True)
+    receipt = marker.get("legacyShipCreationFitting")
+    previous_fitting = marker.get("reflexCreationFitting")
+    previous_preview = marker.get("reflexCreationPreview")
+    if state == "patched":
+        if (not isinstance(receipt, dict) or previous_fitting is not None or previous_preview is not None
+                or any(receipt.get(key) != value for key, value in identity.items())):
+            raise FrontierWindowsError("Legacy ship fitting archive and stage receipt disagree.")
+        return {"stage": str(stage_root), "legacyShipCreationFitting": receipt, "updated": False}
+    if state == "previous-published-fitting":
+        upgrade_allowed = (previous_fitting is None and previous_preview is None
+                           and is_previous_receipt(state, receipt))
+    elif state == "previous-preview":
+        upgrade_allowed = receipt is None and previous_fitting is None and is_previous_receipt(state, previous_preview)
+    elif state in {"previous-fitting", "previous-box-fitting"}:
+        upgrade_allowed = receipt is None and previous_preview is None and is_previous_receipt(state, previous_fitting)
+    else:
+        upgrade_allowed = state == "source" and receipt is None and previous_fitting is None and previous_preview is None
+    if not upgrade_allowed:
+        raise FrontierWindowsError("Unexpected legacy ship Creation fitting stage state.")
+
+    backup_root, hashes = backup_transaction_files(stage_root, touched)
+    if hashes != verified:
+        raise FrontierWindowsError("Stage changed during the legacy ship fitting backup.")
+    stage_write_started = False
+    try:
+        with tempfile.TemporaryDirectory(dir=backup_root) as scratch:
+            candidate = Path(scratch) / "code.ccp"
+            shutil.copy2(backup_root / "code.ccp", candidate)
+            if run_python_patcher(LEGACY_SHIP_CREATION_PATCHER, candidate, 3712181, check=False) != "patched":
+                raise FrontierWindowsError("Legacy ship Creation fitting archive was not prepared.")
+            assert_stage_stopped(stage_root, operation)
+            assert_protected_stage_paths(stage_root, paths)
+            if (catalog_identity() != identity or any(
+                sha256_file(path) != verified[path.relative_to(stage_root).as_posix()] for path in touched
+            )):
+                raise FrontierWindowsError("Stage or legacy ship Creation catalogs changed during preparation.")
+            stage_write_started = True
+            copy_file_atomic(candidate, paths["code"])
+
+        refreshed = refresh_manifest_atomic(paths["manifest"], stage_root, profile)
+        if refreshed["trailerSha256"] != marker["manifestTrailerSha256"]:
+            raise FrontierWindowsError("Manifest trailer changed during legacy ship fitting installation.")
+        receipt = {**identity, "clientPatchBackup": str(backup_root), "prePatchHashes": hashes}
+        marker.pop("reflexCreationPreview", None)
+        marker.pop("reflexCreationFitting", None)
+        marker["legacyShipCreationFitting"] = receipt
+        for path in touched[:-1]:
+            current[path.relative_to(stage_root).as_posix()] = sha256_file(path)
+        write_json_atomic(marker_path, marker)
+        return {"stage": str(stage_root), "legacyShipCreationFitting": receipt, "updated": True}
+    except Exception as error:
+        if stage_write_started:
+            restore_transaction_files(stage_root, backup_root, touched, hashes)
+        raise FrontierWindowsError(f"Legacy ship Creation fitting installation failed. Backup {backup_root}: {error}") from error
+
+
 def patch_stage(
     stage_root: Path,
     profile_path: Path | None = None,
@@ -2477,8 +2593,17 @@ def main() -> int:
     mutate.add_argument("--profile", type=Path, required=True)
     restore = subparsers.add_parser("restore-base")
     restore.add_argument("--staged-root", type=Path, required=True)
+    legacy_creation = subparsers.add_parser(
+        "legacy-ship-creation-fitting", aliases=["reflex-creation-fitting", "reflex-creation-preview"],
+    )
+    legacy_creation.add_argument("--staged-root", type=Path, required=True)
+    legacy_creation.add_argument("--profile", type=Path)
     args = parser.parse_args()
     try:
+        if args.command in {"legacy-ship-creation-fitting", "reflex-creation-fitting", "reflex-creation-preview"}:
+            report = configure_legacy_ship_creation_fitting(args.staged_root, args.profile)
+            print(json.dumps(report, sort_keys=True))
+            return 0
         if args.command == "strafe-input":
             report = configure_strafe_input(args.staged_root, args.disabled, profile_path=args.profile,
                 node_path=args.node, ca_path=args.ca, xmpp_leaf=args.xmpp_leaf, gateway_leaf=args.gateway_leaf)

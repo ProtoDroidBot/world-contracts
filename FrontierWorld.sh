@@ -12,6 +12,7 @@ case "${1:-}" in
   [Ss][Tt][Aa][Tt][Uu][Ss]) action=status; shift ;;
   [Dd][Oo][Ww][Nn]) action=down; shift ;;
   [Rr][Ee][Ss][Tt][Aa][Rr][Tt]) action=restart; shift ;;
+  [Uu][Pp][Gg][Rr][Aa][Dd][Ee]-[Tt][Rr][Aa][Vv][Ee][Ll]) action=upgrade-travel; shift ;;
   *) action=sync ;;
 esac
 build_selected=false

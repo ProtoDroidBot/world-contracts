@@ -2,6 +2,7 @@
 import { getAssemblyEnergyRequirements, NETWORK_NODE_RADIUS_METERS } from "./networkNodeEnergyConfig";
 import { isStorageModuleSingleton } from "./suiStorageSingletonState";
 import { getAssemblyRelocationState } from "./smartAssemblyRelocationState";
+import { isNetworkBindingAssemblyKind, readStorageNetworkBinding, type StorageNetworkBindingState } from "./storageNetworkBindingState";
 const { chemistryVariantID } = require("./digitalChemistry3712181Plan");
 export const SUI_ASSEMBLY_VOLUME_SCALE = "1000000";
 // Move compares volume * quantity with capacity without prescribing units. Both
@@ -30,6 +31,7 @@ export interface AssemblySnapshot {
   position: { x: number; y: number; z: number };
   chainRelocationRevision?: number;
   networkNodeId: string | null;
+  networkBindingRevision?: number;
   energyRequired?: number;
   destinationGateId: string | null;
   destinationSolarSystemId?: number | null;
@@ -74,6 +76,8 @@ export interface SuiAssemblySnapshotInput {
   solarSystems?: Rows;
   /** Previously verified on-chain bindings; a missing bound node never triggers rebinding. */
   networkNodeBindings?: Record<string, string>;
+  storageNetworkBindingDeploymentKey?: string | null;
+  turretNetworkBindingDeploymentKey?: string | null;
   getStorageSingletonUnitVolume?: (item: Row) => number;
 }
 export interface SuiAssemblySnapshot {
@@ -195,6 +199,7 @@ export function buildSuiAssemblySnapshot(
   const items = entries(input.items);
   const candidates = new Map<string, AssemblySnapshot>();
   const localBindings = new Map<string, { nodeId: string | null; autoConnect: boolean }>();
+  const confirmedStorageBindings = new Map<string, StorageNetworkBindingState>();
   const duplicateIds = new Set<string>();
   const suspended = new Set<string>();
   for (const [key, item] of items) {
@@ -229,8 +234,15 @@ export function buildSuiAssemblySnapshot(
       const solarSystemId = integer(state.solarSystemID ?? item.locationID, "Assembly solar system ID", U32_MAX);
       if (item.locationID !== undefined && integer(item.locationID, "Item solar system ID", U32_MAX) !== solarSystemId) fail("SYSTEM_MISMATCH", "Item and construction solar systems differ");
       const kind: AssemblySnapshot["kind"] = component.smartAnchor ? "network_node" : component.smartGate ? "gate" : component.smartStorageUnit ? "storage_unit" : component.smartTurret ? "turret" : "assembly";
+      const guardedKind = isNetworkBindingAssemblyKind(kind) ? kind : undefined;
+      const deploymentKey = kind === "turret" ? input.turretNetworkBindingDeploymentKey : input.storageNetworkBindingDeploymentKey;
+      const storageBinding = readStorageNetworkBinding({ ownerID: ownerId, customInfo: info }, deploymentKey ?? null, guardedKind);
+      if (storageBinding.kind !== "absent" && (!guardedKind || storageBinding.kind !== "confirmed")) {
+        fail("INVALID_NETWORK_NODE_BINDING", "The confirmed binding is invalid for the active deployment, assembly kind, or owner");
+      }
+      if (storageBinding.kind === "confirmed") confirmedStorageBindings.set(itemId, storageBinding.state);
       const energy = info.evejsFrontierEnergy;
-      if (energy !== undefined) {
+      if (storageBinding.kind === "absent" && energy !== undefined) {
         if (!record(energy)) fail("INVALID_NETWORK_NODE_BINDING", "Local energy grid binding is invalid");
         localBindings.set(itemId, {
           nodeId: energy.networkNodeID == null || Number(energy.networkNodeID) === 0 ? null : id(energy.networkNodeID, "Local Network Node ID"),
@@ -339,20 +351,29 @@ export function buildSuiAssemblySnapshot(
   }
   for (const assembly of [...candidates.values()]) {
     try {
+      const storageBinding = confirmedStorageBindings.get(assembly.itemId);
+      if (storageBinding) assembly.networkBindingRevision = storageBinding.revision;
       if (relocationItemId) {
         // A released assembly keeps its last verified binding, even when its
         // current unanchored pose would be invalid for that attachment.
-        assembly.networkNodeId = input.networkNodeBindings?.[assembly.itemId] ?? null;
+        assembly.networkNodeId = storageBinding
+          ? storageBinding.networkNodeID === null ? null : String(storageBinding.networkNodeID)
+          : input.networkNodeBindings?.[assembly.itemId] ?? null;
         continue;
       }
       if (assembly.kind !== "network_node") {
         let selected: AssemblySnapshot;
+        if (storageBinding && storageBinding.networkNodeID === null) {
+          if (assembly.status !== 1) fail("DISCONNECTED_NETWORK_NODE", "A detached assembly must remain offline");
+          continue;
+        }
         const localBinding = localBindings.get(assembly.itemId);
-        const verifiedBinding = input.networkNodeBindings && Object.prototype.hasOwnProperty.call(input.networkNodeBindings, assembly.itemId)
-          ? id(input.networkNodeBindings[assembly.itemId], "Bound Network Node ID") : null;
+        const verifiedBinding = storageBinding ? String(storageBinding.networkNodeID) :
+          input.networkNodeBindings && Object.hasOwn(input.networkNodeBindings, assembly.itemId)
+            ? id(input.networkNodeBindings[assembly.itemId], "Bound Network Node ID") : null;
         if (verifiedBinding && localBinding && ((localBinding.nodeId && localBinding.nodeId !== verifiedBinding) ||
             (!localBinding.nodeId && !localBinding.autoConnect))) {
-          fail("NETWORK_NODE_BINDING_LOCKED", "The deployed contract does not support detaching this assembly from its existing Network Node");
+          fail("NETWORK_NODE_BINDING_LOCKED", "Changing a verified on-chain Network Node binding requires an authorized operation");
         }
         if (!verifiedBinding && localBinding && !localBinding.nodeId && !localBinding.autoConnect) {
           if (assembly.status === 2) fail("DISCONNECTED_NETWORK_NODE", "An online assembly requires an energy grid connection");
@@ -369,7 +390,10 @@ export function buildSuiAssemblySnapshot(
           }
           const bound = candidates.get(boundId);
           if (!bound) fail("MISSING_NETWORK_NODE", `Previously bound Network Node ${boundId} is missing or cannot be normalized`);
-          if (bound.kind !== "network_node" || bound.ownerId !== assembly.ownerId || bound.solarSystemId !== assembly.solarSystemId) fail("INVALID_NETWORK_NODE_BINDING", `Previously bound Network Node ${boundId} no longer matches the assembly owner and system`);
+          if (bound.kind !== "network_node" || bound.ownerId !== (storageBinding?.networkNodeOwnerID ?? assembly.ownerId) ||
+              bound.solarSystemId !== assembly.solarSystemId) {
+            fail("INVALID_NETWORK_NODE_BINDING", `Previously bound Network Node ${boundId} no longer matches the expected owner and system`);
+          }
           selected = bound;
         } else {
           const nearest = [...candidates.values()].filter((node) => node.kind === "network_node" && node.ownerId === assembly.ownerId && node.solarSystemId === assembly.solarSystemId)
@@ -381,7 +405,7 @@ export function buildSuiAssemblySnapshot(
         }
         const distance = Math.hypot(selected.position.x - assembly.position.x, selected.position.y - assembly.position.y, selected.position.z - assembly.position.z);
         if (!Number.isFinite(distance) || distance > NETWORK_NODE_RADIUS_METERS) fail("NETWORK_NODE_OUT_OF_RANGE", "Bound Network Node is outside its 80 km energy radius");
-        if (assembly.status === 2 && selected.status !== 2) fail("OFFLINE_NETWORK_NODE", "An online assembly requires its owned Network Node online");
+        if (assembly.status === 2 && selected.status !== 2) fail("OFFLINE_NETWORK_NODE", "An online assembly requires its Network Node online");
         assembly.networkNodeId = selected.itemId;
       }
       if (assembly.kind === "gate" && assembly.isCatapult && assembly.destinationSolarSystemId) {

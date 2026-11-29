@@ -1,0 +1,305 @@
+import assert = require("node:assert/strict");
+import { test } from "node:test";
+import { bcs } from "@mysten/sui/bcs";
+import { ObjectError } from "@mysten/sui/client";
+import { Ed25519Keypair } from "@mysten/sui/keypairs/ed25519";
+import { normalizeSuiAddress, SUI_CLOCK_OBJECT_ID, toBase58 } from "@mysten/sui/utils";
+import { assemblyLocationHash } from "../src/services/frontier/suiAssemblyChain";
+import type { AssemblySnapshot } from "../src/services/frontier/suiAssemblySnapshot";
+import { createSuiStorageNetworkBinding, type SuiNetworkBindingKind } from "../src/services/frontier/suiStorageNetworkBinding";
+
+const world = {
+  packageId: normalizeSuiAddress("0x100"), objectRegistryId: normalizeSuiAddress("0x101"),
+  energyConfigId: normalizeSuiAddress("0x102"), serverAddressRegistryId: normalizeSuiAddress("0x103"),
+};
+const tenant = "dev";
+const now = 1_000;
+const operationId = "a1e206c6-1234-45cf-9631-151a06d92d31";
+const operation = [...Buffer.from(operationId.replaceAll("-", ""), "hex")];
+const endpointCodec = bcs.struct("Endpoint", { node_id: bcs.Address, location_revision: bcs.u64() });
+const changeCodec = bcs.struct("Change", {
+  operation_id: bcs.vector(bcs.u8()), storage_unit_id: bcs.Address, storage_unit_type: bcs.u64(),
+  requester: bcs.Address, requester_wallet: bcs.Address, requester_revision: bcs.u64(),
+  source: bcs.option(endpointCodec), destination: bcs.option(endpointCodec), binding_revision: bcs.u64(),
+  location_revision: bcs.u64(), tenant: bcs.string(), solar_system_id: bcs.u64(),
+});
+const grantCodec = bcs.struct("Grant", {
+  id: bcs.Address, change: changeCodec, node_id: bcs.Address, owner: bcs.Address,
+  owner_revision: bcs.u64(), owner_cap_id: bcs.Address, cap_revision: bcs.u64(), expires_at_ms: bcs.u64(),
+});
+const grantEventCodec = bcs.struct("GrantEvent", {
+  grant_id: bcs.Address, change: changeCodec, node_id: bcs.Address, owner: bcs.Address, expires_at_ms: bcs.u64(),
+});
+const changeEventCodec = bcs.struct("ChangeEvent", {
+  operation_id: bcs.vector(bcs.u8()), storage_unit_id: bcs.Address, requester: bcs.Address,
+  source_node_id: bcs.option(bcs.Address), destination_node_id: bcs.option(bcs.Address), revision: bcs.u64(),
+});
+
+function id(value: string | number): string { return normalizeSuiAddress(`0x${Number(value).toString(16)}`); }
+function digest(value: number): string { return toBase58(Uint8Array.from({ length: 32 }, () => value)); }
+function type(moduleName: string, name: string) { return `${world.packageId}::${moduleName}::${name}`; }
+
+function snapshot(itemId: number, ownerId: number, kind: AssemblySnapshot["kind"], position: number, source?: number): AssemblySnapshot {
+  return {
+    itemId: String(itemId), ownerId, kind, typeId: kind === "turret" ? 88091 : kind === "storage_unit" ? 88066 : 88092,
+    name: `Assembly ${itemId}`, status: 1, solarSystemId: 31000100, position: { x: position, y: 0, z: 0 },
+    networkNodeId: source ? String(source) : null, destinationGateId: null, gateDistanceMeters: null,
+    gateMaxDistanceMeters: null, fuel: { typeId: 0, quantity: 0, unitVolume: "0" },
+    fuelCapacity: "1000", burnRateMs: "1000", maxEnergy: "1000", storageCapacity: "1000", inventory: [],
+  };
+}
+
+function fixture(kind: SuiNetworkBindingKind = "storage_unit") {
+  const storage = snapshot(31, 41, kind, 0, 32);
+  const source = snapshot(32, 42, "network_node", 1_000);
+  const destination = snapshot(33, 43, "network_node", 80_000);
+  const intent = { storage, source, destination, operationId, expectedRevision: 0 };
+  const objects = new Map<string, any>();
+  const markers = new Map<string, string>();
+  const transactions = new Map<string, any>();
+  function addObject(objectId: string, objectType: string, json: any = {}, extra: any = {}) {
+    const value = { objectId, type: objectType, json, version: "1", digest: digest(8),
+      owner: { $kind: "Shared", Shared: { initialSharedVersion: "1" } }, ...extra };
+    objects.set(objectId, value);
+    return value;
+  }
+  function setMarker(parentId: string, key: string, value: unknown) {
+    const name = `${world.packageId}::${key}`;
+    const fieldId = markers.get(`${parentId} ${name}`) ?? id(700 + markers.size);
+    markers.set(`${parentId} ${name}`, fieldId);
+    addObject(fieldId, `0x2::dynamic_field::Field<${name},u64>`, { value });
+  }
+  function addAssembly(assembly: AssemblySnapshot) {
+    const node = assembly.kind === "network_node";
+    const objectType = type(assembly.kind, node ? "NetworkNode" : assembly.kind === "turret" ? "Turret" : "StorageUnit");
+    const objectId = id(assembly.itemId);
+    const capId = id(Number(assembly.itemId) + 100);
+    const owner = id(assembly.ownerId);
+    const address = id(assembly.ownerId + 200);
+    addObject(owner, type("character", "Character"), { character_address: address, key: { item_id: String(assembly.ownerId), tenant } });
+    addObject(capId, type("access", `OwnerCap<${objectType}>`), { authorized_object_id: objectId },
+      { owner: { $kind: "ObjectOwner", ObjectOwner: owner } });
+    addObject(objectId, objectType, { type_id: String(assembly.typeId), key: { item_id: assembly.itemId, tenant }, owner_cap_id: capId,
+      status: { status: { "@variant": "OFFLINE" } }, location: { location_hash: assemblyLocationHash(assembly) },
+      ...(node ? { connected_assembly_ids: assembly === source ? [id(storage.itemId)] : [] } : { energy_source_id: id(source.itemId) }),
+    });
+    if (node) {
+      setMarker(objectId, "network_node::BindingOwnerKey", owner);
+      setMarker(capId, "access::OwnerCapTransferRevision", "0");
+    }
+    return { objectId, owner, address, capId };
+  }
+  const storageIds = addAssembly(storage);
+  const sourceIds = addAssembly(source);
+  const destinationIds = addAssembly(destination);
+  addObject(world.objectRegistryId, type("object_registry", "ObjectRegistry"));
+  addObject(world.energyConfigId, type("energy", "EnergyConfig"));
+  addObject(world.serverAddressRegistryId, type("access", "ServerAddressRegistry"));
+  addObject(SUI_CLOCK_OBJECT_ID, "0x2::clock::Clock", { timestamp_ms: String(now) });
+  const terms = {
+    operation_id: operation, storage_unit_id: storageIds.objectId, storage_unit_type: storage.typeId,
+    requester: storageIds.owner, requester_wallet: storageIds.address, requester_revision: 0,
+    source: { node_id: sourceIds.objectId, location_revision: 0 }, destination: { node_id: destinationIds.objectId, location_revision: 0 },
+    binding_revision: 0, location_revision: 0, tenant, solar_system_id: storage.solarSystemId,
+  };
+  const expiresAtMs = now + 100_000;
+  function addGrant(node: AssemblySnapshot, nodeIds: ReturnType<typeof addAssembly>, index: number, capId = nodeIds.capId, change = terms) {
+    const grantId = id(300 + index);
+    const proofDigest = digest(index);
+    const grant = { id: grantId, change, node_id: nodeIds.objectId, owner: nodeIds.owner,
+      owner_revision: 0, owner_cap_id: capId, cap_revision: 0, expires_at_ms: expiresAtMs };
+    addObject(grantId, type("storage_unit", "NetworkBindingGrant"), {},
+      { content: grantCodec.serialize(grant).toBytes(), previousTransaction: proofDigest });
+    const finalized = { digest: proofDigest, checkpoint: "22", status: { success: true }, transaction: { sender: nodeIds.address },
+      events: [{ eventType: type("storage_unit", "NetworkBindingGrantCreatedEvent"), sender: nodeIds.address,
+        bcs: grantEventCodec.serialize({ ...grant, grant_id: grantId }).toBytes() }],
+    };
+    transactions.set(proofDigest, finalized);
+    return { nodeItemId: node.itemId, digest: proofDigest, grantId };
+  }
+  const sourceApproval = addGrant(source, sourceIds, 11);
+  const destinationApproval = addGrant(destination, destinationIds, 12);
+  const approvals = [sourceApproval, destinationApproval];
+  function missing(objectId: string): never {
+    throw new ObjectError("notFound", `Missing object ${objectId}`, { objectId, reason: "notFound" });
+  }
+  const guarded = { storage_unit: true, turret: true };
+  const client = {
+    async getMoveFunction() { return { function: { returns: [
+      { reference: null, body: { $kind: "datatype", datatype: { typeName: type("storage_unit", "NetworkBindingEndpoint") } } },
+    ] } }; },
+    async simulateTransaction({ transaction }) {
+      const key = transaction.getData().commands[0].MoveCall.module as SuiNetworkBindingKind;
+      return { $kind: "Transaction", Transaction: { status: { success: true } },
+        commandResults: [{ returnValues: [{ bcs: Uint8Array.of(Number(guarded[key])) }] }, { returnValues: [{ bcs: Uint8Array.of(1) }] }] };
+    },
+    async getObject({ objectId }: { objectId: string }) {
+      objectId = normalizeSuiAddress(objectId);
+      return { object: objects.get(objectId) ?? missing(objectId) };
+    },
+    async getDynamicField({ parentId, name }: { parentId: string; name: { type: string } }) {
+      return { dynamicField: { fieldId: markers.get(`${parentId} ${name.type}`) ?? missing(parentId) } };
+    },
+    async getTransaction({ digest: txDigest }: { digest: string }) {
+      return { $kind: "Transaction", Transaction: transactions.get(txDigest) ?? missing(txDigest) };
+    },
+  };
+  const messages: Uint8Array[] = [];
+  const serverSigner = Ed25519Keypair.fromSecretKey(Uint8Array.from({ length: 32 }, () => 1));
+  const signWithIntent = serverSigner.signWithIntent.bind(serverSigner);
+  serverSigner.signWithIntent = (...args) => { messages.push(args[0]); return signWithIntent(...args); };
+  const service = createSuiStorageNetworkBinding({ client: client as any, world, tenant, deriveId: id, serverSigner, now: () => now });
+  return { service, intent, objects, transactions, approvals, addGrant, setMarker, destinationIds, storageIds, sourceIds, expiresAtMs,
+    terms, messages, signedProofs: () => messages.length, disableGuard: (family: SuiNetworkBindingKind = kind) => { guarded[family] = false; } };
+}
+
+test("storage binding waits for checkpointed approvals from both node owners before signing pair proofs", async () => {
+  const { service, intent, approvals, transactions, signedProofs } = fixture();
+  await assert.rejects(service.buildBindingTransaction(intent, [approvals[0]]), /every affected Network Node owner/);
+  const last = transactions.get(approvals[1].digest);
+  last.checkpoint = null;
+  await assert.rejects(service.buildBindingTransaction(intent, approvals), /successful finalized checkpoint/);
+  assert.equal(signedProofs(), 0);
+  last.checkpoint = "22";
+  const { tx, sender, expiresAtMs } = await service.buildBindingTransaction(intent, approvals);
+  assert.equal(sender, id(intent.storage.ownerId + 200));
+  assert.equal(signedProofs(), 2);
+  assert.equal(expiresAtMs, now + 60_000);
+  assert.deepEqual(tx.getData().commands.map(command => command.MoveCall?.function), [
+    "authorize_network_binding_change", "authorize_network_binding_change", "borrow_owner_cap",
+    "relink_network_node", "return_owner_cap",
+  ]);
+});
+
+test("storage binding grant validation rejects a same-target duplicate cap and an outdated transfer revision", async () => {
+  const { service, intent, approvals, addGrant, destinationIds, setMarker, expiresAtMs } = fixture();
+  const duplicate = addGrant(intent.destination, destinationIds, 13, id(903));
+  await assert.rejects(service.verifyGrant(intent, duplicate), /no live canonical OwnerCap authority/);
+  assert.deepEqual(await service.verifyGrant(intent, approvals[1]), { ...approvals[1], expiresAtMs });
+  setMarker(destinationIds.capId, "access::OwnerCapTransferRevision", "2");
+  await assert.rejects(service.verifyGrant(intent, approvals[1]), /no live canonical OwnerCap authority/);
+});
+
+test("read-only monitor status returns only grants with finality and live canonical cap authority", async () => {
+  const { service, intent, approvals, transactions, objects, signedProofs, expiresAtMs } = fixture();
+  transactions.get(approvals[1].digest).checkpoint = null;
+  assert.deepEqual(await service.readLiveGrants(intent, approvals), [{ ...approvals[0], expiresAtMs }]);
+  transactions.get(approvals[1].digest).checkpoint = "22";
+  objects.delete(approvals[0].grantId);
+  assert.deepEqual(await service.readLiveGrants(intent, approvals), [{ ...approvals[1], expiresAtMs }]);
+  assert.equal(signedProofs(), 0);
+});
+
+test("storage binding grant builder uses the node owner's signing account and exact cap", async () => {
+  const { service, intent, destinationIds, expiresAtMs } = fixture();
+  const { tx, sender } = await service.buildGrantTransaction(intent, intent.destination.itemId, expiresAtMs);
+  assert.equal(sender, destinationIds.address);
+  const data = tx.getData();
+  assert.equal(data.commands.at(-1)?.MoveCall?.function, "grant_network_binding_change");
+  assert.ok(data.inputs.some(input => input.Object?.Receiving?.objectId === destinationIds.capId));
+});
+
+test("storage binding projection requires the exact receipt and fresh reciprocal memberships", async () => {
+  const { service, intent, objects, transactions, setMarker, storageIds, sourceIds, destinationIds } = fixture();
+  const txDigest = digest(25);
+  transactions.set(txDigest, { digest: txDigest, checkpoint: "23", status: { success: true },
+    transaction: { sender: storageIds.address }, events: [{ eventType: type("storage_unit", "NetworkBindingChangedEvent"), sender: storageIds.address,
+      bcs: changeEventCodec.serialize({ operation_id: operation, storage_unit_id: storageIds.objectId, requester: storageIds.owner,
+        source_node_id: sourceIds.objectId, destination_node_id: destinationIds.objectId, revision: 1 }).toBytes() }],
+  });
+  await assert.rejects(service.confirmBinding(intent, txDigest), /fresh reciprocal chain topology/);
+  objects.get(storageIds.objectId).json.energy_source_id = destinationIds.objectId;
+  objects.get(sourceIds.objectId).json.connected_assembly_ids = [];
+  objects.get(destinationIds.objectId).json.connected_assembly_ids = [storageIds.objectId];
+  setMarker(storageIds.objectId, "storage_unit::NetworkBindingKey", { revision: "1" });
+  assert.deepEqual(await service.confirmBinding(intent, txDigest), {
+    revision: 1, nodeId: destinationIds.objectId, members: { [intent.source.itemId]: false, [intent.destination.itemId]: true },
+  });
+});
+
+test("storage binding refuses a World that fails the guarded-origin readiness check", async () => {
+  const { service, intent, approvals, disableGuard, signedProofs } = fixture();
+  disableGuard();
+  assert.equal(await service.supported(), false);
+  await assert.rejects(service.buildBindingTransaction(intent, approvals), /guarded base World deployment/);
+  assert.equal(signedProofs(), 0);
+});
+
+test("turret binding waits for both finalized exact-cap approvals and uses the Turret ABI", async () => {
+  const { service, intent, approvals, addGrant, destinationIds, transactions, messages, expiresAtMs } = fixture("turret");
+  await assert.rejects(service.buildBindingTransaction(intent, [approvals[0]]), /every affected Network Node owner/);
+  const last = transactions.get(approvals[1].digest);
+  last.checkpoint = null;
+  await assert.rejects(service.buildBindingTransaction(intent, approvals), /successful finalized checkpoint/);
+  last.checkpoint = "22";
+  const duplicate = addGrant(intent.destination, destinationIds, 13, id(903));
+  await assert.rejects(service.buildBindingTransaction(intent, [approvals[0], duplicate]), /no live canonical OwnerCap authority/);
+  assert.equal(messages.length, 0);
+
+  const grant = await service.buildGrantTransaction(intent, intent.destination.itemId, expiresAtMs);
+  assert.equal(grant.sender, destinationIds.address);
+  const grantCommands = grant.tx.getData().commands.map(command => command.MoveCall);
+  assert.deepEqual(grantCommands.filter(call => call?.module === "turret").map(call => call?.function), [
+    "network_binding_endpoint", "network_binding_endpoint", "new_network_binding_change", "grant_network_binding_change",
+  ]);
+  const { tx } = await service.buildBindingTransaction(intent, approvals);
+  const commands = tx.getData().commands.map(command => command.MoveCall);
+  assert.deepEqual(commands.map(call => `${call?.module}::${call?.function}`), [
+    "turret::authorize_network_binding_change", "turret::authorize_network_binding_change", "character::borrow_owner_cap",
+    "turret::relink_network_node", "character::return_owner_cap",
+  ]);
+  assert.deepEqual(commands[2]?.typeArguments, [type("turret", "Turret")]);
+  assert.deepEqual(commands[4]?.typeArguments, [type("turret", "Turret")]);
+  assert.equal(messages.length, 2);
+  assert.ok(messages.every(message => Buffer.from(message).includes("evejs:storage-network-binding:v1")));
+});
+
+test("turret delink confirms the shared event and the Turret revision marker with a null binding", async () => {
+  const { service, intent, objects, transactions, setMarker, storageIds, sourceIds, addGrant, terms } = fixture("turret");
+  const delink = { ...intent, destination: null };
+  const approval = addGrant(intent.source, sourceIds, 14, sourceIds.capId, { ...terms, destination: null });
+  const { tx } = await service.buildBindingTransaction(delink, [approval]);
+  assert.ok(tx.getData().commands.some(command => command.MoveCall?.module === "turret" && command.MoveCall.function === "delink_network_node"));
+
+  const txDigest = digest(25);
+  transactions.set(txDigest, { digest: txDigest, checkpoint: "23", status: { success: true },
+    transaction: { sender: storageIds.address }, events: [{ eventType: type("storage_unit", "NetworkBindingChangedEvent"), sender: storageIds.address,
+      bcs: changeEventCodec.serialize({ operation_id: operation, storage_unit_id: storageIds.objectId, requester: storageIds.owner,
+        source_node_id: sourceIds.objectId, destination_node_id: null, revision: 1 }).toBytes() }],
+  });
+  objects.get(storageIds.objectId).json.energy_source_id = null;
+  objects.get(sourceIds.objectId).json.connected_assembly_ids = [];
+  setMarker(storageIds.objectId, "storage_unit::NetworkBindingKey", { revision: "1" });
+  await assert.rejects(service.confirmBinding(delink, txDigest), /fresh reciprocal chain topology/);
+  setMarker(storageIds.objectId, "turret::NetworkBindingKey", { revision: "1" });
+  assert.deepEqual(await service.confirmBinding(delink, txDigest), {
+    revision: 1, nodeId: null, members: { [intent.source.itemId]: false },
+  });
+});
+
+test("relinking a detached turret prepares one authorization for the intended destination owner", async () => {
+  const { service, intent, objects, setMarker, storageIds, sourceIds, destinationIds, addGrant, terms, signedProofs } = fixture("turret");
+  objects.get(storageIds.objectId).json.energy_source_id = null;
+  objects.get(sourceIds.objectId).json.connected_assembly_ids = [];
+  setMarker(storageIds.objectId, "turret::NetworkBindingKey", { revision: "1" });
+  const link = { ...intent, storage: { ...intent.storage, networkNodeId: null }, source: null, expectedRevision: 1 };
+  const approval = addGrant(intent.destination, destinationIds, 14, destinationIds.capId,
+    { ...terms, source: null, binding_revision: 1 });
+  await assert.rejects(service.buildBindingTransaction(link, []), /every affected Network Node owner/);
+  assert.equal(signedProofs(), 0);
+  const { tx } = await service.buildBindingTransaction(link, [approval]);
+  assert.deepEqual(tx.getData().commands.map(command => command.MoveCall?.function), [
+    "authorize_network_binding_change", "borrow_owner_cap", "link_network_node", "return_owner_cap",
+  ]);
+  assert.equal(tx.getData().commands[2].MoveCall?.module, "turret");
+  assert.equal(signedProofs(), 1);
+});
+
+test("Storage Unit readiness cannot enable binding for a Turret lacking a guarded origin", async () => {
+  const { service, intent, approvals, disableGuard, signedProofs } = fixture("turret");
+  disableGuard("turret");
+  assert.equal(await service.supported(), true);
+  assert.equal(await service.supported("turret"), false);
+  await assert.rejects(service.buildBindingTransaction(intent, approvals), /Smart Turret network binding requires the guarded base World/);
+  assert.equal(signedProofs(), 0);
+});

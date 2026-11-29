@@ -5,10 +5,11 @@ const config = require("../../config");
 const { usesFrontier3693609WireProfile } = require("../../space/destiny/stream/frontier3693609WireProfile");
 const { NATIVE_CREATION_VELOCITY_PER_THRUST, usesNativeCreationPowerModel, usesStructuredCreationLayout, } = require("./creationCompatibility");
 const { getRemoteRepair3712181Data } = require("./remoteRepair3712181Static");
+const { isLegacyShipCreationFitting } = require("./reflexCreationCandidate");
 const log = require(path.join(__dirname, "../../utils/logger"));
-const { ITEM_FLAGS, SHIP_CATEGORY_ID, findItemById, grantItemsToCharacterLocation, listContainerItems, moveItemToLocation, moveItemsToLocationsAndUpdateItem, removeInventoryItem, updateInventoryItem, updateShipItem, } = require(path.join(__dirname, "../inventory/itemStore"));
+const { ITEM_FLAGS, SHIP_CATEGORY_ID, findItemById, grantItemsToCharacterLocation, isPackagedCreationShipyardHull, listContainerItems, moveItemToLocation, moveItemsToLocationsAndUpdateItem, removeInventoryItem, updateInventoryItem, updateShipItem, } = require(path.join(__dirname, "../inventory/itemStore"));
 const { buildInventoryDogmaPrimeEntry, syncInventoryItemForSession, } = require(path.join(__dirname, "../character/characterState"));
-const { getCreationModule, getCreationTemplate, } = require(path.join(__dirname, "./creationStaticData"));
+const { getCreationModule, getCreationModuleForTemplate, getCreationTemplateForItem, } = require(path.join(__dirname, "./creationStaticData"));
 const { isInteriorCreationModule, validateCreationLayout, } = require(path.join(__dirname, "./creationLayoutValidation"));
 const { applyModifierGroups, appendDirectModifierEntries, buildEffectiveItemAttributeMap, buildShipResourceState, getAttributeIDByNames, getPassiveModifierEffectRecords, getModuleChargeGroupIDs, getTypeDogmaEffects, } = require(path.join(__dirname, "../fitting/liveFittingState"));
 const { buildGodmaShipEffectEvent, buildModuleAttributeChangeEvent, sendOnMultiEvent, } = require(path.join(__dirname, "../_shared/godmaMultiEvent"));
@@ -512,7 +513,10 @@ function ensureCreationState(item, characterID) {
         toInt(canonicalItem.ownerID, 0) !== ownerID) {
         return { success: false, errorMsg: "CREATION_ITEM_NOT_OWNED" };
     }
-    const template = getCreationTemplate(canonicalItem && canonicalItem.typeID);
+    if (isPackagedCreationShipyardHull(canonicalItem)) {
+        return { success: false, errorMsg: "CREATION_SHIP_NOT_ASSEMBLED" };
+    }
+    const template = getCreationTemplateForItem(canonicalItem);
     if (!template) {
         return { success: false, errorMsg: "CREATION_TEMPLATE_NOT_FOUND" };
     }
@@ -537,6 +541,10 @@ function ensureCreationState(item, characterID) {
                 moduleFittingChanges: reconciliation.data.changes,
             },
         };
+    }
+    // Activation supplies the stock inventory and committed layout together.
+    if (isLegacyShipCreationFitting(canonicalItem)) {
+        return { success: false, errorMsg: "CREATION_STATE_UNAVAILABLE" };
     }
     const plan = buildCreationSeedPlan(template);
     // Only effect-16 components have a manual online action. Passive parts keep
@@ -918,7 +926,7 @@ function stageCreationChanges(state, template, creationID, characterID, changes,
     ].map((id) => toInt(id, 0)).filter(Boolean));
     const resolveModule = typeof options.getModule === "function"
         ? options.getModule
-        : getCreationModule;
+        : (typeID) => getCreationModuleForTemplate(typeID, template?.typeID ?? template?._key);
     const structuredLayout = usesStructuredCreationLayout();
     for (const rawChange of changes) {
         const submitted = rawChange && typeof rawChange === "object" ? rawChange : {};
@@ -1550,6 +1558,23 @@ function commitCreationDraft(item, characterID, rawChanges, session) {
     if (staged.diagnostic) {
         return { success: false, diagnostics: [staged.diagnostic] };
     }
+    if (isLegacyShipCreationFitting(ensured.data.item)) {
+        const shipID = Number(item.itemID);
+        const dockID = require("../structure/structureLocation").getDockedLocationID(session);
+        const available = (locationID, flagID) => ((locationID === shipID && flagID === ITEM_FLAGS.CARGO_HOLD) ||
+            (dockID > 0 && dockID === Number(ensured.data.item.locationID) &&
+                locationID === dockID && flagID === ITEM_FLAGS.HANGAR));
+        const inaccessible = staged.inventoryActions.find(action => action.fitToCreation
+            ? !available(action.item.locationID, action.item.flagID) &&
+                !(action.item.locationID === shipID && action.item.flagID === CREATION_FITTING_FLAG_ID &&
+                    ensured.data.state.modules.some(module => module.itemID === action.item.itemID))
+            : !available(action.locationID, action.flagID));
+        if (inaccessible) {
+            return { success: false, diagnostics: [buildDiagnostic("item_unavailable", {
+                        itemID: inaccessible.item.itemID,
+                    }, { reason: "LEGACY_SHIP_FITTING_INVENTORY_NOT_ACCESSIBLE" })] };
+        }
+    }
     const layoutDiagnostics = validateCreationLayout(staged.state, ensured.data.template);
     if (layoutDiagnostics.length > 0) {
         return { success: false, diagnostics: layoutDiagnostics };
@@ -1915,6 +1940,7 @@ module.exports = {
     readCreationState,
     remapCreationStateItemIDs,
     subscribeCreationStateChanges,
+    syncInventoryChangesForSession,
     setCreationModuleOnlineState,
     setCreationPowerState,
     stageCreationChanges,

@@ -18,6 +18,7 @@ Commands:
   certificates           Generate missing game/dApp TLS files; verify existing pairs
   server start|status|stop  Native server and dApp lifecycle
   world up|sync|status|down|restart  Native PowerShell/Docker world lifecycle
+  world upgrade-travel   Upgrade the existing 3712181 Localnet world and Catapult calls
   sync                   Alias for world sync
   client <action>        Stage, check, patch, launch, trust, status or stop a client
   stage | launch         Aliases for client stage / client launch
@@ -41,7 +42,7 @@ Options for doctor/setup:
 Client options: npm run frontier:host -- client --help
 Build selection is always explicit. Wine/browser trust is a separate step.`;
 
-const WORLD_HELP = `Usage: npm run frontier:host -- world <up|sync|status|down|restart> --build <exact-build> [options]
+const WORLD_HELP = `Usage: npm run frontier:host -- world <up|sync|status|down|restart|upgrade-travel> --build <exact-build> [options]
 
 Options: --source-root, --destination-root, --dapp-root, --efctl-path,
   --npc-faction-config-path, --npc-faction-sde-path (all take a value)
@@ -115,7 +116,7 @@ export async function main(args: string[], repoRoot = REPO_ROOT) {
     return (await server.main(rest, repoRoot)) ?? 0;
   }
   if (command === "world" || command === "sync") {
-    if ((rest.length === 1 && ["--help", "-h", "help", "-?"].includes(rest[0])) || (command === "world" && rest.length === 2 && ["up", "sync", "status", "down", "restart"].includes(rest[0]) && ["--help", "-h", "-?"].includes(rest[1]))) { console.log(WORLD_HELP); return 0; }
+    if ((rest.length === 1 && ["--help", "-h", "help", "-?"].includes(rest[0])) || (command === "world" && rest.length === 2 && ["up", "sync", "status", "down", "restart", "upgrade-travel"].includes(rest[0]) && ["--help", "-h", "-?"].includes(rest[1]))) { console.log(WORLD_HELP); return 0; }
     const plan = planWorldCommand(command === "sync" ? ["sync", ...rest] : rest, repoRoot);
     resolveBuildProfile(repoRoot, plan.build);
     runNative("pwsh", plan.args, { cwd: repoRoot, env: { ...process.env, EVEJS_CLIENT_BUILD: plan.build } });

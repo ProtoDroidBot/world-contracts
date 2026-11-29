@@ -28,7 +28,7 @@ const {
 const industryRuntime = require(path.join(__dirname, "./industryRuntime"));
 const industryBlueprints = require(path.join(__dirname, "./industryBlueprints"));
 const industryNotifications = require(path.join(__dirname, "./industryNotifications"));
-const { getOptionalProductionDefinition } = require("./optionalProductionInputs");
+const { getOptionalIndustryBlueprintIDs } = require("./optionalProductionInputs");
 const {
   settleIndustryProduction,
   trackIndustryProduction,
@@ -40,12 +40,14 @@ const {
 
 const INDUSTRY_BEHAVIOR = "industry";
 const ABILITY_INDUSTRY_GET_OPTIONAL_PILOT_BLUEPRINT = "industry_get_optional_pilot_blueprint";
+const ABILITY_INDUSTRY_GET_OPTIONAL_BLUEPRINTS = "industry_get_optional_blueprints";
 const ABILITY_INDUSTRY_GET_OPTIONAL_INPUTS = "industry_get_optional_inputs";
 const ABILITY_INDUSTRY_PREVIEW_WITH_OPTIONAL_INPUTS = "industry_preview_with_optional_inputs";
 const ABILITY_INDUSTRY_GET_OPTIONAL_OUTPUT_ITEMS = "industry_get_optional_output_items";
 const ABILITY_INDUSTRY_WITHDRAW_OPTIONAL_OUTPUT_ITEMS = "industry_withdraw_optional_output_items";
 const OPTIONAL_INDUSTRY_ABILITIES = new Set([
   ABILITY_INDUSTRY_GET_OPTIONAL_PILOT_BLUEPRINT,
+  ABILITY_INDUSTRY_GET_OPTIONAL_BLUEPRINTS,
   ABILITY_INDUSTRY_GET_OPTIONAL_INPUTS,
   ABILITY_INDUSTRY_PREVIEW_WITH_OPTIONAL_INPUTS,
   ABILITY_INDUSTRY_GET_OPTIONAL_OUTPUT_ITEMS,
@@ -118,11 +120,12 @@ function quantityDict(totals) {
   ]));
 }
 
-function blueprintDict(blueprint) {
+function blueprintDict(blueprint, includePrimaryType = false) {
   if (!blueprint) return null;
   return buildDict([
     ["blueprint_id", blueprint.blueprint_id],
     ["run_time", blueprint.run_time],
+    ...(includePrimaryType ? [["primary_type_id", blueprint.primary_type_id]] : []),
     ...["inputs", "outputs"].map(side => [side, buildDict(
       Object.entries<any>(blueprint[side] || {}).map(([typeID, slot]) => [
         Number(typeID),
@@ -276,6 +279,12 @@ function registerCreationIndustryAbilityHandlers() {
         context.session, context.moduleItemID, hostedProductionOptions(context));
       return result.success ? { success: true as const, data: { blueprint: blueprintDict(result.data) } } : result;
     })],
+    [ABILITY_INDUSTRY_GET_OPTIONAL_BLUEPRINTS, makeHandler(context => {
+      const result = context.industryDependencies.industryRuntime.getOptionalBlueprints(
+        context.session, context.moduleItemID, hostedProductionOptions(context));
+      if (!result.success) return result;
+      return { success: true as const, data: { blueprints: result.data.map(blueprint => blueprintDict(blueprint, true)) } };
+    })],
     [ABILITY_INDUSTRY_GET_OPTIONAL_INPUTS, makeHandler(context => {
       const result = context.industryDependencies.industryRuntime.getOptionalInputs(
         context.session, context.moduleItemID, context.kwargs.blueprint_id, hostedProductionOptions(context));
@@ -371,7 +380,7 @@ function registerCreationIndustryAbilityHandlers() {
     [ABILITY_INDUSTRY_WITHDRAW_TO_JETTISON_OUTPUT, makeHandler(context =>
       withdrawToJettison(context, "outputs"))],
   ]);
-  const optionalEnabled = Boolean(getOptionalProductionDefinition("industry", 1515));
+  const optionalEnabled = getOptionalIndustryBlueprintIDs().length > 0;
   for (const [ability, handler] of handlers) {
     if (!optionalEnabled && OPTIONAL_INDUSTRY_ABILITIES.has(ability)) continue;
     if (!resolveCreationAbilityHandler(INDUSTRY_BEHAVIOR, ability)) {

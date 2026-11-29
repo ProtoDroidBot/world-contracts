@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Install the Mini Printer fitting editor in the exact 3712181 assembly window."""
+"""Install the Smart Assembly fitting editor in the exact 3712181 assembly window."""
 
 import argparse
 from pathlib import Path

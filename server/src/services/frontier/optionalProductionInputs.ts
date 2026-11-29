@@ -4,27 +4,67 @@ type OptionalProductionChoice = {
   bonus_percent: number;
 };
 
-const HULL_REPAIRER_TYPE_ID = 95316;
-const REPAIR_AMOUNT_PROPERTY_ID = 114;
-const HULL_REPAIR_AMOUNT_ATTRIBUTE_ID = 83;
-// Build 3712181 uses this Dogma value for a standard, unmodified Hull Repairer.
-const STANDARD_REPAIR_AMOUNT = 300;
-const MAX_CRAFTED_REPAIR_AMOUNT = 362.626001316889;
-const repairer = Object.freeze({
-  slot_id: 1,
-  stat_name: "Repair amount",
-  output_type_id: HULL_REPAIRER_TYPE_ID,
-  property_id: REPAIR_AMOUNT_PROPERTY_ID,
-  choices: Object.freeze([
-    Object.freeze({ type_id: 89259, quantity_per_run: 2, bonus_percent: 4 }),
-    Object.freeze({ type_id: 77801, quantity_per_run: 4, bonus_percent: 8 }),
-  ]),
-});
+type OptionalProductionDefinition = {
+  chemistry_recipe_id: number;
+  industry_blueprint_id: number;
+  output_type_id: number;
+  slot_id: number;
+  property_id: number;
+  attribute_id: number;
+  stat_name: string;
+  standard_value: number;
+  maximum_value: number;
+  choices: readonly OptionalProductionChoice[];
+};
+
+// Standard values are the 3712181 type Dogma values. Each maximum is the
+// authored Chemistry upper bound for the corresponding output property.
+const definitions: readonly OptionalProductionDefinition[] = Object.freeze([
+  Object.freeze({
+    chemistry_recipe_id: 80,
+    industry_blueprint_id: 1515,
+    output_type_id: 95316,
+    slot_id: 1,
+    property_id: 114,
+    attribute_id: 83,
+    stat_name: "Repair amount",
+    standard_value: 300,
+    maximum_value: 362.626001316889,
+    choices: Object.freeze([
+      Object.freeze({ type_id: 89259, quantity_per_run: 2, bonus_percent: 4 }),
+      Object.freeze({ type_id: 77801, quantity_per_run: 4, bonus_percent: 8 }),
+    ]),
+  }),
+  Object.freeze({
+    chemistry_recipe_id: 82,
+    industry_blueprint_id: 1512,
+    output_type_id: 95317,
+    slot_id: 1,
+    property_id: 183,
+    attribute_id: 77,
+    stat_name: "Mining amount",
+    standard_value: 13,
+    maximum_value: 17.644421215358264,
+    choices: Object.freeze([
+      Object.freeze({ type_id: 77803, quantity_per_run: 2, bonus_percent: 10 }),
+      Object.freeze({ type_id: 95345, quantity_per_run: 1, bonus_percent: 20 }),
+    ]),
+  }),
+]);
+
+function isOptionalProductionProfile(): boolean {
+  const config = require("../../config");
+  return config.clientCompatibilityProfile === "frontier" && Number(config.clientBuild) === 3712181;
+}
 
 function getOptionalProductionDefinition(kind: "chemistry" | "industry", id: number) {
-  if (id !== (kind === "chemistry" ? 80 : 1515)) return null;
-  const config = require("../../config");
-  return config.clientCompatibilityProfile === "frontier" && Number(config.clientBuild) === 3712181 ? repairer : null;
+  const key = kind === "chemistry" ? "chemistry_recipe_id" : "industry_blueprint_id";
+  const definition = definitions.find(entry => entry[key] === id);
+  return definition && isOptionalProductionProfile() ? definition : null;
+}
+
+function getOptionalIndustryBlueprintIDs(): number[] {
+  return isOptionalProductionProfile() ? definitions.map(entry => entry.industry_blueprint_id) : [];
 }
 
 function readOptionalProductionSelection(value: unknown): number | null {
@@ -37,28 +77,28 @@ function readOptionalProductionSelection(value: unknown): number | null {
   return itemID;
 }
 
-function repairAmount(choice: OptionalProductionChoice): number {
-  return Math.min(MAX_CRAFTED_REPAIR_AMOUNT, STANDARD_REPAIR_AMOUNT * (100 + choice.bonus_percent) / 100);
-}
-
 function applyOptionalProductionChoice(
-  definition: typeof repairer,
+  definition: OptionalProductionDefinition,
   choice: OptionalProductionChoice,
   properties: Record<string, number>,
 ) {
-  const value = repairAmount(choice);
+  const baseline = definition.standard_value;
+  const value = Math.min(definition.maximum_value, baseline * (100 + choice.bonus_percent) / 100);
   return {
     properties: { ...properties, [definition.property_id]: value },
-    stat: { name: definition.stat_name, base_value: STANDARD_REPAIR_AMOUNT, value },
+    stat: { name: definition.stat_name, base_value: baseline, value },
   };
 }
 
-function getOptionalProductionRepairAmount(item: any): number | null {
+function getOptionalProductionStat(item: any): { name: string; attribute_id: number; value: number } | null {
   const variant = item?.chemistryVariant;
-  if (item?.typeID !== HULL_REPAIRER_TYPE_ID || variant?.optionalProduction !== true) return null;
-  const value = variant.properties?.[REPAIR_AMOUNT_PROPERTY_ID];
-  return Number.isFinite(value) && value >= STANDARD_REPAIR_AMOUNT && value <= MAX_CRAFTED_REPAIR_AMOUNT ? value : null;
+  if (variant?.optionalProduction !== true) return null;
+  const definition = definitions.find(entry => entry.output_type_id === item.typeID);
+  if (!definition) return null;
+  const value = variant.properties?.[definition.property_id];
+  if (!Number.isFinite(value) || value < definition.standard_value || value > definition.maximum_value) return null;
+  return { name: definition.stat_name, attribute_id: definition.attribute_id, value };
 }
 
-module.exports = { getOptionalProductionDefinition, readOptionalProductionSelection,
-  applyOptionalProductionChoice, getOptionalProductionRepairAmount, HULL_REPAIR_AMOUNT_ATTRIBUTE_ID };
+module.exports = { getOptionalProductionDefinition, getOptionalIndustryBlueprintIDs, readOptionalProductionSelection,
+  applyOptionalProductionChoice, getOptionalProductionStat };

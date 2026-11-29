@@ -162,7 +162,7 @@ function createAssemblyLogisticsRuntime(overrides: Record<string, any> = {}) {
       // A generic inventory grant must not bypass Industry's independent lane policy.
       // Autonomous Industry currently operates the assembly owner's own lanes.
       if (command.actor.actorID !== record.ownerID) return fail("JOB_LANE_ACCESS_DENIED");
-      const blueprint = deps.blueprints.getSelectedBlueprint(item, laneID);
+      const blueprint = deps.blueprints.getSelectedBlueprint(item, laneID, { admitNewWork: receiving });
       if (!blueprint) return fail("BLUEPRINT_NOT_LOADED");
       const slot = (receiving ? blueprint.inputs : blueprint.outputs)?.[command.typeID];
       if (!slot || !positive(slot.max_storable_quantity)) return fail("INVALID_INPUT_TYPE");

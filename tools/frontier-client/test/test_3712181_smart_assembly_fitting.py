@@ -15,11 +15,17 @@ from smart_assembly_fitting_3712181_adapter import (  # noqa: E402
     _assembly_fitting_footprint, _evejs_install_3712181_smart_assembly_fitting,
     _SmartAssemblyFitting3712181,
 )
+from smart_assembly_relocation_3712181_adapter import _evejs_install_3712181_smart_assembly_relocation  # noqa: E402
 
 
 ASSEMBLY_ID = 8001
 ASSEMBLY_TYPE = 87119
+FIELD_STORAGE_TYPE = 87566
+REFUGE_TYPE = 87160
+RELAY_TYPE = 90184
+MINI_STORAGE_TYPE = 88082
 PRINTER_TYPE = 95302
+BRACE_TYPE = 95759
 SHIP_ID = 6001
 OWNER_ID = 4001
 FITTED_ID = 7001
@@ -104,6 +110,11 @@ class Remote:
         self.calls.append(("power", assembly_id, module_id, action))
         self.snapshot["module_online"][module_id] = action == "online"
 
+    def set_local_assembly_fitting_power(self, assembly_id, online):
+        self.calls.append(("assembly power", assembly_id, online))
+        self.snapshot["assembly_status"] = 2 if online else 1
+        return {"success": True, "data": {"assembly_status": self.snapshot["assembly_status"]}}
+
     def get_assembly_fitted_chemistry_storage_inventory(self, assembly_id, module_id, storage_id):
         self.calls.append(("storage", assembly_id, module_id, storage_id))
         return {"items": []}
@@ -154,6 +165,15 @@ class SmartAssemblyFittingModelTests(unittest.TestCase):
         self.model.refresh()
         self.assertEqual(self.model.edit_position(FITTED_ID)[1], (0, 270, 0))
 
+    def test_new_module_selects_a_legal_rotation_when_identity_does_not_fit(self):
+        self.remote.snapshot["part_definitions"][str(PART_TYPE)]["cells"] = [
+            point(0, y, z) for y in range(3) for z in range(3)
+        ]
+        self.model.refresh()
+        self.assertEqual(self.model.edit_position(CARGO_ID), ((0, 0, 0), (0, 0, 90)))
+        self.model.stage(CARGO_ID, *self.model.edit_position(CARGO_ID))
+        self.assertEqual(self.model.draft[CARGO_ID]["rotation"], point(0, 0, 90))
+
     def test_presets_require_clean_matching_preview_and_discard_late_results(self):
         self.model.refresh_presets()
         self.model.selected_preset = "saved"
@@ -185,6 +205,14 @@ class Button(Widget):
     def Disable(self):
         self.enabled = False
 
+    def SetLabel(self, value):
+        self.label = value
+
+
+class FittingScrollContainer(ScrollContainer):
+    def ScrollToRevealChildVertical(self, child):
+        self.revealed_child = child
+
 
 class AssemblyWindow(Widget):
     def __init__(self, controller):
@@ -207,6 +235,7 @@ class SmartAssemblyFittingWindowTests(unittest.TestCase):
         self.registrations = set()
         self.recipe_service = SimpleNamespace(_facilities={FITTED_ID: "old ship facility"})
         self.cargo_requests = []
+        self.component_inventory_calls = []
         self.recipes = []
         self.range_checks = []
         self.withdrawal_errors = []
@@ -254,18 +283,54 @@ class SmartAssemblyFittingWindowTests(unittest.TestCase):
             def __init__(self, itemID):
                 self.itemID = itemID
 
+        inventory_calls = self.component_inventory_calls
+
+        class SpaceComponentInventory:
+            locationFlag = 5
+
+            def __init__(self, itemID):
+                self.itemID = itemID
+
+            def GetInvID(self):
+                return type(self).__name__, self.itemID
+
+            def _GetInvCacheContainer(self):
+                def get_items(**kwargs):
+                    inventory_calls.append(("List", self.itemID, kwargs))
+                    return []
+
+                def get_capacity(flag):
+                    inventory_calls.append(("GetCapacity", self.itemID, flag))
+                    return SimpleNamespace(capacity=30000)
+
+                return SimpleNamespace(List=get_items, GetCapacity=get_capacity)
+
+            def _GetItems(self):
+                broker = self._GetInvCacheContainer()
+                return broker.List(flag=self.locationFlag) if self.locationFlag else broker.List()
+
+            def GetItems(self):
+                return self._GetItems()
+
+            def GetCapacity(self):
+                return self._GetInvCacheContainer().GetCapacity(self.locationFlag)
+
+        class SpaceComponentGrid:
+            def __init__(self, itemID):
+                self.invController = self.__invControllerClass__(itemID=itemID)
+
         self.page = type("NativePanel", (AssemblyWindow,), {})
         self.namespace = {
             "AssemblyDockablePanel": self.page, "Container": Widget, "EveLabelMediumBold": Widget,
             "Align": SimpleNamespace(**{key: key for key in "TOALL TOPRIGHT TOTOP TOLEFT TORIGHT CENTERLEFT".split()}),
             "evetypes": SimpleNamespace(GetName=lambda _id: "Emergency Printer"),
-            "inv_const": SimpleNamespace(flagCargo=5, flagNone=0, categoryDeployable=22, playerDeployedContainers={12},
+            "inv_const": SimpleNamespace(flagCargo=5, flagNone=0, flagSmartStorageUnit=66, categoryDeployable=22, playerDeployedContainers={12},
                                          groupAssemblyStorage=15), "session": self.session, "sm": manager,
             "RecipePageController": recipe_controller, "DigitalChemistryRecipePage": Widget,
         }
         self.enterContext(patch.dict(sys.modules, {
             "carbonui.control.button": SimpleNamespace(Button=Button),
-            "carbonui.control.scrollContainer": SimpleNamespace(ScrollContainer=ScrollContainer),
+            "carbonui.control.scrollContainer": SimpleNamespace(ScrollContainer=FittingScrollContainer),
             "carbonui.control.singlelineedits.singleLineEditText": SimpleNamespace(SingleLineEditText=SingleLineEditText),
             "carbonui.primitives.fill": SimpleNamespace(Fill=Widget),
             "frontier.digitalchemistry.client.facility": SimpleNamespace(
@@ -279,9 +344,11 @@ class SmartAssemblyFittingWindowTests(unittest.TestCase):
             "frontier.digitalchemistry.common.errors": SimpleNamespace(ErrorHeaders=SimpleNamespace(COMPLETE="complete")),
             "eve.client.script.environment": SimpleNamespace(invControllers=SimpleNamespace(
                 ShipCargo=lambda itemID: SimpleNamespace(itemID=itemID, locationFlag=5),
-                SpaceComponentInventory=lambda itemID: SimpleNamespace(itemID=itemID, locationFlag=5, GetItems=lambda: []),
+                SpaceComponentInventory=SpaceComponentInventory,
                 ItemFloatingCargo=ItemFloatingCargo,
             )),
+            "eve.client.script.ui.shared.inventory": SimpleNamespace(
+                invContainers=SimpleNamespace(SpaceComponentInventory=SpaceComponentGrid)),
             "frontier.inventory.client.available": SimpleNamespace(
                 _ball_cr_datas=lambda bp, cr_datas: bp.GetCrDataByFilter().values() if cr_datas is None else cr_datas,
             ),
@@ -337,6 +404,148 @@ class SmartAssemblyFittingWindowTests(unittest.TestCase):
         self.window.Close()
         self.assertFalse(self.registrations)
 
+    def test_stock_headers_use_the_selected_assembly_id_and_type(self):
+        for type_id in (87120, 87566, 88063, 88064, 88067, 90184, 77917, 88082, 88083, 91871, 88092):
+            self.window.controller.type_id = type_id
+            self.remote.snapshot["type_id"] = type_id
+            self.window._layout()
+            panel = self.open()
+            self.assertEqual((panel._model.type_id, panel._model.assembly_id), (type_id, ASSEMBLY_ID))
+            self.assertIsNotNone(panel._model.snapshot)
+            self.assertFalse(self.window.main_container.display)
+            if type_id in (77917, 88082, 88083, 91871, 88092):
+                self.assertIsNone(panel._assembly_power)
+        self.window.controller.type_id = 88100
+        self.window._layout()
+        self.assertTrue(self.window.main_container.display)
+        self.assertIsNone(self.window._evejs_assembly_fitting_button)
+
+    def test_wave_four_passive_fitting_keeps_the_selected_stock_operations(self):
+        groups = {
+            88086: ("Link gate", "Jump"), 84955: ("Link gate", "Jump"),
+            95627: ("Choose destination", "Launch"), 95677: ("Choose destination", "Launch"),
+            92279: ("Load ammunition", "Turret settings"), 92401: ("Load ammunition", "Turret settings"),
+            92404: ("Load ammunition", "Turret settings"),
+        }
+        for type_id, operations in groups.items():
+            for online in (False, True):
+                with self.subTest(type_id=type_id, online=online):
+                    state = snapshot(online=online, fitted=True)
+                    state["type_id"] = type_id
+                    state["modules"][FITTED_ID] = {"type_id": BRACE_TYPE, "abilities": []}
+                    state["module_definitions"] = {str(BRACE_TYPE): {
+                        "occupancy": {"length": 5, "width": 1, "height": 1},
+                    }}
+                    self.remote.snapshot = state
+                    self.window.controller.type_id = type_id
+                    self.window._layout()
+                    native = self.window.main_container
+                    commands = [Widget(parent=native, label=action) for action in operations]
+
+                    panel = self.open()
+                    panel._choose_item(FITTED_ID)
+                    self.assertTrue(any("Passive" in row.label for row in panel._items.children))
+                    self.assertEqual(panel._model.editable, not online)
+                    self.assertIsNone(panel._assembly_power)
+                    self.assertFalse(panel._power.display)
+                    self.assertFalse(panel._recipe_button.display)
+                    before = list(self.remote.calls)
+                    panel._power.func()
+                    panel._recipe_button.func()
+                    self.assertEqual(before, self.remote.calls)
+                    self.assertIs(self.window.main_container, native)
+                    self.assertEqual(native.children, commands)
+                    self.assertFalse(native.display)
+                    panel.Close()
+                    self.assertTrue(native.display)
+                    self.assertTrue(all(not command.destroyed for command in commands))
+
+    def test_larger_wave_two_grid_scrolls_to_the_selected_row(self):
+        self.remote.snapshot["part_definitions"][str(PART_TYPE)]["cells"] = [
+            point(x, y, 0) for x in range(8) for y in range(7)
+        ]
+        panel = self.open()
+        panel._choose_cell((7, 6, 0))
+        self.assertEqual(len(panel._grid.children), 7)
+        selected_row = panel._grid.revealed_child
+        self.assertEqual(selected_row.children[0].text, "Y 6")
+        self.assertEqual(selected_row.children[-1].label, "7 ●")
+
+    def test_field_storage_context_composes_with_stock_menu(self):
+        self.open_local_assembly_context(FIELD_STORAGE_TYPE)
+
+    def test_refuge_context_composes_with_berthing_and_ship_fitting_menu(self):
+        self.open_local_assembly_context(REFUGE_TYPE)
+
+    def open_local_assembly_context(self, type_id):
+        self.remote.snapshot["type_id"] = type_id
+        self.session.solarsystemid = 30000001
+        cr_data = SimpleNamespace(itemID=ASSEMBLY_ID, ownerID=OWNER_ID, typeID=type_id, assembly_status=2)
+        manager = self.namespace["sm"]
+        manager.GetService("michelle").GetCrData = lambda _item_id: cr_data
+        self.namespace["AssemblyController"] = lambda item_id, type_id, owner_id, _wallet: SimpleNamespace(
+            item_id=item_id, type_id=type_id, owner_id=owner_id, state=None,
+        )
+
+        class Window(Widget):
+            instance = None
+
+            @classmethod
+            def GetIfOpen(cls):
+                return cls.instance
+
+            @classmethod
+            def Open(cls, **attributes):
+                cls.instance = cls()
+                cls.instance.ApplyAttributes(attributes)
+
+            def ApplyAttributes(self, _attributes):
+                pass
+
+            def GetMainArea(self):
+                return self
+
+        stock_actions = ["Open cargo"] if type_id == FIELD_STORAGE_TYPE else ["Berth ship", "Fit visiting ship"]
+
+        class MenuSvc:
+            def CelestialMenu(self, item_id, *_args):
+                return [[action, None, (item_id,)] for action in stock_actions]
+
+        with patch.dict(sys.modules, {
+            "carbonui.control.window": SimpleNamespace(Window=Window),
+            "frontier.smart_assemblies.client.window.window": SimpleNamespace(
+                _evejs_assembly_fitting_context_entry=self.namespace["_evejs_assembly_fitting_context_entry"],
+            ),
+        }):
+            _evejs_install_3712181_smart_assembly_relocation({
+                "MenuSvc": MenuSvc, "sm": manager, "session": self.session,
+            })
+            menu = MenuSvc()
+            options = menu.CelestialMenu(ASSEMBLY_ID)
+            self.assertEqual([row[0] for row in options], stock_actions + ["Relocate Assembly", "Fit Modules"])
+            cr_data.ownerID = OWNER_ID + 1
+            self.assertEqual([row[0] for row in menu.CelestialMenu(ASSEMBLY_ID)], stock_actions)
+            options[-1][1](*options[-1][2])
+            self.assertNotIn("_evejs_assembly_standalone_fitting_window", self.namespace)
+            cr_data.ownerID = OWNER_ID
+            options[-1][1](*options[-1][2])
+
+        window = self.namespace["_evejs_assembly_standalone_fitting_window"].GetIfOpen()
+        panel = window._evejs_assembly_fitting_panel
+        self.assertEqual((panel._model.snapshot["item_id"], panel._model.snapshot["type_id"]), (ASSEMBLY_ID, type_id))
+        self.assertTrue(self.window.main_container.display)
+        self.assertEqual(panel._assembly_power.label, "Take assembly offline")
+        panel._assembly_power.func()
+        self.assertTrue(panel._model.editable)
+        self.assertEqual(window.controller.state, 1)
+        self.assertEqual(panel._assembly_power.label, "Bring assembly online")
+        panel._assembly_power.func()
+        self.assertEqual(self.remote.calls.count(("assembly power", ASSEMBLY_ID, False)), 1)
+        self.assertEqual(self.remote.calls.count(("assembly power", ASSEMBLY_ID, True)), 1)
+        window.OnSessionChanged(False, self.session, {"solarsystemid": (30000001, 30000002)})
+        self.assertTrue(window.destroyed)
+        self.assertFalse(self.registrations)
+
     def test_fitted_recipe_fallback_uses_assembly_range_for_ship_cargo_and_storage(self):
         panel = self.open()
         panel._choose_item(FITTED_ID)
@@ -375,6 +584,92 @@ class SmartAssemblyFittingWindowTests(unittest.TestCase):
         self.assertIsNone(controller._jettison_instead(SimpleNamespace(msg="DestinationFull", dict={"free": 0})))
         self.assertEqual(self.withdrawal_errors, [("DestinationFull", "complete", {"free": 0})])
 
+    def test_field_storage_fitted_recipes_use_its_real_flag_zero_hold(self):
+        self.window.controller.type_id = FIELD_STORAGE_TYPE
+        self.remote.snapshot["type_id"] = FIELD_STORAGE_TYPE
+        self.remote.snapshot["onboard_cargo"] = {"location_id": ASSEMBLY_ID, "flag_id": 0,
+            "capacity": 30000, "allow_take": True, "allow_add": True, "inventory_kind": "field_storage"}
+        self.window._layout()
+        panel = self.open()
+        panel._choose_item(FITTED_ID)
+        panel._recipe_button.func()
+        _, _, controller = self.recipes[-1]
+        onboard, = controller.get_nearby_inventories()
+        self.assertEqual((onboard.itemID, onboard.locationFlag), (ASSEMBLY_ID, 0))
+        self.assertFalse(hasattr(controller, "_evejs_fitted_chemistry_storage_candidates"))
+        # The stock cargo panel and input variant picker round-trip this inventory ID.
+        inventories = sys.modules["eve.client.script.environment"].invControllers
+        name, location_id = onboard.GetInvID()
+        selected = getattr(inventories, name)(itemID=location_id)
+        inv_containers = sys.modules["eve.client.script.ui.shared.inventory"].invContainers
+        grid = getattr(inv_containers, name)(itemID=location_id)
+        self.assertEqual(grid.invController.locationFlag, 0)
+        selected.GetItems()
+        self.assertEqual(selected.GetCapacity().capacity, 30000)
+        self.assertEqual(self.component_inventory_calls, [("List", ASSEMBLY_ID, {"flag": 0}),
+                                                          ("GetCapacity", ASSEMBLY_ID, 0)])
+        self.assertEqual(inventories.SpaceComponentInventory.locationFlag, 5)
+        controller.start(selected)
+        controller.withdraw(selected)
+        self.assertEqual(self.destinations, [("start", ASSEMBLY_ID, 0), ("withdraw", ASSEMBLY_ID, 0)])
+
+    def test_smart_storage_fitted_recipe_binds_and_releases_only_its_owner_partition(self):
+        self.window.controller.type_id = MINI_STORAGE_TYPE
+        self.remote.snapshot["type_id"] = MINI_STORAGE_TYPE
+        self.remote.snapshot["onboard_cargo"] = {
+            "location_id": ASSEMBLY_ID, "flag_id": 66, "capacity": 20000, "allow_take": True,
+            "allow_add": True, "inventory_kind": "smart_storage",
+        }
+        michelle = self.namespace["sm"].GetService("michelle")
+        michelle.GetCrData = lambda item_id: SimpleNamespace(name="Owner partition")
+        bound = []
+        received = []
+
+        def bind_storage(controller, candidate, reader):
+            bound.append((candidate.itemID, candidate.typeID, candidate.ownerID, candidate.name))
+            received.append(reader(candidate.itemID))
+            controller.get_nearby_inventories = lambda: [SimpleNamespace(itemID=candidate.itemID, locationFlag=66)]
+            return lambda: bound.append("released")
+
+        with patch.dict(sys.modules, {"frontier.digitalchemistry.client.ui.active_recipe_panel":
+                                      SimpleNamespace(_evejs_bind_onboard_chemistry_storage=bind_storage)}):
+            self.window._layout()
+            panel = self.open()
+            panel._choose_item(FITTED_ID)
+            panel._recipe_button.func()
+        self.assertEqual(bound, [(ASSEMBLY_ID, MINI_STORAGE_TYPE, OWNER_ID, "Owner partition")])
+        self.assertEqual(received, [{"items": []}])
+        self.assertEqual(self.remote.calls[-1], ("storage", ASSEMBLY_ID, FITTED_ID, ASSEMBLY_ID))
+        _, _, controller = self.recipes[-1]
+        onboard, = controller.get_nearby_inventories()
+        controller.start(onboard)
+        controller.withdraw(onboard)
+        self.assertEqual(self.destinations, [("start", ASSEMBLY_ID, 66), ("withdraw", ASSEMBLY_ID, 66)])
+        panel._close_recipes()
+        self.assertEqual(bound[-1], "released")
+
+    def test_relay_uses_visible_nearby_cargo_and_excludes_hidden_relay_holds(self):
+        self.window.controller.type_id = RELAY_TYPE
+        self.remote.snapshot["type_id"] = RELAY_TYPE
+        self.remote.snapshot["onboard_cargo"] = None
+        self.cloud[-2].typeID = FIELD_STORAGE_TYPE
+        self.cloud[-1].typeID = RELAY_TYPE
+        self.cloud[-1].ownerID = OWNER_ID
+        self.positions[SHIP_ID] = 2500
+        def get_component(type_id, _component):
+            if type_id in (FIELD_STORAGE_TYPE, RELAY_TYPE):
+                return SimpleNamespace(hidden=type_id == RELAY_TYPE)
+            return None
+
+        with patch.object(sys.modules["spacecomponents.common.data"], "get_space_component_for_type", get_component):
+            self.window._layout()
+            panel = self.open()
+            panel._choose_item(FITTED_ID)
+            panel._recipe_button.func()
+            _, _, controller = self.recipes[-1]
+            self.assertEqual([(inv.itemID, inv.locationFlag) for inv in controller.get_nearby_inventories()],
+                             [(SHIP_ID, 5), (CARGO_ID, None), (CARGO_ID + 3, 0)])
+
     def test_blocked_preset_displays_missing_components_without_enabling_apply(self):
         self.remote.snapshot = snapshot()
         self.remote.preview_result = {
@@ -389,6 +684,111 @@ class SmartAssemblyFittingWindowTests(unittest.TestCase):
         self.assertIn("Missing 1 × Emergency Printer", panel._preset_preview.text)
         self.assertIn("Added Emergency Printer at (-3, 0, 0)", panel._preset_preview.text)
         self.assertFalse(panel._apply_preset.enabled)
+
+    def install_preview_fixture(self, load_scene=None):
+        origin = (-4, -25, 18)
+        part = self.remote.snapshot["part_definitions"][str(PART_TYPE)]
+        part.update(cell_origin=origin, preview_model={"graphic_id": PART_TYPE, "mesh_sha256": "a" * 64})
+        self.namespace["evetypes"].GetGraphicID = lambda _id: PART_TYPE
+        calls = []
+        preview_model = SimpleNamespace(FreezeHighDetailMesh=lambda: calls.append(("detail",)))
+
+        class Preview(Widget):
+            def __init__(self, OnStopLoading, **kwargs):
+                super().__init__(**kwargs)
+                self.on_stop_loading = OnStopLoading
+                self.context = SimpleNamespace(GetModel=lambda: preview_model)
+                self.sceneContainer = SimpleNamespace(
+                    AddToScene=lambda root, clear: calls.append(("scene", root.effectChildren, clear)))
+
+            def PreviewSofDna(self, dna):
+                calls.append(("dna", dna))
+                success = load_scene(dna) if load_scene else True
+                self.on_stop_loading(self, success)
+
+        def start_tasklet(target, *args):
+            target(*args)
+            return SimpleNamespace(is_alive=lambda: False)
+
+        overlay = SimpleNamespace(
+            part_root=lambda *_args: SimpleNamespace(effectChildren=[]),
+            cell_dots=lambda name, cells, color, origin: (name, cells, color, origin),
+            FITTING_CELL_COLOR=(1, 0, 0, 1),
+        )
+        self.enterContext(patch.dict(sys.modules, {
+            "uthread2": SimpleNamespace(start_tasklet=start_tasklet),
+            "eve.client.script.ui.shared.preview": SimpleNamespace(PreviewContainer=Preview),
+            "evegraphics.utils": SimpleNamespace(BuildSOFDNAFromTypeID=lambda type_id: "native:{}".format(type_id)),
+            "frontier.creation.client.scene": SimpleNamespace(overlay=overlay),
+            "frontier.creation.client.scene.shell": SimpleNamespace(FOCUSED_SHELL_COLOR=(1, 1, 1, 1),
+                HullShell=lambda model: SimpleNamespace(apply=lambda color: calls.append(("shell", model, color)))),
+            "frontier.creation.common.model": SimpleNamespace(Quaternion=lambda *values: values),
+        }))
+        return origin, calls, preview_model
+
+    def test_model_preview_uses_native_graphic_and_the_mapped_cell_origin(self):
+        origin, calls, preview_model = self.install_preview_fixture()
+        panel = self.open()
+        self.assertTrue(panel._model_preview_button.display)
+        self.assertEqual(calls, [])
+        panel._model_preview_button.func()
+        active = panel._model_preview
+        self.assertEqual(calls, [
+            ("dna", "native:87119"), ("detail",),
+            ("scene", [("assembly_cells", sorted(panel._model.cells), (1, 0, 0, 1), origin)], False),
+            ("shell", preview_model, (1, 1, 1, 1)),
+        ])
+        self.assertEqual(self.session.shipid, SHIP_ID)
+        self.assertTrue(panel._model_preview_host.display)
+        self.window.Close()
+        self.assertTrue(active.destroyed)
+        active.on_stop_loading(active, True)
+        self.assertEqual(len(calls), 4)
+
+    def test_preview_failure_leaves_existing_grid_presets_and_recipe_page_usable(self):
+        self.install_preview_fixture(load_scene=lambda *_args: False)
+        panel = self.open()
+        panel._model_preview_button.func()
+        self.assertEqual(panel._model_preview_status.text, "3D preview unavailable. Use the fitting grid.")
+        self.assertEqual(len(panel._model.cells), 54)
+        self.assertEqual(panel._model.presets, self.remote.presets)
+        panel._choose_item(FITTED_ID)
+        self.assertTrue(panel._recipe_button.enabled)
+        panel._recipe_button.func()
+        self.assertEqual(self.recipes[0][0]["creation_id"], ASSEMBLY_ID)
+        panel._close_recipes()
+        self.window.Close()
+        self.assertFalse(self.registrations)
+
+    def test_refresh_during_preview_load_retires_the_scene_and_keeps_the_draft(self):
+        self.remote.snapshot = snapshot(fitted=True)
+        _, calls, _ = self.install_preview_fixture()
+        pending = []
+        cancelled = []
+
+        def queue_tasklet(target, *args):
+            pending.append((target, args))
+            return SimpleNamespace(is_alive=lambda: True, kill=lambda: cancelled.append(True))
+
+        with patch.object(sys.modules["uthread2"], "start_tasklet", queue_tasklet):
+            panel = self.open()
+            panel._choose_item(FITTED_ID)
+            panel._model.stage(FITTED_ID, (0, 0, 0), (0, 0, 0))
+            before = deepcopy(panel._model.draft)
+            panel._model_preview_button.func()
+            superseded = panel._model_preview
+            self.remote.snapshot["part_definitions"][str(PART_TYPE)]["cell_origin"] = (0, 0, 0)
+            panel._run(panel._refresh)
+            target, args = pending[0]
+            target(*args)
+            superseded.on_stop_loading(superseded, True)
+
+        self.assertEqual(cancelled, [True])
+        self.assertEqual(calls, [])
+        self.assertTrue(superseded.destroyed)
+        self.assertIsNone(panel._model_preview)
+        self.assertEqual(panel._model.draft, before)
+        self.assertTrue(panel._apply.enabled)
 
 
 if __name__ == "__main__":

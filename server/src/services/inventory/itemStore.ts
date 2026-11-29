@@ -2565,6 +2565,12 @@ function resolveItemTypeReference(itemType) {
   return getItemMetadata(itemType);
 }
 
+function isPackagedCreationShipyardHull(item) {
+  return item?.singleton === 0 && Number(item.categoryID) === SHIP_CATEGORY_ID &&
+    Number(require("../../config").clientBuild) === 3712181 &&
+    require("../frontier/creationShipyardRecipes3712181").isCreationShipyardHullType(item.typeID);
+}
+
 function initializeCreationTemplatesForGrantedItems(
   characterID,
   createdItems: any[] = [],
@@ -2584,7 +2590,7 @@ function initializeCreationTemplatesForGrantedItems(
     "../frontier/creationStaticData",
   ));
   const templateShips = createdShips.filter((item) =>
-    Boolean(getCreationTemplate(toNumber(item && item.typeID, 0))));
+    !isPackagedCreationShipyardHull(item) && Boolean(getCreationTemplate(toNumber(item && item.typeID, 0))));
   if (templateShips.length === 0) {
     return { success: true as const, initialized: [] };
   }
@@ -2647,7 +2653,7 @@ function initializeFuelTanksForGrantedShips(
     INITIAL_FULL_FUEL_SHIP_TYPE_IDS,
     initializeNewShipFuelTank,
   } = require(path.join(__dirname, "../frontier/fuelTankRuntime"));
-  const targetShips = createdShips.filter((item) =>
+  const targetShips = createdShips.filter((item) => !isPackagedCreationShipyardHull(item) &&
     INITIAL_FULL_FUEL_SHIP_TYPE_IDS.has(toNumber(item && item.typeID, 0)));
   const initialized: any[] = [];
   for (const ship of targetShips) {
@@ -4988,6 +4994,34 @@ function consumeInventoryItems(consumptionRequests, options: Record<string, any>
   return { success: true as const, data: { consumed, changes } };
 }
 
+/** Stage the native stock fitting on the caller's private inventory snapshot. */
+function stageStockCreationFitting(items, ship, character, changes) {
+  const creation = require("../frontier/creationRuntime");
+  const template = require("../frontier/creationStaticData").getCreationTemplate(ship.typeID);
+  if (Number(template?.typeID ?? template?._key) !== Number(ship.typeID)) {
+    throw new Error("CREATION_TEMPLATE_NOT_FOUND");
+  }
+  const plan = creation.buildCreationSeedPlan(template);
+  const grants = creation.buildCreationSeedGrants(template);
+  if (!plan.length || grants.length !== plan.length) throw new Error("CREATION_MODULE_SEED_INCOMPLETE");
+  const children = grants.map(entry => {
+    const metadata = resolveItemTypeReference(entry.itemType);
+    if (!metadata || Number(metadata.typeID) <= 0 || Number(metadata.groupID) <= 0 ||
+        Number(metadata.categoryID) <= 0 || entry.quantity !== 1) throw new Error("CREATION_MODULE_TYPE_NOT_FOUND");
+    const child = buildInventoryItem({ ...entry.options, itemID: nextItemID(ship.ownerID, items, character),
+      typeID: metadata.typeID, ownerID: ship.ownerID, locationID: ship.itemID, flagID: creation.CREATION_FITTING_FLAG_ID,
+      itemName: metadata.name, singleton: 1 });
+    items[String(child.itemID)] = child;
+    changes.push({ created: true, item: cloneValue(child), previousState: { locationID: 0, flagID: 0 } });
+    return child;
+  });
+  const state = creation.buildSeededCreationState(template, ship.itemID, plan, children);
+  if (!state || state.modules.length !== children.length || state.interiorPlacements.length !== template.interior_modules.length) {
+    throw new Error("CREATION_MODULE_SEED_INCOMPLETE");
+  }
+  return normalizeInventoryItem({ ...ship, customInfo: creation.customInfoWithCreationState(ship, state) }, ship);
+}
+
 /**
  * Atomically consume explicit stack quantities and update one surviving item.
  * Construction and fueling use this primitive so a crash cannot spend only a
@@ -5120,30 +5154,8 @@ function consumeInventoryItemsAndUpdateItem(
     }
     const character = readCharacters()[String(ownerID)];
     if (!character) return { success: false as const, errorMsg: "CHARACTER_NOT_FOUND" };
-    const children = [];
     try {
-      const creation = require("../frontier/creationRuntime");
-      const template = require("../frontier/creationStaticData").getCreationTemplate(updatedTarget.typeID);
-      const plan = creation.buildCreationSeedPlan(template);
-      const grants = creation.buildCreationSeedGrants(template);
-      if (!plan.length || grants.length !== plan.length) throw new Error("CREATION_MODULE_SEED_INCOMPLETE");
-      for (const entry of grants) {
-        const metadata = resolveItemTypeReference(entry.itemType);
-        if (!metadata || Number(metadata.typeID) <= 0 || Number(metadata.groupID) <= 0 ||
-            Number(metadata.categoryID) <= 0 || entry.quantity !== 1) throw new Error("CREATION_MODULE_TYPE_NOT_FOUND");
-        const child = buildInventoryItem({ ...entry.options, itemID: nextItemID(ownerID, items, character),
-          typeID: metadata.typeID, ownerID, locationID: targetItemID, flagID: creation.CREATION_FITTING_FLAG_ID,
-          itemName: metadata.name, singleton: 1 });
-        items[String(child.itemID)] = child;
-        children.push(child);
-        changes.push({ created: true, item: cloneValue(child), previousState: { locationID: 0, flagID: 0 } });
-      }
-      const state = creation.buildSeededCreationState(template, targetItemID, plan, children);
-      if (!state || state.modules.length !== children.length || state.interiorPlacements.length !== template.interior_modules.length) {
-        throw new Error("CREATION_MODULE_SEED_INCOMPLETE");
-      }
-      updatedTarget = normalizeInventoryItem({ ...updatedTarget,
-        customInfo: creation.customInfoWithCreationState(updatedTarget, state) }, updatedTarget);
+      updatedTarget = stageStockCreationFitting(items, updatedTarget, character, changes);
       items[String(targetItemID)] = updatedTarget;
       changes.push({ removed: false, previousData: cloneValue(target), item: cloneValue(updatedTarget) });
     } catch (error) {
@@ -5180,7 +5192,8 @@ function consumeInventoryItemsAndUpdateItem(
     try { notifyInsuranceInventoryMutationChanges(changes, "completeCreationConstruction"); }
     catch (error) { log.warn(`[Inventory] Creation construction committed; insurance observer failed: ${error?.message || error}`); }
     return { success: true as const, previousData: cloneValue(target), rollback,
-      data: { item: cloneValue(updatedTarget), consumed, changes, createdItems: children.map(cloneValue) } };
+      data: { item: cloneValue(updatedTarget), consumed, changes,
+        createdItems: changes.filter(change => change.created).map(change => cloneValue(change.item)) } };
   }
   items[String(targetItemID)] = updatedTarget;
   changes.push({ removed: false, previousData: cloneValue(target), item: cloneValue(updatedTarget) });
@@ -5297,11 +5310,16 @@ function grantStackableItemsToCharacterLocationAndUpdateItem(
  * Callers must resolve reachable locations and capacity from server state, never
  * copy those authorization fields from a client payload. Row factories see the
  * staged item IDs so job/crown receipts can refer to outputs in the same commit.
+ * An itemUpdates factory can use staged move and grant results to update an
+ * existing item in the same commit.
  */
 function applyInventoryTransactionWithAtomicRows(request, additionalRows: any = []) {
   ensureMigrated();
   const fail = errorMsg => ({ success: false as const, errorMsg });
   if (!restorePendingLogisticsRollback()) return fail("PERSISTENCE_FLUSH_ERROR");
+  if (request?.expectedItemMutationVersion != null && request.expectedItemMutationVersion !== itemMutationVersion) {
+    return fail("INVENTORY_STATE_CHANGED");
+  }
   const ownerID = Number(request && request.characterID);
   const characterRecord = readCharacters()[String(ownerID)];
   if (!Number.isSafeInteger(ownerID) || ownerID <= 0 || !characterRecord) return fail("CHARACTER_NOT_FOUND");
@@ -5309,7 +5327,8 @@ function applyInventoryTransactionWithAtomicRows(request, additionalRows: any = 
   const moves = request.moves || [];
   const updates = request.itemUpdates || [];
   const grants = (request.grants || []).map(entry => ({ ...entry, itemType: entry.itemType ?? entry.typeID }));
-  if (![consumptions, moves, updates, grants].every(Array.isArray)) return fail("INVALID_INVENTORY_TRANSACTION");
+  if (![consumptions, moves, grants].every(Array.isArray) ||
+      (!Array.isArray(updates) && typeof updates !== "function")) return fail("INVALID_INVENTORY_TRANSACTION");
   const invalid = validateGrantEntries(grants);
   if (invalid) return invalid;
   const previousItems = readItems();
@@ -5380,17 +5399,25 @@ function applyInventoryTransactionWithAtomicRows(request, additionalRows: any = 
     items[String(itemID)] = next; touched.add(itemID); changedIDs.add(String(itemID));
     changes.push({ removed: false, previousData: cloneValue(source), previousState: captureItemState(source), item: cloneValue(next) });
   }
-  for (const entry of updates) {
-    const itemID = Number(entry.itemID), source = normalizeInventoryItem(items[String(itemID)]);
-    if (!Number.isSafeInteger(itemID) || touched.has(itemID) || !source || Number(source.ownerID) !== ownerID ||
-      (entry.expectedOwnerID != null && Number(entry.expectedOwnerID) !== ownerID)) return fail("SOURCE_ITEM_NOT_ACCESSIBLE");
-    const patch = entry.changes || {};
-    // Physical inventory identity is only changed through the checked paths above.
-    if (["itemID", "ownerID", "locationID", "flagID", "typeID", "quantity", "stacksize", "singleton"].some(key => Object.prototype.hasOwnProperty.call(patch, key))) return fail("INVALID_ITEM_UPDATE");
-    const next = normalizeInventoryItem({ ...source, ...cloneValue(patch) }, source);
-    if (!next) return fail("INVALID_ITEM_STATE");
-    items[String(itemID)] = next; touched.add(itemID); changedIDs.add(String(itemID));
-    changes.push({ removed: false, previousData: cloneValue(source), previousState: captureItemState(source), item: cloneValue(next) });
+  function stageItemUpdates(entries) {
+    if (!Array.isArray(entries)) return fail("INVALID_ITEM_UPDATE");
+    for (const entry of entries) {
+      const itemID = Number(entry.itemID), source = normalizeInventoryItem(items[String(itemID)]);
+      if (!Number.isSafeInteger(itemID) || touched.has(itemID) || !source || Number(source.ownerID) !== ownerID ||
+        (entry.expectedOwnerID != null && Number(entry.expectedOwnerID) !== ownerID)) return fail("SOURCE_ITEM_NOT_ACCESSIBLE");
+      const patch = entry.changes || {};
+      // Physical inventory identity is only changed through the checked paths above.
+      if (["itemID", "ownerID", "locationID", "flagID", "typeID", "quantity", "stacksize", "singleton"].some(key => Object.prototype.hasOwnProperty.call(patch, key))) return fail("INVALID_ITEM_UPDATE");
+      const next = normalizeInventoryItem({ ...source, ...cloneValue(patch) }, source);
+      if (!next) return fail("INVALID_ITEM_STATE");
+      items[String(itemID)] = next; touched.add(itemID); changedIDs.add(String(itemID));
+      changes.push({ removed: false, previousData: cloneValue(source), previousState: captureItemState(source), item: cloneValue(next) });
+    }
+    return null;
+  }
+  if (Array.isArray(updates)) {
+    const failed = stageItemUpdates(updates);
+    if (failed) return failed;
   }
   if (grants.length) {
     const locationID = Number(request.destinationLocationID), flagID = Number(request.destinationFlagID);
@@ -5414,6 +5441,13 @@ function applyInventoryTransactionWithAtomicRows(request, additionalRows: any = 
         for (const change of changes.slice(before)) changedIDs.add(String(change.item.itemID));
       }
     }
+  }
+  if (typeof updates === "function") {
+    let derivedUpdates;
+    try { derivedUpdates = updates(cloneValue({ grantedItems, changes })); }
+    catch (error) { return fail(String(error?.code || error?.message || "ITEM_UPDATE_FAILED")); }
+    const failed = stageItemUpdates(derivedUpdates);
+    if (failed) return failed;
   }
   // Check the complete post-transaction stock, so consumed inputs release cargo.
   const destinations = new Map<string, { locationID: number; flagID: number }>();
@@ -5981,6 +6015,7 @@ function moveItemsAndSetShipPackagingState(
   if (!originalShip || toNumber(originalShip.categoryID, 0) !== SHIP_CATEGORY_ID) {
     return { success: false as const, errorMsg: "SHIP_NOT_FOUND" };
   }
+  const initializeCreation = !packaged && isPackagedCreationShipyardHull(originalShip);
 
   let targetShipID = numericShipID;
   let prebuiltUpdatedShip = null;
@@ -6020,6 +6055,7 @@ function moveItemsAndSetShipPackagingState(
       quantity: -1,
       stacksize: 1,
       singleton: 1,
+      conditionState: initializeCreation ? null : originalShip.conditionState,
       stackOriginID:
         toNumber(originalShip.stackOriginID, 0) > 0
           ? toNumber(originalShip.stackOriginID, 0)
@@ -6064,7 +6100,7 @@ function moveItemsAndSetShipPackagingState(
   if (!shipBeforePackaging) {
     return { success: false as const, errorMsg: "SHIP_NOT_FOUND" };
   }
-  const updatedShip = prebuiltUpdatedShip || normalizeInventoryItem({
+  let updatedShip = prebuiltUpdatedShip || normalizeInventoryItem({
     ...shipBeforePackaging,
     singleton: packaged ? 0 : 1,
     quantity: packaged ? 1 : -1,
@@ -6079,18 +6115,46 @@ function moveItemsAndSetShipPackagingState(
   if (!updatedShip) {
     return { success: false as const, errorMsg: "INVALID_SHIP_STATE" };
   }
+  const creationChanges: any[] = [];
+  if (initializeCreation) {
+    const character = characters[String(originalShip.ownerID)];
+    if (!character) return { success: false as const, errorMsg: "CHARACTER_NOT_FOUND" };
+    const creation = require("../frontier/creationRuntime");
+    const existing = targetShipID === numericShipID ? creation.readCreationState(originalShip) : null;
+    if (existing) {
+      // Earlier grants could seed modules on a packaged row. Keep those exact
+      // children with their original hull and reject inconsistent saved links.
+      if (existing.templateTypeID !== updatedShip.typeID || existing.modules.some(module => {
+        const item = items[String(module.itemID)];
+        return !item || item.ownerID !== updatedShip.ownerID || item.locationID !== targetShipID ||
+          item.flagID !== creation.CREATION_FITTING_FLAG_ID || item.typeID !== module.typeID;
+      })) return { success: false as const, errorMsg: "INVALID_CREATION_FITTING" };
+    } else {
+      if (targetShipID === numericShipID && listContainerItems(null, targetShipID, creation.CREATION_FITTING_FLAG_ID).length) {
+        return { success: false as const, errorMsg: "INVALID_CREATION_FITTING" };
+      }
+      try {
+        updatedShip = stageStockCreationFitting(items, updatedShip, character, creationChanges);
+      } catch (error) {
+        return { success: false as const, errorMsg: String(error?.code || error?.message || "CREATION_INITIALIZATION_FAILED") };
+      }
+    }
+  }
   items[String(targetShipID)] = updatedShip;
   const shipChange = {
     removed: false,
     previousData: cloneValue(shipPreviousData),
     item: cloneValue(updatedShip),
   };
-  const changes = [...shipSplitChanges, ...moveChanges, shipChange];
+  const changes = [...shipSplitChanges, ...moveChanges, shipChange, ...creationChanges];
 
-  if (affectsFitting) {
+  if (affectsFitting || creationChanges.length) {
     bumpDogmaInvalidationVersion();
   }
-  if (!writeItems(items, { indexDelta: indexDeltaFromChanges(changes) })) {
+  if (initializeCreation) {
+    const commit = commitStagedInventoryRows(items, changes);
+    if (!commit.success) return { success: false as const, errorMsg: commit.errorMsg || "ATOMIC_WRITE_ERROR" };
+  } else if (!writeItems(items, { indexDelta: indexDeltaFromChanges(changes) })) {
     return { success: false as const, errorMsg: "WRITE_ERROR" };
   }
 
@@ -6697,6 +6761,9 @@ function clearPackagedShipRuntimeState(shipId) {
 }
 
 function setShipPackagingState(shipId, packaged) {
+  if (!packaged && isPackagedCreationShipyardHull(findItemById(shipId))) {
+    return moveItemsAndSetShipPackagingState(shipId, [], false);
+  }
   const result = updateShipItem(shipId, (currentItem) => ({
     ...currentItem,
     singleton: packaged ? 0 : 1,
@@ -7213,6 +7280,7 @@ module.exports = {
   mergeItemStacks,
   updateShipItem,
   setShipPackagingState,
+  isPackagedCreationShipyardHull,
   setItemPackagingState,
   moveShipToSpace,
   dockShipToLocation,

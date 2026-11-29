@@ -99,6 +99,57 @@ test("chain authority preserves existing online status without a local status re
   assert.equal(f.statuses.get(s.itemId), 2);
 });
 
+test("an existing detached Storage Unit stays tracked without restoring power or mirroring its contents", async () => {
+  const detached = storage({ networkNodeId: null, networkBindingRevision: 2,
+    inventory: [{ ownerId: 9001, itemId: "1", typeId: 34, quantity: 5, unitVolume: "200" }] });
+  const f = fixture({ statusAuthority: true, chainStatuses: { [detached.itemId]: 1 }, inventoryChanges: true });
+  f.context.storageSingletons = { hasChanges: () => assert.fail("detached Storage Unit singleton contents must stay intact") };
+  await reconcileSuiAssemblies(snapshot([detached]), f.context, new Set([detached.itemId]));
+  assert.deepEqual(f.context.state.assemblies[detached.itemId], detached);
+  assert.deepEqual(f.context.state.errors, []);
+  assert.equal(f.events.some(event => /^(inventory(?:Check)?|status|remove):/.test(event)), false);
+});
+
+test("a missing or tombstoned detached Storage Unit keeps its last identity without reanchoring", async () => {
+  const detached = storage({ networkNodeId: null, networkBindingRevision: 2 });
+  for (const tombstone of [false, true]) {
+    const f = fixture({ tracked: [detached], statusAuthority: true, hook(event) {
+      if (tombstone && event === `read:${detached.itemId}`) {
+        throw Object.assign(new Error("already unanchored"), { code: "CHAIN_ASSEMBLY_TOMBSTONE" });
+      }
+    } });
+    await assert.rejects(reconcileSuiAssemblies(snapshot([detached]), f.context, new Set([detached.itemId])),
+      /Detached assembly .* is missing|already unanchored/);
+    assert.equal(f.context.state.assemblies[detached.itemId], detached);
+    assert.equal(f.events.includes(`ensure:${detached.itemId}`), false);
+    assert.equal(f.events.includes(`remove:${detached.itemId}`), false);
+  }
+});
+
+test("a confirmed detached Smart Turret remains offline and cannot be reanchored by reconciliation", async () => {
+  const detached = storage({ kind: "turret", typeId: 92279, networkNodeId: null, networkBindingRevision: 2 });
+  const f = fixture({ tracked: [detached], statusAuthority: true, chainStatuses: { [detached.itemId]: 1 } });
+  await reconcileSuiAssemblies(snapshot([detached]), f.context, new Set([detached.itemId]));
+  assert.deepEqual(f.context.state.assemblies[detached.itemId], detached);
+  assert.deepEqual(f.context.state.errors, []);
+  assert.equal(f.events.some(event => /^(inventory(?:Check)?|status|remove):/.test(event)), false);
+
+  const missing = fixture({ tracked: [detached], statusAuthority: true });
+  await assert.rejects(reconcileSuiAssemblies(snapshot([detached]), missing.context, new Set([detached.itemId])),
+    /Detached assembly .* is missing/);
+  assert.equal(missing.context.state.assemblies[detached.itemId], detached);
+  assert.equal(missing.events.includes(`ensure:${detached.itemId}`), false);
+});
+
+test("a locally retired detached Storage Unit uses its tracked identity without a Network Node", async () => {
+  const detached = storage({ networkNodeId: null, networkBindingRevision: 2 });
+  const f = fixture({ tracked: [detached], statusAuthority: true, chainStatuses: { [detached.itemId]: 1 } });
+  await reconcileSuiAssemblies(snapshot([]), f.context, new Set());
+  assert.deepEqual(f.calls.get(`remove:${detached.itemId}`), [detached]);
+  assert.deepEqual(f.context.state.assemblies, {});
+  assert.equal(f.events.some(event => /^(ensure|inventory(?:Check)?|fuel):/.test(event)), false);
+});
+
 test("chain authority initializes newly anchored state and confirms explicit status requests", async () => {
   const n = node({ status: 2 });
   const s = storage({ status: 2 });

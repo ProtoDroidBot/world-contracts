@@ -241,6 +241,10 @@ from your ship cargo, set its local position and rotation, and apply the draft.
 Move or remove a fitted module through the same draft. A **Refresh** reloads the
 committed fitting if another session has saved a newer revision.
 
+Use **3D preview** to see the fitting bay inside the stock Mini Printer model.
+Use the fitting grid to place and rotate modules. Existing fits and presets
+retain their saved positions and rotations.
+
 Save a committed assembly fitting under **Presets**. A preview shows the changes
 and checks that the required modules are available. Apply the preview while the
 assembly is offline. A Mini Printer preset can be used on another Mini Printer
@@ -255,3 +259,52 @@ range of the assembly.
 Reopen the assembly window if the lane selector was opened before the power
 change. A paid job must finish and its output must be collected before removing
 the module that provides its lane.
+
+### Printer, Refinery, Field Storage, and Relay fittings
+
+Use **Fit Modules** and **3D preview** on the Printer, Heavy Printer, Refinery,
+Heavy Refinery, Field Storage, or Relay. The printer and refinery tiers each
+accept the matching Creation module. Field Storage and Relay accept one
+Emergency Printer. The Relay editor starts with a quarter-turn to fit its bay.
+Presets apply to another owned assembly of the same exact type.
+
+For Field Storage, open **Fit Modules** from the in-space context menu and use
+**Take assembly offline** before editing the fit. Use **Bring assembly online**
+to restore the hold service and use a powered fitted module. Fitted recipes
+consume and deliver materials through the same Field Storage hold. Relay
+recipes use eligible cargo within 2,500 m of the Relay. The Relay's transaction
+hold remains available to its existing services.
+
+When the assembly and fitted module are online, use **Open fitted recipes** for
+that module's own jobs. A paid job must settle before its module can be removed.
+
+### Smart Storage, Refuge, Nest, and Network Node fittings
+
+Mini Storage, Storage, Heavy Storage, Refuge, Nest, and Network Node each
+accept one Emergency Printer. Use **Fit Modules** and **3D preview** to inspect
+each bay. Fit or apply a preset with the anchored assembly offline, then bring
+the assembly and module online to open the fitted recipes.
+
+Open Refuge's **Fit Modules** from its in-space context menu. This opens the
+assembly's fitting editor alongside the existing service for fitting your
+ship. Use **Take assembly offline** and **Bring assembly online** in the
+assembly editor. The offline action checks for ships using the Refuge berth.
+
+On Mini Storage, Storage, and Heavy Storage, the fitted recipe uses your
+existing owner partition for ingredients and output, even when empty.
+Refuge, Nest, and Network Node use eligible cargo within 2,500 m of the
+assembly. [Wave 3 layouts](FRONTIER_SMART_ASSEMBLY_FITTING_PLAN.md#wave-3-storage-hangar-and-network-node-assemblies)
+
+### Gate, Catapult, and Turret fittings
+
+Mini Gate, Heavy Gate, Mini Catapult, Heavy Catapult, Mini Turret, Turret, and
+Heavy Turret each accept one Structural Brace. Open the assembly panel and
+choose **Fit Modules**. Use **3D preview** to inspect the bay in the stock
+model. With the assembly anchored and offline, fit, move, or remove the brace,
+or apply a preset from the same exact assembly type.
+
+The brace adds 375 hull HP as soon as the fit is applied and has no separate
+power control. Bring the assembly online using its normal controls to resume
+stock operation. Gate links, Catapult destinations, and Turret ammunition and
+targeting use their existing controls and rules.
+[Wave 4 layouts](FRONTIER_SMART_ASSEMBLY_FITTING_PLAN.md#wave-4-gate-catapult-and-turret-assemblies)

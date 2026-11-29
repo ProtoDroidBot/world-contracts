@@ -10,7 +10,7 @@ const { FUEL_BAY_ATTRIBUTE_ID, FUEL_BAY_RESOURCE_KEY, } = require(path.join(__di
 const { getActiveImplantLocationModifierSources, getActiveImplantShipModifierEntries, } = require(path.join(__dirname, "../dogma/implants/activeImplantModifiers"));
 const { buildActiveShellDogmaRecord, } = require(path.join(__dirname, "../frontier/shellEquipmentRuntime"));
 const { getProgressionDogma } = require("../frontier/progressionDogma");
-const { getOptionalProductionRepairAmount, HULL_REPAIR_AMOUNT_ATTRIBUTE_ID } = require("../frontier/optionalProductionInputs");
+const { getOptionalProductionStat } = require("../frontier/optionalProductionInputs");
 const { evaluateChargeCompatibility, } = require(path.join(__dirname, "chargeCompatibilityPolicy"));
 const CHARGE_CATEGORY_ID = 8;
 const STRUCTURE_CATEGORY_ID = 65;
@@ -1044,9 +1044,9 @@ function buildEffectiveItemAttributeMap(itemOrTypeID, otherItem = null) {
     const attributes = getTypeAttributeMap(sourceTypeID || typeID);
     if (itemOrTypeID && typeof itemOrTypeID === "object") {
         Object.assign(attributes, getDynamicItemAttributeOverrides(itemOrTypeID));
-        const repairAmount = getOptionalProductionRepairAmount(itemOrTypeID);
-        if (repairAmount !== null)
-            attributes[HULL_REPAIR_AMOUNT_ATTRIBUTE_ID] = repairAmount;
+        const optionalStat = getOptionalProductionStat(itemOrTypeID);
+        if (optionalStat)
+            attributes[optionalStat.attribute_id] = optionalStat.value;
     }
     applyOtherItemModifiersToAttributes(attributes, otherItem);
     return attributes;
@@ -2071,6 +2071,9 @@ function validateFitForShip(charID, shipItem, item, targetFlagID, fittedItems = 
     if (!isShipFittingFlag(numericTargetFlagID)) {
         return { success: false, errorMsg: "INVALID_FIT_FLAG" };
     }
+    if (require("../frontier/reflexCreationCandidate").isLegacyShipCreationFitting(shipItem)) {
+        return { success: false, errorMsg: "LEGACY_SHIP_CREATION_FITTING_REQUIRED" };
+    }
     if (isChargeItem(item)) {
         return { success: false, errorMsg: "CHARGES_USE_LOAD_AMMO" };
     }
@@ -2365,6 +2368,9 @@ function getTurretLikeModuleItems(charID, shipID) {
         typeHasEffectName(item.typeID, "launcherFitted"));
 }
 function selectAutoFitFlagForType(shipItem, fittedItems, typeID) {
+    if (require("../frontier/reflexCreationCandidate").isLegacyShipCreationFitting(shipItem)) {
+        return null;
+    }
     const family = getRequiredSlotFamily(typeID);
     if (!family) {
         return null;

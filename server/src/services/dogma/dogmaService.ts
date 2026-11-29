@@ -975,11 +975,11 @@ function resolveFrontierCreationDogmaContext(shipMetadata, charID, session) {
     return null;
   }
 
-  const { getCreationTemplate } = require(path.join(
+  const { getCreationTemplateForItem } = require(path.join(
     __dirname,
     "../frontier/creationStaticData",
   ));
-  if (!getCreationTemplate(shipMetadata.typeID)) {
+  if (!getCreationTemplateForItem(shipMetadata)) {
     return null;
   }
 
@@ -1017,14 +1017,14 @@ function setFrontierCreationModuleOnlineStateIfHandled(
     return { handled: false, result: null };
   }
 
-  const getCreationTemplate =
+  const template =
     typeof dependencies.getCreationTemplate === "function"
-      ? dependencies.getCreationTemplate
+      ? dependencies.getCreationTemplate(shipMetadata.typeID)
       : require(path.join(
           __dirname,
           "../frontier/creationStaticData",
-        )).getCreationTemplate;
-  if (!getCreationTemplate(shipMetadata.typeID)) {
+        )).getCreationTemplateForItem(shipMetadata);
+  if (!template) {
     return { handled: false, result: null };
   }
 
@@ -9093,6 +9093,11 @@ class DogmaService extends BaseService {
     const rawAmmoLocationID = args && args.length > 3 ? Number(args[3]) || shipID : shipID;
     const ammoLocationID = this._resolveAmmoLocationID(rawAmmoLocationID, session, shipID);
     const charID = this._getCharID(session);
+    if (require("../frontier/reflexCreationCandidate").isLegacyShipCreationFitting(
+      findCharacterShip(charID, shipID),
+    )) {
+      this._throwCustomNotifyUserError("Load ammunition through the Creation module.");
+    }
     const inventoryOwnerID = this._getDogmaInventoryOwnerID(session, shipID);
     const sourceOwnerID = this._getDogmaInventoryOwnerID(session, ammoLocationID);
     const moduleIDs = this._expandGroupedModuleIDs(shipID, rawModuleIDs);

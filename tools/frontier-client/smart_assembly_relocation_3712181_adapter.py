@@ -9,6 +9,7 @@ import time
 
 
 _V1_RELOCATABLE_ASSEMBLIES = frozenset((87160, 87566))
+_STANDALONE_FITTING_TYPES_3712181 = frozenset((87160, 87566))
 _relocation_log = logging.getLogger(__name__)
 
 
@@ -371,11 +372,30 @@ def _evejs_install_3712181_smart_assembly_relocation(namespace):
     @wraps(original)
     def celestial_menu(self, itemID, mapItem=None, crData=None, typeID=None, parentID=None, hint=None):
         menu = original(self, itemID, mapItem, crData, typeID, parentID, hint)
+        if mapItem is not None or type(itemID) is not int or itemID <= 0:
+            return menu
         try:
-            if mapItem is None and _owned_relocatable_assembly_type(namespace, itemID, crData) is not None:
+            session = _relocation_runtime_value(namespace, "session")
+            if not getattr(session, "shipid", None) or not getattr(session, "solarsystemid", None):
+                return menu
+            if crData is None:
+                manager = _relocation_runtime_value(namespace, "sm")
+                crData = manager.GetService("michelle").GetCrData(itemID)
+            if _owned_relocatable_assembly_type(namespace, itemID, crData) is not None:
                 menu.append(["Relocate Assembly", _open_assembly_relocation, (namespace, itemID)])
         except Exception:
             _relocation_log.exception("Could not add the assembly relocation action")
+        try:
+            if _relocation_field(crData, "typeID") in _STANDALONE_FITTING_TYPES_3712181:
+                from frontier.smart_assemblies.client.window.window import _evejs_assembly_fitting_context_entry
+                entry = _evejs_assembly_fitting_context_entry(itemID, crData)
+                if entry is not None:
+                    menu.append(entry)
+        except ImportError:
+            # An older fitting window still supports the normal stock and relocation actions.
+            _relocation_log.debug("Assembly fitting action unavailable", exc_info=True)
+        except Exception:
+            _relocation_log.exception("Could not add the assembly fitting action")
         return menu
 
     celestial_menu._evejs_assembly_relocation = True

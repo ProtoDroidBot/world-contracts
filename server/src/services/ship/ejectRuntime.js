@@ -2,6 +2,7 @@
 Object.defineProperty(exports, "__esModule", { value: true });
 const path = require("path");
 const log = require(path.join(__dirname, "../../utils/logger"));
+const { isAssemblyRelocationSuspended } = require("../frontier/smartAssemblyRelocationState");
 const { ITEM_FLAGS, findItemById, listContainerItems, updateInventoryItem, } = require(path.join(__dirname, "../inventory/itemStore"));
 const { resolveItemByTypeID, } = require(path.join(__dirname, "../inventory/itemTypeRegistry"));
 const { getActiveShipRecord, syncInventoryItemForSession, } = require(path.join(__dirname, "../character/characterState"));
@@ -200,6 +201,9 @@ function resolveMaintenanceSourceContext(session, sourceLocationID, options = {}
             success: false,
             errorMsg: "SOURCE_MAINTENANCE_CONTAINER_NOT_IN_SPACE",
         };
+    }
+    if (isAssemblyRelocationSuspended(sourceItem)) {
+        return { success: false, errorMsg: "ASSEMBLY_RELOCATION_NOT_ANCHORED" };
     }
     const sourceIsShipBay = isShipMaintenanceBaySource(sourceItem);
     const sourceIsPosMaintenanceArray = isShipMaintenanceArraySource(sourceItem);

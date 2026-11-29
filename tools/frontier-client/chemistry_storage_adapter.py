@@ -22,6 +22,8 @@ def _evejs_patch_chemistry_storage_controller(controller_type):
 
     def items_in_range(self):
         items = list(original_items(self))
+        if getattr(self, "_evejs_fitted_onboard_chemistry_location", None) is not None:
+            return items
         location_source = getattr(self, "_evejs_chemistry_locations", None)
         for location in getattr(location_source, "locations", ()):
             if getattr(location, "_evejs_chemistry_storage", False):
@@ -203,6 +205,9 @@ def _evejs_chemistry_storage_types(namespace):
 
         def _scan_chemistry_locations(self, cr_datas):
             controller = self._recipe_controller
+            onboard = getattr(controller, "_evejs_fitted_onboard_chemistry_location", None)
+            if onboard is not None:
+                return [LocationEntry(onboard.key, lambda: onboard)]
             locations = []
             for inventory in controller.get_nearby_inventories():
                 try:
@@ -243,25 +248,73 @@ def _evejs_chemistry_storage_types(namespace):
                         location.invController.invalidate()
                         storage.on_inventory_change(storage.assembly_id)
 
-    return ChemistryPanel, ChemistryLocations
+    return ChemistryPanel, ChemistryLocations, ChemistryLocation, ChemistryGrid
 
 
 def _evejs_patch_chemistry_storage_panel(namespace):
     panel_type = namespace["ActiveRecipePanel"]
     original_cargo = panel_type._construct_cargo
     storage_types = None
+    onboard_locations = {}
+    onboard_alias = "EvejsFittedSmartStorageChemistryInventory"
+
+    def get_storage_types():
+        nonlocal storage_types
+        if storage_types is None:
+            storage_types = _evejs_chemistry_storage_types(namespace)
+        return storage_types
+
+    def bind_onboard_storage(controller, candidate, read_inventory):
+        from eve.client.script.environment import invControllers
+        from eve.client.script.ui.shared.inventory import invContainers
+
+        _, _, location_class, grid_class = get_storage_types()
+        item_id = candidate.itemID
+
+        def read_onboard(storage_id):
+            if onboard_locations.get(storage_id) is not location:
+                raise ValueError("Fitted Smart Storage inventory is no longer open")
+            return read_inventory(storage_id)
+
+        location = location_class(candidate, read_onboard)
+        inventory = location.invController
+        inventory.invID = (onboard_alias, item_id)
+        onboard_locations[item_id] = location
+
+        def registered_inventory(itemID):
+            return onboard_locations[itemID].invController
+
+        def registered_grid(itemID, **attributes):
+            selected = onboard_locations[itemID]
+            return grid_class(itemID=itemID, ss_controller=selected.storage_controller,
+                              chemistry_inventory=selected.invController, **attributes)
+
+        # Both the stock variant repository and its tree grid reconstruct from GetInvID().
+        setattr(invControllers, onboard_alias, registered_inventory)
+        setattr(invContainers, onboard_alias, registered_grid)
+        controller._evejs_fitted_onboard_chemistry_location = location
+        controller._evejs_fitted_chemistry_storage_candidates = lambda _cr_datas: ()
+        controller.get_nearby_inventories = lambda: [inventory]
+
+        def release():
+            if onboard_locations.get(item_id) is location:
+                onboard_locations.pop(item_id)
+            inventory.invalidate()
+            controller._evejs_fitted_onboard_chemistry_location = None
+            controller.get_nearby_inventories = lambda: []
+
+        return release
 
     def construct_cargo(self):
-        nonlocal storage_types
         controller = self._controller
         try:
             from frontier.digitalchemistry.client.facility import AssemblyClientFacility
             fitted_reader = getattr(controller, "_evejs_fitted_chemistry_storage_reader", None)
-            if self.destroyed or (not isinstance(controller._facility, AssemblyClientFacility) and fitted_reader is None):
+            onboard = getattr(controller, "_evejs_fitted_onboard_chemistry_location", None)
+            if self.destroyed or (not isinstance(controller._facility, AssemblyClientFacility) and
+                                  fitted_reader is None and onboard is None):
                 return original_cargo(self)
-            if storage_types is None:
-                storage_types = _evejs_chemistry_storage_types(namespace)
-            panel_class, locations_class = storage_types
+            panel_class, locations_class, _, _ = get_storage_types()
             locations = locations_class(controller)
             if not locations.locations:
                 return original_cargo(self)
@@ -282,3 +335,4 @@ def _evejs_patch_chemistry_storage_panel(namespace):
         self._cargo_panel.anim_appear()
 
     panel_type._construct_cargo = construct_cargo
+    namespace["_evejs_bind_onboard_chemistry_storage"] = bind_onboard_storage

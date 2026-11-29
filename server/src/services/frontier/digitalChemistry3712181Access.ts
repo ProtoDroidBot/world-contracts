@@ -4,7 +4,8 @@ const { resolveIndustryInventory, isIndustryInventoryItemAllowed } = require("./
 const { readConstructionState, isPortableAssemblyType, ASSEMBLY_STATUS_ONLINE } = require("./deploymentRuntime");
 const inventory = require("../inventory/itemStore");
 const reference = require("../_shared/referenceData");
-const { SMART_STORAGE_FLAG } = require("./smartStorageUnitRuntime");
+const { SMART_STORAGE_FLAG, getStorageComponent } = require("./smartStorageUnitRuntime");
+const { FIELD_STORAGE_INVENTORY_FLAG, getFieldStorageComponent } = require("./fieldStorageInventoryRuntime");
 const { isSuiStorageSingletonAvailable } = require("./suiStorageSingletonState");
 const jettison = require("../ship/jettisonRuntime");
 const { MAX_CARGO_CONTAINER_TRANSFER_DISTANCE_METERS } = require("../ship/cargoContainerRuntime");
@@ -19,6 +20,17 @@ function deny(code: string): never {
 
 export function readSmartAssemblyChemistryCargoBay(assembly) {
   if (Number(assembly?.categoryID) !== 22) return null;
+  const smartStorage = getStorageComponent(assembly.typeID);
+  if (smartStorage) {
+    return {
+      location_id: assembly.itemID,
+      flag_id: SMART_STORAGE_FLAG,
+      capacity: smartStorage.storageCapacity,
+      allow_take: true,
+      allow_add: true,
+      inventory_kind: "smart_storage",
+    };
+  }
   const capacity = Number(assembly.capacity ?? inventory.getItemMetadata(assembly.typeID)?.capacity);
   if (!Number.isFinite(capacity) || capacity <= 0) return null;
 
@@ -29,12 +41,14 @@ export function readSmartAssemblyChemistryCargoBay(assembly) {
 
   const allow_take = Number(bay.allowUserTake) === 1;
   const allow_add = Number(bay.allowUserAdd) === 1;
+  const fieldStorage = getFieldStorageComponent(assembly.typeID);
   return allow_take || allow_add ? {
     location_id: assembly.itemID,
-    flag_id: inventory.ITEM_FLAGS.CARGO_HOLD,
+    flag_id: fieldStorage ? FIELD_STORAGE_INVENTORY_FLAG : inventory.ITEM_FLAGS.CARGO_HOLD,
     capacity,
     allow_take,
     allow_add,
+    ...(fieldStorage ? { inventory_kind: "field_storage" } : {}),
   } : null;
 }
 
@@ -90,6 +104,18 @@ function resolveChemistryAccess(session, facilityID, fittedHost: FittedChemistry
     if (onboardCargo) {
       if (locationID !== onboardCargo.location_id || flagID !== onboardCargo.flag_id ||
           !(storageSource ? onboardCargo.allow_take : onboardCargo.allow_add)) return null;
+      if (onboardCargo.inventory_kind) {
+        // Structured holds retain their stock pilot-to-assembly access and capacity rules.
+        const resolved = resolveIndustryInventory(session, locationID, flagID, { ...options, refreshingStatus });
+        if (["FACILITY_OUT_OF_RANGE", "FACILITY_NOT_IN_CURRENT_SYSTEM", "ASSEMBLY_OUT_OF_RANGE",
+          "ASSEMBLY_NOT_IN_CURRENT_SYSTEM"].includes(resolved.errorMsg)) deny(rangeError);
+        if (!resolved.success) return null;
+        if (onboardCargo.inventory_kind === "smart_storage") {
+          return resolved.data.smartAssemblyKind === "storage_unit" && resolved.data.inventoryOwnerID === characterID
+            ? resolved.data : null;
+        }
+        return resolved.data.inventoryKind === "field_storage" ? resolved.data : null;
+      }
       return { item: assembly, flagID, capacity: onboardCargo.capacity };
     }
     if (fitted && stationID && locationID === stationID && flagID === inventory.ITEM_FLAGS.HANGAR) {
@@ -103,7 +129,7 @@ function resolveChemistryAccess(session, facilityID, fittedHost: FittedChemistry
     if (resolved.data.smartAssemblyID &&
         !(resolved.data.smartAssemblyKind === "storage_unit" && (assembly || (storageSource && !fitted)))) return null;
     if (assembly && resolved.data.inventoryKind === "field_storage") {
-      const policy = require("./fieldStorageInventoryRuntime").getFieldStorageComponent(resolved.data.item.typeID);
+      const policy = getFieldStorageComponent(resolved.data.item.typeID);
       if (!(storageSource ? policy?.allowUserTake : policy?.allowUserAdd)) return null;
     }
     if (!assembly && locationID !== ship.itemID && !stationID) {

@@ -37,7 +37,7 @@ const path = require("path");
 const itemStore = require(path.join(__dirname, "../inventory/itemStore"));
 const { resolveItemByTypeID } = require(path.join(__dirname, "../inventory/itemTypeRegistry"));
 const { applyModifierGroups, buildEffectiveItemAttributeMap, getTypeDogmaAttributes, } = require(path.join(__dirname, "../fitting/liveFittingState"));
-const { getCreationTemplate } = require(path.join(__dirname, "./creationStaticData"));
+const { getCreationTemplate, getCreationTemplateForItem } = require(path.join(__dirname, "./creationStaticData"));
 const ATTRIBUTE_FUEL_EFFICIENCY = 5607;
 const ATTRIBUTE_FUEL_CAPACITY = 5633;
 const ATTRIBUTE_FUEL_RATE = 5634;
@@ -149,9 +149,6 @@ function resolveShipFuelTank(shipItem, effectiveCapacity, deps = {}) {
     const resolveDogmaAttributes = typeof deps.getTypeDogmaAttributes === "function"
         ? deps.getTypeDogmaAttributes
         : getTypeDogmaAttributes;
-    const resolveCreationTemplate = typeof deps.getCreationTemplate === "function"
-        ? deps.getCreationTemplate
-        : getCreationTemplate;
     const typeID = toInt(shipItem && shipItem.typeID, 0);
     const typeRecord = typeID > 0 ? resolveType(typeID) : null;
     const categoryID = toInt(typeRecord && typeRecord.categoryID, toInt(shipItem && shipItem.categoryID, 0));
@@ -159,7 +156,9 @@ function resolveShipFuelTank(shipItem, effectiveCapacity, deps = {}) {
     const typeAttributes = isShip ? resolveDogmaAttributes(typeID) : null;
     const baseCapacity = Math.max(0, toFiniteNumber(typeAttributes && (typeAttributes[ATTRIBUTE_FUEL_CAPACITY] ??
         typeAttributes[String(ATTRIBUTE_FUEL_CAPACITY)]), 0));
-    const creationType = isShip && Boolean(resolveCreationTemplate(typeID));
+    const creationType = isShip && Boolean(typeof deps.getCreationTemplate === "function"
+        ? deps.getCreationTemplate(typeID)
+        : getCreationTemplateForItem(shipItem));
     const capacity = Math.max(0, toFiniteNumber(effectiveCapacity, 0));
     const source = creationType
         ? "creation-module"

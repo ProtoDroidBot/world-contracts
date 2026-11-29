@@ -1210,6 +1210,12 @@
 
   "smartAssemblyBaseDappUrl": "https://dev.dapps.evefrontier.com",
 
+  // On client build 3712181, enables new Berth shipyard placements and their local recipe catalogs. Paid runs and escrow remain recoverable when disabled.
+  // Valid values: true or false.
+  // Default: false.
+
+  "frontierLocalShipyardEnabled": false,
+
   // Number of independently occupied production lanes exposed by non-portable Frontier Smart Industry assemblies.
   // Creation-hosted Industry modules and portable Industry assemblies are always limited to lane 1.
   // Each lane accepts at most one running or discontinuing job and has its own owner-managed access policy. Lane 1 remains the legacy client lane.

@@ -18,17 +18,13 @@ const recipeSlots = (slots: any) => Object.values<any>(slots).map(slot => ({
 })).sort((left, right) => Number(left.type_id) - Number(right.type_id));
 
 function blueprintCatalog(facilityTypeID: number) {
-  const data = require("../../services/frontier/industryStaticData.json");
-  const { getBlueprintForFacility } = require("../../services/frontier/industryBlueprints");
+  const { listBlueprintsForFacility } = require("../../services/frontier/industryBlueprints");
   const { getItemMetadata } = require("../../services/inventory/itemStore");
-  return (data.facilities[facilityTypeID]?.blueprints || []).flatMap(({ blueprintID }) => {
-    const blueprint = getBlueprintForFacility(facilityTypeID, blueprintID);
-    if (!blueprint) return [];
-    const typeID = data.blueprints[blueprintID]?.primaryTypeID;
-    return [{ blueprintID: String(blueprint.blueprint_id), blueprintHash: blueprint.content_hash,
-      name: String(getItemMetadata(typeID)?.name || `Blueprint ${blueprint.blueprint_id}`),
-      runTime: String(blueprint.run_time), inputs: recipeSlots(blueprint.inputs), outputs: recipeSlots(blueprint.outputs) }];
-  });
+  return listBlueprintsForFacility(facilityTypeID).map(blueprint => ({
+    blueprintID: String(blueprint.blueprint_id), blueprintHash: blueprint.content_hash,
+    name: String(getItemMetadata(blueprint.primary_type_id)?.name || `Blueprint ${blueprint.blueprint_id}`),
+    runTime: String(blueprint.run_time), inputs: recipeSlots(blueprint.inputs), outputs: recipeSlots(blueprint.outputs),
+  }));
 }
 
 /** Blueprint changes and inventory clearing share receipt IDs with item transfers. */
@@ -39,7 +35,7 @@ export function createIndustryBlueprintOperations(dependencies: Dependencies) {
   const settle = dependencies.settleProduction || ((id, session) =>
     require("../../services/frontier/industryProductionWorker").settleIndustryProduction(id, session));
   const readBlueprint = dependencies.readBlueprint || (facility =>
-    require("../../services/frontier/industryBlueprints").getBlueprintForFacility(facility.typeId, facility.snapshot.blueprint_id));
+    require("../../services/frontier/industryBlueprints").getStoredBlueprintForFacility(facility.typeId, facility.snapshot.blueprint_id));
   const getBlueprint = dependencies.getBlueprintForFacility || ((typeID, blueprintID) =>
     require("../../services/frontier/industryBlueprints").getBlueprintForFacility(typeID, blueprintID));
   const list = dependencies.listBlueprints || blueprintCatalog;

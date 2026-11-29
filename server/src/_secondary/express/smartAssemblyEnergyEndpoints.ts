@@ -1,6 +1,12 @@
+import { isValidTransactionDigest, normalizeSuiObjectId } from "@mysten/sui/utils";
+import type { callStorageNetworkBinding, StorageNetworkBindingActor } from "../../services/frontier/storageNetworkBindingRuntime";
 import { createSmartStorageApi } from "./smartStorageEndpoints";
 
 const PREFIX = "/evejs/energy";
+const STORAGE_BINDING_PREFIX = `${PREFIX}/storage-bindings`;
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const MAX_TRANSACTION_BYTES_LENGTH = 256 * 1024;
+const MAX_SIGNATURE_LENGTH = 16384;
 const ERROR_MESSAGES: Record<string, string> = {
   AUTH_REQUIRED: "Connect your wallet to the energy grid first.",
   AUTH_EXPIRED: "The wallet session expired. Connect again.",
@@ -38,6 +44,22 @@ const ERROR_MESSAGES: Record<string, string> = {
   TOO_MANY_REQUESTS: "Too many wallet challenges are active. Try again shortly.",
   SPONSOR_BUSY: "An assembly transaction is awaiting a signature. Try again when it finishes.",
   DEPLOYMENT_UNAVAILABLE: "The blockchain connection is still synchronizing. Try again shortly.",
+  ASSEMBLY_STATE_CHANGED: "The assembly or its Network Node changed. Refresh before continuing.",
+  BINDING_REQUEST_NOT_FOUND: "That assembly binding request is unavailable.",
+  BINDING_REQUEST_CONFLICT: "This operation ID is already associated with a different binding change.",
+  BINDING_REQUEST_CLOSED: "That assembly binding request is closed.",
+  BINDING_GRANT_REVOCATION_REQUIRED: "Revoke the issued Network Node grant on Sui to withdraw approval.",
+  BINDING_APPROVAL_REQUIRED: "Every affected Network Node owner must finalize their approval before you can prepare the binding transaction.",
+  BINDING_APPROVAL_INVALID: "That approval is missing, expired, revoked, or does not match the exact Network Node OwnerCap and request.",
+  INVALID_BINDING_REQUEST: "Select a valid assembly binding change and operation ID.",
+  INVALID_BINDING_APPROVAL: "Provide a valid Network Node ID, grant object ID, and finalized transaction digest.",
+  INVALID_TRANSACTION: "The signed binding transaction is missing or invalid.",
+  TRANSACTION_NOT_FOUND: "The prepared binding transaction is unavailable. Refresh before preparing again.",
+  TRANSACTION_MISMATCH: "The signed transaction does not match the prepared binding change.",
+  TRANSACTION_EXPIRED: "The prepared binding transaction expired. Refresh before preparing again.",
+  TRANSACTION_PENDING: "The binding transaction is awaiting confirmation. Check the same request again.",
+  TRANSACTION_FAILED: "The chain rejected the binding transaction. Refresh before trying again.",
+  STORAGE_BINDING_REQUEST_FAILED: "The assembly binding request could not be completed. Refresh its status and try again.",
   ENERGY_REQUEST_FAILED: "The energy grid could not be updated. Refresh its status and try again.",
   REMOTE_SCANNING_DISABLED: "Remote solar-system scanning is disabled on this server.",
   REMOTE_SCAN_SOURCE_INVALID: "Select a valid Network Node scanner source.",
@@ -79,19 +101,50 @@ function failed(rawCode: unknown, params?: unknown) {
 }
 
 function positiveID(value: unknown) {
-  if (!/^[1-9][0-9]*$/.test(String(value ?? ""))) return 0;
+  if ((typeof value !== "number" && typeof value !== "string") || !/^[1-9][0-9]*$/.test(String(value))) return 0;
   const id = Number(value);
   return Number.isSafeInteger(id) ? id : 0;
+}
+
+function operationID(value: unknown) {
+  return typeof value === "string" && UUID.test(value) ? value.toLowerCase() : null;
+}
+
+function transactionDigest(value: unknown): value is string {
+  return typeof value === "string" && value.length <= 64 && isValidTransactionDigest(value);
+}
+
+function sizedBase64(value: unknown, maxLength: number): value is string {
+  return typeof value === "string" && value.length > 0 && value.length <= maxLength &&
+    value.length % 4 === 0 && /^[A-Za-z0-9+/]+={0,2}$/.test(value);
+}
+
+function failedBinding(rawCode: unknown, params?: Record<string, unknown>) {
+  const requestID = operationID(params?.operationID);
+  const transactionUUID = operationID(params?.transactionUUID);
+  const nodeID = positiveID(params?.nodeID);
+  const safeParams = {
+    ...(requestID ? { operationID: requestID } : {}),
+    ...(transactionUUID ? { transactionUUID } : {}),
+    ...(transactionDigest(params?.digest) ? { digest: params.digest } : {}),
+    ...(nodeID ? { nodeID } : {}),
+  };
+  return failed(rawCode, Object.keys(safeParams).length ? safeParams : undefined);
 }
 
 /** Wallet authorization is scoped to grid management and resolves the live game session on every call. */
 export function createSmartAssemblyEnergyApi(overrides: Record<string, any> = {}) {
   const auth = overrides.auth || createSmartStorageApi(overrides.authDependencies, {
     scope: "Smart Assembly energy grid",
-    description: "This signature authorizes viewing the Network Node's nearby Smart Assembly radar, starting privacy-preserving remote solar-system scans, and connecting or disconnecting assemblies you own in your active in-game character's energy grid.",
+    description: "This signature authorizes viewing the Network Node's nearby Smart Assembly radar, starting privacy-preserving remote solar-system scans, connecting or disconnecting assemblies you own in your active character's energy grid, and managing Storage Unit and Smart Turret binding requests. Each on-chain approval and binding transaction requires a separate wallet signature.",
   });
   const runtime = () => overrides.runtime || require("../../services/frontier/networkNodeEnergyRuntime");
   const scanRuntime = () => overrides.scanRuntime || require("../../services/frontier/remoteSystemScanRuntime");
+  const callBinding: typeof callStorageNetworkBinding = overrides.callStorageNetworkBinding || ((method, ...args) => {
+    const bindingRuntime: typeof import("../../services/frontier/storageNetworkBindingRuntime") =
+      require("../../services/frontier/storageNetworkBindingRuntime");
+    return bindingRuntime.callStorageNetworkBinding(method, ...args);
+  });
   const runWithState = overrides.runWithState || (overrides.runtime ? (_nodeID, operation) => operation() :
     (nodeID, operation) => require("../../services/frontier/suiAssemblyState").runWithSuiAssemblyState(nodeID, operation));
   const runMutation = overrides.runMutation || (overrides.runtime ? operation => operation() :
@@ -161,6 +214,77 @@ export function createSmartAssemblyEnergyApi(overrides: Record<string, any> = {}
     }
   }
 
+  async function bindingOperation(authorization: unknown, operation: (context: StorageNetworkBindingActor) => any) {
+    const identity = auth.authenticate(authorization);
+    if (!identity.success) return failed(identity.errorMsg);
+    const { characterID, walletAddress, session } = identity.data;
+    function reauthenticate() {
+      const current = auth.authenticate(authorization);
+      if (!current.success || current.data.characterID !== characterID ||
+          current.data.walletAddress !== walletAddress || current.data.session !== session) {
+        const rejection = failed(current.success ? "ACCESS_DENIED" : current.errorMsg);
+        throw Object.assign(new Error(rejection.message), { code: rejection.errorMsg });
+      }
+    }
+    try {
+      const result = await operation({ characterID, walletAddress, session, reauthenticate });
+      return result?.success === true ? result : failedBinding(result?.errorMsg, result?.params);
+    } catch (error: any) {
+      return failedBinding(error?.code, error?.params);
+    }
+  }
+
+  function bindingRequestOperation(authorization: unknown, rawID: unknown,
+    operation: (context: StorageNetworkBindingActor, id: string) => any) {
+    return bindingOperation(authorization, (context) => {
+      const id = operationID(rawID);
+      return id ? operation(context, id) : failed("INVALID_BINDING_REQUEST");
+    });
+  }
+
+  const storageBindings = {
+    request: (authorization: unknown, body: any) => bindingOperation(authorization, (context) => {
+      const id = operationID(body?.operationID);
+      const assemblyID = positiveID(body?.assemblyID);
+      const sourceNodeID = body?.sourceNodeID == null ? null : positiveID(body.sourceNodeID);
+      const destinationNodeID = body?.destinationNodeID == null ? null : positiveID(body.destinationNodeID);
+      if (!id || !assemblyID || sourceNodeID === 0 || destinationNodeID === 0 || sourceNodeID === destinationNodeID) {
+        return failed("INVALID_BINDING_REQUEST");
+      }
+      return callBinding("request", context, { operationID: id, assemblyID, sourceNodeID, destinationNodeID });
+    }),
+    list: (authorization: unknown) => bindingOperation(authorization, (context) => callBinding("list", context)),
+    candidates: (authorization: unknown) => bindingOperation(authorization, (context) => callBinding("candidates", context)),
+    status: (authorization: unknown, id: unknown) => bindingRequestOperation(authorization, id, (context, operation) =>
+      callBinding("status", context, operation)),
+    prepareGrant: (authorization: unknown, id: unknown, body: any) => bindingRequestOperation(authorization, id, (context, operation) => {
+      const nodeID = positiveID(body?.nodeID);
+      return nodeID ? callBinding("prepareGrant", context, operation, nodeID) : failed("INVALID_ASSEMBLY_ID");
+    }),
+    approve: (authorization: unknown, id: unknown, body: any) => bindingRequestOperation(authorization, id, (context, operation) => {
+      const nodeID = positiveID(body?.nodeID);
+      if (!nodeID || typeof body?.grantID !== "string" || !/^0x[0-9a-f]{1,64}$/i.test(body.grantID) ||
+          !transactionDigest(body.transactionDigest)) return failed("INVALID_BINDING_APPROVAL");
+      return callBinding("approve", context, operation, {
+        nodeID, grantID: normalizeSuiObjectId(body.grantID), transactionDigest: body.transactionDigest,
+      });
+    }),
+    decline: (authorization: unknown, id: unknown, body: any) => bindingRequestOperation(authorization, id, (context, operation) => {
+      const nodeID = positiveID(body?.nodeID);
+      return nodeID ? callBinding("decline", context, operation, nodeID) : failed("INVALID_ASSEMBLY_ID");
+    }),
+    cancel: (authorization: unknown, id: unknown) => bindingRequestOperation(authorization, id, (context, operation) =>
+      callBinding("cancel", context, operation)),
+    prepare: (authorization: unknown, id: unknown) => bindingRequestOperation(authorization, id, (context, operation) =>
+      callBinding("prepare", context, operation)),
+    submit: (authorization: unknown, id: unknown, body: any) => bindingRequestOperation(authorization, id, (context, operation) => {
+      const transactionUUID = operationID(body?.transactionUUID);
+      if (!transactionUUID || !sizedBase64(body.bytes, MAX_TRANSACTION_BYTES_LENGTH) ||
+          !sizedBase64(body.signature, MAX_SIGNATURE_LENGTH)) return failed("INVALID_TRANSACTION");
+      return callBinding("submit", context, operation, { transactionUUID, bytes: body.bytes, signature: body.signature });
+    }),
+  };
+
   return {
     async challenge(body: any) {
       const result = await auth.challenge({ walletAddress: body?.walletAddress });
@@ -171,6 +295,7 @@ export function createSmartAssemblyEnergyApi(overrides: Record<string, any> = {}
       return result.success ? result : failed(result.errorMsg);
     },
     status,
+    storageBindings,
     connect: (authorization: unknown, rawID: unknown, body: any) => change(authorization, rawID, body, "connect"),
     disconnect: (authorization: unknown, rawID: unknown, body: any) => change(authorization, rawID, body, "disconnect"),
     scanConfig: (authorization: unknown, rawID: unknown, body: any = {}) =>
@@ -235,9 +360,10 @@ export function mountSmartAssemblyEnergyEndpoints(app: any, options: Record<stri
         : result.errorMsg === "TOO_MANY_REQUESTS" ? 429
         : result.errorMsg === "REMOTE_SCAN_COOLDOWN" ? 429
         : ["REMOTE_SCAN_WARMUP_TIMEOUT", "REMOTE_SCAN_WARMUP_BUSY", "REMOTE_SCAN_WARMUP_FAILED", "REMOTE_SCAN_SOURCE_UNAVAILABLE", "ASSEMBLY_ACTION_CHAIN_UNAVAILABLE"].includes(result.errorMsg) ? 503
+        : ["BINDING_APPROVAL_INVALID", "BINDING_GRANT_REVOCATION_REQUIRED"].includes(result.errorMsg) ? 409
         : /^(AUTH_|INVALID_SIGNATURE$|CHARACTER_NOT_ONLINE$|MULTIPLE_ACTIVE)/.test(result.errorMsg) ? 401
           : /^(ACCESS_DENIED|ASSEMBLY_ACCESS_DENIED|ASSEMBLY_NOT_OWNED|ASSEMBLY_NOT_IN_CURRENT_SYSTEM)$/.test(result.errorMsg) ? 403
-            : result.errorMsg === "ENERGY_REQUEST_FAILED" ? 500 : /NOT_FOUND$/.test(result.errorMsg) ? 404
+            : ["ENERGY_REQUEST_FAILED", "STORAGE_BINDING_REQUEST_FAILED"].includes(result.errorMsg) ? 500 : /NOT_FOUND$/.test(result.errorMsg) ? 404
               : /^INVALID_|_INVALID$/.test(result.errorMsg) ? 400 : 409;
       res.status(code).json(result);
     } catch { res.status(500).json(failed("ENERGY_REQUEST_FAILED")); }
@@ -252,4 +378,14 @@ export function mountSmartAssemblyEnergyEndpoints(app: any, options: Record<stri
   app.post(`${PREFIX}/:networkNodeID/scanning/:scanID/status`, route((service, req) => service.scanStatus(req.headers.authorization, req.params.networkNodeID, req.params.scanID)));
   app.post(`${PREFIX}/:networkNodeID/scanning/:scanID/result`, route((service, req) => service.scanResult(req.headers.authorization, req.params.networkNodeID, req.params.scanID)));
   app.post(`${PREFIX}/:networkNodeID/scanning/:scanID/cancel`, route((service, req) => service.cancelScan(req.headers.authorization, req.params.networkNodeID, req.params.scanID)));
+  app.post(`${STORAGE_BINDING_PREFIX}/request`, route((service, req) => service.storageBindings.request(req.headers.authorization, req.body)));
+  app.post(`${STORAGE_BINDING_PREFIX}/list`, route((service, req) => service.storageBindings.list(req.headers.authorization)));
+  app.post(`${STORAGE_BINDING_PREFIX}/candidates`, route((service, req) => service.storageBindings.candidates(req.headers.authorization)));
+  app.post(`${STORAGE_BINDING_PREFIX}/:operationID/status`, route((service, req) => service.storageBindings.status(req.headers.authorization, req.params.operationID)));
+  app.post(`${STORAGE_BINDING_PREFIX}/:operationID/prepare-grant`, route((service, req) => service.storageBindings.prepareGrant(req.headers.authorization, req.params.operationID, req.body)));
+  app.post(`${STORAGE_BINDING_PREFIX}/:operationID/approve`, route((service, req) => service.storageBindings.approve(req.headers.authorization, req.params.operationID, req.body)));
+  app.post(`${STORAGE_BINDING_PREFIX}/:operationID/decline`, route((service, req) => service.storageBindings.decline(req.headers.authorization, req.params.operationID, req.body)));
+  app.post(`${STORAGE_BINDING_PREFIX}/:operationID/cancel`, route((service, req) => service.storageBindings.cancel(req.headers.authorization, req.params.operationID)));
+  app.post(`${STORAGE_BINDING_PREFIX}/:operationID/prepare`, route((service, req) => service.storageBindings.prepare(req.headers.authorization, req.params.operationID)));
+  app.post(`${STORAGE_BINDING_PREFIX}/:operationID/submit`, route((service, req) => service.storageBindings.submit(req.headers.authorization, req.params.operationID, req.body)));
 }

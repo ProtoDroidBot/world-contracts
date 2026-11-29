@@ -29,7 +29,7 @@ const {
   buildActiveShellDogmaRecord,
 } = require(path.join(__dirname, "../frontier/shellEquipmentRuntime"));
 const { getProgressionDogma } = require("../frontier/progressionDogma");
-const { getOptionalProductionRepairAmount, HULL_REPAIR_AMOUNT_ATTRIBUTE_ID } = require("../frontier/optionalProductionInputs");
+const { getOptionalProductionStat } = require("../frontier/optionalProductionInputs");
 const {
   evaluateChargeCompatibility,
 } = require(path.join(__dirname, "chargeCompatibilityPolicy"));
@@ -1408,8 +1408,8 @@ function buildEffectiveItemAttributeMap(itemOrTypeID, otherItem = null) {
   const attributes = getTypeAttributeMap(sourceTypeID || typeID);
   if (itemOrTypeID && typeof itemOrTypeID === "object") {
     Object.assign(attributes, getDynamicItemAttributeOverrides(itemOrTypeID));
-    const repairAmount = getOptionalProductionRepairAmount(itemOrTypeID);
-    if (repairAmount !== null) attributes[HULL_REPAIR_AMOUNT_ATTRIBUTE_ID] = repairAmount;
+    const optionalStat = getOptionalProductionStat(itemOrTypeID);
+    if (optionalStat) attributes[optionalStat.attribute_id] = optionalStat.value;
   }
   applyOtherItemModifiersToAttributes(attributes, otherItem);
   return attributes;
@@ -2976,6 +2976,10 @@ function validateFitForShip(
     return { success: false as const, errorMsg: "INVALID_FIT_FLAG" };
   }
 
+  if (require("../frontier/reflexCreationCandidate").isLegacyShipCreationFitting(shipItem)) {
+    return { success: false as const, errorMsg: "LEGACY_SHIP_CREATION_FITTING_REQUIRED" };
+  }
+
   if (isChargeItem(item)) {
     return { success: false as const, errorMsg: "CHARGES_USE_LOAD_AMMO" };
   }
@@ -3363,6 +3367,10 @@ function getTurretLikeModuleItems(charID, shipID) {
 }
 
 function selectAutoFitFlagForType(shipItem, fittedItems, typeID) {
+  if (require("../frontier/reflexCreationCandidate").isLegacyShipCreationFitting(shipItem)) {
+    return null;
+  }
+
   const family = getRequiredSlotFamily(typeID);
   if (!family) {
     return null;

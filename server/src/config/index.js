@@ -1708,7 +1708,7 @@ const CONFIG_ENTRY_DEFINITIONS = [
         defaultValue: false,
         envVar: "EVEJS_FRONTIER_LOCAL_SHIPYARD_ENABLED",
         envType: "boolean",
-        description: "On client build 3712181, enables new Mini Berth placements and the local Mini Berth recipe catalog. Paid runs and escrow remain recoverable when disabled.",
+        description: "On client build 3712181, enables new Berth shipyard placements and their local recipe catalogs. Paid runs and escrow remain recoverable when disabled.",
         validValues: "true or false.",
     },
     {

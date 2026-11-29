@@ -14,7 +14,9 @@ const {
   isAssemblyRelocationSuspended,
   resumeAnchoredAssemblyWork,
 } = require("./smartAssemblyRelocationState");
-const { allowsNewShipyardPlacement, isLocalShipyardPolicyType } = require("./localShipyard3712181");
+const { allowsNewShipyardPlacement, getLocalShipyardFootprintRadius,
+  isLocalShipyardPolicyType } = require("./localShipyard3712181");
+const { isShelterInventoryType } = require("./shelterInventoryRuntime");
 const {
   ROLEMASK_VIEW,
   normalizeRoleValue,
@@ -368,6 +370,7 @@ function getFrontierAssemblyFootprintRadius(definition) {
   const site = itemStore.getItemMetadata(definition && definition.constructionSiteTypeID);
   return Math.max(
     FRONTIER_ASSEMBLY_RADIUS_FALLBACK_METERS,
+    getLocalShipyardFootprintRadius(definition?.assemblyTypeID),
     toFiniteNumber(assembly && assembly.radius, 0),
     toFiniteNumber(site && site.radius, 0),
   );
@@ -378,17 +381,16 @@ function listFrontierAssemblyObstacles(solarSystemID) {
     const state = readConstructionState(item);
     const position = normalizeWorldVector(item && item.spaceState && item.spaceState.position);
     if (!state || !position) return [];
-    const assembly = itemStore.getItemMetadata(state.assemblyTypeID);
-    const site = itemStore.getItemMetadata(item.typeID);
     return [{
       itemID: toInt(item.itemID, 0),
       position,
       radius: Math.max(
-        FRONTIER_ASSEMBLY_RADIUS_FALLBACK_METERS,
+        getFrontierAssemblyFootprintRadius({
+          assemblyTypeID: state.assemblyTypeID,
+          constructionSiteTypeID: item.typeID,
+        }),
         toFiniteNumber(item.spaceRadius, 0),
         toFiniteNumber(item.radius, 0),
-        toFiniteNumber(assembly && assembly.radius, 0),
-        toFiniteNumber(site && site.radius, 0),
       ),
       assemblyTypeID: state.assemblyTypeID,
     }];
@@ -600,7 +602,7 @@ function getBuildDefinition(assemblyTypeID) {
 function getNewPlacementDefinition(assemblyTypeID, session = null) {
   const typeID = toInt(assemblyTypeID, 0);
   if (!allowsNewShipyardPlacement(typeID)) return null;
-  if (session && isLocalShipyardPolicyType(typeID) &&
+  if (session && (isLocalShipyardPolicyType(typeID) || isShelterInventoryType(typeID)) &&
       !require("./frontierClaimsRuntime").getFrontierClaimsRuntime().canBuild(session, typeID)) {
     return null;
   }
@@ -1100,6 +1102,9 @@ function validateOwnedChainAssembly(session, itemID) {
   if (characterID <= 0 || toInt(item.ownerID, 0) !== characterID) {
     return { success: false as const, errorMsg: "ASSEMBLY_ACCESS_DENIED" };
   }
+  if (require("./storageNetworkBindingRuntime").isStorageNetworkBindingFenced(item.itemID)) {
+    return { success: false as const, errorMsg: "ASSEMBLY_STATE_PENDING" };
+  }
   if (isAssemblyRelocationSuspended(item)) {
     return { success: false as const, errorMsg: "ASSEMBLY_RELOCATION_NOT_ANCHORED" };
   }
@@ -1238,7 +1243,7 @@ function validateConfiguredGateRoute(source) {
     return { success: false as const, errorMsg: "SMART_GATE_NOT_LINKED" };
   }
   const destination = validateSmartGate(source.state.destinationGateID);
-  if (!destination.success) return destination;
+  if (destination.success === false) return destination;
   if (
     toInt(source.item.ownerID, 0) <= 0 ||
     toInt(destination.item.ownerID, 0) !== toInt(source.item.ownerID, 0) ||
@@ -1267,6 +1272,20 @@ function validateConfiguredCatapultRoute(source) {
   return validateCatapultDestination(source, source.state.targetSolarSystemID);
 }
 
+function isSuiTravelRouteConfirmed(source, destination = null) {
+  if (!source.definition.createOnChain) return true;
+  const sourceRevision = getAssemblyRelocationState(source.item).chainRevision ?? 0;
+  const destinationRevision = getAssemblyRelocationState(destination?.item).chainRevision ?? 0;
+  if (!sourceRevision && !destinationRevision) return true;
+  return require("./suiGateSync").hasConfirmedSuiTravelRoute({
+    sourceItemID: source.item.itemID,
+    sourceRevision,
+    destinationItemID: destination?.item.itemID ?? 0,
+    destinationRevision,
+    destinationSystemID: source.state.targetSolarSystemID,
+  });
+}
+
 function getSmartTravelRouteState(item, state, definition) {
   if (isAssemblyRelocationSuspended(item)) {
     return { routeVerified: false, routeAvailable: false, routeUnavailableReason: "ASSEMBLY_RELOCATION_NOT_ANCHORED" };
@@ -1277,7 +1296,7 @@ function getSmartTravelRouteState(item, state, definition) {
   const source = { item, state, definition };
   const isCatapult = isSlingshotGateType(state.assemblyTypeID);
   const route = isCatapult ? validateConfiguredCatapultRoute(source) : validateConfiguredGateRoute(source);
-  if (!route.success) {
+  if (route.success === false) {
     return { routeVerified: false, routeAvailable: false, routeUnavailableReason: route.errorMsg };
   }
   if (state.assemblyStatus !== ASSEMBLY_STATUS_ONLINE) {
@@ -1289,6 +1308,9 @@ function getSmartTravelRouteState(item, state, definition) {
   }
   if ("destination" in route && route.destination?.state.assemblyStatus !== ASSEMBLY_STATUS_ONLINE) {
     return { routeVerified: true, routeAvailable: false, routeUnavailableReason: "SMART_GATE_DESTINATION_OFFLINE" };
+  }
+  if (!isSuiTravelRouteConfirmed(source, "destination" in route ? route.destination : null)) {
+    return { routeVerified: false, routeAvailable: false, routeUnavailableReason: "SMART_TRAVEL_CHAIN_ROUTE_PENDING" };
   }
   return { routeVerified: true, routeAvailable: true, routeUnavailableReason: null };
 }
@@ -1429,6 +1451,59 @@ function beginAssemblyStateTransition(session, itemID, targetStatus) {
       transactionUUID,
     },
   };
+}
+
+function setLocalAssemblyFittingPower(session, itemID, online: boolean, expectedTypeID?: number) {
+  const item = itemStore.findItemById(itemID);
+  if (![87160, 87566].includes(item?.typeID) ||
+      (expectedTypeID !== undefined && item.typeID !== expectedTypeID) ||
+      getBuildDefinition(item.typeID)?.createOnChain !== false) {
+    return { success: false as const, errorMsg: "ASSEMBLY_LOCAL_POWER_UNAVAILABLE" };
+  }
+  if (item.ownerID !== getCharacterID(session)) {
+    return { success: false as const, errorMsg: "ASSEMBLY_ACCESS_DENIED" };
+  }
+  return require("./smartAssemblyFittingRuntime").runWithSmartAssemblyFittingState(itemID, () => {
+    const access = require("./industryRuntime").validateFacility(session, itemID, {}, typeID => typeID === item.typeID);
+    if (!access.success) return access;
+    const assembly = access.data.facility;
+    const state = readConstructionState(assembly);
+    if (assembly.categoryID !== 22 || state?.assemblyTypeID !== assembly.typeID || state.ownerID !== assembly.ownerID ||
+        ![ASSEMBLY_STATUS_OFFLINE, ASSEMBLY_STATUS_ONLINE].includes(state.assemblyStatus) ||
+        assembly.flagID !== 0 || assembly.locationID !== state.solarSystemID ||
+        assembly.spaceState?.mode !== "STOP" || isAssemblyRelocationSuspended(assembly)) {
+      return { success: false as const, errorMsg: "ASSEMBLY_NOT_ANCHORED" };
+    }
+    if (require("./storageNetworkBindingRuntime").isStorageNetworkBindingFenced(itemID)) {
+      return { success: false as const, errorMsg: "ASSEMBLY_STATE_PENDING" };
+    }
+    const assemblyStatus = online ? ASSEMBLY_STATUS_ONLINE : ASSEMBLY_STATUS_OFFLINE;
+    if (state.assemblyStatus === assemblyStatus) return { success: true as const, data: { assemblyStatus } };
+    if (online) {
+      const energy = require("./networkNodeEnergyRuntime").validateAssemblyOnline(assembly);
+      if (!energy.success) return energy;
+    } else {
+      const { isSmartAssemblyFittingTarget } = require("./smartAssemblyFittingRuntime");
+      if (!isSmartAssemblyFittingTarget(itemID)) {
+        return { success: false as const, errorMsg: "ASSEMBLY_LAYOUT_INVALID" };
+      }
+      if (assembly.typeID === 87160 && hasAssemblyOccupants(assembly, { preserveProduction: true })) {
+        return { success: false as const, errorMsg: "ASSEMBLY_OCCUPIED" };
+      }
+    }
+    const updated = itemStore.updateInventoryItem(itemID, current => ({
+      ...current,
+      customInfo: writeConstructionState(current, { ...state, assemblyStatus }, false),
+    }), { durable: true });
+    if (!updated.success) return updated;
+    try {
+      refreshAssemblyStatePresentation(session, updated.data, readConstructionState(updated.data));
+      syncChanges(session, [{ item: updated.data, previousData: updated.previousData }]);
+    } catch (error) {
+      log.warn(`[FrontierDeployment] Local assembly power saved for ${itemID}, presentation failed: ${error.message}`);
+    }
+    return { success: true as const, data: { assemblyStatus } };
+  });
 }
 
 function refreshAssemblyStatePresentation(session, item, state) {
@@ -1967,6 +2042,9 @@ function validateCatapultJump(session, gateID) {
   }
   const destination = validateConfiguredCatapultRoute(source);
   if (destination.success === false) return destination;
+  if (!isSuiTravelRouteConfirmed(source)) {
+    return { success: false as const, errorMsg: "SMART_TRAVEL_CHAIN_ROUTE_PENDING" };
+  }
   const shipItem = itemStore.getActiveShipItem(source.characterID);
   if (
     !shipItem ||
@@ -2019,10 +2097,13 @@ function validateGateJump(session, gateID) {
     return { success: false as const, errorMsg: "SMART_GATE_OFFLINE" };
   }
   const route = validateConfiguredGateRoute(source);
-  if (!route.success) return route;
+  if (route.success === false) return route;
   const { destination } = route;
   if (destination.state.assemblyStatus !== ASSEMBLY_STATUS_ONLINE) {
     return { success: false as const, errorMsg: "SMART_GATE_DESTINATION_OFFLINE" };
+  }
+  if (!isSuiTravelRouteConfirmed(source, destination)) {
+    return { success: false as const, errorMsg: "SMART_TRAVEL_CHAIN_ROUTE_PENDING" };
   }
 
   const shipItem = itemStore.getActiveShipItem(source.characterID);
@@ -3639,6 +3720,9 @@ function getNpcAssemblyControlLifecycle(actor, itemID) {
 function requestNpcAssemblyState(actor, itemID, targetStatus, jobID = null) {
   const validation = validateNpcAssemblyControl(actor, itemID, jobID);
   if (!validation.success) return validation;
+  if (require("./storageNetworkBindingRuntime").isStorageNetworkBindingFenced(validation.item.itemID)) {
+    return { success: false as const, errorMsg: "ASSEMBLY_STATE_PENDING" };
+  }
   const requested = toInt(targetStatus, 0);
   if (![ASSEMBLY_STATUS_OFFLINE, ASSEMBLY_STATUS_ONLINE].includes(requested)) {
     return { success: false as const, errorMsg: "INVALID_ASSEMBLY_STATE" };
@@ -4224,6 +4308,14 @@ function validateDismantleAssembly(session, itemID) {
   if (characterID <= 0 || toInt(item.ownerID, 0) !== characterID) {
     return { success: false as const, errorMsg: "ASSEMBLY_ACCESS_DENIED" };
   }
+  if (require("./storageNetworkBindingRuntime").isStorageNetworkBindingFenced(item.itemID)) {
+    return { success: false as const, errorMsg: "ASSEMBLY_STATE_PENDING" };
+  }
+  const powerBinding = (require("./storageNetworkBindingState") as typeof import("./storageNetworkBindingState")).readStorageNetworkBinding(item);
+  if (powerBinding.kind === "confirmed" && powerBinding.state.assemblyKind !== "turret" && powerBinding.state.networkNodeID === null &&
+      itemStore.listContainerItems(null, item.itemID, require("./smartStorageUnitRuntime").SMART_STORAGE_FLAG).length > 0) {
+    return { success: false as const, errorMsg: "NETWORK_NODE_CONNECTION_REQUIRED" };
+  }
   if (getSolarSystemID(session) !== state.solarSystemID) {
     return { success: false as const, errorMsg: "ASSEMBLY_NOT_IN_CURRENT_SYSTEM" };
   }
@@ -4353,6 +4445,14 @@ function refreshRetainedAssemblyTravelRoutes(itemID) {
     if (peerState && isSmartGateDefinition(getBuildDefinition(peerState.assemblyTypeID))) {
       refreshAssemblyStatePresentation(null, peer, peerState);
     }
+  }
+}
+
+function refreshSmartTravelRoutePresentation(itemID) {
+  const item = itemStore.findItemById(itemID);
+  const state = readConstructionState(item);
+  if (state && isSmartGateDefinition(getBuildDefinition(state.assemblyTypeID))) {
+    refreshAssemblyStatePresentation(null, item, state);
   }
 }
 
@@ -5074,11 +5174,25 @@ function hydrateConstructionEntityFromInventoryItem(entity, item) {
     delete entity.activationState;
     delete entity.targetSolarsystemID;
   }
-  const fitting = require("./smartAssemblyFittingRuntime").readSmartAssemblyFittingState(item);
+  const assemblyFitting = require("./smartAssemblyFittingRuntime");
+  const fitting = assemblyFitting.readSmartAssemblyFittingState(item);
   if (fitting) {
     entity.creationLayoutRevision = fitting.revision;
   } else {
     delete entity.creationLayoutRevision;
+  }
+  const hullBonus = assemblyFitting.readSmartAssemblyFittedHullBonus(item, fitting);
+  const previousHullBonus = entity.assemblyFittedHullBonus ?? 0;
+  if (hullBonus !== previousHullBonus && Number.isFinite(entity.structureHP) && entity.structureHP > 0) {
+    entity.structureHP += hullBonus - previousHullBonus;
+    if (entity.passiveDerivedState?.attributes) {
+      entity.passiveDerivedState = {
+        ...entity.passiveDerivedState,
+        attributes: { ...entity.passiveDerivedState.attributes, 9: entity.structureHP },
+      };
+    }
+    if (hullBonus > 0) entity.assemblyFittedHullBonus = hullBonus;
+    else delete entity.assemblyFittedHullBonus;
   }
   return entity;
 }
@@ -5232,6 +5346,7 @@ module.exports = {
   beginGateLinkTransition,
   beginGateUnlinkTransition,
   beginAssemblyStateTransition,
+  setLocalAssemblyFittingPower,
   buildDeployable,
   previewDeployablePlacement,
   getConstructionSiteCapacity,
@@ -5279,6 +5394,7 @@ module.exports = {
   recordAssemblyInteraction,
   refreshAssemblyStatePresentation,
   refreshRetainedAssemblyTravelRoutes,
+  refreshSmartTravelRoutePresentation,
   getBuildDefinition,
   getFrontierAssemblyFootprintRadius,
   hasAssemblyOccupants,

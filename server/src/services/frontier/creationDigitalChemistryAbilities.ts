@@ -2,7 +2,6 @@ const config = require("../../config");
 const { registerCreationTypeAbilityHandler } = require("./creationAbilityRuntime");
 const { getDigitalChemistry3712181Runtime } = require("./digitalChemistry3712181Runtime");
 const { nativeChemistry3712181Value, throwChemistryError } = require("./digitalChemistryService");
-const { runWithSuiAssemblyState } = require("./suiAssemblyState");
 
 // CreationModuleClientFacility reads these result keys. Start reads the job
 // fields directly from the ability result alongside Creation's server_time.
@@ -49,7 +48,7 @@ function registerCreationDigitalChemistryAbilities() {
             // Fitted starts and withdrawals can include Smart Storage. Their
             // runtime acquires the host and every touched storage together.
             const result = assemblyHostID === undefined || name === "start" || name === "complete"
-              ? execute() : runWithSuiAssemblyState(assemblyHostID, execute);
+              ? execute() : require("./smartAssemblyFittingRuntime").runWithSmartAssemblyFittingState(assemblyHostID, execute);
             return result instanceof Promise ? result.catch(reject) : result;
           } catch (error) {
             return reject(error);

@@ -1,4 +1,8 @@
-import { getAuthoredSmartAssemblyLayout, validateAuthoredSmartAssemblyLayout } from "./smartAssemblyLayouts";
+import {
+  getAuthoredSmartAssemblyLayout,
+  STRUCTURAL_BRACE_TYPE_ID,
+  validateAuthoredSmartAssemblyLayout,
+} from "./smartAssemblyLayouts";
 import { isAssemblyRelocationSuspended } from "./smartAssemblyRelocationState";
 import { isSuiAssemblyStateAuthoritative, readSuiAssemblyStatusIntent, runWithSuiAssemblyState } from "./suiAssemblyState";
 
@@ -9,13 +13,16 @@ const { resolveSessionCharacterID } = require("./creationCompatibility");
 const { getRegisteredTypeAbilities } = require("./creationAbilityRuntime");
 const { currentFileTime } = require("../_shared/serviceHelpers");
 const { buildGodmaShipEffectEvent, buildModuleAttributeChangeEvent, sendOnMultiEvent } = require("../_shared/godmaMultiEvent");
-const { CREATION_FITTING_FLAG_ID, CREATION_ONLINE_EFFECT_ID, stageCreationChanges,
+const { applyModifierGroups } = require("../fitting/liveFittingState");
+const { CREATION_FITTING_FLAG_ID, CREATION_ONLINE_EFFECT_ID, buildCreationShipAttributeModifierEntries, stageCreationChanges,
   remapCreationStateItemIDs } = require("./creationRuntime");
 
 const FITTING_KEY = "evejsFrontierAssemblyFitting";
 const FITTING_VERSION = 1;
 const CARGO_HOLD = inventory.ITEM_FLAGS.CARGO_HOLD;
 const ATTRIBUTE_IS_ONLINE = 2;
+const ATTRIBUTE_HULL_HP = 9;
+const DOGMA_ADD = 2;
 const DRAFT_LIMIT = 64;
 const MINI_PRINTER_TYPE_ID = 87119;
 const EMERGENCY_PRINTER_TYPE_ID = 95302;
@@ -41,6 +48,15 @@ function assemblyLayout(item) {
 
 export function isSmartAssemblyFittingTarget(itemID: number) {
   return Boolean(assemblyLayout(inventory.findItemById(itemID)));
+}
+
+export function smartAssemblyFittingUsesSui(assemblyID: number) {
+  const assembly = inventory.findItemById(assemblyID);
+  return deployment.getBuildDefinition(assembly?.typeID)?.createOnChain !== false;
+}
+
+export function runWithSmartAssemblyFittingState<T>(assemblyID: number, operation: () => T) {
+  return smartAssemblyFittingUsesSui(assemblyID) ? runWithSuiAssemblyState(assemblyID, operation) : operation();
 }
 
 function persistsAnchoredAssembly(item, construction) {
@@ -87,6 +103,19 @@ export function findSmartAssemblyFittedModule(assembly, itemID: number) {
   const stored = readSmartAssemblyFittingState(assembly)?.modules.find(module => module.itemID === itemID);
   const child = stored && inventory.findItemById(itemID);
   return child && fittedChildMatches(child, assembly, stored.typeID) ? child : null;
+}
+
+export function readSmartAssemblyFittedHullBonus(assembly, state = readSmartAssemblyFittingState(assembly)) {
+  const fitted = state?.modules.find(module => module.typeID === STRUCTURAL_BRACE_TYPE_ID);
+  if (!fitted) return 0;
+  const brace = inventory.findItemById(fitted.itemID);
+  if (!fittedChildMatches(brace, assembly, STRUCTURAL_BRACE_TYPE_ID) ||
+      validateAuthoredSmartAssemblyLayout(state).length > 0) return 0;
+  const modifiers = buildCreationShipAttributeModifierEntries([brace])
+    .filter(entry => entry.modifiedAttributeID === ATTRIBUTE_HULL_HP && entry.operation === DOGMA_ADD);
+  const attributes = { [ATTRIBUTE_HULL_HP]: 0 };
+  applyModifierGroups(attributes, modifiers);
+  return Math.max(0, attributes[ATTRIBUTE_HULL_HP]);
 }
 
 export function readSmartAssemblyChemistryLaneEffect(assembly) {
@@ -264,12 +293,12 @@ function commitFitting(session, assemblyID: number, changes, expectedRevision, v
 export function commitSmartAssemblyFittingDraft(session, assemblyID: number, changes, expectedRevision, validateBeforeCommit?: ValidateFittingCommit) {
   const ownerID = resolveSessionCharacterID(session);
   if (!ownerID || inventory.findItemById(assemblyID)?.ownerID !== ownerID) return rejected("ASSEMBLY_ACCESS_DENIED");
-  const result = runWithSuiAssemblyState(assemblyID, () => commitFitting(session, assemblyID, changes, expectedRevision, validateBeforeCommit));
+  const result = runWithSmartAssemblyFittingState(assemblyID, () => commitFitting(session, assemblyID, changes, expectedRevision, validateBeforeCommit));
   return result instanceof Promise ? result.catch(error => rejected(error.code || "ASSEMBLY_STATE_UNAVAILABLE")) : result;
 }
 
 export function setSmartAssemblyModuleOnlineState(session, assemblyID: number, moduleItemID: number, online: boolean) {
-  const result = runWithSuiAssemblyState(assemblyID, () => {
+  const result = runWithSmartAssemblyFittingState(assemblyID, () => {
     const target = resolveSmartAssemblyFittingHost(session, assemblyID);
     if (target.success === false) return target;
     const module = findSmartAssemblyFittedModule(target.data.item, moduleItemID);

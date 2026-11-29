@@ -53,6 +53,10 @@ test("assembly drafts atomically move real modules while preserving the anchored
   const base = current();
   assert.equal(snapshot().revision, 0);
   assert.equal(snapshot().onboard_cargo, null);
+  const rootPart = snapshot().part_definitions[28050];
+  assert.deepEqual(rootPart.cell_origin, [0, 18, 8]);
+  assert.equal(rootPart.preview_model.graphic_id, 28050);
+  assert.equal(rootPart.cells.length, 54);
   assert.equal(JSON.parse(current().customInfo).evejsFrontierAssemblyFitting, undefined);
 
   assert.equal(primaryReason(await draft(0, [insert()], { ...session, characterID: ownerID + 1 })), "ASSEMBLY_ACCESS_DENIED");

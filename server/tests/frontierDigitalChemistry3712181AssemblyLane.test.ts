@@ -46,7 +46,7 @@ function fixture(t) {
         ownerID: OWNER, solarSystemID: SYSTEM },
       [FITTING]: { version: 1, templateTypeID: MINI_PRINTER, revision: 1,
         modules: [{ itemID: MODULE, typeID: EMERGENCY_PRINTER }],
-        interiorPlacements: [{ itemID: MODULE, partID: 0, x: -3, y: 0, z: 0, rotation: { x: 0, y: 0, z: 0 } }],
+        interiorPlacements: [{ itemID: MODULE, partID: 0, x: -3, y: 2, z: 0, rotation: { x: 0, y: 0, z: 0 } }],
         hardpoints: [] },
     }),
   });
@@ -68,8 +68,9 @@ function fixture(t) {
   let base = 2;
   let now = Date.now();
   t.mock.method(industry, "configuredLaneCountForType", () => base);
-  const runtime = createDigitalChemistry3712181Runtime({ now: () => now, timers: false,
+  const makeRuntime = () => createDigitalChemistry3712181Runtime({ now: () => now, timers: false,
     onInventoryChanged() {}, onCompleted() {} });
+  let runtime = makeRuntime();
   return {
     host: (lane = 1) => runtime.forFacility(session, FACILITY, null, lane),
     module: (lane = 1) => runtime.forFacility(session, MODULE, { assemblyID: FACILITY }, lane),
@@ -79,6 +80,11 @@ function fixture(t) {
     },
     setBase: count => { base = count; },
     advance: milliseconds => { now += milliseconds; },
+    reload() {
+      db.flushAllSync();
+      inventory.resetInventoryStoreForTests();
+      runtime = makeRuntime();
+    },
     setRoot(online) {
       const result = inventory.updateInventoryItem(FACILITY, item => {
         const info = JSON.parse(item.customInfo);
@@ -138,6 +144,9 @@ test("a powered Emergency Printer lends one capped host lane and keeps its own r
   const repo = createTableRepository("service:frontier-economy", { strict: true });
   assert.equal(repo.read("digitalChemistryState", `/3712181:facility:${FACILITY}:lane:3`).data.extraLaneModuleID, MODULE);
 
+  f.reload();
+  assert.equal(f.host(3).getFacilityJob().recipe_job_id, job.recipe_job_id);
+  assert.equal(JSON.parse(inventory.findItemById(FACILITY).customInfo)[FITTING].interiorPlacements[0].y, 2);
   await f.setModule(false);
   const disabled = f.host().getJobLanes().find(lane => lane.lane_id === 3);
   assert.equal(disabled.enabled, false);

@@ -83,6 +83,14 @@ type SuiWorldSyncConfig = {
   modularManifestSha256?: string;
   assemblyEnergySha256?: string;
   assemblyEnergy?: Array<{ typeID: number; energyRequired: number }>;
+  travelRelocation?: {
+    packageId: string;
+    typeOrigin: string;
+    travelTypeOrigin: string;
+    gateRouteTypeOrigin: string;
+    catapultTravelTypeOrigin: string;
+    catapultPackageId: string;
+  };
 };
 
 type SuiCharacterOnChainIdentity = SuiCharacterWorld & {
@@ -358,6 +366,15 @@ function readSyncedSuiWorldConfig(
   const hasArtifactSnapshot = Boolean(
     sourceWorkspace || deploymentSha256 || publicationSha256,
   );
+  const travelRelocation = config.travelRelocation as SuiWorldSyncConfig["travelRelocation"];
+  const travelFields = ["packageId", "typeOrigin", "travelTypeOrigin", "gateRouteTypeOrigin",
+    "catapultTravelTypeOrigin", "catapultPackageId"] as const;
+  if (travelRelocation !== undefined && (expectedBuild !== 3712181 || !hasArtifactSnapshot ||
+      !travelRelocation || typeof travelRelocation !== "object" || Array.isArray(travelRelocation) ||
+      travelFields.some(field => typeof travelRelocation[field] !== "string" ||
+        !/^0x[0-9a-f]{64}$/.test(travelRelocation[field]) || BigInt(travelRelocation[field]) === 0n))) {
+    return invalid("contains an invalid travel relocation deployment");
+  }
   if (
     hasArtifactSnapshot &&
     (!sourceWorkspace ||
@@ -391,8 +408,11 @@ function readSyncedSuiWorldConfig(
     );
     let currentDeploymentSha256: string;
     let currentPublicationSha256: string;
+    let sourceTravelRelocation: SuiWorldSyncConfig["travelRelocation"];
     try {
-      currentDeploymentSha256 = readSha256(deploymentPath);
+      const deploymentBytes = fs.readFileSync(deploymentPath);
+      currentDeploymentSha256 = createHash("sha256").update(deploymentBytes).digest("hex");
+      if (travelRelocation) sourceTravelRelocation = JSON.parse(deploymentBytes.toString("utf8")).travelRelocation;
       currentPublicationSha256 = readSha256(publicationPath);
     } catch (cause) {
       throw new SuiCharacterProvisioningError(
@@ -408,6 +428,12 @@ function readSyncedSuiWorldConfig(
       return invalid(
         "is stale relative to its deployment artifacts; run FrontierWorld.ps1 sync",
       );
+    }
+    if (travelRelocation && travelFields.some(field => {
+      const source = sourceTravelRelocation?.[field];
+      return typeof source !== "string" || source.toLowerCase() !== travelRelocation[field];
+    })) {
+      return invalid("does not match the deployed travel metadata; run FrontierWorld.ps1 sync");
     }
     if (hasModularManifest) {
       const modularManifestPath = path.join(
@@ -508,6 +534,7 @@ function readSyncedSuiWorldConfig(
         }
       : {}),
     ...(assemblyEnergy ? { assemblyEnergy } : {}),
+    ...(travelRelocation ? { travelRelocation } : {}),
   };
 }
 

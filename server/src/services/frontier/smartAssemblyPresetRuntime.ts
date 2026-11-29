@@ -3,8 +3,8 @@ import {
   commitSmartAssemblyFittingDraft,
   planSmartAssemblyFittingDraft,
   resolveSmartAssemblyFittingHost,
+  runWithSmartAssemblyFittingState,
 } from "./smartAssemblyFittingRuntime";
-import { runWithSuiAssemblyState } from "./suiAssemblyState";
 import { getAssemblyRelocationState } from "./smartAssemblyRelocationState";
 
 const inventory = require("../inventory/itemStore");
@@ -178,7 +178,7 @@ export async function previewSmartAssemblyPreset(session, assemblyID: number, pr
   const ownerID = resolveSessionCharacterID(session);
   if (!ownerID || inventory.findItemById(assemblyID)?.ownerID !== ownerID) return failure("ASSEMBLY_ACCESS_DENIED", "item_unavailable");
   try {
-    return await runWithSuiAssemblyState(assemblyID, () => {
+    return await runWithSmartAssemblyFittingState(assemblyID, () => {
       const host = resolveSmartAssemblyFittingHost(session, assemblyID, { requireOffline: true });
       if (host.success === false) return failure(host.errorMsg, "item_unavailable");
       const preset = getCreationPreset(ownerID, presetID, presetScope(host.data));

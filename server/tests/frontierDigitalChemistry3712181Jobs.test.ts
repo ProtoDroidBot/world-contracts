@@ -267,6 +267,28 @@ test("3712181 assembly jobs debit variant stocks atomically, survive reopen, and
   const refund = inventory.findItemById(enhancedDelivery.refunded_item_ids.optional);
   assert.deepEqual([refund.typeID, refund.stacksize, refund.singleton], [89259, 4, 0]);
   assert.throws(() => reopenedOptional.complete(ship, 5), /NothingToComplete/);
+
+  const extraCinderwrack = 299971238;
+  seed(extraCinderwrack, 95345, 2, ship);
+  const laserInputs = Object.fromEntries(catalog.recipes.find(recipe => recipe.recipe_id === 82).inputs.map(input => {
+    const itemID = 299971234 + input.index;
+    seed(itemID, input.typeID, input.quantity, ship);
+    return [input.index, [itemID]];
+  }));
+  database.flushAllSync();
+  inventory.resetInventoryStoreForTests();
+  const laserJob = call("start_with_optional_inputs", [82, laserInputs, 1, extraCinderwrack, 2]);
+  assert.equal(inventory.findItemById(extraCinderwrack).stacksize, 1);
+  assert.equal(laserJob.frozen_plan.optional_input.quantity, 1);
+  at += laserJob.run_seconds * 1000;
+  const laserDelivery = call("complete", [ship, 5, 2]);
+  const laser = inventory.findItemById(laserDelivery.minted_item_ids[0]);
+  const lens = inventory.findItemById(laserDelivery.minted_item_ids[1]);
+  assert.equal(laser.typeID, 95317);
+  assert.equal(laser.chemistryVariant.properties[183], 15.6);
+  assert.equal(laser.chemistryVariant.optionalProduction, true);
+  assert.equal(lens.typeID, 83463);
+  assert.deepEqual(lens.chemistryVariant, { quantity: 1, properties: laserJob.frozen_plan.outputs[1].properties });
 });
 
 test("3712181 restart re-arms each persisted chemistry lane timer independently", async () => {

@@ -56,6 +56,15 @@ PREVIOUS_WRAPPER_SHA256 = {
     "smart_assembly_fitting_3712181_adapter.py": {
         "101c8816c44c3cabeabfe8a0625155f71fec281a19315e73bad138a6f09a9774",
         "d22941274741bbcfdb73cb0bbaaeee01c4ca9a461c61f88341670a6033bd263b",
+        "b4135962f424234213b66e9ef1cc573a4c87b203459366eab43675916c3f857c",
+        "06f4fb7b8215c996d62f2ad5c658dd2da4a99790bcfbbe3c4de1d3144583034f",
+        "d42383e3271eee807cbf32f2f9b3dc12f9374656885eb4c8fb2ff9c8c3db73b8",
+        "6a0902345050f8482be9148e4e34e2ed4e3d1cf644ad9b0287b6d941c7a44362",
+        "3dacb145d835d36d9bbc1f62029486fbd21577ba93247776c149e6d7b0e45e6a",
+    },
+    "smart_assembly_relocation_3712181_adapter.py": {
+        "58dcd4ef8d8845eab6b3add5f4d82b6c991c357e7cf1d0675c265f5804bb1046",
+        "b8bba0785546fb037d1022cc5f2519abe8f2de9aef95ef4bdf4f614022f3f13a",
     },
 }
 

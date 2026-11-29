@@ -8,8 +8,10 @@ const inventoryAccess = require("./industryInventoryAccess");
 const { SMART_STORAGE_FLAG } = require("./smartStorageUnitRuntime");
 const networkNodeFuel = require("./networkNodeFuelRuntime");
 const { runWithSuiAssemblyStates } = require("./suiAssemblyState");
-const { getOptionalProductionDefinition } = require("./optionalProductionInputs");
+const { getOptionalProductionDefinition, getOptionalProductionStat } = require("./optionalProductionInputs");
 const { isAssemblyRelocationSuspended } = require("./smartAssemblyRelocationState");
+const { isLocalShipyardPolicyType } = require("./localShipyard3712181");
+const { isShelterCargoHull, isShelterInventoryType, validateShelterCargoAccess } = require("./shelterInventoryRuntime");
 
 // Server escrow partitions, deliberately separate from cargo, fittings and SSU
 // partitions. The Industry client displays type totals, never these row flags.
@@ -277,7 +279,11 @@ function listOptionalOutputItems(session, facilityID, options: Record<string, an
   const items = storedRows(facility, industryOutputFlagForLane(laneID))
     .filter(isOptionalOutput)
     .sort((left, right) => left.itemID - right.itemID)
-    .map(item => ({ item_id: item.itemID, type_id: item.typeID, properties: item.chemistryVariant.properties }));
+    .map(item => {
+      const stat = getOptionalProductionStat(item);
+      return { item_id: item.itemID, type_id: item.typeID, properties: item.chemistryVariant.properties,
+        ...(stat ? { stat: { name: stat.name, value: stat.value } } : {}) };
+    });
   return { success: true as const, data: items };
 }
 // Do not round, discard invalid entries, or let duplicate decoded dict keys
@@ -366,6 +372,15 @@ function depositInputItems(session, facilityID, rawItems, options: Record<string
   }
   return commit(access.data, moves, moved, "inputs", laneID);
 }
+function resolveShelterOutputDestination(session, access, item, flagID, side, options) {
+  const { facility, characterID } = access.data;
+  if (side !== "outputs" || options.byOptionalItemID || Number(flagID) !== itemStore.ITEM_FLAGS.CARGO_HOLD ||
+      !isLocalShipyardPolicyType(Number(facility.typeID)) || Number(facility.ownerID) !== characterID) {
+    return fail("INVALID_DESTINATION");
+  }
+  return validateShelterCargoAccess(session, item, "add", options);
+}
+
 function withdrawItems(session, facilityID, rawItems, inventoryID, flagID, side = "inputs",
   options: Record<string, any> = {}) {
   const access = validateFacility(session, facilityID, options);
@@ -378,7 +393,11 @@ function withdrawItems(session, facilityID, rawItems, inventoryID, flagID, side 
   }
   const laneID = industryLaneID(options?.laneID);
   if (!laneID) return fail("INVALID_JOB_LANE");
-  const destination = inventoryAccess.resolveIndustryInventory(session, inventoryID, flagID, options);
+  const destinationItemRecord = itemStore.findItemById(positiveInteger(inventoryID));
+  const shelterTransfer = isShelterInventoryType(destinationItemRecord?.typeID);
+  const destination = shelterTransfer
+    ? resolveShelterOutputDestination(session, access, destinationItemRecord, flagID, side, { ...options, refreshingStatus: false })
+    : inventoryAccess.resolveIndustryInventory(session, inventoryID, flagID, options);
   if (!destination.success) return fail("INVALID_DESTINATION");
   const { item: destinationItem, flagID: destinationFlag } = destination.data;
   const requested = parseQuantities(rawItems);
@@ -396,7 +415,9 @@ function withdrawItems(session, facilityID, rawItems, inventoryID, flagID, side 
       const typeID = Number(item.typeID);
       const matches = byOptionalItemID ? item.itemID === id && isOptionalOutput(item) : typeID === id;
       if (!matches) continue;
-      if (!inventoryAccess.isIndustryInventoryItemAllowed(destination.data, item)) return fail("INVALID_DESTINATION_TYPE");
+      if (shelterTransfer ? !isShelterCargoHull(item) : !inventoryAccess.isIndustryInventoryItemAllowed(destination.data, item)) {
+        return fail("INVALID_DESTINATION_TYPE");
+      }
       const take = Math.min(remaining, itemQuantity(item));
       if (!take) continue;
       volume += Math.max(0, itemStore.getInventoryItemUnitVolume(item)) * take;
@@ -520,7 +541,7 @@ function validateWithdrawalCapacity(destination, requested, volume) {
     .reduce((sum, item) => sum + Math.max(0, itemStore.getInventoryItemUnitVolume(item)) * itemQuantity(item), 0);
   if (!Number.isFinite(volume) || !Number.isFinite(usedVolume) || !Number.isFinite(destination.capacity) ||
       destination.capacity <= 0 || usedVolume + volume > destination.capacity + 1e-6) {
-    return fail(destination.smartAssemblyID || destination.inventoryKind === "field_storage"
+    return fail(destination.smartAssemblyID || ["field_storage", "shelter_cargo"].includes(destination.inventoryKind)
       ? "STORAGE_CAPACITY_EXCEEDED" : "SHIP_CARGO_CAPACITY_EXCEEDED");
   }
   return { success: true as const };
@@ -652,7 +673,7 @@ async function syncIndustryAssemblyTransfer(result) {
 function withStorageStates(session, facilityID, inventories, operation, options: Record<string, any> = {}) {
   const assemblyInventoryIDs = [...new Set(inventories.flatMap(inventory => {
     const item = itemStore.findItemById(positiveInteger(inventory.inventoryID));
-    return inventoryAccess.getSmartAssemblyInventoryFlag(item) === Number(inventory.flagID)
+    return inventory.shelterOutput || inventoryAccess.getSmartAssemblyInventoryFlag(item) === Number(inventory.flagID)
       ? [positiveInteger(inventory.inventoryID)] : [];
   }).filter(Boolean))];
   if (!assemblyInventoryIDs.length) {
@@ -665,9 +686,12 @@ function withStorageStates(session, facilityID, inventories, operation, options:
   const access = validateFacility(session, facilityID, options);
   if (!access.success) return access;
   for (const inventory of inventories) {
-    const resolved = inventoryAccess.resolveIndustryInventory(session, inventory.inventoryID,
-      inventory.flagID, { ...options, refreshingStatus: true });
-    if (!resolved.success) return resolved;
+    const refreshOptions = { ...options, refreshingStatus: true };
+    const resolved = inventory.shelterOutput
+      ? resolveShelterOutputDestination(session, access, itemStore.findItemById(inventory.inventoryID),
+        inventory.flagID, "outputs", refreshOptions)
+      : inventoryAccess.resolveIndustryInventory(session, inventory.inventoryID, inventory.flagID, refreshOptions);
+    if (!resolved.success) return inventory.shelterOutput ? fail("INVALID_DESTINATION") : resolved;
   }
   const unavailable = error => fail(error?.code === "ASSEMBLY_STATE_PENDING"
     ? "ASSEMBLY_STATE_PENDING" : "ASSEMBLY_STATE_UNAVAILABLE");
@@ -805,7 +829,10 @@ function depositStorageInputItems(session, facilityID, storageUnitID, rawItems,
 
 function withdrawItemsWithStorageState(session, facilityID, rawItems, inventoryID, flagID, side = "inputs",
   options: Record<string, any> = {}) {
-  return withStorageStates(session, facilityID, [{ inventoryID: positiveInteger(inventoryID), flagID: Number(flagID) }],
+  const destinationID = positiveInteger(inventoryID);
+  const shelterOutput = side === "outputs" && Number(flagID) === itemStore.ITEM_FLAGS.CARGO_HOLD &&
+    isShelterInventoryType(itemStore.findItemById(destinationID)?.typeID);
+  return withStorageStates(session, facilityID, [{ inventoryID: destinationID, flagID: Number(flagID), shelterOutput }],
     () => {
       if (typeof options.assertAccess === "function") {
         const allowed = options.assertAccess();
@@ -868,6 +895,7 @@ module.exports = {
   getJobLanes: (...args) => require("./industryProduction").getJobLanes(...args),
   setLaneAccessPolicy: (...args) => require("./industryProduction").setLaneAccessPolicy(...args),
   hasActiveProduction: (...args) => require("./industryProduction").hasActiveProduction(...args),
+  getOptionalBlueprints: (...args) => require("./industryProduction").getOptionalBlueprints(...args),
   getOptionalPilotBlueprint: (...args) => require("./industryProduction").getOptionalPilotBlueprint(...args),
   getOptionalInputs: (...args) => require("./industryProduction").getOptionalInputs(...args),
   previewProduction: (...args) => require("./industryProduction").previewProduction(...args),

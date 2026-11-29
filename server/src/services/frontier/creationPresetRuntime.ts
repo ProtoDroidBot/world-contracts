@@ -18,9 +18,9 @@ const {
 } = require(path.join(__dirname, "./creationLayoutValidation"));
 const {
   getCreationHardpointType,
-  getCreationModule,
+  getCreationModuleForTemplate,
   getCreationPart,
-  getCreationTemplate,
+  getCreationTemplateForComposition,
 } = require(path.join(__dirname, "./creationStaticData"));
 const {
   CREATION_PRESET_SCHEMA_VERSION,
@@ -239,7 +239,7 @@ function collectCompositionTypeIDs(composition) {
 }
 
 function buildSdeFingerprint(creationTypeID, composition) {
-  const template = getCreationTemplate(creationTypeID);
+  const template = getCreationTemplateForComposition(creationTypeID);
   if (!template) {
     return "";
   }
@@ -249,7 +249,7 @@ function buildSdeFingerprint(creationTypeID, composition) {
     .sort((left, right) => left - right);
   const hardpointTypes = new Set<string>();
   const modules = collectCompositionTypeIDs(composition).map((typeID) => {
-    const definition = getCreationModule(typeID);
+    const definition = getCreationModuleForTemplate(typeID, creationTypeID);
     const declared = definition && definition.placement &&
       Array.isArray(definition.placement.hardpoints)
       ? definition.placement.hardpoints
@@ -268,6 +268,7 @@ function buildSdeFingerprint(creationTypeID, composition) {
 
 function summarizeCreationPreset(preset) {
   const composition = preset && preset.composition || {};
+  const creationTypeID = toInt(preset && preset.creationTypeID, 0);
   const interiorModules = Array.isArray(composition.interiorModules)
     ? composition.interiorModules
     : [];
@@ -278,7 +279,7 @@ function summarizeCreationPreset(preset) {
     toInt(hardpoint && hardpoint.attachedExteriorTypeID, 0) > 0).length;
   const structuredLayout = usesStructuredCreationLayout();
   const cellCount = interiorModules.reduce((total, descriptor) => {
-    const definition = getCreationModule(toInt(descriptor && descriptor.typeID, 0));
+    const definition = getCreationModuleForTemplate(toInt(descriptor && descriptor.typeID, 0), creationTypeID);
     if (structuredLayout) {
       return total + (moduleCells369(definition)?.length ?? 0);
     }
@@ -290,7 +291,7 @@ function summarizeCreationPreset(preset) {
     return total + cells.length;
   }, 0);
   const currentSdeFingerprint = buildSdeFingerprint(
-    toInt(preset && preset.creationTypeID, 0),
+    creationTypeID,
     composition,
   );
   return {

@@ -1,6 +1,8 @@
 import assert = require("node:assert/strict");
 import test = require("node:test");
 
+process.env.EVEJS_CLIENT_BUILD_PROFILE = "frontier-3712181";
+
 const catalog = require("../src/services/frontier/data/chemistry3712181.json");
 const { preparePlan, getChemistryMaterialFacts, defaultProperties, matchingTraits,
   recipesAtFacility, floorToRealUnits, roundDiscrete } = require("../src/services/frontier/digitalChemistry3712181Plan");
@@ -113,6 +115,33 @@ test("real target previews match the client for refining, derived module attribu
   assert.equal(sparse.outputs[0].properties[212], 97.01264);
   const repairer = preparePlan(catalog, request(248, { 0: [98190, 1], 1: [98176, 6], 2: [98177, 1], 3: [98214, 1400] }).args).plan;
   assert.deepEqual(repairer.outputs[0], { type_id: 98295, properties: { 142: 47297.7378405 }, quantity: 1, yield: 1 });
+});
+
+test("Cutting Laser modifiers affect mining amount and preserve the Recycled Mining Lens", () => {
+  const { items, args } = request(82, { 0: [98189, 1], 1: [98214, 83], 2: [98198, 1], 3: [95345, 17] });
+  const standard = preparePlan(catalog, args);
+  assert.equal(standard.plan.optional_input, undefined);
+  assert.equal(standard.plan.outputs[0].properties[183], 14.254861);
+  assert.equal(standard.plan.outputs[1].type_id, 83463);
+  const choices = [
+    { typeID: 77803, itemID: 200, quantity: 2, amount: 14.3 },
+    { typeID: 95345, itemID: 201, quantity: 1, amount: 15.6 },
+  ];
+  for (const { typeID, itemID, quantity, amount } of choices) {
+    items[itemID] = { itemID, typeID, stacksize: quantity, singleton: 0, locationID: 500, flagID: 5 };
+    const modified = preparePlan(catalog, { ...args, optionalInputItemID: itemID });
+    assert.deepEqual(modified.plan, {
+      ...standard.plan,
+      outputs: { ...standard.plan.outputs, 0: { ...standard.plan.outputs[0],
+        properties: { ...standard.plan.outputs[0].properties, 183: amount } } },
+      optional_input: { item_id: itemID, type_id: typeID, quantity,
+        stat: { name: "Mining amount", base_value: 13, value: amount } },
+    });
+    assert.deepEqual(modified.consumptions, [...standard.consumptions, { itemID, typeID, quantity,
+      plainStack: true, expected: { locationID: 500, flagID: 5 } }]);
+  }
+  assert.throws(() => preparePlan(catalog, { ...args, optionalInputItemID: 103 }),
+    { code: "DigitalChemistryInputError_DuplicateItem" });
 });
 
 test("a multi-stack slot apportions real material to four places and rejects duplicate and incompatible material", () => {

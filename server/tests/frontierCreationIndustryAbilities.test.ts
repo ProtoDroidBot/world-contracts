@@ -260,6 +260,9 @@ test("fitted Emergency Printer previews, produces and withdraws the chosen enhan
   const definition = invoke(service, f, f.printer, "industry_get_optional_pilot_blueprint").blueprint;
   assert.equal(definition.blueprint_id, 1515);
   assert.equal(definition.inputs[77801].max_storable_quantity, 1);
+  const available = invoke(service, f, f.printer, "industry_get_optional_blueprints").blueprints;
+  assert.deepEqual(available.map(blueprint => [blueprint.blueprint_id, blueprint.primary_type_id]).sort(),
+    [[1512, 95317], [1515, 95316]]);
   assert.notEqual(invoke(service, f, f.printer, "industry_load_blueprint", kwargs), false);
   assert.notEqual(invoke(service, f, f.printer, "industry_deposit_input", { items: f.inputs }), false);
   const candidates = invoke(service, f, f.printer, "industry_get_optional_inputs", kwargs).optional_inputs;
@@ -273,6 +276,7 @@ test("fitted Emergency Printer previews, produces and withdraws the chosen enhan
   assert.equal(industryRuntime.advanceProduction(f.printer.itemID, { nowMs: active.runEndAtMs }).success, true);
   const output = invoke(service, f, f.printer, "industry_get_optional_output_items").items[0];
   assert.equal(output.properties[114], 324);
+  assert.deepEqual(output.stat, { name: "Repair amount", value: 324 });
   const withdrawn = invoke(service, f, f.printer, "industry_withdraw_optional_output_items", {
     items: { [output.item_id]: 1 }, inventory_id: f.ship.itemID, inventory_flag: CARGO_FLAG,
   });

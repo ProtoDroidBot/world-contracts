@@ -280,3 +280,131 @@ test("mounted grid routes enforce origins and authentication and do not cache gr
     assert.equal(preflight.status, 204);
   } finally { server.close(); await once(server, "close"); }
 });
+
+const BINDING_OPERATION = "E05B467B-67F3-4AD8-9BBE-FCAD133D7EF2";
+const BINDING_TRANSACTION = "5330B107-B262-4B20-8275-FBA7C75B14CB";
+const GRANT_DIGEST = "11111111111111111111111111111111";
+
+test("Storage Unit binding API forwards only validated request terms and the live wallet identity", async () => {
+  const calls: any[] = [];
+  const { api, login, session, walletAddress } = fixture({
+    callStorageNetworkBinding(method: string, context: any, ...args: unknown[]) {
+      context.reauthenticate();
+      calls.push({ method, context, args });
+      return { success: true, data: method };
+    },
+  });
+  const token = await login();
+  const bindings = api.storageBindings;
+  const id = BINDING_OPERATION.toLowerCase();
+  const request = { operationID: BINDING_OPERATION, assemblyID: "51", sourceNodeID: "50", destinationNodeID: 60 };
+  const untrusted = { walletAddress: "fake-wallet", characterID: 999, session: { characterID: 999 }, ownerCapID: "0x444", approved: true };
+  await bindings.request(token, { ...request, ...untrusted });
+  await bindings.list(token);
+  await bindings.candidates(token);
+  await bindings.status(token, BINDING_OPERATION);
+  await bindings.prepareGrant(token, BINDING_OPERATION, { nodeID: "50", ...untrusted });
+  await bindings.approve(token, BINDING_OPERATION, { nodeID: 50, grantID: "0xAB", transactionDigest: GRANT_DIGEST, ...untrusted });
+  await bindings.decline(token, BINDING_OPERATION, { nodeID: 60, ...untrusted });
+  await bindings.cancel(token, BINDING_OPERATION);
+  await bindings.prepare(token, BINDING_OPERATION);
+  await bindings.submit(token, BINDING_OPERATION, { transactionUUID: BINDING_TRANSACTION, bytes: "AQ==", signature: "Ag==", ...untrusted });
+  assert.deepEqual(calls.map(({ method, args }) => [method, ...args]), [
+    ["request", { operationID: id, assemblyID: 51, sourceNodeID: 50, destinationNodeID: 60 }],
+    ["list"], ["candidates"], ["status", id], ["prepareGrant", id, 50],
+    ["approve", id, { nodeID: 50, grantID: `0x${"ab".padStart(64, "0")}`, transactionDigest: GRANT_DIGEST }],
+    ["decline", id, 60], ["cancel", id], ["prepare", id],
+    ["submit", id, { transactionUUID: BINDING_TRANSACTION.toLowerCase(), bytes: "AQ==", signature: "Ag==" }],
+  ]);
+  for (const { context } of calls) {
+    assert.equal(context.characterID, session.characterID);
+    assert.equal(context.walletAddress, walletAddress);
+    assert.equal(context.session, session);
+  }
+});
+
+test("Storage Unit binding API rejects missing authentication and malformed terms before calling the worker", async () => {
+  const { api, login } = fixture({
+    callStorageNetworkBinding() { throw new Error("unexpected runtime call"); },
+  });
+  const token = await login();
+  const binding = api.storageBindings;
+  const id = BINDING_OPERATION;
+  const request = { operationID: id, assemblyID: 51, sourceNodeID: 50, destinationNodeID: 60 };
+  const approval = { nodeID: 50, grantID: "0xAB", transactionDigest: GRANT_DIGEST };
+  const submit = { transactionUUID: BINDING_TRANSACTION, bytes: "AQ==", signature: "Ag==" };
+  for (const pending of [binding.request("", request), binding.list(""), binding.candidates(""), binding.status("", id),
+    binding.prepareGrant("", id, approval), binding.approve("", id, approval), binding.decline("", id, approval),
+    binding.cancel("", id), binding.prepare("", id), binding.submit("", id, submit)]) {
+    assert.equal((await pending as any).errorMsg, "AUTH_REQUIRED");
+  }
+  for (const body of [undefined, { ...request, sourceNodeID: 60 }, { ...request, assemblyID: [51] },
+    { ...request, operationID: "bogus" }, { ...request, sourceNodeID: null, destinationNodeID: null }]) {
+    assert.equal((await binding.request(token, body) as any).errorMsg, "INVALID_BINDING_REQUEST");
+  }
+  assert.equal((await binding.prepare(token, "bad-id") as any).errorMsg, "INVALID_BINDING_REQUEST");
+  for (const body of [{ ...approval, grantID: "0xZZ" }, { ...approval, nodeID: "50g" }, { ...approval, transactionDigest: "fake" }]) {
+    assert.equal((await binding.approve(token, id, body) as any).errorMsg, "INVALID_BINDING_APPROVAL");
+  }
+  for (const body of [{ ...submit, transactionUUID: "fake" }, { ...submit, signature: "*" }, { ...submit, bytes: "A".repeat(300_000) }]) {
+    assert.equal((await binding.submit(token, id, body) as any).errorMsg, "INVALID_TRANSACTION");
+  }
+});
+
+test("Storage Unit binding authorization can be rechecked after worker queueing", async () => {
+  let proceed: (() => void) | undefined;
+  let prepared = false;
+  const { api, login, session, state } = fixture({
+    callStorageNetworkBinding(_method: string, context: any) {
+      return new Promise(resolve => { proceed = resolve as () => void; }).then(() => {
+        context.reauthenticate();
+        prepared = true;
+        return { success: true };
+      });
+    },
+  });
+  const token = await login();
+  const pending = api.storageBindings.prepare(token, BINDING_OPERATION);
+  state.sessions = [{ ...session }];
+  proceed!();
+  assert.equal((await pending as any).errorMsg, "ACCESS_DENIED");
+  assert.equal(prepared, false);
+});
+
+test("mounted Storage Unit binding routes preserve the worker's approval gate and error details stay private", async () => {
+  const calls: string[] = [];
+  const routes = new Map<string, (req: any, res: any) => Promise<void>>();
+  const app = {
+    use() {},
+    post(path: string, handler: (req: any, res: any) => Promise<void>) { routes.set(path, handler); },
+  };
+  const { api, login } = fixture({
+    callStorageNetworkBinding(method: string) {
+      calls.push(method);
+      return { success: false, errorMsg: method === "prepare" ? "BINDING_APPROVAL_REQUIRED" : "BINDING_APPROVAL_INVALID",
+        message: "private-chain-detail", params: { nodeID: 50, privateKey: "private-value" } };
+    },
+  });
+  mountSmartAssemblyEnergyEndpoints(app, { api });
+  assert.ok(routes.has("/evejs/energy/storage-bindings/candidates"));
+  const token = await login();
+  async function post(action: string, body?: unknown) {
+    const handler = routes.get(`/evejs/energy/storage-bindings/:operationID/${action}`);
+    assert.ok(handler);
+    const result = { status: 0, body: null };
+    await handler({ headers: { authorization: token }, params: { operationID: BINDING_OPERATION }, body }, {
+      status(code: number) { result.status = code; return this; },
+      json(response: unknown) { result.body = response; },
+    });
+    return result;
+  }
+  const prepare = await post("prepare");
+  assert.equal(prepare.status, 409);
+  assert.equal(prepare.body.errorMsg, "BINDING_APPROVAL_REQUIRED");
+  assert.deepEqual(prepare.body.params, { nodeID: 50 });
+  assert.doesNotMatch(JSON.stringify(prepare.body), /private/);
+  const evidence = await post("approve", { nodeID: 50, grantID: "0xab", transactionDigest: GRANT_DIGEST });
+  assert.equal(evidence.status, 409);
+  assert.equal(evidence.body.errorMsg, "BINDING_APPROVAL_INVALID");
+  assert.deepEqual(calls, ["prepare", "approve"]);
+});

@@ -363,3 +363,26 @@ test("build 3502403 dogma supplies held-beam mining amount, efficiency, and lens
     assert.equal(snapshot.crystalTargetTypeListID, typeListID);
   }
 });
+
+test("optional Cutting Laser properties reach the live mining snapshot and throughput", {
+  skip: process.env.EVEJS_TEST_FRONTIER_FIXTURES !== "1",
+}, () => {
+  const shipItem = { itemID: 101, typeID: 95735 };
+  const moduleItem = { itemID: 301, typeID: TYPE_CUTTING_LASER, flagID: 183 };
+  const chargeItem = { itemID: 401, typeID: 83463, flagID: 184 };
+  const cases = [
+    { properties: { 183: 14.254861 }, optionalProduction: undefined, amount: 13, volume: 17.94 },
+    { properties: { 183: 14.3 }, optionalProduction: true, amount: 14.3, volume: 19.734 },
+    { properties: { 183: 15.6 }, optionalProduction: true, amount: 15.6, volume: 21.528 },
+  ];
+  for (const { properties, optionalProduction, amount, volume } of cases) {
+    const snapshot = buildMiningModuleSnapshot({ shipItem, chargeItem,
+      moduleItem: { ...moduleItem, chemistryVariant: { quantity: 1, properties, optionalProduction } } });
+    assert.ok(snapshot);
+    assert.equal(snapshot.miningAmountM3, amount);
+    assert.equal(snapshot.miningEfficiencyPercent, 60);
+    assert.equal(snapshot.crystalTargetTypeListID, 612);
+    const { amountMultiplier } = miningRuntime._testing.resolveSkillShotMiningAmountMultiplier(snapshot, 2.3);
+    assert.ok(Math.abs(snapshot.miningAmountM3 * amountMultiplier - volume) < 1e-9);
+  }
+});

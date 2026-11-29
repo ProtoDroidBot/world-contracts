@@ -46,6 +46,9 @@ class StorageInventory:
     def GetItems(self):
         return self._GetItems()
 
+    def GetInvID(self):
+        return self.invID
+
 
 class StorageLocation:
     def __init__(self, storage_controller):
@@ -53,6 +56,10 @@ class StorageLocation:
 
     def get_label(self):
         return self.storage_controller.assembly_name
+
+    @property
+    def key(self):
+        return ("SmartStorage", self.storage_controller.assembly_id)
 
 
 class AvailableLocations:
@@ -113,6 +120,8 @@ class ChemistryStorageTests(unittest.TestCase):
             native_change = mock.Mock()
 
             def _items_in_transfer_range(self):
+                if hasattr(self, "_evejs_fitted_onboard_chemistry_location"):
+                    return [row for inventory in self.get_nearby_inventories() for row in inventory.GetItems()]
                 return ["native cargo row"]
 
             def OnItemChanged(self, item, change, location):
@@ -160,8 +169,12 @@ class ChemistryStorageTests(unittest.TestCase):
                 on_inventory_change=mock.Mock(),
             ))
 
+        self.inv_controllers = SimpleNamespace()
+        self.inv_containers = SimpleNamespace()
         modules = {
             "appConst": SimpleNamespace(ixItemID=0, ixCustomInfo=8, ixLocationID=3),
+            "eve.client.script.environment": SimpleNamespace(invControllers=self.inv_controllers),
+            "eve.client.script.ui.shared.inventory": SimpleNamespace(invContainers=self.inv_containers),
             "eve.client.script.ui.shared.inventory.invContainers": SimpleNamespace(
                 SmartStorageUnitInventory=StorageGrid,
             ),
@@ -191,12 +204,13 @@ class ChemistryStorageTests(unittest.TestCase):
         fake_imports.start()
         self.addCleanup(fake_imports.stop)
         adapter._evejs_install_chemistry_storage({"RecipePageController": Controller}, "controller")
-        adapter._evejs_install_chemistry_storage({
+        self.panel_namespace = {
             "ActiveRecipePanel": ActivePanel, "OutcomePanel": OutcomePanel,
             "InventoryPanel": InventoryPanel, "StandardInventoryLocation": lambda key: SimpleNamespace(key=key),
             "Align": SimpleNamespace(TOALL="all", TOBOTTOM="bottom"),
             "_CARGO_HEIGHT": 10, "_CARGO_EXPANDED_HEIGHT": 20,
-        }, "panel")
+        }
+        adapter._evejs_install_chemistry_storage(self.panel_namespace, "panel")
         self.page = ActivePanel()
         self.controller = self.page._controller
         self.outcome = OutcomePanel()
@@ -207,6 +221,37 @@ class ChemistryStorageTests(unittest.TestCase):
             "unitVolume": 2, "variantID": 550, "variantQuantity": 1.5,
         }
         self.rpc.return_value = {"capacity": 420, "used": 10, "items": [self.row]}
+
+    def test_onboard_smart_storage_is_exclusive_and_round_trips_through_the_stock_variant_picker(self):
+        candidate = SimpleNamespace(itemID=80, typeID=88082, ownerID=100, name="Owner partition")
+        read_inventory = mock.Mock(return_value={"capacity": 420, "used": 10, "items": [self.row]})
+        release = self.panel_namespace["_evejs_bind_onboard_chemistry_storage"](
+            self.controller, candidate, read_inventory)
+        self.controller._facility = SimpleNamespace(facility_id=1234)
+        self.page._construct_cargo()
+        location, = self.controller._evejs_chemistry_locations.locations
+        inventory, = self.controller.get_nearby_inventories()
+        self.assertIs(location.invController, inventory)
+        self.assertIs(self.page._cargo_panel.inv_cont.invController, inventory)
+        self.candidates.assert_not_called()
+
+        # The stock repository and grid each reconstruct using the paired inventory ID.
+        name, item_id = inventory.GetInvID()
+        self.assertEqual(item_id, 80)
+        selected = getattr(self.inv_controllers, name)(itemID=item_id)
+        grid = getattr(self.inv_containers, name)(itemID=item_id)
+        self.assertIs(selected, inventory)
+        self.assertIs(grid.invController, inventory)
+        self.assertEqual([row.itemID for row in self.controller._items_in_transfer_range()], [700])
+        self.assertEqual([row.itemID for row in selected.GetItems()], [700])
+        self.assertEqual(selected.GetCapacity().capacity, 420)
+        read_inventory.assert_called_once_with(80)
+
+        release()
+        self.assertFalse(self.controller.get_nearby_inventories())
+        with self.assertRaises(KeyError):
+            getattr(self.inv_controllers, name)(itemID=item_id)
+        self.assertFalse(selected.GetItems())
 
     def locations(self):
         self.page._construct_cargo()

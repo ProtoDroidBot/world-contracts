@@ -42,7 +42,7 @@ EXPECTED_PATCHED_MEMBER_SHA256 = {
 EXPECTED_PATCHED_MEMBERS = {
     3693609: EXPECTED_PATCHED_MEMBER_SHA256,
     3712181: {
-        "eve/client/script/ui/services/menusvc.pyc": "58dcd4ef8d8845eab6b3add5f4d82b6c991c357e7cf1d0675c265f5804bb1046",
+        "eve/client/script/ui/services/menusvc.pyc": "63591f76c59b0a280589592ed37f5f941cc9139b36b0c7e4351b6c2456faf604",
         "menucheckers/celestialCheckers.pyc": "f89df6b07aa62fed629dbc5f6885db37a551a57b926b26b9e61657d0faab7c75",
         "frontier/beta.pyc": "a14e82c5335a19406752d4bdf50831af491702763c6ccd935aabd33094b9c379",
         "frontier/shell/common/const.pyc": "8f6716d828aa3bbb8787610ad919ed3bcfbfb74cd3a05819c3af893b27d65499",
@@ -54,15 +54,15 @@ EXPECTED_PATCHED_MEMBERS = {
         "eveProto/generated/eve_public/assembly/storageunit/api/requests_pb2.pyc": "71a1679179887cd9780f2e776a0b605830e790d8ba08e5b84e60c0a69c07ca54",
         "frontier/creation/client/management/view.pyc": "92388c4fc30172f260cc8f34b40ce3de52d02cbdc187c5aa2ad5d3cf7e2b94b5",
         "frontier/digitalchemistry/client/facility.pyc": "772cebadc80b6c89e2096bb530b7d049f3b373e7827f569acccc43c0ed0bd26b",
-        "frontier/digitalchemistry/client/controller.pyc": "57ce6965de0e10aab77b4d0aa1fb27801dfb3c81c51ff7e70fed3ca329ec3426",
-        "frontier/digitalchemistry/client/ui/active_recipe_panel.pyc": "dc6a4b7251345b58369f7e82349629149a97e0533602cafe332b0dd7acdfbb62",
+        "frontier/digitalchemistry/client/controller.pyc": "785ffda2c84b52398cb4c5f12c660d0727c8826cb97f5ec200c35c735dc10d20",
+        "frontier/digitalchemistry/client/ui/active_recipe_panel.pyc": "5894f883ac34915a6c5cb761229dcde91da40ebef452fbabcae6cb2efaa42d25",
         "frontier/digitalchemistry/client/ui/page.pyc": "699661afab5358566c63b2136e7beb4dc981d6324c63a23d1e4013c4b553c5ca",
-        "frontier/digitalchemistry/client/ui/recipe_selection.pyc": "9b3837825e5eccfff5172610b0164c3e68b8bb619ed9c7691a4ddccae755b6d0",
-        "frontier/industry/client/ui/active_blueprint_panel.pyc": "7d8b64bf4b07e1019e6db899161574e9ed36b4f2f9522024b9a9a82c61e66206",
-        "frontier/base_building/client/build/browse_mode/view_mode.pyc": "2a23b7baec778c53c1bc69e2640b03e2f3035b8cb6fd77b5f9a5d26f50979333",
-        "frontier/industry/common/data_loader.pyc": "9595b4301f884f913a615de03dba20ba8e16d1600e9aedfd629c077f4df3dcae",
+        "frontier/digitalchemistry/client/ui/recipe_selection.pyc": "ae1008ef8aaaeec0aae0553f67a946024337f8a9d78fb0ba3797a87e7446060c",
+        "frontier/industry/client/ui/active_blueprint_panel.pyc": "f43d35132640d84b4be22048f80a91883b2ba8fcef884df3a1fed930f526cb79",
+        "frontier/base_building/client/build/browse_mode/view_mode.pyc": "8b7a99994016b36cae8f603cf30510d65a4b13f103606c6913d645f566300262",
+        "frontier/industry/common/data_loader.pyc": "28eb06bfc010d175375ccea2b2267a798f7d6b4d3aee5a5465fd207b27c01dc3",
         "frontier/smart_assemblies/client/storage/controller.pyc": "385722fd5c7fde3c7f4414f51919b6d2e6273159275d75c0809f472554d290e9",
-        "frontier/smart_assemblies/client/window/window.pyc": "b4135962f424234213b66e9ef1cc573a4c87b203459366eab43675916c3f857c",
+        "frontier/smart_assemblies/client/window/window.pyc": "86c2f94586085575490ffa194de02453f2da733a83c9bd66a6f0c71ca02f77d8",
     },
 }
 MUTATED_FILES = frozenset(("code.ccp", "manifest.dat", "bin64/blue.pyd",
@@ -221,6 +221,78 @@ def verify_archive(source, stage, expected_hashes, build):
     require({row["member"]: row["targetSha256"] for row in report["changed"]}
             == expected_hashes, f"Patched archive member bytes differ from audited {build} outputs")
     return report
+
+
+def expected_core_members(build, staged_archive, marker):
+    hashes = dict(EXPECTED_PATCHED_MEMBERS[build])
+    if build != 3712181:
+        return hashes
+
+    import patch_3712181_local_shipyard as shipyard
+    import patch_3712181_optional_production as production
+
+    # A legacy ship fitting upgrade does not install unrelated adapters.
+    # Their own inspectors distinguish exact retail, current, and prior bytes.
+    for patcher, receipt_key, previous in (
+        (shipyard, "localShipyardUpgrade", shipyard.PREVIOUS_SHA256),
+        (production, "optionalProductionUpgrade",
+         {kind: (digest,) for kind, digest in production.PREVIOUS_SHA256.items()}),
+    ):
+        state = patcher.inspect_archive(staged_archive)
+        if state == "source":
+            require(marker.get(receipt_key) is None, "Optional adapter receipt has no staged patch")
+            for member in patcher.MEMBERS:
+                hashes.pop(member)
+        elif state == "outdated":
+            with zipfile.ZipFile(staged_archive) as archive:
+                for member, (member_kind, _source_hash) in patcher.MEMBERS.items():
+                    member_hash = hashlib.sha256(archive.read(member)).hexdigest()
+                    require(member_hash in previous[member_kind], "Unknown previous adapter fingerprint")
+                    hashes[member] = member_hash
+        else:
+            require(state == "patched", "Unknown optional adapter state")
+    return hashes
+
+
+def expected_legacy_ship_creation_members(source_archive, stage, marker):
+    current = marker.get("legacyShipCreationFitting")
+    previous_fitting = marker.get("reflexCreationFitting")
+    previous_preview = marker.get("reflexCreationPreview")
+    receipts = [receipt for receipt in (current, previous_fitting, previous_preview) if receipt is not None]
+    if not receipts:
+        return {}
+    require(marker.get("build") == 3712181 and len(receipts) == 1 and isinstance(receipts[0], dict),
+            "Invalid legacy ship Creation receipt")
+    receipt = receipts[0]
+    from patch_3712181_reflex_creation import (
+        PREVIOUS_MEMBER_HASHES, catalog_identity, expected_member_hashes, is_previous_receipt,
+    )
+
+    if current is not None and is_previous_receipt("previous-published-fitting", receipt):
+        expected_hashes = PREVIOUS_MEMBER_HASHES["previous-published-fitting"]
+    elif current is not None:
+        require(all(receipt.get(key) == value for key, value in catalog_identity().items()),
+                "Staged legacy ship Creation catalogs differ")
+        expected_hashes = expected_member_hashes(source_archive)
+    else:
+        if previous_preview is not None:
+            state = "previous-preview"
+        elif receipt.get("format") == "evejs-frontier-reflex-creation-fitting-v2":
+            state = "previous-box-fitting"
+        else:
+            state = "previous-fitting"
+        require(is_previous_receipt(state, receipt), "Previous Reflex Creation receipt differs")
+        expected_hashes = PREVIOUS_MEMBER_HASHES[state]
+    backup = Path(str(receipt.get("clientPatchBackup", ""))).absolute()
+    require(backup.parent == stage / ".evejs-backups", "Legacy ship fitting backup escapes the stage")
+    hashes = receipt.get("prePatchHashes")
+    require(isinstance(hashes, dict) and set(hashes) == {"code.ccp", "manifest.dat", ".evejs-frontier-stage.json"},
+            "Legacy ship fitting backup receipt is incomplete")
+    for relative, expected_hash in hashes.items():
+        file = backup / relative
+        no_reparse_ancestors(file)
+        require(digest(file) == expected_hash, "Legacy ship fitting backup differs: " + relative)
+    return expected_hashes
 
 
 def verify_optional_xmpp_port(source_path, staged_path, stage, marker):
@@ -604,11 +676,14 @@ def verify(client_root, stage, evidence_path, node, ca, xmpp, gateway, exercise=
     native = verify_native(source / "bin64/blue.pyd", stage / "bin64/blue.pyd", profile)
     xmpp_port = verify_optional_xmpp_port(source / "code.ccp", stage / "code.ccp", stage, marker)
     strafe_input = verify_optional_strafe_input(source / "code.ccp", stage / "code.ccp", stage, marker)
-    expected_hashes = dict(EXPECTED_PATCHED_MEMBERS[build])
+    expected_hashes = expected_core_members(build, stage / "code.ccp", marker)
     if xmpp_port and xmpp_port["port"] != 5222:
         expected_hashes[xmpp_port["member"]] = xmpp_port["sha256"]
     if strafe_input and strafe_input["disabled"]:
         expected_hashes[strafe_input["member"]] = strafe_input["sha256"]
+    legacy_ship_members = expected_legacy_ship_creation_members(source / "code.ccp", stage, marker)
+    require(not expected_hashes.keys() & legacy_ship_members.keys(), "Legacy ship Creation overlaps a core archive patch")
+    expected_hashes.update(legacy_ship_members)
     archive = verify_archive(source / "code.ccp", stage / "code.ccp", expected_hashes, build)
     manifest = verify_manifest(source / "manifest.dat", stage / "manifest.dat", stage, profile["manifestTargets"])
     boot = configparser.ConfigParser()
@@ -631,6 +706,7 @@ def verify(client_root, stage, evidence_path, node, ca, xmpp, gateway, exercise=
     cache = compare_cache(source.parent / "ResFiles", stage / "ResFiles", cache_indexes, progress=True)
     probes = exercise_disposable_copies(source, profile, REPOSITORY / f"_local/frontier-stage-verification/{build}") if exercise else None
     require(before == {relative: digest(source / relative) for relative in before}, "Retail source changed during verification")
+    creation_member_field = "legacyShipCreationMembers" if "legacyShipCreationFitting" in marker else "reflexCreationMembers"
     return {"format": "evejs-frontier-stage-verification-v1", "build": build,
             "stage": str(stage), "source": str(source), "sourceManifestSha256": digest(evidence_path),
             "retailUnchanged": True, "sourceFilesPinned": len(before),
@@ -639,7 +715,7 @@ def verify(client_root, stage, evidence_path, node, ca, xmpp, gateway, exercise=
             "installedFiles": installed_count, "installedBytes": installed_bytes,
             "installedFileIdentitiesDistinct": True, "cache": cache,
             "nativeBlue": native, "archive": archive, "manifest": manifest, "xmppPortAdapter": xmpp_port,
-            "strafeInputAdapter": strafe_input,
+            "strafeInputAdapter": strafe_input, creation_member_field: legacy_ship_members,
             "independentTls": tls, "exefileAuthenticode": signature, "disposableCopyProbe": probes,
             "nativeLaunchValidated": False, "gameplayValidated": False,
             "platformScope": "Windows stage files and TLS offline; no client launch", "valid": True}

@@ -24,6 +24,7 @@ const START = 1700000000000;
 const RECIPE = blueprints.getBlueprintForFacility(87119, 1026);
 const ALTERNATE_RECIPE = blueprints.getBlueprintForFacility(87119, 1027);
 const REPAIRER_BLUEPRINT = blueprints.getBlueprintForFacility(87119, 1515);
+const CUTTING_LASER_BLUEPRINT = blueprints.getBlueprintForFacility(87119, 1512);
 
 function row(itemID, typeID, locationID, flagID, quantity, extra = {}) {
   return { itemID, typeID, locationID, flagID, quantity, stacksize: quantity,
@@ -178,7 +179,8 @@ test("optional Industry preview is read-only and only the selected lane's first 
   const enhanced = items.find(item => item.chemistryVariant?.optionalProduction);
   assert.equal(enhanced.chemistryVariant.properties[114], 312);
   const list = unwrapMarshalValue(service.Handle_get_optional_output_items([FACILITY, 2], f.session));
-  assert.deepEqual(list, [{ item_id: enhanced.itemID, type_id: 95316, properties: enhanced.chemistryVariant.properties }]);
+  assert.deepEqual(list, [{ item_id: enhanced.itemID, type_id: 95316, properties: enhanced.chemistryVariant.properties,
+    stat: { name: "Repair amount", value: 312 } }]);
   assert.deepEqual(unwrapMarshalValue(service.Handle_get_optional_output_items([FACILITY, 1], f.session)), []);
   const access = require("../src/services/frontier/industryInventoryAccess");
   const cargoFlag = itemStore.ITEM_FLAGS.CARGO_HOLD;
@@ -193,6 +195,60 @@ test("optional Industry preview is read-only and only the selected lane's first 
   assert.equal(itemStore.findItemById(enhanced.itemID).locationID, SHIP);
   assert.equal(itemStore.findItemById(enhanced.itemID).chemistryVariant.properties[114], 312);
   assert.deepEqual(f.items(2).outputs, { 95316: 1 });
+});
+
+test("optional Industry Cutting Laser keeps its Recycled Mining Lens byproduct standard", t => {
+  enableOptionalProduction(t);
+  const registry = require("../src/services/inventory/itemTypeRegistry");
+  registry._setEntriesForTests(require("../src/services/frontier/data/chemistry3712181.json").types);
+  t.after(() => registry._setEntriesForTests(null));
+  const f = fixture(t, 0);
+  const service = new IndustryService();
+  const recipe = CUTTING_LASER_BLUEPRINT;
+  f.prepareLane(1, 1, recipe);
+  f.prepareLane(2, 1, recipe);
+  const list = unwrapMarshalValue(service.Handle_get_optional_blueprints([FACILITY, 2], f.session));
+  assert.deepEqual(list.map(b => [b.blueprint_id, b.primary_type_id]).sort(), [[1512, 95317], [1515, 95316]]);
+  const legacy = unwrapMarshalValue(service.Handle_get_optional_pilot_blueprint([FACILITY, 2], f.session));
+  assert.equal(legacy.blueprint_id, 1515);
+  assert.equal(legacy.primary_type_id, undefined);
+
+  const inputFlag = inventory.industryInputFlagForLane(2);
+  const inputRows = itemStore.listContainerItems(OWNER, FACILITY, inputFlag);
+  const silicon = inputRows.find(item => item.typeID === 77803);
+  const cinderwrack = inputRows.find(item => item.typeID === 95345);
+  const stock = f.snapshot();
+  for (const [itemID, extra] of [[silicon.itemID, 2], [cinderwrack.itemID, 1]]) {
+    stock[itemID].quantity += extra;
+    stock[itemID].stacksize += extra;
+  }
+  assert.equal(itemStore._writeItemsForTest(stock), true);
+  const args = id => [FACILITY, recipe.blueprint_id, recipe.content_hash, 1, id, 2];
+  const siliconPreview = unwrapMarshalValue(service.Handle_preview_with_optional_inputs(args(silicon.itemID), f.session));
+  assert.deepEqual(siliconPreview.optional_input.stat, { name: "Mining amount", base_value: 13, value: 14.3 });
+  const cinderwrackPreview = unwrapMarshalValue(service.Handle_preview_with_optional_inputs(args(cinderwrack.itemID), f.session));
+  assert.deepEqual(cinderwrackPreview.optional_input.stat, { name: "Mining amount", base_value: 13, value: 15.6 });
+
+  assert.equal(unwrapMarshalValue(service.Handle_start_with_optional_inputs(args(silicon.itemID), f.session)).state, "RUNNING");
+  assert.deepEqual(f.items(2).inputs, { 95345: 1 });
+  const standardArgs = [FACILITY, recipe.blueprint_id, recipe.content_hash, 1, 1];
+  assert.equal(unwrapMarshalValue(service.Handle_start_production(standardArgs, f.session)).state, "RUNNING");
+  const finishTime = Math.max(...[1, 2].map(lane => production.getProduction(itemStore.findItemById(FACILITY), lane).runEndAtMs));
+  ok(f.tick(finishTime));
+  assert.deepEqual(f.items(1).outputs, { 83463: 1, 95317: 1 });
+  assert.deepEqual(f.items(2).outputs, { 83463: 1, 95317: 1 });
+
+  const standardRows = itemStore.listContainerItems(OWNER, FACILITY, inventory.industryOutputFlagForLane(1));
+  assert.ok(standardRows.every(item => item.singleton === 0 && !item.chemistryVariant));
+  const optionalRows = itemStore.listContainerItems(OWNER, FACILITY, inventory.industryOutputFlagForLane(2));
+  const lens = optionalRows.find(item => item.typeID === 83463);
+  const laser = optionalRows.find(item => item.typeID === 95317);
+  assert.deepEqual([lens.singleton, lens.stacksize, lens.chemistryVariant], [0, 1, undefined]);
+  assert.equal(laser.chemistryVariant.properties[183], 14.3);
+  assert.deepEqual(unwrapMarshalValue(service.Handle_get_optional_output_items([FACILITY, 2], f.session)), [
+    { item_id: laser.itemID, type_id: 95317, properties: laser.chemistryVariant.properties,
+      stat: { name: "Mining amount", value: 14.3 } },
+  ]);
 });
 
 test("missing or stale optional stock leaves Industry base start available", t => {

@@ -1,6 +1,7 @@
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import TestCase, mock
+import hashlib
 import sys
 import tempfile
 import zipfile
@@ -172,7 +173,11 @@ class OptionalProductionTests(TestCase):
     def test_extra_material_and_exact_output_choose_explicit_stock_and_destination(self):
         remote = mock.Mock()
         remote.deposit_input_items.return_value = ({77801: 2}, {})
-        remote.get_optional_output_items.return_value = [{"item_id": 800, "type_id": 95316, "properties": {114: 312}}]
+        remote.get_optional_output_items.return_value = [
+            {"item_id": 800, "type_id": 95316, "properties": {114: 312}},
+            {"item_id": 801, "type_id": 95317, "properties": {183: 15.6},
+             "stat": {"name": "Mining amount", "value": 15.6}},
+        ]
         remote.get_optional_inputs.return_value = MATERIALS
         strategy = SimpleNamespace(facility_id=320, _remote_service=remote)
         item = SimpleNamespace(typeID=77801, singleton=0, stacksize=10, itemID=500)
@@ -188,18 +193,25 @@ class OptionalProductionTests(TestCase):
         remote.deposit_input_items.assert_called_once_with(320, {500: 2}, 1)
         panel = adapter._IndustryOptionalOutputs(UI, Widget(), controller)
         panel._find()
-        self.assertIn("312 repair", panel.outputs.options[1][0])
-        panel.outputs.SelectItemByValue(800, triggerCallback=False)
+        self.assertIn("Repair amount 312", panel.outputs.options[1][0])
+        self.assertIn("Mining amount 15.6", panel.outputs.options[2][0])
+        panel.outputs.SelectItemByValue(801, triggerCallback=False)
         panel.destinations.SelectItemByValue((900, 5), triggerCallback=False)
         panel._withdraw()
-        remote.withdraw_optional_output_items.assert_called_once_with(320, {800: 1}, 900, 5, 1)
+        remote.withdraw_optional_output_items.assert_called_once_with(320, {801: 1}, 900, 5, 1)
 
-    def test_pilot_blueprint_has_display_data_when_retail_fsd_raises_key_error(self):
-        native = SimpleNamespace(blueprint_id=1031)
+    def test_optional_blueprints_preserve_native_items_and_use_server_primary_output(self):
+        native = SimpleNamespace(blueprint_id=1031, outputs={82126: object()})
         pilot = SimpleNamespace(blueprint_id=1515, outputs={95316: object()})
+        cutting_laser = SimpleNamespace(blueprint_id=1512, outputs={83463: object(), 95317: object()})
+        blueprints = {1515: pilot, 1512: cutting_laser, 1031: native}
         native_details = {1031: object()}
         utility = SimpleNamespace(get_blueprint_data=lambda blueprint_id: native_details[blueprint_id])
         remote = mock.Mock()
+        remote.get_optional_blueprints.return_value = [
+            {"blueprint_id": 1031}, {}, {"blueprint_id": 1515},
+            {"blueprint_id": 1512, "primary_type_id": 95317},
+        ]
         strategy = SimpleNamespace(facility_id=320, _remote_service=remote)
 
         class Controller:
@@ -216,16 +228,41 @@ class OptionalProductionTests(TestCase):
             "frontier.industry": frontier.industry,
             "frontier.industry.client": frontier.industry.client,
             "frontier.industry.common.model": SimpleNamespace(
-                FacilityBlueprint=SimpleNamespace(from_dict=lambda _: pilot),
+                FacilityBlueprint=SimpleNamespace(from_dict=lambda data: blueprints[data["blueprint_id"]]),
             ),
         }
         with mock.patch.dict(sys.modules, modules):
             adapter._patch_optional_industry_blueprints(Controller)
-            self.assertEqual(controller.available_blueprints, [native, pilot])
-            self.assertEqual(controller.available_blueprints, [native, pilot])
+            self.assertEqual(controller.available_blueprints, [native, pilot, cutting_laser])
+            self.assertEqual(controller.available_blueprints, [native, pilot, cutting_laser])
             self.assertEqual(utility.get_blueprint_data(1515).primaryTypeID, 95316)
+            self.assertEqual(utility.get_blueprint_data(1512).primaryTypeID, 95317)
             self.assertIs(utility.get_blueprint_data(1031), native_details[1031])
-            remote.get_optional_pilot_blueprint.assert_called_once_with(320, 1)
+            remote.get_optional_blueprints.assert_called_once_with(320, 1)
+            remote.get_optional_pilot_blueprint.assert_not_called()
+
+    def test_optional_blueprint_discovery_only_falls_back_if_plural_response_unavailable(self):
+        remote = mock.Mock()
+        strategy = SimpleNamespace(facility_id=320, _remote_service=remote)
+        pilot = {"blueprint_id": 1515}
+        remote.get_optional_blueprints.side_effect = RuntimeError("Unknown method")
+        remote.get_optional_pilot_blueprint.return_value = pilot
+        self.assertEqual(adapter._industry_optional_blueprints(strategy, 2), [pilot])
+        remote.get_optional_blueprints.assert_called_once_with(320, 2)
+        remote.get_optional_pilot_blueprint.assert_called_once_with(320, 2)
+
+        crew = mock.Mock()
+        crew.activate_ability.return_value = {"blueprints": []}
+        fitted = SimpleNamespace(creation_id=1, facility_id=2, _creation_service=crew)
+        self.assertEqual(adapter._industry_optional_blueprints(fitted, 1), [])
+        crew.activate_ability.assert_called_once_with(1, 2, "industry_get_optional_blueprints", lane_id=1)
+        crew.activate_ability.reset_mock()
+        crew.activate_ability.side_effect = [ValueError("Unknown ability"), {"blueprint": pilot}]
+        self.assertEqual(adapter._industry_optional_blueprints(fitted, 1), [pilot])
+        self.assertEqual(crew.activate_ability.call_args_list, [
+            mock.call(1, 2, "industry_get_optional_blueprints", lane_id=1),
+            mock.call(1, 2, "industry_get_optional_pilot_blueprint", lane_id=1),
+        ])
 
 
 class OptionalProductionArchiveTests(TestCase):
@@ -247,3 +284,38 @@ class OptionalProductionArchiveTests(TestCase):
             with zipfile.ZipFile(archive) as actual:
                 self.assertEqual(actual.read("untouched.pyc"), b"untouched")
                 self.assertEqual(set(actual.namelist()), {*patcher.MEMBERS, "untouched.pyc"})
+
+    def test_upgrade_requires_both_audited_previous_wrappers(self):
+        retail = TOOLS.parents[1] / "clientbuilds/EF-3712181/EVE Frontier/stillness/code.ccp"
+        if sys.version_info[:2] != (3, 12) or not retail.is_file():
+            self.skipTest("Requires CPython 3.12 and the retail archive")
+        with zipfile.ZipFile(retail) as source, tempfile.TemporaryDirectory() as scratch:
+            archive = Path(scratch) / "optional.ccp"
+            previous_adapter = Path(scratch) / "previous.py"
+            previous_adapter.write_text("def _evejs_install_optional_production(*args): pass\n", encoding="utf-8")
+            with mock.patch.object(patcher, "ADAPTER", previous_adapter):
+                old = {name: patcher.patched_member(source.read(name), kind)
+                       for name, (kind, _) in patcher.MEMBERS.items()}
+            old_hashes = {kind: hashlib.sha256(old[name]).hexdigest()
+                          for name, (kind, _) in patcher.MEMBERS.items()}
+
+            def write_fixture(patched):
+                with zipfile.ZipFile(archive, "w") as fixture:
+                    for name in patcher.MEMBERS:
+                        fixture.writestr(name, old[name] if name in patched else source.read(name))
+                    fixture.writestr("untouched.pyc", b"untouched")
+
+            write_fixture(old)
+            with self.assertRaisesRegex(ValueError, "differs from the exact"):
+                patcher.inspect_archive(archive)
+            with mock.patch.object(patcher, "PREVIOUS_SHA256", old_hashes):
+                self.assertEqual(patcher.inspect_archive(archive), "outdated")
+                patcher.patch_archive(archive)
+                self.assertEqual(patcher.inspect_archive(archive), "patched")
+                with zipfile.ZipFile(archive) as upgraded:
+                    self.assertEqual(upgraded.read("untouched.pyc"), b"untouched")
+                write_fixture([next(iter(old))])
+                before = archive.read_bytes()
+                with self.assertRaisesRegex(ValueError, "partially installed"):
+                    patcher.patch_archive(archive)
+                self.assertEqual(archive.read_bytes(), before)

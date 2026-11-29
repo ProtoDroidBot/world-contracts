@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Install the intact Smart Assembly relocation menu for Stillness 3712181."""
+"""Install the Smart Assembly context actions for Stillness 3712181."""
 
 import argparse
 from pathlib import Path

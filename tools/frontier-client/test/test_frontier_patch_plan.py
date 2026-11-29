@@ -93,6 +93,23 @@ class PatchPlanTests(unittest.TestCase):
                 core.patch_code_archive(ARCHIVE, 3712181)
         self.assertEqual(writes, [])
 
+    def test_3712181_upgrades_only_the_outdated_optional_production_adapter(self):
+        states = core.expected_code_states(3712181, "patched")
+        states["optionalProduction"] = "outdated"
+        writes = []
+        with mock.patch.object(core, "run_python_patcher", side_effect=self.dispatch(states, writes)):
+            result = core.patch_code_archive(ARCHIVE, 3712181)
+        self.assertEqual(result["optionalProduction"], "patched")
+        self.assertEqual(writes, [core.OPTIONAL_PRODUCTION_PATCHER])
+
+    def test_3712181_can_update_only_the_outdated_shipyard_adapter(self):
+        states = core.expected_code_states(3712181, "patched")
+        states["localShipyard"] = "outdated"
+        writes = []
+        with mock.patch.object(core, "run_python_patcher", side_effect=self.dispatch(states, writes)):
+            self.assertEqual(core.patch_code_archive(ARCHIVE, 3712181), dict.fromkeys(states, "patched"))
+        self.assertEqual(writes, [core.LOCAL_SHIPYARD_PATCHER])
+
     def test_3502403_preserves_every_adapter_and_distinct_check_and_write_orders(self):
         states, writes = dict.fromkeys(KEYS_350, "source"), []
         with mock.patch.object(core, "run_python_patcher", side_effect=self.dispatch(states, writes)) as run:

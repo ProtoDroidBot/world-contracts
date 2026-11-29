@@ -774,11 +774,27 @@ function storageRelocationRevisions(storageUnitID, request) {
         .map(id => [id, getAssemblyRelocationState(itemStore.findItemById(id)).revision])
         .filter(([, revision]) => revision > 0);
 }
+function storageBindingRevisions(storageUnitID, request) {
+    const { readStorageNetworkBinding } = require("./storageNetworkBindingState");
+    const ids = new Set([storageUnitID, request.sourceLocationID, request.destinationLocationID,
+        request.destinationStorageUnitID].map(value => toInt(value, 0)));
+    return [...ids].filter(id => id > 0).sort((a, b) => a - b).flatMap(id => {
+        const binding = readStorageNetworkBinding(itemStore.findItemById(id));
+        if (binding.kind === "confirmed")
+            return [[id, binding.state.deploymentKey, binding.state.revision]];
+        if (binding.kind === "invalid")
+            return [[id, "invalid"]];
+        return [];
+    });
+}
 function createPendingTransaction(action, characterID, storageUnitID, request, walletAddress) {
     pruneTransactions();
     const relocationRevisions = storageRelocationRevisions(storageUnitID, request);
     if (relocationRevisions.length)
         request = { ...request, relocationRevisions };
+    const bindingRevisions = storageBindingRevisions(storageUnitID, request);
+    if (bindingRevisions.length)
+        request = { ...request, bindingRevisions };
     const transactionUUID = crypto.randomUUID().toLowerCase();
     const nowMs = Date.now();
     const expiresAtMs = nowMs + STORAGE_TRANSACTION_TTL_MS;
@@ -1059,6 +1075,10 @@ function executeStorageTransaction({ action, characterID, transactionUUID, signa
     if (JSON.stringify(transaction.request.relocationRevisions || []) !==
         JSON.stringify(storageRelocationRevisions(transaction.storageUnitID, transaction.request))) {
         return { success: false, errorMsg: "ASSEMBLY_RELOCATED" };
+    }
+    if (JSON.stringify(transaction.request.bindingRevisions || []) !==
+        JSON.stringify(storageBindingRevisions(transaction.storageUnitID, transaction.request))) {
+        return { success: false, errorMsg: "NETWORK_NODE_BINDING_CHANGED" };
     }
     const executionAccess = typeof resolveAccess === "function"
         ? resolveAccess(transaction.storageUnitID)

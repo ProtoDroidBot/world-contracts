@@ -987,7 +987,10 @@ class ShipService extends BaseService {
             const errorMsg = result ? result.errorMsg : "UNKNOWN_ERROR";
             log.warn(`[Ship] LaunchFromContainer failed source=${String(sourceLocationID)} item=${String(itemID)}: ${errorMsg}`);
             let notify = "Unable to launch this ship from the maintenance bay.";
-            if (errorMsg === "SHIP_NOT_ASSEMBLED") {
+            if (errorMsg === "ASSEMBLY_RELOCATION_NOT_ANCHORED") {
+                notify = "Anchor this assembly before using its maintenance bay.";
+            }
+            else if (errorMsg === "SHIP_NOT_ASSEMBLED") {
                 notify = "Only assembled ships can be launched from a maintenance bay.";
             }
             else if (errorMsg === "SOURCE_NOT_SHIP_MAINTENANCE_CONTAINER") {
@@ -1073,9 +1076,7 @@ class ShipService extends BaseService {
                 continue;
             }
             let finalItem = assemblyResult.data;
-            let transactionChanges = isStrategicCruiser
-                ? assemblyResult.changes
-                : null;
+            let transactionChanges = assemblyResult.changes || null;
             const assembledShipID = Number(finalItem && finalItem.itemID) || shipItem.itemID;
             if (requestedName) {
                 const labelResult = updateInventoryItem(assembledShipID, (currentItem) => ({
@@ -1152,18 +1153,26 @@ class ShipService extends BaseService {
                 log.warn(`[Ship] FitShips failed to assemble ship=${ship.itemID}: ${assembleResult.errorMsg || "UNKNOWN_ERROR"}`);
                 return buildFitShipsFailedInfo([], ship.itemID);
             }
-            syncInventoryItemForSession(session, assembleResult.data, {
-                locationID: assembleResult.previousData.locationID,
-                flagID: assembleResult.previousData.flagID,
-                quantity: assembleResult.previousData.quantity,
-                singleton: assembleResult.previousData.singleton,
-                stacksize: assembleResult.previousData.stacksize,
-            }, {
-                emitCfgLocation: false,
-            });
+            const assembledShipID = assembleResult.data.itemID;
+            if (assembleResult.changes) {
+                emitFittingTransactionForSession(session, assembledShipID, assembleResult.changes, {
+                    shipItem: assembleResult.data,
+                });
+            }
+            else {
+                syncInventoryItemForSession(session, assembleResult.data, {
+                    locationID: assembleResult.previousData.locationID,
+                    flagID: assembleResult.previousData.flagID,
+                    quantity: assembleResult.previousData.quantity,
+                    singleton: assembleResult.previousData.singleton,
+                    stacksize: assembleResult.previousData.stacksize,
+                }, {
+                    emitCfgLocation: false,
+                });
+            }
             const itemsToFit = this._buildMultifitItemsToFit(charID, itemLocationID, itemContainerID, requiredByType);
             const failedPayload = invBroker.Handle_FitFitting([
-                ship.itemID,
+                assembledShipID,
                 shipTypeID,
                 itemsToFit,
                 sourceLocationID,
@@ -1173,9 +1182,9 @@ class ShipService extends BaseService {
             ], session, null);
             const failedToLoad = unwrapMarshalValue(failedPayload);
             if (Array.isArray(failedToLoad) && failedToLoad.length > 0) {
-                return buildFitShipsFailedInfo(failedToLoad, ship.itemID);
+                return buildFitShipsFailedInfo(failedToLoad, assembledShipID);
             }
-            this._setMultifitShipName(ship.itemID, fittingName, session);
+            this._setMultifitShipName(assembledShipID, fittingName, session);
         }
         return null;
     }
@@ -1259,7 +1268,10 @@ class ShipService extends BaseService {
     }
     _throwMaintenanceBayUserError(errorMsg) {
         let notify = "Unable to use this ship maintenance bay.";
-        if (errorMsg === "SHIP_NOT_ASSEMBLED") {
+        if (errorMsg === "ASSEMBLY_RELOCATION_NOT_ANCHORED") {
+            notify = "Anchor this assembly before using its maintenance bay.";
+        }
+        else if (errorMsg === "SHIP_NOT_ASSEMBLED") {
             notify = "Only assembled ships can be stored in a ship maintenance bay.";
         }
         else if (errorMsg === "SOURCE_NOT_SHIP_MAINTENANCE_CONTAINER") {

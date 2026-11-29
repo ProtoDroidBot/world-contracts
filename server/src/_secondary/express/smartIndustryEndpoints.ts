@@ -74,7 +74,7 @@ export function createSmartIndustryApi(overrides: Record<string, any> = {}) {
   const readChain = overrides.readChain || readSuiIndustrySyncStatus;
   const flushChain = overrides.flushChain || flushSuiIndustrySync;
   const readBlueprint = overrides.readBlueprint || ((facility: any) => require("../../services/frontier/industryBlueprints")
-    .getBlueprintForFacility(facility.typeId, facility.snapshot.blueprint_id));
+    .getStoredBlueprintForFacility(facility.typeId, facility.snapshot.blueprint_id));
   const validateFacility = overrides.validateFacility || ((session: any, id: number) => require("../../services/frontier/industryRuntime").validateFacility(session, id));
   const settleProduction = overrides.settleProduction || ((id: number, session: any) => require("../../services/frontier/industryProductionWorker").settleIndustryProduction(id, session));
   const startProduction = overrides.startProduction || ((...args: any[]) => require("../../services/frontier/industryRuntime").startProduction(...args));

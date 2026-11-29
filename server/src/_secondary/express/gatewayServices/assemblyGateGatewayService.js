@@ -32,7 +32,7 @@ function buildGateEntryPayload(gate) {
                 description: "",
                 dapp_url: "",
             },
-            ...(Number(gate && gate.destinationGateID || 0) > 0
+            ...(Number(gate && gate.destinationGateID || 0) > 0 && gate.routeVerified !== false
                 ? {
                     destination: {
                         sequential: Number(gate.destinationGateID),

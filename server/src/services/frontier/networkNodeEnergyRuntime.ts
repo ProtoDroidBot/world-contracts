@@ -1,6 +1,7 @@
 "use strict";
 
 import type { SuiAssemblyEnergyState } from "./suiAssemblyChain";
+import { readStorageNetworkBinding, type StorageNetworkBinding } from "./storageNetworkBindingState";
 
 const itemStore = require("../inventory/itemStore");
 const { getAssemblyRelocationState, isAssemblyRelocationSuspended } = require("./smartAssemblyRelocationState");
@@ -52,6 +53,12 @@ function components() { return readStaticRows(TABLE.SPACE_COMPONENTS_BY_TYPE); }
 function trackedNodeID(itemID) {
   return positiveID(require("./suiAssemblySync").getTrackedSuiAssemblyNetworkNodeID?.(String(itemID)));
 }
+function storageNetworkBinding(item): StorageNetworkBinding {
+  const binding = readStorageNetworkBinding(item);
+  if (binding.kind !== "confirmed") return binding;
+  const deploymentKey = require("./suiAssemblySync").getSuiStorageNetworkBindingDeploymentKey?.(binding.state.assemblyKind);
+  return deploymentKey === binding.state.deploymentKey ? binding : { kind: "invalid" };
+}
 function getAssemblyEnergyConfig() { return getConfiguredAssemblyEnergyRequirements(); }
 function getNetworkNodeEnergyCapacity(typeID = NETWORK_NODE_TYPE_ID) {
   const row = components().find(row => Number(row.typeID ?? row._key) === Number(typeID));
@@ -72,12 +79,20 @@ function relativePosition(item, node) {
   return { x: position.x - origin.x, y: position.y - origin.y, z: position.z - origin.z };
 }
 function eligible(assembly, node) {
-  return assembly.itemID !== node.itemID && assembly.ownerID === node.ownerID &&
-    assembly.locationID === node.locationID && distance(assembly, node) <= NETWORK_NODE_RADIUS_METERS;
+  return assembly.ownerID === node.ownerID && radarEligible(assembly, node);
 }
 function radarEligible(assembly, node) {
   return assembly.itemID !== node.itemID && assembly.locationID === node.locationID &&
     distance(assembly, node) <= NETWORK_NODE_RADIUS_METERS;
+}
+function boundGridEligible(assembly, node, binding = storageNetworkBinding(assembly)) {
+  if (binding.kind === "absent") return eligible(assembly, node);
+  return binding.kind === "confirmed" && binding.state.networkNodeID === Number(node.itemID) &&
+    binding.state.networkNodeOwnerID === Number(node.ownerID) && radarEligible(assembly, node);
+}
+function requiresNetworkBindingApproval(item, component) {
+  return Boolean((component?.smartStorageUnit || component?.smartTurret) && Number(component.smartDeployable?.createOnChain) === 1) ||
+    readStorageNetworkBinding(item).kind !== "absent";
 }
 function assemblyKind(item, component) {
   if (component?.smartAnchor) return "network_node";
@@ -129,9 +144,19 @@ function snapshot() {
     return nodeID ? [{ item, nodeID, cost: costs.get(Number(item.typeID)) ?? 0 }] : [];
   }).sort((a, b) => Number(a.item.itemID) - Number(b.item.itemID));
   const nodes = items.filter(item => Number(item.typeID) === NETWORK_NODE_TYPE_ID);
+  const bindingDeploymentKey = require("./suiAssemblySync").getSuiStorageNetworkBindingDeploymentKey;
+  const bindingDeployments = { storage_unit: bindingDeploymentKey?.(), turret: bindingDeploymentKey?.("turret") };
   const bindings = new Map<number, number>();
   for (const item of items) {
     if (Number(item.typeID) === NETWORK_NODE_TYPE_ID) continue;
+    const binding = readStorageNetworkBinding(item);
+    if (binding.kind !== "absent") {
+      const bound = binding.kind === "confirmed" &&
+        bindingDeployments[binding.state.assemblyKind ?? "storage_unit"] === binding.state.deploymentKey &&
+        nodes.find(node => boundGridEligible(item, node, binding));
+      if (bound) bindings.set(Number(item.itemID), Number(bound.itemID));
+      continue;
+    }
     const stored = info(item)[ENERGY_INFO_KEY];
     const trackedID = trackedNodeID(item.itemID);
     const boundID = trackedID || positiveID(stored?.networkNodeID);
@@ -176,7 +201,7 @@ function observedReleaseIncludesPower(item, nodeID, observed) {
 function relocationEnergyUsed(view, node, excludedID = 0, observed = readSuiNetworkNodeEnergy(node)) {
   if (!node) return 0;
   return (view.retained ?? []).reduce((total, { item, nodeID, cost }) => total + (
-    Number(item.itemID) !== excludedID && nodeID === Number(node.itemID) && eligible(item, node) &&
+    Number(item.itemID) !== excludedID && nodeID === Number(node.itemID) && boundGridEligible(item, node) &&
       !observedReleaseIncludesPower(item, nodeID, observed) ? cost : 0), 0);
 }
 
@@ -201,13 +226,15 @@ function getRelocationPowerNodeID(item, position = item?.spaceState?.position): 
 
   const view = snapshot();
   const itemID = Number(item.itemID), stored = info(item)[ENERGY_INFO_KEY];
+  const binding = storageNetworkBinding(item);
+  if (binding.kind === "invalid" || binding.kind === "confirmed" && binding.state.networkNodeID === null) return 0;
   const relocation = getAssemblyRelocationState(item);
   const retainedID = retainedNodeID(item), trackedID = trackedNodeID(itemID);
   if (relocation.phase !== "anchored" && !retainedID) return 0;
-  const boundID = retainedID || trackedID || positiveID(stored?.networkNodeID) ||
-    view.bindings.get(itemID);
+  const boundID = binding.kind === "confirmed" ? binding.state.networkNodeID :
+    retainedID || trackedID || positiveID(stored?.networkNodeID) || view.bindings.get(itemID);
   const candidatePose = { ...item, spaceState: { ...item.spaceState, position } };
-  const nearby = view.nodes.filter(node => eligible(item, node) && eligible(candidatePose, node) &&
+  const nearby = view.nodes.filter(node => boundGridEligible(item, node, binding) && boundGridEligible(candidatePose, node, binding) &&
     (nodeOnline(node) || Number(node.itemID) === retainedID &&
       waitingForNodeEnergyObservation(node, readSuiNetworkNodeEnergy(node))));
   // Bind to the same source through the whole displacement. Unbound local
@@ -241,7 +268,8 @@ function reconcileRelocationPower(view = snapshot()) {
     const node = view.nodes.find(node => Number(node.itemID) === nodeID);
     const observed = readSuiNetworkNodeEnergy(node);
     // A restart or chain reset may briefly invalidate the cached observation.
-    if (node && eligible(item, node) && waitingForNodeEnergyObservation(node, observed)) continue;
+    const validGrid = node && boundGridEligible(item, node);
+    if (validGrid && waitingForNodeEnergyObservation(node, observed)) continue;
     if (!remaining.has(nodeID)) {
       const production = nodeOnline(node) ? observed?.currentEnergyProduction ?? getNetworkNodeEnergyCapacity(node.typeID) : 0;
       remaining.set(nodeID, production - (observed?.energyUsed ?? energyUsed(view, nodeID)) - temporaryEnergyHeld(nodeID));
@@ -249,7 +277,7 @@ function reconcileRelocationPower(view = snapshot()) {
     const available = remaining.get(nodeID) ?? 0;
     const alreadyReserved = observedReleaseIncludesPower(item, nodeID, observed);
     const effectiveCost = alreadyReserved ? 0 : cost;
-    if (!node || !eligible(item, node) || !nodeOnline(node) || (cost > 0 && available < effectiveCost)) {
+    if (!validGrid || !nodeOnline(node) || (cost > 0 && available < effectiveCost)) {
       const result = require("./smartAssemblyRelocationRuntime").dropRelocationPower(item.itemID, getAssemblyRelocationState(item).revision);
       if (result?.success === false && result.errorMsg !== "ASSEMBLY_RELOCATION_STALE") {
         throw new Error(`Cannot drop relocation power for assembly ${item.itemID}: ${result.errorMsg}`);
@@ -421,7 +449,7 @@ function reconcileNetworkNodeEnergy() {
         : 0,
     ]));
     for (const item of view.items) {
-      if (Number(item.typeID) === NETWORK_NODE_TYPE_ID) continue;
+      if (Number(item.typeID) === NETWORK_NODE_TYPE_ID || readStorageNetworkBinding(item).kind !== "absent") continue;
       const nodeID = view.bindings.get(Number(item.itemID)) || 0;
       const result = writeBinding(item, nodeID, info(item)[ENERGY_INFO_KEY]?.autoConnect !== false);
       if (!result.success) throw new Error(`Cannot save assembly ${item.itemID} energy connection`);
@@ -449,6 +477,9 @@ function reconcileNetworkNodeEnergy() {
 function validateAssemblyOnline(item) {
   if (deployment().isAssemblyActivationPending(item)) return { success: false as const, errorMsg: "ASSEMBLY_ACTIVATING" };
   if (isAssemblyRelocationSuspended(item)) return { success: false as const, errorMsg: "ASSEMBLY_OFFLINE" };
+  if (require("./storageNetworkBindingRuntime").isStorageNetworkBindingFenced(Number(item.itemID))) {
+    return { success: false as const, errorMsg: "STORAGE_BINDING_PENDING" };
+  }
   const view = snapshot();
   if (Number(item.typeID) === NETWORK_NODE_TYPE_ID || !view.costs.has(Number(item.typeID))) return { success: true as const };
   if (!isAssemblyEnergyConfigLoaded()) return { success: false as const, errorMsg: "NETWORK_NODE_ENERGY_CONFIG_UNAVAILABLE" };
@@ -496,7 +527,7 @@ function getAssemblyEnergyState(itemID) {
   const nodeID = retained?.nodeID ?? view.bindings.get(Number(itemID)) ?? 0;
   const cost = item ? view.costs.get(Number(item.typeID)) ?? 0 : 0;
   const node = view.nodes.find(node => Number(node.itemID) === nodeID);
-  const powered = item && node && eligible(item, node) && nodeOnline(node);
+  const powered = item && node && boundGridEligible(item, node) && nodeOnline(node);
   return { networkNodeID: nodeID, energyRequired: cost, energyUsed: powered && deployment().readConstructionState(item).assemblyStatus === 2 ? cost : 0 };
 }
 function validateNode(characterID, nodeID) {
@@ -529,18 +560,23 @@ function getNetworkNodeEnergyStatus(characterID, nodeID) {
   const operational = buildNetworkNodeOperationalStatus(node, view);
   publishNetworkNodeOperationalStatus(nodeID);
   const componentsByType = new Map(components().map(component => [Number(component.typeID ?? component._key), component]));
-  const entry = item => ({ itemID: Number(item.itemID), typeID: Number(item.typeID),
-    name: item.itemName || itemStore.getItemMetadata(item.typeID)?.name || `Assembly ${item.itemID}`,
-    assemblyStatus: deployment().readConstructionState(item).assemblyStatus,
-    networkNodeID: retainedNodeID(item) || view.bindings.get(Number(item.itemID)) || 0,
-    distanceMeters: distance(item, node), energyRequired: view.costs.get(Number(item.typeID)) ?? 0,
-    canDisconnect: !isAssemblyRelocationSuspended(item) && deployment().readConstructionState(item).assemblyStatus === 1 && !trackedNodeID(item.itemID),
-    disconnectReason: isAssemblyRelocationSuspended(item) ? "Anchor this assembly before changing its connection." :
+  const entry = item => {
+    const typeID = Number(item.typeID);
+    const assemblyStatus = deployment().readConstructionState(item).assemblyStatus;
+    const storageBindingRequired = requiresNetworkBindingApproval(item, componentsByType.get(typeID));
+    const disconnectReason = isAssemblyRelocationSuspended(item) ? "Anchor this assembly before changing its connection." :
+      storageBindingRequired ? "Binding changes require finalized Network Node owner approval." :
       trackedNodeID(item.itemID) ? "This assembly is anchored to its Network Node on the blockchain." :
-      deployment().readConstructionState(item).assemblyStatus === 2 ? "Take this assembly offline before disconnecting it." : null,
-    energyUsed: deployment().readConstructionState(item).assemblyStatus === 2 && nodeOnline(node) && eligible(item, node)
-      ? view.costs.get(Number(item.typeID)) ?? 0 : 0,
-  });
+      assemblyStatus === 2 ? "Take this assembly offline before disconnecting it." : null;
+    return { itemID: Number(item.itemID), typeID,
+      name: item.itemName || itemStore.getItemMetadata(item.typeID)?.name || `Assembly ${item.itemID}`,
+      assemblyStatus, networkNodeID: retainedNodeID(item) || view.bindings.get(Number(item.itemID)) || 0,
+      distanceMeters: distance(item, node), energyRequired: view.costs.get(typeID) ?? 0,
+      storageBindingRequired, canDisconnect: disconnectReason === null, disconnectReason,
+      energyUsed: assemblyStatus === 2 && nodeOnline(node) && boundGridEligible(item, node)
+        ? view.costs.get(typeID) ?? 0 : 0,
+    };
+  };
   const radarEntry = item => {
     const typeID = Number(item.typeID);
     const typeName = itemStore.getItemMetadata(typeID)?.name;
@@ -558,7 +594,7 @@ function getNetworkNodeEnergyStatus(characterID, nodeID) {
   };
   const connected = view.items.filter(item => view.bindings.get(Number(item.itemID)) === Number(nodeID));
   const connectedIDs = new Set(connected.map(item => Number(item.itemID)));
-  const retaining = view.retained.filter(row => row.nodeID === Number(nodeID) && eligible(row.item, node));
+  const retaining = view.retained.filter(row => row.nodeID === Number(nodeID) && boundGridEligible(row.item, node));
   for (const { item } of retaining) {
     if (!connectedIDs.has(Number(item.itemID))) connected.push(item);
   }
@@ -590,6 +626,10 @@ function changeConnection(session, assemblyID, nodeID, connect) {
   if (!item) return { success: false as const, errorMsg: "ASSEMBLY_NOT_FOUND" };
   if (Number(item.ownerID) !== Number(access.node.ownerID)) return { success: false as const, errorMsg: "ASSEMBLY_ACCESS_DENIED" };
   if (deployment().isAssemblyActivationPending(item)) return { success: false as const, errorMsg: "ASSEMBLY_ACTIVATING" };
+  const component = components().find(row => Number(row.typeID ?? row._key) === Number(item.typeID));
+  if (requiresNetworkBindingApproval(item, component)) {
+    return { success: false as const, errorMsg: "NETWORK_NODE_OWNER_APPROVAL_REQUIRED" };
+  }
   const boundID = view.bindings.get(Number(item.itemID)) || 0;
   const chainNodeID = trackedNodeID(item.itemID);
   if (chainNodeID && (!connect || chainNodeID !== Number(nodeID))) {

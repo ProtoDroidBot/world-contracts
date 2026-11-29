@@ -67,12 +67,55 @@ function getCreationModule(typeID) {
   return cloneValue(getIndexes().modules.get(toInt(typeID, 0)) || null);
 }
 
+function getCreationModuleForTemplate(typeID, templateTypeID) {
+  const nativeModule = getCreationModule(typeID);
+  if (nativeModule) return nativeModule;
+
+  const legacyShips = require("./reflexCreationCandidate");
+  if (!legacyShips.supportsLegacyShipCreationFitting() ||
+      !legacyShips.isLegacyShipCreationType(templateTypeID)) return null;
+
+  const boxes = require("./legacyCreationBoxes3712181");
+  return boxes.getLegacyCreationBoxModule(typeID, getCreationModule(boxes.LEGACY_CREATION_BOX_MESH_TYPE_ID));
+}
+
 function getCreationPart(typeID) {
-  return cloneValue(getIndexes().parts.get(toInt(typeID, 0)) || null);
+  const id = toInt(typeID, 0);
+  const row = getIndexes().parts.get(id);
+  if (row) return cloneValue(row);
+  const legacyShips = require("./reflexCreationCandidate");
+  if (!legacyShips.supportsLegacyShipCreationFitting()) return null;
+  return cloneValue(legacyShips.getLegacyShipCreationCandidate(id)?.parts[id] ?? null);
 }
 
 function getCreationTemplate(typeID) {
   return cloneValue(getIndexes().templates.get(toInt(typeID, 0)) || null);
+}
+
+function getCreationTemplateForComposition(typeID) {
+  const template = getCreationTemplate(typeID);
+  if (template) return template;
+  const legacyShips = require("./reflexCreationCandidate");
+  if (!legacyShips.supportsLegacyShipCreationFitting()) return null;
+  return cloneValue(legacyShips.getLegacyShipCreationCandidate(toInt(typeID, 0))?.template ?? null);
+}
+
+function getCreationTemplateForItem(item) {
+  const retailTemplate = getCreationTemplate(item?.typeID);
+  if (retailTemplate) return retailTemplate;
+  const legacyShips = require("./reflexCreationCandidate");
+  if (!legacyShips.supportsLegacyShipCreationFitting() || !legacyShips.isLegacyShipCreationType(item?.typeID)) {
+    return null;
+  }
+  // In-space resource projections carry the inventory ID without customInfo.
+  const hull = item.customInfo === undefined
+    ? require("../inventory/itemStore").findShipItemById(item.itemID, { readOnly: true })
+    : item;
+  if (!legacyShips.isLegacyShipCreationFitting(hull)) return null;
+  const candidate = legacyShips.getLegacyShipCreationCandidate(Number(hull.typeID));
+  return legacyShips.getLegacyShipCreationRevision(hull) === candidate?.revision
+    ? cloneValue(candidate?.template ?? null)
+    : null;
 }
 
 function isCreationModuleType(typeID) {
@@ -88,8 +131,11 @@ module.exports = {
   CREATION_TABLES,
   getCreationHardpointType,
   getCreationModule,
+  getCreationModuleForTemplate,
   getCreationPart,
   getCreationTemplate,
+  getCreationTemplateForComposition,
+  getCreationTemplateForItem,
   isCreationModuleType,
   resetCreationStaticDataForTests,
 };

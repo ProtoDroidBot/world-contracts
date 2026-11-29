@@ -3,7 +3,7 @@ const { usesStructuredCreationLayout } = require("./creationCompatibility");
 
 const {
   getCreationHardpointType,
-  getCreationModule,
+  getCreationModuleForTemplate,
   getCreationPart,
   getCreationTemplate,
 } = require(path.join(__dirname, "./creationStaticData"));
@@ -63,14 +63,14 @@ function blocker(
   };
 }
 
-function validationResolvers(options: CreationStaticResolvers = {}) {
+function validationResolvers(options: CreationStaticResolvers, templateTypeID: number) {
   return {
     getHardpointType: typeof options.getHardpointType === "function"
       ? options.getHardpointType
       : getCreationHardpointType,
     getModule: typeof options.getModule === "function"
       ? options.getModule
-      : getCreationModule,
+      : (typeID: number) => getCreationModuleForTemplate(typeID, templateTypeID),
     getPart: typeof options.getPart === "function"
       ? options.getPart
       : getCreationPart,
@@ -322,6 +322,51 @@ function validateRestrictions(
   }
 }
 
+function validateLegacyShipFittingLimits(
+  templateTypeID: number,
+  modulesByID: Map<number, any>,
+  definitionsByID: Map<number, any>,
+  hardpoints: any[],
+  diagnostics: CreationLayoutDiagnostic[],
+) {
+  const { isLegacyShipCreationType, REFLEX_CREATION_REPAIRER_TYPE_ID } = require("./reflexCreationCandidate");
+  if (!isLegacyShipCreationType(templateTypeID)) return;
+
+  const { isLegacyCreationBoxType } = require("./legacyCreationBoxes3712181");
+  const modules = [...modulesByID.values()];
+
+  const { getRequiredSlotFamily, getShipSlotCounts, getShipHardpointCounts, typeHasEffectName } =
+    require("../fitting/liveFittingState");
+  const slots = getShipSlotCounts(templateTypeID);
+  const mounts = getShipHardpointCounts(templateTypeID);
+  const used = new Map<string, number>();
+  const count = (module, family: string, limit: number) => {
+    const amount = (used.get(family) || 0) + 1;
+    used.set(family, amount);
+    if (amount > limit) diagnostics.push(blocker("invalid_post_commit_state", module.itemID, {
+      reason: "LEGACY_BOX_FITTING_LIMIT", family, limit,
+    }));
+  };
+  for (const module of modules) {
+    if (module.typeID === REFLEX_CREATION_REPAIRER_TYPE_ID) count(module, "med", slots.med);
+  }
+  for (const module of modules.filter(entry => isLegacyCreationBoxType(entry.typeID))) {
+    const family = getRequiredSlotFamily(module.typeID);
+    count(module, family, slots[family] ?? 0);
+    if (typeHasEffectName(module.typeID, "turretFitted")) count(module, "turret", mounts.turret);
+    if (typeHasEffectName(module.typeID, "launcherFitted")) count(module, "launcher", mounts.launcher);
+  }
+  for (const hardpoint of hardpoints) {
+    const provider = definitionsByID.get(toPositiveInteger(hardpoint?.interiorItemID));
+    const attached = modulesByID.get(toPositiveInteger(hardpoint?.attachedItemID));
+    if (attached && provider?.placement?.hardpoints?.[hardpoint.hardpointIndex] === "weapon") {
+      count(attached, "high", slots.high);
+      if (typeHasEffectName(attached.typeID, "turretFitted")) count(attached, "turret", mounts.turret);
+      if (typeHasEffectName(attached.typeID, "launcherFitted")) count(attached, "launcher", mounts.launcher);
+    }
+  }
+}
+
 function validateCreationLayout(
   state,
   explicitTemplate = null,
@@ -329,7 +374,6 @@ function validateCreationLayout(
 ) {
   const diagnostics: CreationLayoutDiagnostic[] = [];
   const structuredLayout = usesStructuredCreationLayout(options);
-  const resolvers = validationResolvers(options);
   if (!state || typeof state !== "object") {
     return [blocker("invalid_post_commit_state", null, {
       reason: "CREATION_STATE_MISSING",
@@ -337,6 +381,7 @@ function validateCreationLayout(
   }
 
   const stateTemplateTypeID = toPositiveInteger(state.templateTypeID);
+  const resolvers = validationResolvers(options, stateTemplateTypeID);
   const template = explicitTemplate || resolvers.getTemplate(stateTemplateTypeID);
   const templateTypeID = toPositiveInteger(
     template && (template.typeID ?? template._key),
@@ -694,6 +739,8 @@ function validateCreationLayout(
   }
 
   validateRestrictions(modulesByID, definitionsByID, template, diagnostics);
+  if (structuredLayout) validateLegacyShipFittingLimits(templateTypeID, modulesByID, definitionsByID,
+    Array.isArray(state.hardpoints) ? state.hardpoints : [], diagnostics);
   return diagnostics;
 }
 

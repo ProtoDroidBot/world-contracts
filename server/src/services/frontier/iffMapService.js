@@ -2,6 +2,7 @@
 Object.defineProperty(exports, "__esModule", { value: true });
 const path = require("path");
 const CairnService = require("./cairnService");
+const { isAssemblyRelocationSuspended } = require("./smartAssemblyRelocationState");
 const log = require(path.join(__dirname, "../../utils/logger"));
 const { buildDict, buildList, unwrapMarshalValue, } = require(path.join(__dirname, "../_shared/serviceHelpers"));
 const iffRuntime = require(path.join(__dirname, "./iffRuntime"));
@@ -96,6 +97,9 @@ class IffMapService extends CairnService {
         if (!CairnService.CAIRN_TYPE_IDS.has(Number(item.typeID))) {
             const deployment = this.options.deployment || require("./deploymentRuntime");
             const state = deployment.readConstructionState(item);
+            if (isAssemblyRelocationSuspended(item)) {
+                require("../../common/machoErrors").throwWrappedUserError("CustomNotify", { notify: "Anchor this assembly before using its transponder." });
+            }
             if (!state || state.assemblyStatus === deployment.ASSEMBLY_STATUS_UNDER_CONSTRUCTION ||
                 deployment.isAssemblyActivationPending(item) || Number(item.flagID) !== 0 ||
                 Number(state.solarSystemID) !== resolveSessionSolarSystemID(session)) {

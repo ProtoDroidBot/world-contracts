@@ -1476,9 +1476,7 @@ class ShipService extends BaseService {
       }
 
       let finalItem = assemblyResult.data;
-      let transactionChanges = isStrategicCruiser
-        ? assemblyResult.changes
-        : null;
+      let transactionChanges = assemblyResult.changes || null;
       const assembledShipID = Number(finalItem && finalItem.itemID) || shipItem.itemID;
       if (requestedName) {
         const labelResult = updateInventoryItem(assembledShipID, (currentItem) => ({
@@ -1613,20 +1611,22 @@ class ShipService extends BaseService {
         );
         return buildFitShipsFailedInfo([], ship.itemID);
       }
-      syncInventoryItemForSession(
-        session,
-        assembleResult.data,
-        {
+      const assembledShipID = assembleResult.data.itemID;
+      if (assembleResult.changes) {
+        emitFittingTransactionForSession(session, assembledShipID, assembleResult.changes, {
+          shipItem: assembleResult.data,
+        });
+      } else {
+        syncInventoryItemForSession(session, assembleResult.data, {
           locationID: assembleResult.previousData.locationID,
           flagID: assembleResult.previousData.flagID,
           quantity: assembleResult.previousData.quantity,
           singleton: assembleResult.previousData.singleton,
           stacksize: assembleResult.previousData.stacksize,
-        },
-        {
+        }, {
           emitCfgLocation: false,
-        },
-      );
+        });
+      }
 
       const itemsToFit = this._buildMultifitItemsToFit(
         charID,
@@ -1636,7 +1636,7 @@ class ShipService extends BaseService {
       );
       const failedPayload = invBroker.Handle_FitFitting(
         [
-          ship.itemID,
+          assembledShipID,
           shipTypeID,
           itemsToFit,
           sourceLocationID,
@@ -1649,10 +1649,10 @@ class ShipService extends BaseService {
       );
       const failedToLoad = unwrapMarshalValue(failedPayload);
       if (Array.isArray(failedToLoad) && failedToLoad.length > 0) {
-        return buildFitShipsFailedInfo(failedToLoad, ship.itemID);
+        return buildFitShipsFailedInfo(failedToLoad, assembledShipID);
       }
 
-      this._setMultifitShipName(ship.itemID, fittingName, session);
+      this._setMultifitShipName(assembledShipID, fittingName, session);
     }
 
     return null;

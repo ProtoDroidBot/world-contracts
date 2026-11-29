@@ -146,6 +146,7 @@ const ERROR_MESSAGES = Object.freeze({
   SMART_GATE_NOT_LINKED: "This Heavy Gate is not linked.",
   SMART_GATE_OFFLINE: "This Heavy Gate must be online before jumping.",
   SMART_GATE_OUT_OF_RANGE: "The selected Heavy Gate is outside this gate's jump range.",
+  SMART_TRAVEL_CHAIN_ROUTE_PENDING: "This route is waiting for blockchain confirmation of the current anchor locations.",
   SMART_GATE_SAME_SYSTEM: "Heavy Gates must link across different solar systems.",
   SMART_GATE_SELF_LINK: "A Heavy Gate cannot link to itself.",
   SMART_GATE_TYPE_MISMATCH: "Heavy Gates can only link to another gate of the same type.",

@@ -6,6 +6,7 @@ import { Transaction, type TransactionArgument } from "@mysten/sui/transactions"
 import { deriveObjectID, normalizeStructTag, normalizeSuiAddress } from "@mysten/sui/utils";
 import { assemblyDynamicFieldName, assertUnclaimedAssemblyObject, isMissingSuiObject, readAssemblyDynamicField, readAssemblyMoveObject } from "./suiAssemblyGrpc";
 import type { AssemblySnapshot } from "./suiAssemblySnapshot";
+import { isNetworkBindingAssemblyKind } from "./storageNetworkBindingState";
 
 export type SuiAssemblyKind = AssemblySnapshot["kind"];
 export type SuiAssemblyWorld = {
@@ -17,7 +18,7 @@ export type SuiAssemblyWorld = {
   locationRegistryId?: string;
   serverAddressRegistryId?: string;
   gateConfigId?: string;
-  relocation?: { packageId: string; typeOrigin: string };
+  relocation?: { packageId: string; typeOrigin: string; travelTypeOrigin?: string; catapultTravelTypeOrigin?: string };
 };
 export type SuiAssemblyCapRef = {
   id: string;
@@ -32,6 +33,7 @@ export type SuiAssemblyChainObject = SuiAssemblyCapRef & {
   fields: Record<string, any>;
   online: boolean;
   released?: true;
+  travelRevision?: number;
   networkNodeId: string | null;
   locationHash: number[];
 };
@@ -202,6 +204,18 @@ export function createSuiAssemblyChain(options: SuiAssemblyChainOptions) {
     callback: (caps: TransactionArgument[]) => void) =>
     withOwnerCaps(tx, client, world, deriveId(String(ownerId)), refs, callback);
 
+  const callPackage = (state: SuiAssemblyChainObject) =>
+    state.travelRevision ? world.relocation!.packageId : world.packageId;
+
+  async function readRelocationMarker(id: string, type: string) {
+    const field = await readAssemblyDynamicField(client, id, { type, bcs: Uint8Array.of(0) }, true);
+    if (!field) return null;
+    const value = suiAssemblyFields(field.json.value);
+    const revision = localFuelInteger(value?.revision, "Chain relocation revision");
+    if (!revision || typeof value?.released !== "boolean") throw new Error(`Assembly ${id} has an invalid relocation record`);
+    return { revision, released: value.released as boolean };
+  }
+
   async function readObject(id: string, allowReleased = false): Promise<SuiAssemblyChainObject | null> {
     const tombstone = () => Object.assign(new Error(`Assembly ${id} was previously unanchored; its derived item ID cannot be reused`),
       { code: "CHAIN_ASSEMBLY_TOMBSTONE" });
@@ -226,7 +240,23 @@ export function createSuiAssemblyChain(options: SuiAssemblyChainOptions) {
     if (!ownerCapId) throw new Error(`Assembly ${id} is missing its OwnerCap`);
     const version = String(object.version ?? "");
     const digest = String(object.digest ?? "");
-    const status = statusVariant(fields.status);
+    let status = statusVariant(fields.status);
+    let travelRevision: number | undefined;
+    const travelTypeOrigin = world.relocation?.travelTypeOrigin;
+    if (kind === "gate" && status === "NULL" && travelTypeOrigin) {
+      const [marker, travelStatus] = await Promise.all([
+        readRelocationMarker(id, `${travelTypeOrigin}::gate::TravelRelocationKey`),
+        readAssemblyDynamicField(client, id, { type: `${travelTypeOrigin}::gate::TravelStatusKey`, bcs: Uint8Array.of(0) }, true),
+      ]);
+      if (marker || travelStatus) {
+        if (!marker || !travelStatus) throw new Error(`Gate ${id} has incomplete travel relocation state`);
+        status = statusVariant(travelStatus.json.value);
+        travelRevision = marker.revision;
+        const latest = await client.getObject({ objectId: id });
+        if (String(latest.object.version) !== version || String(latest.object.digest) !== digest ||
+            marker.released !== (status === "NULL")) throw new Error(`Gate ${id} travel relocation state changed during the read`);
+      }
+    }
     if (status === "NULL" && !allowReleased) {
       throw Object.assign(new Error(`Assembly ${id} is released for relocation`), { code: "CHAIN_ASSEMBLY_RELEASED" });
     }
@@ -234,6 +264,7 @@ export function createSuiAssemblyChain(options: SuiAssemblyChainOptions) {
       id: object.objectId, kind, fields, ownerCapId,
       version, digest,
       online: status === "ONLINE",
+      ...(travelRevision ? { travelRevision } : {}),
       ...(status === "NULL" ? { released: true as const } : {}),
       networkNodeId: objectId(suiAssemblyOption(fields.energy_source_id)),
       locationHash: readHash(fields.location),
@@ -248,8 +279,17 @@ export function createSuiAssemblyChain(options: SuiAssemblyChainOptions) {
     assertIntegerEqual(state.fields.type_id, assembly.typeId, `Assembly ${assembly.itemId} type`);
     if (assembly.kind !== "network_node") {
       const desired = assembly.networkNodeId ? deriveId(assembly.networkNodeId) : null;
-      if (!desired || !sameId(state.networkNodeId, desired)) {
+      const approvedBinding = isNetworkBindingAssemblyKind(assembly.kind) && Number(assembly.networkBindingRevision) > 0;
+      const matches = desired ? sameId(state.networkNodeId, desired) : approvedBinding && state.networkNodeId === null && !state.online;
+      if (!matches) {
         throw new Error(`Assembly ${assembly.itemId} network node binding differs from local state`);
+      }
+      if (approvedBinding) {
+        const marker = await readAssemblyDynamicField(client, state.id, {
+          type: `${world.packageId}::${assembly.kind}::NetworkBindingKey`, bcs: Uint8Array.of(0),
+        });
+        assertIntegerEqual(suiAssemblyFields(marker!.json.value)?.revision, assembly.networkBindingRevision!,
+          `Assembly ${assembly.itemId} network binding revision`);
       }
     } else {
       const fuel = suiAssemblyFields(state.fields.fuel);
@@ -275,6 +315,9 @@ export function createSuiAssemblyChain(options: SuiAssemblyChainOptions) {
     if (!sameLocationHash(state.locationHash, assemblyLocationHash(assembly))) {
       throw new Error(`Assembly ${assembly.itemId} location differs from its recorded chain location`);
     }
+    if (assembly.kind === "gate" && (state.travelRevision ?? 0) !== (assembly.chainRelocationRevision ?? 0)) {
+      throw new Error(`Gate ${assembly.itemId} has an unexpected travel relocation revision`);
+    }
     await assertAssemblyIdentity(assembly, state);
     return state;
   }
@@ -286,7 +329,8 @@ export function createSuiAssemblyChain(options: SuiAssemblyChainOptions) {
     assertCanSubmit: (connectedAssemblyIDs: readonly string[]) => void,
   ): Promise<number> {
     const relocation = world.relocation;
-    if (!relocation || !world.locationRegistryId || assembly.kind === "gate") {
+    const travel = assembly.kind === "gate";
+    if (!relocation || !world.locationRegistryId || (travel && !relocation.travelTypeOrigin)) {
       throw new Error(`Assembly ${assembly.itemId} has no supported relocation deployment`);
     }
     const beforeRevision = intent.expectedChainRevision;
@@ -298,15 +342,9 @@ export function createSuiAssemblyChain(options: SuiAssemblyChainOptions) {
     const releasing = intent.action === "unanchor";
     const anchorHash = assemblyLocationHash({ ...assembly, chainRelocationRevision: revision });
     const expectedHash = releasing ? transitLocationHash(id, revision) : anchorHash;
-    async function marker() {
-      const field = await readAssemblyDynamicField(client, id, {
-        type: `${relocation.typeOrigin}::location::RelocationKey`, bcs: Uint8Array.of(0),
-      }, true);
-      if (!field) return { revision: 0, released: false };
-      const value = suiAssemblyFields(field.json.value);
-      const fieldRevision = localFuelInteger(value?.revision, "Chain relocation revision");
-      if (!fieldRevision || typeof value?.released !== "boolean") throw new Error(`Assembly ${id} relocation record is invalid`);
-      return { revision: fieldRevision, released: value.released };
+    async function marker(state: SuiAssemblyChainObject) {
+      return travel ? { revision: state.travelRevision ?? 0, released: Boolean(state.released) }
+        : await readRelocationMarker(id, `${relocation.typeOrigin}::location::RelocationKey`) ?? { revision: 0, released: false };
     }
     function confirmed(state: SuiAssemblyChainObject, observed: Awaited<ReturnType<typeof marker>>) {
       return observed.revision === revision && observed.released === releasing &&
@@ -322,7 +360,7 @@ export function createSuiAssemblyChain(options: SuiAssemblyChainOptions) {
       return 0;
     }
     await assertAssemblyIdentity(assembly, state);
-    const observed = await marker();
+    const observed = await marker(state);
     if (confirmed(state, observed)) {
       assertIntentCurrent();
       return revision;
@@ -364,13 +402,15 @@ export function createSuiAssemblyChain(options: SuiAssemblyChainOptions) {
     // Move IDs are a single address field in BCS. The ordered list fences
     // changes to the Node's connections between observation and settlement.
     if (assembly.kind === "network_node") args.push(tx.pure.vector("address", connectedAssemblyIDs));
-    tx.moveCall({ target: `${relocation.packageId}::${assembly.kind}::${releasing ? "release_for_relocation" : "anchor_after_relocation"}`, arguments: args });
+    const selector = travel ? (releasing ? "release_for_travel_relocation" : "anchor_after_travel_relocation")
+      : (releasing ? "release_for_relocation" : "anchor_after_relocation");
+    tx.moveCall({ target: `${relocation.packageId}::${assembly.kind}::${selector}`, arguments: args });
     await execute(`assembly:${assembly.itemId}:relocation:${intent.action}:${intent.operationID}`, tx, state.online ? assembly.ownerId : undefined, () => {
       assertIntentCurrent();
       assertCanSubmit(connectedAssemblyIDs);
     });
     const after = await readObject(id, true);
-    if (!after || !confirmed(after, await marker())) throw new Error(`Assembly ${id} relocation is not visible after confirmation`);
+    if (!after || !confirmed(after, await marker(after))) throw new Error(`Assembly ${id} relocation is not visible after confirmation`);
     await assertAssemblyIdentity(assembly, after);
     assertIntentCurrent();
     return revision;
@@ -390,7 +430,7 @@ export function createSuiAssemblyChain(options: SuiAssemblyChainOptions) {
     if (metadata?.name !== assembly.name) {
       const tx = new Transaction();
       await withCaps(tx, assembly.ownerId, [state], ([cap]) => {
-        tx.moveCall({ target: `${world.packageId}::${assembly.kind}::update_metadata_name`,
+        tx.moveCall({ target: `${callPackage(state)}::${assembly.kind}::update_metadata_name`,
           arguments: [tx.object(state.id), cap, tx.pure.string(assembly.name)] });
       });
       await execute(`assembly:${assembly.itemId}:name`, tx, assembly.ownerId, assertAnchored);
@@ -407,7 +447,7 @@ export function createSuiAssemblyChain(options: SuiAssemblyChainOptions) {
       if (!coordinates || String(coordinates.solarsystem) !== String(assembly.solarSystemId) ||
           String(coordinates.x) !== String(p.x) || String(coordinates.y) !== String(p.y) || String(coordinates.z) !== String(p.z)) {
         const tx = new Transaction();
-        tx.moveCall({ target: `${world.packageId}::${assembly.kind}::reveal_location`, arguments: [
+        tx.moveCall({ target: `${callPackage(state)}::${assembly.kind}::reveal_location`, arguments: [
           tx.object(state.id), tx.object(world.locationRegistryId), tx.object(world.adminAclId),
           tx.pure.u64(assembly.solarSystemId), tx.pure.string(String(p.x)),
           tx.pure.string(String(p.y)), tx.pure.string(String(p.z)),
@@ -526,7 +566,7 @@ export function createSuiAssemblyChain(options: SuiAssemblyChainOptions) {
       const id = objectId(rawID);
       if (!id || seen.has(normalizeSuiAddress(id))) throw new Error("Network node contains invalid or duplicate connected assembly IDs");
       seen.add(normalizeSuiAddress(id));
-      const target = await readObject(id);
+      const target = await readObject(id, true);
       if (!target || target.kind === "network_node" || !sameId(target.networkNodeId, state.id)) {
         throw new Error(`Connected assembly ${id} cannot be brought offline by this Network Node`);
       }
@@ -540,7 +580,7 @@ export function createSuiAssemblyChain(options: SuiAssemblyChainOptions) {
     // an empty hot potato while fuel remains, and atomically offline all children
     // if execution exhausts it. The Move contract decides which case applies.
     for (const child of connected) {
-      [hotPotato] = tx.moveCall({ target: `${world.packageId}::${child.kind}::offline_connected_${child.kind}`, arguments: [
+      [hotPotato] = tx.moveCall({ target: `${callPackage(child)}::${child.kind}::offline_connected_${child.kind}`, arguments: [
         tx.object(child.id), hotPotato, tx.object(state.id), tx.object(world.energyConfigId),
       ] });
     }
@@ -712,7 +752,7 @@ export function createSuiAssemblyChain(options: SuiAssemblyChainOptions) {
       for (const rawId of state.fields.connected_assembly_ids ?? []) {
         const id = objectId(rawId);
         if (!id) throw new Error("Network node contains an invalid connected assembly ID");
-        const target = await readObject(id);
+        const target = await readObject(id, true);
         if (!target || target.kind === "network_node") throw new Error(`Connected assembly ${id} cannot be brought offline`);
         connected.push(target);
       }
@@ -755,7 +795,7 @@ export function createSuiAssemblyChain(options: SuiAssemblyChainOptions) {
             tx.object(state.id), tx.object(world.fuelConfigId), cap, tx.object("0x6"),
           ] });
           for (const item of connected) {
-            [hotPotato] = tx.moveCall({ target: `${world.packageId}::${item.kind}::offline_connected_${item.kind}`,
+            [hotPotato] = tx.moveCall({ target: `${callPackage(item)}::${item.kind}::offline_connected_${item.kind}`,
               arguments: [tx.object(item.id), hotPotato, tx.object(state.id), tx.object(world.energyConfigId)] });
           }
           tx.moveCall({ target: `${world.packageId}::network_node::destroy_offline_assemblies`, arguments: [hotPotato] });
@@ -765,9 +805,11 @@ export function createSuiAssemblyChain(options: SuiAssemblyChainOptions) {
           ] });
         }
       } else {
-        tx.moveCall({ target: `${world.packageId}::${assembly.kind}::${desiredOnline ? "online" : "offline"}`, arguments: [
-          tx.object(state.id), tx.object(state.networkNodeId!), tx.object(world.energyConfigId), cap,
-        ] });
+        const status = desiredOnline ? "online" : "offline";
+        const args = [tx.object(state.id), tx.object(state.networkNodeId!), tx.object(world.energyConfigId), cap];
+        if (state.travelRevision) args.push(tx.pure.u64(state.travelRevision));
+        tx.moveCall({ target: `${callPackage(state)}::${assembly.kind}::${status}${state.travelRevision ? "_at_travel_revision" : ""}`,
+          arguments: args });
       }
     });
     return connected.map(item => item.id);
@@ -780,6 +822,9 @@ export function createSuiAssemblyChain(options: SuiAssemblyChainOptions) {
     if (!state) throw new Error(`Assembly ${assembly.itemId} must be anchored before status sync`);
     const desiredOnline = assembly.status === 2;
     if (state.online === desiredOnline) return null;
+    if (isNetworkBindingAssemblyKind(assembly.kind) && state.networkNodeId === null) {
+      throw new Error(`Assembly ${assembly.itemId} requires an approved Network Node before going online`);
+    }
     const tx = new Transaction();
     const connectedAssemblyIds = await addStatusCalls(tx, assembly, state, desiredOnline);
     if (assembly.kind === "network_node") options.assertFuelSnapshotCurrent?.(assembly);
@@ -859,8 +904,12 @@ export function createSuiAssemblyChain(options: SuiAssemblyChainOptions) {
       tx.moveCall({ target: `${world.packageId}::network_node::destroy_network_node`, arguments: [
         tx.object(state.id), orphans, tx.object(world.adminAclId),
       ] });
+    } else if (isNetworkBindingAssemblyKind(state.kind) && state.networkNodeId === null) {
+      tx.moveCall({ target: `${world.packageId}::${state.kind}::unanchor_orphan`, arguments: [
+        tx.object(state.id), tx.object(world.adminAclId),
+      ] });
     } else {
-      tx.moveCall({ target: `${world.packageId}::${state.kind}::unanchor`, arguments: [
+      tx.moveCall({ target: `${callPackage(state)}::${state.kind}::unanchor`, arguments: [
         tx.object(state.id), tx.object(state.networkNodeId!), tx.object(world.energyConfigId), tx.object(world.adminAclId),
       ] });
     }

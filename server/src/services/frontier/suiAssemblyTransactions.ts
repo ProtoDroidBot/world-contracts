@@ -3,6 +3,7 @@ import path from "node:path";
 import { TransactionDataBuilder } from "@mysten/sui/transactions";
 import type { SuiGrpcClient } from "@mysten/sui/grpc";
 import { ObjectError, type SuiClientTypes } from "@mysten/sui/client";
+import { normalizeSuiAddress } from "@mysten/sui/utils";
 import { isNpcCharacterID } from "../_shared/npcIdentityConstants";
 
 type PendingTransaction = {
@@ -40,6 +41,30 @@ type AssemblyRpcClient = Pick<SuiGrpcClient,
 type AssemblyTransaction = SuiClientTypes.Transaction<{ effects: true; events: true }>;
 const resultInclude = { effects: true, events: true } as const;
 const GAS_BUDGET = 100_000_000;
+
+type TravelSponsorshipPackages = { gatePackageId: string; catapultPackageId?: string };
+
+const legacyTravelCalls = {
+  gate: new Set(["link_gates", "issue_jump_permit", "issue_jump_permit_with_id", "jump", "jump_with_permit"]),
+  catapult: new Set(["create", "sync_destination", "jump", "jump_at_revisions"]),
+};
+const revisionBoundTravelCalls = {
+  gate: new Set(["link_gates_at_revisions", "revalidate_link_after_relocation", "issue_jump_permit_at_revisions", "jump_at_revisions", "jump_with_permit_at_revisions"]),
+  catapult: new Set(["create_at_gate_revision", "sync_destination_at_gate_revision", "jump_at_travel_revisions"]),
+};
+
+function assertTravelSponsorshipTargets(transaction: TransactionDataBuilder, packages: TravelSponsorshipPackages) {
+  for (const command of transaction.commands) {
+    const call = command.MoveCall;
+    if (!call || (call.module !== "gate" && call.module !== "catapult")) continue;
+    const expectedPackage = call.module === "gate" ? packages.gatePackageId : packages.catapultPackageId;
+    if (legacyTravelCalls[call.module].has(call.function) ||
+        (revisionBoundTravelCalls[call.module].has(call.function) &&
+          (!expectedPackage || normalizeSuiAddress(call.package) !== normalizeSuiAddress(expectedPackage)))) {
+      throw new Error(`Managed sponsorship requires the configured revision-aware travel target for ${call.module}::${call.function}`);
+    }
+  }
+}
 
 function transactionResult<Include extends SuiClientTypes.TransactionInclude>(
   result: SuiClientTypes.TransactionResult<Include>,
@@ -80,9 +105,11 @@ export function createAssemblyTransactionExecutor(options: {
   /** Resolve a confirmed NPC faction wallet; never fall back to admin gas for an NPC. */
   getFactionGasSigner?: (npcOwnerId: number) => any;
   assertCurrent: () => Promise<void>;
+  travelSponsorship?: () => TravelSponsorshipPackages | null;
   onCommitted?: (digest: string, label: string) => void;
   /** Persist confirmed wallet changes locally before the journal unlocks the mirror. */
   reconcileSponsored?: (metadata: Record<string, any>, digest: string) => Promise<void>;
+  reconcileSponsoredFailure?: (metadata: Record<string, any>, digest: string) => void;
   /** Idempotently persist confirmed intent changes before clearing the pending transaction. */
   reconcileCommitted?: (label: string, digest: string) => Promise<void>;
   /** Production uses the supervised process as the journal's sole writer. */
@@ -96,6 +123,10 @@ export function createAssemblyTransactionExecutor(options: {
   }
   if (journal.version !== 1 || journal.chainId !== options.chainId || journal.packageId !== options.packageId) {
     throw new Error("Assembly transaction journal belongs to a different deployment");
+  }
+  function enforceTravelSponsorship(bytes: Uint8Array, transaction?: TransactionDataBuilder) {
+    const packages = options.travelSponsorship?.();
+    if (packages) assertTravelSponsorshipTargets(transaction ?? TransactionDataBuilder.fromBytes(bytes), packages);
   }
   async function save(next: Journal) {
     if (options.journalStore) {
@@ -133,6 +164,7 @@ export function createAssemblyTransactionExecutor(options: {
       if (!options.reconcileSponsored) throw new Error("Sponsored transaction reconciliation is unavailable");
       await options.reconcileSponsored(pending.sponsored, pending.digest);
     }
+    if (status === "failure" && pending.sponsored) options.reconcileSponsoredFailure?.(pending.sponsored, pending.digest);
     if (status === "success") await options.reconcileCommitted?.(pending.label, pending.digest);
     await save({
       ...journal, pending: undefined,
@@ -229,6 +261,7 @@ export function createAssemblyTransactionExecutor(options: {
     catch { return; } // Unavailable or incomplete evidence must leave the original write pending.
     if (!proof) return;
     await options.assertCurrent();
+    if (pending.sponsored) options.reconcileSponsoredFailure?.(pending.sponsored, pending.digest);
     await save({
       ...journal, pending: undefined, confirmedGas: undefined,
       rejectedTransactions: [...(journal.rejectedTransactions ?? []), {
@@ -302,11 +335,13 @@ export function createAssemblyTransactionExecutor(options: {
     const gas = factionOwnerId === null ? await gasForBuild() : undefined;
     if (gas) transaction.setGasPayment([gas]);
     const bytes = await transaction.build({ client: options.client });
+    enforceTravelSponsorship(bytes);
     const signatures = [(await signer.signTransaction(bytes)).signature];
     if (signer.toSuiAddress() !== gasSigner.toSuiAddress()) {
       signatures.push((await gasSigner.signTransaction(bytes)).signature);
     }
     await options.assertCurrent();
+    enforceTravelSponsorship(bytes);
     const pending = {
       label, digest: TransactionDataBuilder.getDigestFromBytes(bytes),
       bytes: Buffer.from(bytes).toString("base64"), signatures,
@@ -328,6 +363,7 @@ export function createAssemblyTransactionExecutor(options: {
     if (gas) transaction.setGasPayment([gas]);
     const bytes = await transaction.build({ client: options.client });
     await options.assertCurrent();
+    enforceTravelSponsorship(bytes);
     return { bytes: Buffer.from(bytes).toString("base64"), digest: TransactionDataBuilder.getDigestFromBytes(bytes),
       sponsorAddress: options.adminSigner.toSuiAddress() };
   }
@@ -340,8 +376,10 @@ export function createAssemblyTransactionExecutor(options: {
     if (transaction.sender !== metadata.walletAddress || transaction.gasData.owner !== options.adminSigner.toSuiAddress()) {
       throw new Error("Sponsored transaction signer mismatch");
     }
+    enforceTravelSponsorship(bytes, transaction);
     const sponsorSignature = (await options.adminSigner.signTransaction(bytes)).signature;
     await options.assertCurrent();
+    enforceTravelSponsorship(bytes, transaction);
     assertSnapshotCurrent();
     await save({ ...journal, pending: {
       label: `sponsored:${metadata.transactionUUID}`, digest: TransactionDataBuilder.getDigestFromBytes(bytes),
@@ -361,5 +399,6 @@ export function createAssemblyTransactionExecutor(options: {
   }
   return { execute, recover, prepareSponsored, executeSponsored, getSponsored,
     getLastTransaction: () => journal.lastTransaction ? { ...journal.lastTransaction } : null,
+    getPendingSponsored: () => journal.pending?.sponsored,
     hasPending: () => Boolean(journal.pending) };
 }

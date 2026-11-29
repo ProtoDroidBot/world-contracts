@@ -2,7 +2,7 @@ const itemStore = require("../inventory/itemStore");
 const blueprints = require("./industryBlueprints");
 const config = require("../../config");
 const { defaultProperties } = require("./digitalChemistry3712181Plan");
-const { getOptionalProductionDefinition, readOptionalProductionSelection,
+const { getOptionalIndustryBlueprintIDs, getOptionalProductionDefinition, readOptionalProductionSelection,
   applyOptionalProductionChoice } = require("./optionalProductionInputs");
 const { readConstructionState, isAssemblyActivationPending, isPortableAssemblyType,
   ASSEMBLY_STATUS_ONLINE } = require("./deploymentRuntime");
@@ -359,14 +359,29 @@ function unallocatedInputQuantity(item, consumptions) {
   return item.stacksize - (required?.quantity ?? 0);
 }
 
-function getOptionalPilotBlueprint(session, facilityID, options: Record<string, any> = {}) {
-  if (!getOptionalProductionDefinition("industry", 1515)) return { success: true as const, data: null };
+function getOptionalBlueprints(session, facilityID, options: Record<string, any> = {}) {
+  const ids = getOptionalIndustryBlueprintIDs();
+  if (!ids.length) return { success: true as const, data: [] };
   const access = productionAccess(session, facilityID, options);
   if (!access.success) return access;
   const { facility, characterID } = access.data;
-  const blueprint = Number(facility.ownerID) === characterID
-    ? blueprints.getBlueprintForFacility(facility.typeID, 1515) : null;
-  return { success: true as const, data: blueprint };
+  const admitted = Number(facility.ownerID) === characterID ? ids.flatMap(blueprintID => {
+    const blueprint = blueprints.getBlueprintForFacility(facility.typeID, blueprintID);
+    const definition = optionalDefinitionForBlueprint(blueprint);
+    return definition ? [{ ...blueprint, primary_type_id: definition.output_type_id }] : [];
+  }) : [];
+  return { success: true as const, data: admitted };
+}
+
+function getOptionalPilotBlueprint(session, facilityID, options: Record<string, any> = {}) {
+  const result = getOptionalBlueprints(session, facilityID, options);
+  return result.success ? { success: true as const,
+    data: result.data.find(blueprint => blueprint.blueprint_id === 1515) ?? null } : result;
+}
+
+function optionalDefinitionForBlueprint(blueprint) {
+  const definition = getOptionalProductionDefinition("industry", blueprint?.blueprint_id);
+  return definition && blueprint.outputs[definition.output_type_id]?.quantity_per_run === 1 ? definition : null;
 }
 
 function getOptionalInputs(session, facilityID, blueprintID, options: Record<string, any> = {}) {
@@ -375,7 +390,8 @@ function getOptionalInputs(session, facilityID, blueprintID, options: Record<str
   const { facility, characterID, requestedLaneID } = access.data;
   const blueprint = blueprints.getSelectedBlueprint(facility, requestedLaneID);
   if (blueprint?.blueprint_id !== Number(blueprintID)) return fail("BLUEPRINT_NOT_LOADED");
-  const definition = getOptionalProductionDefinition("industry", blueprint.blueprint_id);
+  const admitted = blueprints.getSelectedBlueprint(facility, requestedLaneID, { admitNewWork: true });
+  const definition = optionalDefinitionForBlueprint(admitted);
   if (!definition || Number(facility.ownerID) !== characterID) return { success: true as const, data: null };
   const inputs = rows(facility, inputFlag(requestedLaneID));
   const required = planInputs(inputs, blueprint);
@@ -392,7 +408,7 @@ function planOptionalInput(facility, characterID, blueprint, inputs, consumption
   catch { return fail("INVALID_OPTIONAL_INPUT"); }
   if (itemID === null) return { success: true as const, data: null };
   if (Number(facility.ownerID) !== characterID) return fail("JOB_LANE_ACCESS_DENIED");
-  const definition = getOptionalProductionDefinition("industry", blueprint.blueprint_id);
+  const definition = optionalDefinitionForBlueprint(blueprint);
   const item = inputs.find(item => item.itemID === itemID);
   const choice = definition?.choices.find(choice => choice.type_id === item?.typeID);
   if (!choice || item.singleton || !integer(item.stacksize, 1)) return fail("INVALID_OPTIONAL_INPUT");
@@ -629,6 +645,7 @@ module.exports = {
   getLaneAccessPolicy,
   canUseLane,
   setLaneAccessPolicy,
+  getOptionalBlueprints,
   getOptionalPilotBlueprint,
   getOptionalInputs,
   previewProduction,

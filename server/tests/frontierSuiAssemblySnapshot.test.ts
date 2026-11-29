@@ -2,11 +2,12 @@ import assert = require("node:assert/strict");
 import { test } from "node:test";
 import { buildSuiAssemblySnapshot, SuiAssemblySnapshotInput } from "../src/services/frontier/suiAssemblySnapshot";
 import { clearAssemblyEnergyConfig, setAssemblyEnergyConfig } from "../src/services/frontier/networkNodeEnergyConfig";
+import { STORAGE_NETWORK_BINDING_KEY } from "../src/services/frontier/storageNetworkBindingState";
 
 const OWNER = 140000005;
 function assembly(itemID: string | number, typeID = 88092, options: Record<string, any> = {}) {
   const { status = 1, ownerID = OWNER, system = 30000004, position = { x: 0, y: 0, z: 0 },
-    destinationGateID = 0, targetSolarSystemID = 0, fuel, energy, ...rest } = options;
+    destinationGateID = 0, targetSolarSystemID = 0, fuel, energy, storageBinding, ...rest } = options;
   return {
     itemID, typeID, ownerID, locationID: system, itemName: `Assembly ${itemID}`,
     spaceState: { position },
@@ -15,6 +16,7 @@ function assembly(itemID: string | number, typeID = 88092, options: Record<strin
         destinationGateID, targetSolarSystemID },
       ...(fuel === undefined ? {} : { evejsFrontierNetworkNodeFuel: fuel }),
       ...(energy === undefined ? {} : { evejsFrontierEnergy: energy }),
+      ...(storageBinding === undefined ? {} : { [STORAGE_NETWORK_BINDING_KEY]: storageBinding }),
     }),
     ...rest,
   };
@@ -186,6 +188,62 @@ test("energy bindings honor the node radius, explicit choice and persistent chai
   assert.deepEqual(result.errors.map(row => [row.itemId, row.code]), [["6", "MISSING_NETWORK_NODE"]]);
   const locked = buildSuiAssemblySnapshot({ ...source, networkNodeBindings: { "3": "1", "4": "1", "6": "1" } });
   assert.deepEqual(locked.errors.map(row => row.code), ["NETWORK_NODE_BINDING_LOCKED", "NETWORK_NODE_BINDING_LOCKED", "NETWORK_NODE_OUT_OF_RANGE"]);
+});
+
+test("completed Storage Unit bindings survive an old tracker and distinguish detach from a first anchor", () => {
+  const deploymentKey = "chain:package:registry";
+  const receipt = { deploymentKey, assemblyOwnerID: OWNER, revision: 2, operationID: "e98e35f8-9f19-43d7-a5a1-7cff485f8656" };
+  const source = fixture([
+    assembly(1),
+    assembly(2, 88092, { ownerID: OWNER + 1, position: { x: 80_000, y: 0, z: 0 } }),
+    assembly(3, 77917, { storageBinding: { ...receipt, networkNodeID: 2, networkNodeOwnerID: OWNER + 1 },
+      energy: { networkNodeID: 1, autoConnect: true } }),
+    assembly(4, 77917, { storageBinding: { ...receipt, networkNodeID: null, networkNodeOwnerID: null } }),
+    assembly(5, 77917),
+    { itemID: 6, typeID: 34, locationID: 4, ownerID: OWNER, flagID: 66, stacksize: 3 },
+  ]);
+  source.storageNetworkBindingDeploymentKey = deploymentKey;
+  source.networkNodeBindings = { "3": "1", "4": "1" };
+  const snapshot = buildSuiAssemblySnapshot(source);
+  assert.deepEqual(snapshot.errors, []);
+  assert.deepEqual(snapshot.assemblies.filter(row => row.kind === "storage_unit")
+    .map(row => [row.itemId, row.networkNodeId, row.networkBindingRevision]),
+  [["3", "2", 2], ["4", null, 2], ["5", "1", undefined]]);
+  assert.equal(snapshot.assemblies.find(row => row.itemId === "4")?.inventory[0]?.quantity, 3);
+
+  const stale = buildSuiAssemblySnapshot({ ...source, storageNetworkBindingDeploymentKey: "different" });
+  assert.deepEqual(stale.errors.map(row => [row.itemId, row.code]),
+    [["3", "INVALID_NETWORK_NODE_BINDING"], ["4", "INVALID_NETWORK_NODE_BINDING"]]);
+  const wrongNodeOwner = buildSuiAssemblySnapshot({ ...source, items: [
+    assembly(2, 88092), ...(source.items as any[]).filter(item => item.itemID !== 2),
+  ] });
+  assert.deepEqual(wrongNodeOwner.errors.map(row => [row.itemId, row.code]), [["3", "INVALID_NETWORK_NODE_BINDING"]]);
+  assert.equal(wrongNodeOwner.assemblies.some(row => row.itemId === "3"), false);
+});
+
+test("confirmed Smart Turret bindings require the Turret deployment guard and retain a detach", () => {
+  const deploymentKey = "chain:package:registry";
+  const receipt = { deploymentKey, assemblyKind: "turret", assemblyOwnerID: OWNER, revision: 2,
+    operationID: "e98e35f8-9f19-43d7-a5a1-7cff485f8656" };
+  const source = fixture([
+    assembly(1),
+    assembly(2, 88092, { ownerID: OWNER + 1 }),
+    assembly(3, 92279, { storageBinding: { ...receipt, networkNodeID: 2, networkNodeOwnerID: OWNER + 1 } }),
+    assembly(4, 92279, { storageBinding: { ...receipt, networkNodeID: null, networkNodeOwnerID: null } }),
+    assembly(5, 92279, { storageBinding: { ...receipt, assemblyKind: "storage_unit", networkNodeID: null, networkNodeOwnerID: null } }),
+  ]);
+  source.storageNetworkBindingDeploymentKey = deploymentKey;
+  source.networkNodeBindings = { "3": "1", "4": "1" };
+  const unsupported = buildSuiAssemblySnapshot(source);
+  assert.deepEqual(unsupported.errors.map(row => [row.itemId, row.code]), [
+    ["3", "INVALID_NETWORK_NODE_BINDING"], ["4", "INVALID_NETWORK_NODE_BINDING"], ["5", "INVALID_NETWORK_NODE_BINDING"],
+  ]);
+
+  const supported = buildSuiAssemblySnapshot({ ...source, turretNetworkBindingDeploymentKey: deploymentKey });
+  assert.deepEqual(supported.errors.map(row => [row.itemId, row.code]), [["5", "INVALID_NETWORK_NODE_BINDING"]]);
+  assert.deepEqual(supported.assemblies.filter(row => row.kind === "turret")
+    .map(row => [row.itemId, row.networkNodeId, row.networkBindingRevision, row.status]),
+  [["3", "2", 2, 1], ["4", null, 2, 1]]);
 });
 
 test("snapshots use the current chain energy table including zero for unconfigured types", () => {

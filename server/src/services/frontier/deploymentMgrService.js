@@ -4,7 +4,8 @@ const BaseService = require("../baseService");
 const { buildDict, buildList } = require("../_shared/serviceHelpers");
 const { throwWrappedUserError } = require("../../common/machoErrors");
 const log = require("../../utils/logger");
-const { MINI_BERTH_TYPE_ID, localShipyardProductionEnabled, usesLocalShipyardProfile } = require("./localShipyard3712181");
+const { MINI_BERTH_TYPE_ID, LEGACY_MINI_BERTH_PROFILE_BLUEPRINT_IDS, LOCAL_SHIPYARD_FACILITY_TYPE_IDS, localShipyardProductionEnabled, usesLocalShipyardProfile, } = require("./localShipyard3712181");
+const { SHELTER_TYPE_IDS } = require("./shelterInventoryRuntime");
 const ERROR_MESSAGES = Object.freeze({
     ASSEMBLY_CREATE_FAILED: "The assembly could not be created in the current ballpark.",
     ASSEMBLY_PLACEMENT_OCCUPIED: "That placement overlaps an existing assembly or construction site.",
@@ -27,6 +28,23 @@ function throwDeploymentError(result) {
 function getDeploymentRuntime() {
     return require("./deploymentRuntime");
 }
+function buildShipyardFacilityEntries(facility, legacyMiniProfile = false) {
+    const blueprints = facility.blueprints
+        .filter(blueprint => !legacyMiniProfile || LEGACY_MINI_BERTH_PROFILE_BLUEPRINT_IDS.includes(blueprint.blueprint_id))
+        .map(blueprint => buildDict([
+        ["blueprint_id", blueprint.blueprint_id],
+        ["run_time", blueprint.run_time],
+        ["content_hash", blueprint.content_hash],
+        ...(legacyMiniProfile ? [] : [["primary_type_id", blueprint.primary_type_id]]),
+        ...["inputs", "outputs"].map(side => [side, buildDict(Object.entries(blueprint[side]).map(([typeID, slot]) => [Number(typeID), buildDict(Object.entries(slot))]))]),
+    ]));
+    return [
+        ["facility_type_id", facility.typeID],
+        ["build_enabled", facility.buildEnabled],
+        ["production_enabled", facility.productionEnabled],
+        ["blueprints", buildList(blueprints)],
+    ];
+}
 class DeploymentMgrService extends BaseService {
     constructor() {
         super("deploymentMgr");
@@ -39,20 +57,22 @@ class DeploymentMgrService extends BaseService {
         if (!Number.isSafeInteger(characterID) || characterID <= 0 || !usesLocalShipyardProfile())
             return null;
         const productionEnabled = localShipyardProductionEnabled();
-        const buildEnabled = productionEnabled && require("./frontierClaimsRuntime")
-            .getFrontierClaimsRuntime().canBuild(session, MINI_BERTH_TYPE_ID);
-        const recipes = require("./industryBlueprints").getLocalMiniBerthBlueprints();
-        const blueprints = recipes.map(blueprint => buildDict([
-            ["blueprint_id", blueprint.blueprint_id],
-            ["run_time", blueprint.run_time],
-            ["content_hash", blueprint.content_hash],
-            ...["inputs", "outputs"].map(side => [side, buildDict(Object.entries(blueprint[side]).map(([typeID, slot]) => [Number(typeID), buildDict(Object.entries(slot))]))]),
-        ]));
+        const claims = require("./frontierClaimsRuntime").getFrontierClaimsRuntime();
+        const { getLocalShipyardBlueprints } = require("./industryBlueprints");
+        const facilities = LOCAL_SHIPYARD_FACILITY_TYPE_IDS.map(typeID => ({
+            typeID,
+            buildEnabled: productionEnabled && claims.canBuild(session, typeID),
+            productionEnabled,
+            blueprints: getLocalShipyardBlueprints(typeID),
+        }));
+        const miniBerth = facilities.find(facility => facility.typeID === MINI_BERTH_TYPE_ID);
         return buildDict([
-            ["facility_type_id", MINI_BERTH_TYPE_ID],
-            ["build_enabled", buildEnabled],
-            ["production_enabled", productionEnabled],
-            ["blueprints", buildList(blueprints)],
+            ...buildShipyardFacilityEntries(miniBerth, true),
+            ["facilities", buildList(facilities.map(facility => buildDict(buildShipyardFacilityEntries(facility))))],
+            ["shelters", buildList(SHELTER_TYPE_IDS.map(typeID => buildDict([
+                    ["facility_type_id", typeID],
+                    ["build_enabled", productionEnabled && claims.canBuild(session, typeID)],
+                ])))],
         ]);
     }
     Handle_build_deployable(args, session) {

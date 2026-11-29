@@ -399,17 +399,24 @@ class CreationService extends BaseService {
   }
 
   Handle_preview_reflex_conversion(args, session) {
-    const {
-      previewReflexCreationLayout,
-      supportsReflexCreationPreview,
-    } = require("./reflexCreationCandidate");
-    if (!supportsReflexCreationPreview()) {
-      return marshalPresetValue({ success: false, errorMsg: "REFLEX_PREVIEW_BUILD_UNSUPPORTED" });
+    return this.previewLegacyShipConversion(args, session, true);
+  }
+
+  Handle_preview_legacy_ship_conversion(args, session) {
+    return this.previewLegacyShipConversion(args, session);
+  }
+
+  previewLegacyShipConversion(args, session, reflexOnly = false) {
+    const { supportsLegacyShipCreationFitting } = require("./reflexCreationCandidate");
+    if (!supportsLegacyShipCreationFitting()) {
+      return marshalPresetValue({ success: false, errorMsg: reflexOnly
+        ? "REFLEX_PREVIEW_BUILD_UNSUPPORTED" : "LEGACY_SHIP_CREATION_BUILD_UNSUPPORTED" });
     }
 
-    const { previewReflexCreationMigration } = require("./reflexCreationMigration");
+    const migration = require("./reflexCreationMigration");
+    const previewMigration = reflexOnly ? migration.previewReflexCreationMigration : migration.previewLegacyShipCreationMigration;
     const [requestedItemID] = unpackArgs(args);
-    const preview = previewReflexCreationMigration(
+    const preview = previewMigration(
       resolveSessionCharacterID(session),
       normalizePositiveInteger(requestedItemID),
     );
@@ -417,7 +424,7 @@ class CreationService extends BaseService {
       return marshalPresetValue(preview);
     }
 
-    const { shipItemID, typeID, fittedItems, reusableModuleItemIDs, blockers } = preview.data;
+    const { shipItemID, typeID, fittedItems, layout, blockers } = preview.data;
     return marshalPresetValue({
       success: true,
       data: {
@@ -425,9 +432,68 @@ class CreationService extends BaseService {
         typeID,
         fittedItems,
         blockers,
-        layout: previewReflexCreationLayout(reusableModuleItemIDs[0]),
+        layout,
       },
     });
+  }
+
+  Handle_activate_reflex_fitting(args, session) {
+    return this.activateLegacyShipFitting(args, session, true);
+  }
+
+  Handle_activate_legacy_ship_fitting(args, session) {
+    return this.activateLegacyShipFitting(args, session);
+  }
+
+  activateLegacyShipFitting(args, session, reflexOnly = false) {
+    const {
+      REFLEX_CREATION_TYPE_ID,
+      getLegacyShipCreationCandidate,
+      supportsLegacyShipCreationFitting,
+    } = require("./reflexCreationCandidate");
+    const [requestedItemID, requestedRevision, legacyBoxRevision] = unpackArgs(args);
+    if (!supportsLegacyShipCreationFitting()) {
+      return marshalPresetValue({ success: false, errorMsg: reflexOnly
+        ? "REFLEX_PREVIEW_BUILD_UNSUPPORTED" : "LEGACY_SHIP_CREATION_BUILD_UNSUPPORTED" });
+    }
+    const owned = resolveActiveOwnedCreationItem(requestedItemID, session);
+    const typeID = Number(owned?.item.typeID);
+    const candidate = getLegacyShipCreationCandidate(typeID);
+    if (!owned || !candidate || (reflexOnly && typeID !== REFLEX_CREATION_TYPE_ID)) {
+      return marshalPresetValue({ success: false, errorMsg: reflexOnly
+        ? "REFLEX_ACTIVE_SHIP_REQUIRED" : "LEGACY_SHIP_ACTIVE_REQUIRED" });
+    }
+    if (normalizePositiveInteger(requestedRevision) !== candidate.revision) {
+      return marshalPresetValue({ success: false, errorMsg: reflexOnly
+        ? "REFLEX_LAYOUT_REVISION_MISMATCH" : "LEGACY_SHIP_LAYOUT_REVISION_MISMATCH" });
+    }
+
+    const migration = require("./reflexCreationMigration");
+    const activate = reflexOnly ? migration.activateReflexCreation : migration.activateLegacyShipCreation;
+    const activation = activate(
+      owned.characterID, owned.item.itemID, normalizePositiveInteger(legacyBoxRevision),
+    );
+    if (!activation.success) {
+      return marshalPresetValue(activation);
+    }
+    const { item, state, changes, alreadyActive } = activation.data;
+    const template = require("./creationStaticData").getCreationTemplateForItem(item);
+    const snapshot = buildCreationSnapshotForSession(item, owned.characterID, state, template, session);
+    if (!alreadyActive) {
+      presentCreationCommit({ success: true, data: { item, state, template } }, owned, session);
+      try {
+        require("./creationRuntime").syncInventoryChangesForSession(session, changes);
+      } catch (error) {
+        log.warn(`[creation] Legacy ship inventory refresh failed ship=${item.itemID}: ${error.message}`);
+      }
+    }
+    return buildDict([
+      ["success", true],
+      ["data", buildDict([
+        ["layoutRevision", candidate.revision],
+        ["snapshot", snapshot],
+      ])],
+    ]);
   }
 
   Handle_commit_management_draft(args, session) {
@@ -447,6 +513,14 @@ class CreationService extends BaseService {
         code: "item_unavailable",
         severity: "blocker",
         params: { reason: "CREATION_NOT_FOUND" },
+      }]);
+    }
+    if (require("./reflexCreationCandidate").isLegacyShipCreationFitting(owned.item) &&
+        !resolveActiveOwnedCreationItem(requestedItemID, session)) {
+      return diagnosticList([{
+        code: "item_unavailable",
+        severity: "blocker",
+        params: { reason: "LEGACY_SHIP_ACTIVE_REQUIRED" },
       }]);
     }
 
@@ -638,6 +712,32 @@ class CreationService extends BaseService {
     }
   }
 
+  async _setLocalAssemblyFittingPower(args, session, expectedTypeID?: number) {
+    const [assemblyID, online] = unpackArgs(args);
+    let result;
+    try {
+      result = typeof online === "boolean"
+        ? await require("./deploymentRuntime").setLocalAssemblyFittingPower(
+          session, normalizePositiveInteger(assemblyID), online, expectedTypeID,
+        )
+        : { success: false, errorMsg: "INVALID_ASSEMBLY_STATE" };
+    } catch (error) {
+      result = { success: false, errorMsg: error.code || "ASSEMBLY_STATE_UNAVAILABLE" };
+    }
+    return buildPresetResult(result.success
+      ? { success: true, diagnostics: [], data: { assembly_status: result.data.assemblyStatus } }
+      : { success: false, diagnostics: [{ code: "item_unavailable", severity: "blocker",
+        params: { reason: result.errorMsg } }] });
+  }
+
+  Handle_set_local_assembly_fitting_power(args, session) {
+    return this._setLocalAssemblyFittingPower(args, session);
+  }
+
+  Handle_set_field_storage_fitting_power(args, session) {
+    return this._setLocalAssemblyFittingPower(args, session, 87566);
+  }
+
   Handle_take_command(args, session) {
     const [requestedItemID] = unpackArgs(args);
     const owned = resolveOwnedCreationItem(requestedItemID, session);
@@ -651,7 +751,7 @@ class CreationService extends BaseService {
       // Keep all boarding authority (grid, range, occupancy and handoff) in
       // the same transition used by ship.Board.
       const template = owned && require("./creationStaticData")
-        .getCreationTemplate(owned.item.typeID);
+        .getCreationTemplateForItem(owned.item);
       if (!owned || !template ||
           normalizePositiveInteger(template.typeID ?? template._key) !== Number(owned.item.typeID)) {
         throwCreationError(CREATION_ERROR_UNKNOWN);

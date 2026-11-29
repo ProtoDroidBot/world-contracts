@@ -162,6 +162,8 @@ function createDigitalChemistry3712181Runtime(options: Record<string, any> = {})
     const assemblyHostID = typeof fittedHost === "object" ? fittedHost?.assemblyID : null;
     const resolve = options.resolveAccess || require("./digitalChemistry3712181Access").resolveChemistryAccess;
     const access = resolve(session, facilityID, fittedHost);
+    const suiAssemblyHostID = assemblyHostID &&
+      require("./smartAssemblyFittingRuntime").smartAssemblyFittingUsesSui(assemblyHostID) ? assemblyHostID : null;
     function laneCapacity(currentAccess) {
       const configured = Number(currentAccess.laneCount);
       const base = fittedHost === null && Number.isSafeInteger(configured) &&
@@ -281,7 +283,7 @@ function createDigitalChemistry3712181Runtime(options: Record<string, any> = {})
         access.resolveStorageDestination(storageID, true);
         storageIDs.push(storageID);
       }
-      const authorityID = assemblyHostID ?? (capacity.extraLaneModuleID ? access.assemblyLaneEffect.assemblyID : null);
+      const authorityID = suiAssemblyHostID ?? (capacity.extraLaneModuleID ? access.assemblyLaneEffect.assemblyID : null);
       const authorityIDs = authorityID ? [authorityID, ...storageIDs] : storageIDs;
       if (!authorityIDs.length) return commitStart(access, planned, destinationID, destinationFlagID);
       return runWithSuiAssemblyStates(authorityIDs, () => {
@@ -457,8 +459,8 @@ function createDigitalChemistry3712181Runtime(options: Record<string, any> = {})
     }
     function complete(destinationID, flagID) {
       const storageDelivery = (fittedHost === null || assemblyHostID) && Number(flagID) === SMART_STORAGE_FLAG;
-      if (!storageDelivery && !assemblyHostID) return completeLocal(destinationID, flagID, access);
-      const authorityIDs = assemblyHostID ? [assemblyHostID] : [];
+      if (!storageDelivery && !suiAssemblyHostID) return completeLocal(destinationID, flagID, access);
+      const authorityIDs = suiAssemblyHostID ? [suiAssemblyHostID] : [];
       readyJob();
       if (storageDelivery) {
         const storageID = Number(destinationID);

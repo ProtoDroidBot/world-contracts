@@ -28,12 +28,15 @@ npc-deployment.json files are migrated deliberately during sync.
 
 .EXAMPLE
 .\FrontierWorld.ps1 down
+
+.EXAMPLE
+.\FrontierWorld.ps1 upgrade-travel -Build 3712181
 #>
 
 [CmdletBinding()]
 param(
     [Parameter(Position = 0)]
-    [ValidateSet('sync', 'up', 'down', 'restart', 'status')]
+    [ValidateSet('sync', 'up', 'down', 'restart', 'status', 'upgrade-travel')]
     [string]$Command = 'sync',
 
     [ValidatePattern('^\d+$')]
@@ -251,7 +254,7 @@ function Assert-SourceWorkspace {
 function Get-EfctlForwardArguments {
     param(
         [Parameter(Mandatory)]
-        [ValidateSet('sync', 'up', 'down', 'restart', 'status')]
+        [ValidateSet('sync', 'up', 'down', 'restart', 'status', 'upgrade-travel')]
         [string]$Action
     )
 
@@ -259,9 +262,9 @@ function Get-EfctlForwardArguments {
     if ($script:ForwardEfctlDebug -and $arguments -cnotcontains '--debug') {
         $arguments += '--debug'
     }
-    if ($Action -eq 'sync') {
+    if ($Action -in @('sync', 'upgrade-travel')) {
         if ($arguments.Count -gt 0) {
-            throw "The sync command accepts no efctl arguments: $($arguments[0])"
+            throw "The $Action command accepts no efctl arguments: $($arguments[0])"
         }
         return [string[]]@()
     }
@@ -582,6 +585,40 @@ function Invoke-EfctlEnvironment {
     }
     if ($exitCode -ne 0) {
         throw "efctl env $Action failed with exit code $exitCode."
+    }
+}
+
+function Invoke-TravelPackageUpgrade {
+    param([Parameter(Mandatory)] [object]$Efctl)
+
+    $dockerName = if ($IsWindows) { 'docker.exe' } else { 'docker' }
+    $arguments = @('exec', '--workdir', '/workspace/world-contracts', 'sui-playground',
+        'bash', 'scripts/upgrade-travel-localnet.sh', '--execute')
+    if ($DryRun) {
+        Write-Output "[evejs-frontier-world] Would run $(Format-CommandLine -Executable $dockerName -Arguments $arguments)"
+        Write-Output '[evejs-frontier-world] Would synchronize the upgraded package addresses after the upgrade succeeds.'
+        return
+    }
+    if (-not (Test-Path -LiteralPath (Join-Path $WorldContractsRoot 'scripts/upgrade-travel-localnet.sh') -PathType Leaf)) {
+        throw 'The Localnet travel upgrade script is missing from the mounted world-contracts checkout.'
+    }
+    Assert-DockerWorkspaceOwnership
+    $docker = Get-Command $dockerName -CommandType Application -ErrorAction Stop | Select-Object -First 1
+    $running = & $docker.Source inspect --format '{{.State.Running}}' sui-playground 2>$null
+    if ($LASTEXITCODE -ne 0 -or $running -cne 'true') {
+        throw 'The existing sui-playground container must be running before upgrading travel packages.'
+    }
+    Set-LifecycleState -State syncing -Efctl $efctl -LastAction 'upgrade-travel'
+    try {
+        & $docker.Source @arguments
+        if ($LASTEXITCODE -ne 0) {
+            throw "Localnet travel package upgrade exited with code $LASTEXITCODE. Rerun upgrade-travel to resume."
+        }
+        Publish-WorldSync -Efctl $efctl -LastAction 'upgrade-travel' -SkipFunding
+    }
+    catch {
+        Set-LifecycleState -State error -Efctl $efctl -LastAction 'upgrade-travel'
+        throw
     }
 }
 
@@ -909,15 +946,27 @@ function Read-SourceWorld {
 
     $publicationText = $snapshots.Publication.Text
     $chainMatch = [regex]::Match($publicationText, '(?m)^chain-id\s*=\s*"([0-9a-fA-F]+)"\s*$')
-    $packageMatch = [regex]::Match($publicationText, '(?m)^published-at\s*=\s*"(0x[0-9a-fA-F]{64})"\s*$')
-    if (-not $chainMatch.Success -or -not $packageMatch.Success) {
+    $publications = @(foreach ($block in [regex]::Split($publicationText, '(?m)^[ \t]*\[\[published\]\][ \t]*\r?$')) {
+        $packageMatch = [regex]::Match($block, '(?m)^published-at\s*=\s*"(0x[0-9a-fA-F]{64})"\s*$')
+        if (-not $packageMatch.Success) { continue }
+        $originalMatch = [regex]::Match($block, '(?m)^original-id\s*=\s*"(0x[0-9a-fA-F]{64})"\s*$')
+        $published = Assert-SuiAddress -Value $packageMatch.Groups[1].Value -Label 'Published package ID'
+        [pscustomobject]@{
+            Published = $published
+            Original = if ($originalMatch.Success) {
+                Assert-SuiAddress -Value $originalMatch.Groups[1].Value -Label 'Original package ID'
+            } else { $published }
+        }
+    })
+    if (-not $chainMatch.Success -or $publications.Count -eq 0) {
         throw "World publication metadata is incomplete: $publicationPath"
     }
     $chainId = $chainMatch.Groups[1].Value.ToLowerInvariant()
-    $publishedPackageId = Assert-SuiAddress -Value $packageMatch.Groups[1].Value -Label 'Published world package ID'
-    if ($publishedPackageId -ne $packageId) {
-        throw 'World deployment JSON and Pub.localnet.toml refer to different package IDs.'
+    $worldPublications = @($publications | Where-Object { $_.Original -ceq $packageId })
+    if ($worldPublications.Count -ne 1) {
+        throw 'World deployment JSON and Pub.localnet.toml do not identify one original world package.'
     }
+    $publishedPackageId = $worldPublications[0].Published
     $modularManifest = $snapshots.ModularManifest
     if ($null -ne $modularManifest) {
         Assert-ModularWorldManifest -Snapshot $modularManifest -ChainId $chainId
@@ -938,6 +987,16 @@ function Read-SourceWorld {
     $worldFeatures = Read-WorldFeatureDeployment -Snapshot $snapshots.FeatureDeployment `
         -ChainId $chainId -PackageId $packageId `
         -ObjectRegistryId $objectRegistryId -AdminAclId $adminAclId
+    $travelRelocation = $null
+    $travelRecord = $deployment.PSObject.Properties['travelRelocation']
+    if ($null -ne $travelRecord) {
+        $travelRelocation = Read-TravelRelocationDeployment -Record $travelRecord.Value `
+            -PublishedPackageId $publishedPackageId -Publications $publications `
+            -Deployment $deployment -WorldFeatures $worldFeatures
+    }
+    elseif ($publishedPackageId -cne $packageId) {
+        throw 'The world upgrade has no completed travel deployment metadata. Resume upgrade-travel before syncing.'
+    }
     $assemblyEnergy = Read-AssemblyEnergyManifest -Snapshot $snapshots.AssemblyEnergy
 
     $adminPrivateKey = Get-DotEnvValue `
@@ -958,7 +1017,46 @@ function Read-SourceWorld {
         ModularManifestSha256 = if ($null -ne $modularManifest) { $modularManifest.Sha256 } else { $null }
         AssemblyEnergy = $assemblyEnergy
         WorldFeatures = $worldFeatures
+        TravelRelocation = if ($Build -eq '3712181') { $travelRelocation } else { $null }
     }
+}
+
+function Read-TravelRelocationDeployment {
+    param(
+        [AllowNull()] [object]$Record,
+        [Parameter(Mandatory)] [string]$PublishedPackageId,
+        [Parameter(Mandatory)] [object[]]$Publications,
+        [Parameter(Mandatory)] [object]$Deployment,
+        [AllowNull()] [object]$WorldFeatures
+    )
+
+    if ($Record -isnot [pscustomobject] -or
+        $null -eq $WorldFeatures -or -not $WorldFeatures.Manifest.capabilities.Contains('catapult') -or
+        $null -eq $Deployment.PSObject.Properties['features'] -or
+        $null -eq $Deployment.features.PSObject.Properties['catapult']) {
+        throw 'Travel relocation requires synchronized World and Catapult deployment records.'
+    }
+    $result = [ordered]@{}
+    foreach ($field in @('packageId', 'typeOrigin', 'travelTypeOrigin', 'gateRouteTypeOrigin', 'catapultTravelTypeOrigin', 'catapultPackageId')) {
+        $property = $Record.PSObject.Properties[$field]
+        if ($null -eq $property -or $property.Value -isnot [string]) {
+            throw "Travel relocation deployment is missing $field. Resume upgrade-travel before syncing."
+        }
+        $result[$field] = Assert-SuiAddress -Value $property.Value -Label "Travel relocation $field"
+    }
+    $catapult = $WorldFeatures.Manifest.capabilities['catapult']
+    $extractedCatapult = $Deployment.features.catapult
+    if ($result.packageId -cne $PublishedPackageId -or $catapult.status -cne 'deployed' -or
+        $result.catapultPackageId -cne $catapult.packageId -or
+        (Assert-SuiAddress -Value ([string]$extractedCatapult.packageId) -Label 'Extracted Catapult package') -cne $catapult.packageId -or
+        (Assert-SuiAddress -Value ([string]$extractedCatapult.registryId) -Label 'Extracted Catapult registry') -cne $catapult.registryId) {
+        throw 'World and Catapult travel deployment records disagree. Resume upgrade-travel before syncing.'
+    }
+    $catapultPublications = @($Publications | Where-Object { $_.Original -ceq $catapult.typeOrigin })
+    if ($catapultPublications.Count -ne 1 -or $catapultPublications[0].Published -cne $result.catapultPackageId) {
+        throw 'The Catapult call package does not match Pub.localnet.toml. Resume upgrade-travel before syncing.'
+    }
+    return $result
 }
 
 function Assert-ModularWorldManifest {
@@ -1859,6 +1957,9 @@ function Write-WorldConfig {
             objectRegistryId = [string]$World.ObjectRegistryId
             adminAclId = [string]$World.AdminAclId
         }
+        if ($null -ne $World.TravelRelocation) {
+            $value.travelRelocation = $World.TravelRelocation
+        }
         $value.assemblyEnergy = [ordered]@{
             schemaVersion = [long]$World.AssemblyEnergy.SchemaVersion
             clientBuild = [long]$World.AssemblyEnergy.ClientBuild
@@ -1891,7 +1992,8 @@ function Write-WorldConfig {
 function Publish-WorldSync {
     param(
         [object]$Efctl,
-        [string]$LastAction = 'sync'
+        [string]$LastAction = 'sync',
+        [switch]$SkipFunding
     )
 
     Assert-DockerWorkspaceOwnership
@@ -1924,6 +2026,10 @@ function Publish-WorldSync {
     Write-Output "[evejs-frontier-world] World package: $($world.PackageId)"
     Write-Output "[evejs-frontier-world] Object registry: $($world.ObjectRegistryId)"
     Write-Output "[evejs-frontier-world] Admin ACL: $($world.AdminAclId)"
+    if ($null -ne $world.TravelRelocation) {
+        Write-Output "[evejs-frontier-world] Travel world call package: $($world.TravelRelocation.packageId)"
+        Write-Output "[evejs-frontier-world] Travel Catapult call package: $($world.TravelRelocation.catapultPackageId)"
+    }
     Write-WorldConfig -State ready -World $world -Efctl $Efctl -LastAction $LastAction
     Sync-LegacyEvmBackend
     if ($LegacyEvmClientBuild) {
@@ -1932,7 +2038,7 @@ function Publish-WorldSync {
         # secrets that an earlier successful synchronization already published.
         Write-WorldConfig -State ready -World $world -Efctl $Efctl -LastAction $LastAction
     }
-    Invoke-NpcFactionFunding
+    if (-not $SkipFunding) { Invoke-NpcFactionFunding }
     Sync-DappConfiguration
     if (-not $DryRun) {
         Write-Output "[evejs-frontier-world] Synced private EveJS config: $WorldConfigPath"
@@ -2109,11 +2215,20 @@ $operationLock = $null
 $resultExitCode = 0
 try {
     Assert-SourceWorkspace
+    if ($Command -eq 'upgrade-travel') {
+        if ($Build -ne '3712181') { throw 'Travel package upgrades are supported only for build 3712181.' }
+        if (-not $DryRun -and ($SkipRpcValidation -or $SkipDockerOwnershipCheck)) {
+            throw 'Travel package upgrades require the Localnet workspace and chain identity checks.'
+        }
+    }
     $forwardedArguments = @(Get-EfctlForwardArguments -Action $Command)
     $efctl = Resolve-Efctl
     $operationLock = Enter-WorldOperationLock
     Write-Output "[evejs-frontier-world] efctl: $($efctl.Path) ($($efctl.Version))"
     switch ($Command) {
+        'upgrade-travel' {
+            Invoke-TravelPackageUpgrade -Efctl $efctl
+        }
         'sync' {
             Set-LifecycleState -State syncing -Efctl $efctl -LastAction 'sync'
             try {

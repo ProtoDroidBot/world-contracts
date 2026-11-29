@@ -13,12 +13,60 @@ export type SuiGateSyncBridge = {
   flush(request: SuiGateSyncRequest): Promise<SuiGateSyncStatus>;
 };
 
+export type SuiTravelRouteIdentity = {
+  sourceItemID: number;
+  sourceRevision: number;
+  destinationItemID: number;
+  destinationRevision: number;
+  destinationSystemID: number;
+};
+
+const TRAVEL_OBSERVATION_MAX_AGE_MS = 15_000;
+type SuiTravelRouteObservation = SuiTravelRouteIdentity & { observedAtMs: number };
+let confirmedTravelRoutes = new Map<string, SuiTravelRouteObservation>();
 let bridge: SuiGateSyncBridge | null = null;
+
+function travelRouteKey(route: SuiTravelRouteIdentity): string {
+  return JSON.stringify([route.sourceItemID, route.sourceRevision, route.destinationItemID,
+    route.destinationRevision, route.destinationSystemID]);
+}
+
+/** Refresh native travel admission from successful anchored chain reads. */
+export function replaceConfirmedSuiTravelRoutes(routes: SuiTravelRouteObservation[]): number[] {
+  const now = Date.now();
+  const next = new Map(routes.filter(route => now - route.observedAtMs < TRAVEL_OBSERVATION_MAX_AGE_MS)
+    .map(route => [travelRouteKey(route), route]));
+  const changed = new Set<number>();
+  for (const [key, route] of confirmedTravelRoutes) {
+    if (!next.has(key)) changed.add(route.sourceItemID);
+  }
+  for (const [key, route] of next) {
+    const previous = confirmedTravelRoutes.get(key);
+    if (!previous || now - previous.observedAtMs >= TRAVEL_OBSERVATION_MAX_AGE_MS) changed.add(route.sourceItemID);
+  }
+  confirmedTravelRoutes = next;
+  return [...changed];
+}
+
+export function clearConfirmedSuiTravelRoutes(): number[] {
+  return replaceConfirmedSuiTravelRoutes([]);
+}
+
+export function hasConfirmedSuiTravelRoute(route: SuiTravelRouteIdentity): boolean {
+  const observation = confirmedTravelRoutes.get(travelRouteKey(route));
+  return !!observation && Date.now() - observation.observedAtMs < TRAVEL_OBSERVATION_MAX_AGE_MS;
+}
 
 /** Gate reads and retries use the assembly worker's existing durable executor. */
 export function registerSuiGateSyncBridge(value: SuiGateSyncBridge): () => void {
+  clearConfirmedSuiTravelRoutes();
   bridge = value;
-  return () => { if (bridge === value) bridge = null; };
+  return () => {
+    if (bridge === value) {
+      bridge = null;
+      clearConfirmedSuiTravelRoutes();
+    }
+  };
 }
 
 async function callBridge(method: keyof SuiGateSyncBridge, request: SuiGateSyncRequest): Promise<SuiGateSyncStatus> {

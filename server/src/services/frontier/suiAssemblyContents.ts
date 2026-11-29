@@ -6,6 +6,7 @@ import type { SuiAssemblyChain } from "./suiAssemblyChain";
 import { type AssemblyReadClient, assemblyDynamicFieldName, readAssemblyDynamicField, readAssemblyMoveObject } from "./suiAssemblyGrpc";
 import { normalizeStructTag } from "@mysten/sui/utils";
 import type { AssemblySnapshot } from "./suiAssemblySnapshot";
+import { replaceConfirmedSuiTravelRoutes, type SuiTravelRouteIdentity } from "./suiGateSync";
 
 export type SuiContentsCharacter = {
   id: string;
@@ -24,7 +25,7 @@ type ContentsOptions = {
     catapultPackageId: string;
     catapultTypeOrigin: string;
     catapultRegistryId: string;
-    relocation?: { packageId: string; typeOrigin: string };
+    relocation?: { packageId: string; typeOrigin: string; travelTypeOrigin?: string; gateRouteTypeOrigin?: string; catapultTravelTypeOrigin?: string };
   };
   chain: SuiAssemblyChain;
   execute(label: string, transaction: Transaction, ownerId?: number, assertSnapshotCurrent?: () => void,
@@ -137,6 +138,7 @@ export async function createAssemblyLocationProof(options: {
   targetId: string;
   targetHash: number[];
   distance: string;
+  data?: number[];
   deadlineMs: number;
 }): Promise<Uint8Array> {
   for (const hash of [options.sourceHash, options.targetHash]) {
@@ -152,7 +154,7 @@ export async function createAssemblyLocationProof(options: {
     target_structure_id: options.targetId,
     target_location_hash: options.targetHash,
     distance: uint(options.distance, 64, "proof distance"),
-    data: [],
+    data: options.data ?? [],
     deadline_ms: uint(options.deadlineMs, 64, "proof deadline"),
   }).toBytes();
   const signed = await options.signer.signWithIntent(message, "PersonalMessage");
@@ -161,6 +163,15 @@ export async function createAssemblyLocationProof(options: {
   proof.set(message);
   proof.set(signature, message.length);
   return proof;
+}
+
+function gateDistanceProofData(sourceRevision: number, destinationRevision: number): number[] {
+  if (sourceRevision === 0 && destinationRevision === 0) return [];
+  return [
+    ...Buffer.from("evejs:gate-distance:v1", "ascii"),
+    ...bcs.u64().serialize(sourceRevision).toBytes(),
+    ...bcs.u64().serialize(destinationRevision).toBytes(),
+  ];
 }
 
 export function aggregateAssemblyInventory(items: AssemblySnapshot["inventory"]): Map<number, Map<string, InventoryItem>> {
@@ -236,6 +247,8 @@ export function createSuiAssemblyContents(options: ContentsOptions) {
   const now = options.now || Date.now;
   const target = (module: string, name: string) => `${world.packageId}::${module}::${name}`;
   const catapultTarget = (name: string) => `${world.catapultPackageId}::catapult::${name}`;
+  const travelGatePackage = world.relocation?.travelTypeOrigin ? world.relocation.packageId : undefined;
+  const gateLinkTarget = (name: string) => `${travelGatePackage ?? world.packageId}::gate::${name}`;
 
   async function readInventory(snapshot: AssemblySnapshot) {
     if (snapshot.kind !== "storage_unit") throw new Error(`Assembly ${snapshot.itemId} is not a storage unit`);
@@ -431,8 +444,8 @@ export function createSuiAssemblyContents(options: ContentsOptions) {
     const sourceRevision = source.chainRelocationRevision ?? 0;
     const destinationRevision = destination.chainRelocationRevision ?? 0;
     if (sourceRevision === 0 && destinationRevision === 0) return true;
-    if (!world.relocation) return false;
-    const key = { type: `${world.relocation.typeOrigin}::gate::GateRouteKey`, bcs: Uint8Array.of(0) };
+    if (!world.relocation || !travelGatePackage) return false;
+    const key = { type: `${world.relocation.gateRouteTypeOrigin ?? world.relocation.typeOrigin}::gate::GateRouteKey`, bcs: Uint8Array.of(0) };
     const [sourceMarker, destinationMarker] = await Promise.all([
       readAssemblyDynamicField(client, sourceId, key, true),
       readAssemblyDynamicField(client, destinationId, key, true),
@@ -451,9 +464,10 @@ export function createSuiAssemblyContents(options: ContentsOptions) {
   async function hasCurrentCatapultRoute(snapshot: AssemblySnapshot, catapult: NonNullable<Awaited<ReturnType<typeof readCatapult>>>) {
     const gateRevision = snapshot.chainRelocationRevision ?? 0;
     if (!gateRevision) return true;
-    if (!world.relocation) return false;
+    if (!world.relocation || !travelGatePackage) return false;
     const marker = await readAssemblyDynamicField(client, catapult.id, {
-      type: `${world.catapultPackageId}::catapult::CatapultGateRevisionKey`, bcs: Uint8Array.of(0),
+      type: `${world.relocation.catapultTravelTypeOrigin ?? world.catapultPackageId}::catapult::CatapultGateRevisionKey`,
+      bcs: Uint8Array.of(0),
     }, true);
     if (!marker) return false;
     const value = fields(marker.json.value);
@@ -479,7 +493,7 @@ export function createSuiAssemblyContents(options: ContentsOptions) {
         throw new Error(`Catapult ${snapshot.itemId} has an inconsistent on-chain gate link`);
       }
       const unlink = new Transaction();
-      unlink.moveCall({ target: target("gate", "unlink_gates_by_admin"), arguments: [
+      unlink.moveCall({ target: gateLinkTarget("unlink_gates_by_admin"), arguments: [
         unlink.object(gate.id), unlink.object(linked), unlink.object(world.adminAclId),
       ] });
       const assertCurrent = () => assertGateCurrent([snapshot]);
@@ -497,16 +511,17 @@ export function createSuiAssemblyContents(options: ContentsOptions) {
         (!destination || await hasCurrentCatapultRoute(snapshot, current))) return;
     const tx = new Transaction();
     const gateRevision = snapshot.chainRelocationRevision ?? 0;
-    if (gateRevision && !world.relocation) throw new Error("Catapult relocation is not configured");
-    const revisionArgument = gateRevision ? [tx.pure.u64(gateRevision)] : [];
+    const guarded = Boolean(travelGatePackage);
+    if (gateRevision && !guarded) throw new Error("Catapult relocation is not configured");
+    const revisionArgument = guarded ? [tx.pure.u64(gateRevision)] : [];
     if (!current) {
-      tx.moveCall({ target: catapultTarget(gateRevision ? "create_at_gate_revision" : "create"), arguments: [
+      tx.moveCall({ target: catapultTarget(guarded ? "create_at_gate_revision" : "create"), arguments: [
         tx.object(world.catapultRegistryId), tx.object(gate.id), tx.object(world.gateConfigId),
         tx.object(world.adminAclId), ...revisionArgument, tx.pure.u64(snapshot.solarSystemId),
         tx.pure.u64(destination), tx.pure.u64(distance), tx.object("0x6"),
       ] });
     } else {
-      tx.moveCall({ target: catapultTarget(gateRevision ? "sync_destination_at_gate_revision" : "sync_destination"), arguments: [
+      tx.moveCall({ target: catapultTarget(guarded ? "sync_destination_at_gate_revision" : "sync_destination"), arguments: [
         tx.object(current.id), tx.object(gate.id), tx.object(world.gateConfigId),
         tx.object(world.adminAclId), tx.pure.u64(current.fields.revision),
         ...revisionArgument, tx.pure.u64(snapshot.solarSystemId), tx.pure.u64(destination),
@@ -541,13 +556,14 @@ export function createSuiAssemblyContents(options: ContentsOptions) {
         online: !!gate?.online,
         reciprocal: true,
         synchronized,
-        routeAvailable: synchronized && expected > 0n && maximum !== null && distance !== null && distance <= maximum,
+        routeAvailable: synchronized && !!gate?.online && expected > 0n && maximum !== null && distance !== null && distance <= maximum,
       };
     }
     const linkedGateObjectID = gate ? optionalId(gate.fields.linked_gate_id) : null;
     const expected = snapshot.destinationGateId ? objectId(chain.deriveId(snapshot.destinationGateId), "expected gate ID") : null;
     let reciprocal = linkedGateObjectID === null;
     let routeVerified = !expected;
+    let destinationOnline = false;
     if (gate && linkedGateObjectID && !snapshot.travelRouteSuspended && !destinationSnapshot?.travelRouteSuspended) {
       const linked = destinationSnapshot && linkedGateObjectID === expected ? await chain.readAssembly(destinationSnapshot) : null;
       const content = linked ? { type: target("gate", "Gate"), json: linked.fields }
@@ -556,6 +572,7 @@ export function createSuiAssemblyContents(options: ContentsOptions) {
         uint(content!.json.type_id, 64, "linked gate type") === BigInt(snapshot.typeId) &&
         optionalId(content!.json.linked_gate_id) === objectId(gate.id, "gate ID");
       if (reciprocal && linked && destinationSnapshot) {
+        destinationOnline = linked.online;
         routeVerified = await hasCurrentGateRoute(snapshot, destinationSnapshot, gate.id, linked.id);
       }
     }
@@ -570,9 +587,39 @@ export function createSuiAssemblyContents(options: ContentsOptions) {
       ...(snapshot.gateDistanceMeters === null ? {} : { distanceMeters: snapshot.gateDistanceMeters }),
       online: !!gate?.online, reciprocal,
       synchronized,
-      routeAvailable: synchronized && !!expected && maximum !== null && snapshot.gateDistanceMeters !== null &&
+      routeAvailable: synchronized && !!gate?.online && destinationOnline && !!expected && maximum !== null && snapshot.gateDistanceMeters !== null &&
         BigInt(snapshot.gateDistanceMeters) <= maximum,
     };
+  }
+
+  async function projectSuiTravelRoutes(snapshots: AssemblySnapshot[], assertCurrent: () => void | Promise<void>): Promise<number[]> {
+    const gates = new Map(snapshots.filter(snapshot => snapshot.kind === "gate")
+      .map(snapshot => [snapshot.itemId, snapshot]));
+    const routes: Array<SuiTravelRouteIdentity & { observedAtMs: number }> = [];
+    if (travelGatePackage) {
+      for (const source of gates.values()) {
+        const destination = source.destinationGateId ? gates.get(source.destinationGateId) : undefined;
+        const sourceRevision = source.chainRelocationRevision ?? 0;
+        const destinationRevision = destination?.chainRelocationRevision ?? 0;
+        if ((!sourceRevision && !destinationRevision) || source.status !== 2 ||
+            (destination && destination.status !== 2) || source.travelRouteSuspended ||
+            destination?.travelRouteSuspended || !source.destinationSolarSystemId || (!source.isCatapult && !destination)) continue;
+        try {
+          const observedAtMs = Date.now();
+          const status = await getGateStatus(source, destination);
+          if (!status.routeAvailable) continue;
+          routes.push({
+            sourceItemID: Number(source.itemId), sourceRevision,
+            destinationItemID: destination ? Number(destination.itemId) : 0, destinationRevision,
+            destinationSystemID: source.destinationSolarSystemId, observedAtMs,
+          });
+        } catch {
+          // Unavailable reads or changed snapshots provide no authorization.
+        }
+      }
+    }
+    await assertCurrent();
+    return replaceConfirmedSuiTravelRoutes(routes);
   }
 
   async function syncGateLinks(snapshots: AssemblySnapshot[]): Promise<void> {
@@ -603,7 +650,7 @@ export function createSuiAssemblyContents(options: ContentsOptions) {
       const other = await readAssemblyMoveObject(client, actual);
       if (normalizeStructTag(other!.type) !== normalizeStructTag(target("gate", "Gate")) || optionalId(other!.json.linked_gate_id) !== gate.id) throw new Error(`Gate ${snapshot.itemId} has an inconsistent on-chain link`);
       const tx = new Transaction();
-      tx.moveCall({ target: target("gate", "unlink_gates_by_admin"), arguments: [tx.object(gate.id), tx.object(actual), tx.object(world.adminAclId)] });
+      tx.moveCall({ target: gateLinkTarget("unlink_gates_by_admin"), arguments: [tx.object(gate.id), tx.object(actual), tx.object(world.adminAclId)] });
       const assertCurrent = () => assertGateCurrent(pairedGates);
       assertCurrent();
       await execute(`gate-unlink:${snapshot.itemId}`, tx, undefined, assertCurrent, snapshot.ownerId);
@@ -622,9 +669,10 @@ export function createSuiAssemblyContents(options: ContentsOptions) {
         processed.add(snapshot.itemId); processed.add(destinationSnapshot.itemId); continue;
       }
       if (!alreadyLinked && (gateLink || destinationLink)) throw new Error(`Gate ${snapshot.itemId} remains linked to an unexpected destination`);
-      const relocated = snapshot.chainRelocationRevision || destinationSnapshot.chainRelocationRevision;
-      const gatePackageId = relocated ? world.relocation?.packageId : world.packageId;
-      if (!gatePackageId) throw new Error("Gate relocation is not configured");
+      const sourceRevision = snapshot.chainRelocationRevision ?? 0;
+      const destinationRevision = destinationSnapshot.chainRelocationRevision ?? 0;
+      const guarded = Boolean(travelGatePackage);
+      if ((sourceRevision || destinationRevision) && !guarded) throw new Error("Gate relocation is not configured");
       const assertCurrent = () => assertGateCurrent([snapshot, destinationSnapshot]);
       await ensureGateRange(snapshot, assertCurrent);
       const sender = alreadyLinked ? serverSigner.toSuiAddress() : (await getCharacter(snapshot.ownerId)).address;
@@ -633,19 +681,21 @@ export function createSuiAssemblyContents(options: ContentsOptions) {
         signer: serverSigner, playerAddress: sender,
         sourceId: gate.id, sourceHash: gate.locationHash,
         targetId: destination.id, targetHash: destination.locationHash,
-        distance: String(snapshot.gateDistanceMeters), deadlineMs: now() + 300_000,
+        distance: String(snapshot.gateDistanceMeters), data: gateDistanceProofData(sourceRevision, destinationRevision),
+        deadlineMs: now() + 300_000,
       });
       const tx = new Transaction();
       const routeObjects = [tx.object(gate.id), tx.object(destination.id), tx.object(world.gateConfigId),
         tx.object(world.serverAddressRegistryId), tx.object(world.adminAclId)];
       const proofArguments = [tx.pure.vector("u8", Array.from(proof)), tx.object("0x6")];
       if (alreadyLinked) {
-        tx.moveCall({ target: `${gatePackageId}::gate::revalidate_link_after_relocation`,
+        tx.moveCall({ target: gateLinkTarget("revalidate_link_after_relocation"),
           arguments: [...routeObjects, ...proofArguments] });
       } else {
+        const revisions = guarded ? [tx.pure.u64(sourceRevision), tx.pure.u64(destinationRevision)] : [];
         await chain.withCaps(tx, snapshot.ownerId, [gate, destination], ([sourceCap, destinationCap]) => {
-          tx.moveCall({ target: `${gatePackageId}::gate::link_gates`,
-            arguments: [...routeObjects, sourceCap, destinationCap, ...proofArguments] });
+          tx.moveCall({ target: gateLinkTarget(guarded ? "link_gates_at_revisions" : "link_gates"),
+            arguments: [...routeObjects, ...revisions, sourceCap, destinationCap, ...proofArguments] });
         });
       }
       assertCurrent();
@@ -655,7 +705,7 @@ export function createSuiAssemblyContents(options: ContentsOptions) {
     }
   }
 
-  return { hasInventoryChanges, getInventoryStatus, syncInventory, getGateStatus, syncGateLinks };
+  return { hasInventoryChanges, getInventoryStatus, syncInventory, getGateStatus, projectSuiTravelRoutes, syncGateLinks };
 }
 
 function optionalU64(value: any, label: string): bigint | null {

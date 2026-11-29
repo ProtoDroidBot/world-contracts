@@ -1,7 +1,7 @@
 import path from "node:path";
 import { parseBuild } from "../../tools/frontier-host/config.mjs";
 
-const ACTIONS = new Set(["up", "sync", "status", "down", "restart"]);
+const ACTIONS = new Set(["up", "sync", "status", "down", "restart", "upgrade-travel"]);
 const VALUE_OPTIONS = {
   build: "Build",
   "source-root": "SourceRoot",
@@ -34,7 +34,7 @@ function optionName(flag: string) {
 function validateEfctlArguments(action: string, args: string[]) {
   for (let index = 0; index < args.length; index++) {
     const flag = args[index];
-    if (action !== "sync" && flag === "--debug") continue;
+    if (!["sync", "upgrade-travel"].includes(action) && flag === "--debug") continue;
     if (["up", "restart"].includes(action) &&
       /^(?:--with-(?:frontend|graphql))(?:=(?:true|false))?$/.test(flag)) continue;
     if (action === "status" && (flag === "--rpc-url" || flag.startsWith("--rpc-url="))) {
@@ -51,7 +51,7 @@ function validateEfctlArguments(action: string, args: string[]) {
 /** Translate all world entry points into the same guarded PowerShell workflow. */
 export function planWorldCommand(argv: string[], repoRoot: string) {
   const [action, ...options] = argv;
-  if (!ACTIONS.has(action)) throw new Error("world requires up, sync, status, down or restart");
+  if (!ACTIONS.has(action)) throw new Error("world requires up, sync, status, down, restart or upgrade-travel");
   const selected = new Set<string>();
   const translated: string[] = [];
   const efctl: string[] = [];
@@ -79,6 +79,7 @@ export function planWorldCommand(argv: string[], repoRoot: string) {
     translated.push(`-${VALUE_OPTIONS[name]}`, value);
   }
   build = parseBuild(build);
+  if (action === "upgrade-travel" && build !== "3712181") throw new Error("upgrade-travel requires build 3712181");
   validateEfctlArguments(action, efctl);
   return {
     action,

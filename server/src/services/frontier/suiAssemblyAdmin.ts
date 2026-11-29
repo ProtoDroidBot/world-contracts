@@ -24,9 +24,9 @@ function sameID(left: any, right: any) {
 function fingerprint(assembly: any) {
   if (!assembly) return "missing";
   const { itemId, typeId, ownerId, kind, status, solarSystemId, position, networkNodeId,
-    destinationGateId, destinationSolarSystemId, isCatapult, fuel } = assembly;
+    networkBindingRevision, destinationGateId, destinationSolarSystemId, isCatapult, fuel } = assembly;
   return JSON.stringify({ itemId, typeId, ownerId, kind, status, solarSystemId, position, networkNodeId,
-    destinationGateId, destinationSolarSystemId, isCatapult, fuel });
+    networkBindingRevision, destinationGateId, destinationSolarSystemId, isCatapult, fuel });
 }
 export async function verifySponsoredAssemblySignature(bytes: string, signature: string, walletAddress: string) {
   if (typeof signature !== "string" || signature.length > 16384) return false;
@@ -42,6 +42,7 @@ export function createSponsoredAssemblyAdmin(options: {
   getContext: () => any;
   getSnapshot: () => any;
   validateAccess: (request: any, assembly: any) => void;
+  hasOtherPrepared?: () => boolean;
   now?: () => number;
   verifySignature?: typeof verifySponsoredAssemblySignature;
 }) {
@@ -84,7 +85,7 @@ export function createSponsoredAssemblyAdmin(options: {
     prepare(request: any) {
       return options.runExclusive(async () => {
         const context = await contextForRequest(request);
-        if (context.executor.hasPending()) fail("SPONSOR_BUSY");
+        if (context.executor.hasPending() || options.hasOtherPrepared?.()) fail("SPONSOR_BUSY");
         if (hasPrepared()) {
           if (prepared.characterID !== request.characterID || prepared.walletAddress !== request.walletAddress ||
               prepared.assemblyID !== request.assemblyID || prepared.action !== request.action) fail("SPONSOR_BUSY");

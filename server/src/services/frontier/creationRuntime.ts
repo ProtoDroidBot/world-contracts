@@ -7,6 +7,7 @@ const {
   usesStructuredCreationLayout,
 } = require("./creationCompatibility");
 const { getRemoteRepair3712181Data } = require("./remoteRepair3712181Static");
+const { isLegacyShipCreationFitting } = require("./reflexCreationCandidate");
 
 const log = require(path.join(__dirname, "../../utils/logger"));
 
@@ -15,6 +16,7 @@ const {
   SHIP_CATEGORY_ID,
   findItemById,
   grantItemsToCharacterLocation,
+  isPackagedCreationShipyardHull,
   listContainerItems,
   moveItemToLocation,
   moveItemsToLocationsAndUpdateItem,
@@ -28,7 +30,8 @@ const {
 } = require(path.join(__dirname, "../character/characterState"));
 const {
   getCreationModule,
-  getCreationTemplate,
+  getCreationModuleForTemplate,
+  getCreationTemplateForItem,
 } = require(path.join(__dirname, "./creationStaticData"));
 const {
   isInteriorCreationModule,
@@ -672,7 +675,10 @@ function ensureCreationState(item, characterID) {
   ) {
     return { success: false as const, errorMsg: "CREATION_ITEM_NOT_OWNED" };
   }
-  const template = getCreationTemplate(canonicalItem && canonicalItem.typeID);
+  if (isPackagedCreationShipyardHull(canonicalItem)) {
+    return { success: false as const, errorMsg: "CREATION_SHIP_NOT_ASSEMBLED" };
+  }
+  const template = getCreationTemplateForItem(canonicalItem);
   if (!template) {
     return { success: false as const, errorMsg: "CREATION_TEMPLATE_NOT_FOUND" };
   }
@@ -704,6 +710,11 @@ function ensureCreationState(item, characterID) {
         moduleFittingChanges: reconciliation.data.changes,
       },
     };
+  }
+
+  // Activation supplies the stock inventory and committed layout together.
+  if (isLegacyShipCreationFitting(canonicalItem)) {
+    return { success: false as const, errorMsg: "CREATION_STATE_UNAVAILABLE" };
   }
 
   const plan = buildCreationSeedPlan(template);
@@ -1166,7 +1177,7 @@ function stageCreationChanges(state, template, creationID, characterID, changes,
   ].map((id) => toInt(id, 0)).filter(Boolean));
   const resolveModule = typeof options.getModule === "function"
     ? options.getModule
-    : getCreationModule;
+    : (typeID: number) => getCreationModuleForTemplate(typeID, template?.typeID ?? template?._key);
   const structuredLayout = usesStructuredCreationLayout();
 
   for (const rawChange of changes) {
@@ -1955,6 +1966,26 @@ function commitCreationDraft(item, characterID, rawChanges, session) {
     return { success: false as const, diagnostics: [staged.diagnostic] };
   }
 
+  if (isLegacyShipCreationFitting(ensured.data.item)) {
+    const shipID = Number(item.itemID);
+    const dockID = require("../structure/structureLocation").getDockedLocationID(session);
+    const available = (locationID, flagID) => (
+      (locationID === shipID && flagID === ITEM_FLAGS.CARGO_HOLD) ||
+      (dockID > 0 && dockID === Number(ensured.data.item.locationID) &&
+        locationID === dockID && flagID === ITEM_FLAGS.HANGAR)
+    );
+    const inaccessible = staged.inventoryActions.find(action => action.fitToCreation
+      ? !available(action.item.locationID, action.item.flagID) &&
+        !(action.item.locationID === shipID && action.item.flagID === CREATION_FITTING_FLAG_ID &&
+          ensured.data.state.modules.some(module => module.itemID === action.item.itemID))
+      : !available(action.locationID, action.flagID));
+    if (inaccessible) {
+      return { success: false as const, diagnostics: [buildDiagnostic("item_unavailable", {
+        itemID: inaccessible.item.itemID,
+      }, { reason: "LEGACY_SHIP_FITTING_INVENTORY_NOT_ACCESSIBLE" })] };
+    }
+  }
+
   const layoutDiagnostics = validateCreationLayout(
     staged.state,
     ensured.data.template,
@@ -2462,6 +2493,7 @@ module.exports = {
   readCreationState,
   remapCreationStateItemIDs,
   subscribeCreationStateChanges,
+  syncInventoryChangesForSession,
   setCreationModuleOnlineState,
   setCreationPowerState,
   stageCreationChanges,

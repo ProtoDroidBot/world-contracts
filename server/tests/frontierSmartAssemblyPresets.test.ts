@@ -14,6 +14,9 @@ const { unwrapMarshalValue } = require("../src/services/_shared/serviceHelpers")
 const { registerSuiAssemblyStateRunner } = require("../src/services/frontier/suiAssemblyState");
 const space = require("../src/space/runtime");
 
+// The pre-mesh Mini Printer saved the LF-normalized SHA-256 of the whole catalog.
+const LEGACY_MINI_PRINTER_FINGERPRINT = "2e647f4d6c0538360ea9d9d22f681fde30e6f22d1487b5fc74b17bbe2d8d1cca";
+
 test("assembly presets are scoped, persistent and apply once through the atomic fitting path", async t => {
   const ownerID = 140971827, systemID = 30000004, shipID = 299971827;
   const firstAssemblyID = shipID + 1, secondAssemblyID = shipID + 2, sourceID = shipID + 3;
@@ -53,13 +56,18 @@ test("assembly presets are scoped, persistent and apply once through the atomic 
   const legacyShip = createCreationPreset(ownerID, {
     name: "Legacy ship", creationTypeID: 97520, composition: { interiorModules: [], hardpoints: [] },
   }).data;
-  const placement = { partID: 0, position: { x: -3, y: 0, z: 0 }, rotation };
+  const placement = { partID: 0, position: { x: -3, y: 2, z: 0 }, rotation };
   assert.deepEqual(await call("commit_management_draft", [firstAssemblyID,
     [{ op: "add", itemID: sourceID, typeID: 95302, ...placement }], 0]), []);
   const saved = await call("save_assembly_preset", [firstAssemblyID, "Printer fit", "Built on the first printer"]);
   assert.equal(saved.success, true);
   assert.deepEqual(saved.data.summary, { moduleCount: 1, cellCount: 9, sdeCompatible: true, schemaCompatible: true });
   const presetID = saved.data.presetID;
+  const presetPath = `/owners/${ownerID}/presets/${presetID}`;
+  const savedRecord = getCreationPreset(ownerID, presetID, assemblyScope);
+  assert.equal(db.write("creationPresets", presetPath, {
+    ...savedRecord, sdeFingerprint: LEGACY_MINI_PRINTER_FINGERPRINT,
+  }).success, true);
   const empty = await call("save_assembly_preset", [secondAssemblyID, "Empty printer"]);
   const emptyID = empty.data.presetID;
 
@@ -72,12 +80,14 @@ test("assembly presets are scoped, persistent and apply once through the atomic 
   assert.equal(db.flushTablesSync(["creationPresets"]).success, true);
   db._closeSqliteForTests();
   sqliteStore.init(db._sqliteDbPath);
-  assert.deepEqual(sqliteStore.loadTableObject("creationPresets").owners[String(ownerID)].presets[presetID].composition,
-    saved.data.composition);
+  const diskPreset = sqliteStore.loadTableObject("creationPresets").owners[String(ownerID)].presets[presetID];
+  assert.equal(diskPreset.sdeFingerprint, LEGACY_MINI_PRINTER_FINGERPRINT);
+  assert.deepEqual(diskPreset.composition, saved.data.composition);
   const listed = await call("list_assembly_presets", [secondAssemblyID]);
   assert.deepEqual(new Set(listed.data.presets.map(preset => preset.presetID)), new Set([presetID, emptyID]));
+  assert.equal(listed.data.presets.find(preset => preset.presetID === presetID).summary.sdeCompatible, true);
   assert.deepEqual(getCreationPreset(ownerID, presetID, assemblyScope).composition, {
-    interiorModules: [{ nodeID: "m1", typeID: 95302, partID: 0, x: -3, y: 0, z: 0,
+    interiorModules: [{ nodeID: "m1", typeID: 95302, partID: 0, x: -3, y: 2, z: 0,
       rotationX: 0, rotationY: 0, rotationZ: 0 }], hardpoints: [],
   });
 
@@ -85,7 +95,6 @@ test("assembly presets are scoped, persistent and apply once through the atomic 
   const preview = async () => call("preview_assembly_preset", [secondAssemblyID, presetID]);
   const apply = async token => call("apply_assembly_preset", [secondAssemblyID, presetID, token]);
   const persisted = getCreationPreset(ownerID, presetID, assemblyScope);
-  const presetPath = `/owners/${ownerID}/presets/${presetID}`;
   assert.equal(db.write("creationPresets", presetPath, { ...persisted, sdeFingerprint: "0".repeat(64) }).success, true);
   assert.equal(reason(await preview()), "PRESET_SDE_STALE");
   assert.equal(db.write("creationPresets", presetPath, persisted).success, true);
@@ -127,6 +136,9 @@ test("assembly presets are scoped, persistent and apply once through the atomic 
   assert.equal(applied.data.revision, 1);
   assert.equal(inventory.findItemById(candidateID).locationID, secondAssemblyID);
   assert.equal(inventory.findItemById(candidateID).flagID, inventory.ITEM_FLAGS.CREATION_FITTING);
+  const appliedSnapshot = await call("get_creation", [secondAssemblyID]);
+  assert.equal(appliedSnapshot.interior_placements[candidateID].part_id, placement.partID);
+  assert.deepEqual(appliedSnapshot.interior_placements[candidateID].position, placement.position);
   assert.equal(reason(await apply(finalPreview.data.previewToken)), "PRESET_PREVIEW_TOKEN_INVALID");
   assert.deepEqual(inventory.findItemById(secondAssemblyID).spaceState.position, transform.position);
   assert.deepEqual(JSON.parse(inventory.findItemById(secondAssemblyID).customInfo).evejsSuiAssembly,

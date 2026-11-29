@@ -172,7 +172,8 @@ function notifyRelocation(scene, itemID, systemID) {
 
 function findRelocationBlocker(assembly) {
   const { item, definition } = assembly;
-  if (deployment.hasAssemblyOccupants(item, { preserveProduction: true }) ||
+  if (require("./storageNetworkBindingRuntime").isStorageNetworkBindingFenced(item.itemID) ||
+      deployment.hasAssemblyOccupants(item, { preserveProduction: true }) ||
       deployment.hasPendingAssemblyStateTransition(item.itemID) ||
       (definition.createOnChain && require("./suiAssemblyState").readSuiAssemblyStatusIntent(item)) ||
       require("./assemblyCrossOwnerInventoryRuntime").hasPendingCrossOwnerAssemblyCustody(item.itemID) ||
@@ -225,7 +226,7 @@ function applyRelocation(session, itemID, rawRevision, action: "unanchor" | "mov
   if (blocker) return fail(blocker);
 
   const sui = definition.createOnChain ? require("./suiAssemblySync") : null;
-  const deploymentKey = sui?.getSuiAssemblyRelocationDeploymentKey();
+  const deploymentKey = sui?.getSuiAssemblyRelocationDeploymentKey(item.typeID);
   if (sui && (!deploymentKey || (relocation.chainDeploymentKey && relocation.chainDeploymentKey !== deploymentKey))) {
     return fail("ASSEMBLY_RELOCATION_CHAIN_UNAVAILABLE");
   }
