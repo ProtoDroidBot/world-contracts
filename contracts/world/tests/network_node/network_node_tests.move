@@ -163,6 +163,46 @@ fun do_deposit_fuel(
     };
 }
 
+#[test]
+#[expected_failure(abort_code = network_node::ERetirementFuelNotEmpty)]
+fun relocation_retirement_preserves_unburned_node_fuel() {
+    let mut ts = ts::begin(governor());
+    setup(&mut ts);
+    let owner = create_character(&mut ts, user_a(), 1234);
+    let node_id = create_network_node(&mut ts, NWN_ITEM_ID, FUEL_BURN_RATE_IN_MS, owner);
+    let clock = clock::create_for_testing(ts.ctx());
+    do_deposit_fuel(&mut ts, node_id, 10, &clock, user_a(), owner);
+    clock.destroy_for_testing();
+    ts.next_tx(admin());
+    let acl = ts.take_shared<AdminACL>();
+    let mut registry = ts.take_shared<location::LocationRegistry>();
+    let mut node = ts.take_shared_by_id<NetworkNode>(node_id);
+    node.release_for_relocation(&mut registry, &acl, 0, 1, vector[], ts.ctx());
+    node.retire_released(&mut registry, &acl, 1, ts.ctx());
+    ts::return_shared(acl);
+    ts::return_shared(registry);
+    ts.end();
+}
+
+#[test]
+#[expected_failure(abort_code = network_node::EAssembliesConnected)]
+fun relocation_retirement_refuses_a_node_with_live_dependents() {
+    let mut ts = ts::begin(governor());
+    setup(&mut ts);
+    let owner = create_character(&mut ts, user_a(), 1234);
+    let node_id = create_network_node(&mut ts, NWN_ITEM_ID, FUEL_BURN_RATE_IN_MS, owner);
+    let (dependent, _) = create_assembly(&mut ts, node_id, ITEM_ID_1);
+    ts.next_tx(admin());
+    let acl = ts.take_shared<AdminACL>();
+    let mut registry = ts.take_shared<location::LocationRegistry>();
+    let mut node = ts.take_shared_by_id<NetworkNode>(node_id);
+    node.release_for_relocation(&mut registry, &acl, 0, 1, vector[dependent], ts.ctx());
+    node.retire_released(&mut registry, &acl, 1, ts.ctx());
+    ts::return_shared(acl);
+    ts::return_shared(registry);
+    ts.end();
+}
+
 fun online_assembly(
     ts: &mut ts::Scenario,
     assembly_id: ID,

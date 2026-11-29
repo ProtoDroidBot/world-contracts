@@ -76,6 +76,15 @@ public(package) fun destroy_released(assembly_status: AssemblyStatus) {
     assert!(status == Status::NULL, EAssemblyInvalidStatus);
 }
 
+public(package) fun retire_released(
+    assembly_status: AssemblyStatus,
+    assembly_id: ID,
+    assembly_key: TenantItemId,
+) {
+    destroy_released(assembly_status);
+    emit_status_changed(Status::NULL, Action::UNANCHORED, assembly_id, assembly_key);
+}
+
 /// Anchors an assembly and returns an instance of the status
 public(package) fun anchor(assembly_id: ID, assembly_key: TenantItemId): AssemblyStatus {
     let assembly_status = AssemblyStatus {

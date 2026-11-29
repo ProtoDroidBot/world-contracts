@@ -176,8 +176,13 @@ async function main(mode: string) {
         const packageId = address(id, "recorded Catapult package");
         if (packageId !== latestCatapult.packageId) await readPackage(packageId, catapultOriginal);
     }
+    const retirementKinds = ["assembly", "storage_unit", "turret", "gate", "network_node"];
+    const retirementReady = (live: LivePackage) => hasFunction(live, "location", "retired_relocation_revision") &&
+        retirementKinds.every(kind => hasFunction(live, kind, "retire_released") &&
+            (kind === "network_node" || hasFunction(live, kind, "retire_released_with_node")));
     const worldReady = (live: LivePackage) => hasFunction(live, "gate", "release_for_travel_relocation") &&
-        hasFunction(live, "gate", "anchor_after_travel_relocation") && hasFunction(live, "gate", "jump_with_permit_at_revisions");
+        hasFunction(live, "gate", "anchor_after_travel_relocation") && hasFunction(live, "gate", "jump_with_permit_at_revisions") &&
+        retirementReady(live);
     const catapultReady = () => hasFunction(latestCatapult.live, "catapult", "jump_at_travel_revisions") &&
         latestCatapult.live.linkage.some(link => normalizeSuiAddress(link.originalId ?? "0x0") === worldOriginal &&
             normalizeSuiAddress(link.upgradedId ?? "0x0") === world.packageId);

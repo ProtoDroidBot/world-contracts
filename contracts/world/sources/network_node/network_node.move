@@ -51,6 +51,8 @@ const EMetadataNotSet: vector<u8> = b"Metadata not set on assembly";
 const EActiveEnergySource: vector<u8> = b"Network Node still burns fuel or has active power";
 #[error(code = 12)]
 const ERelocationDependenciesChanged: vector<u8> = b"Network Node dependencies changed during relocation";
+#[error(code = 13)]
+const ERetirementFuelNotEmpty: vector<u8> = b"Released Network Node still contains fuel";
 #[error(code = 70)]
 const EOrphanedNodeMismatch: vector<u8> = b"Orphan receipt does not belong to this Network Node";
 
@@ -467,6 +469,34 @@ public fun connect_assemblies(
     }
 }
 
+/// Permanently retires an already released node after all custody and bindings are cleared.
+public fun retire_released(
+    nwn: NetworkNode,
+    registry: &mut LocationRegistry,
+    admin_acl: &AdminACL,
+    expected_revision: u64,
+    ctx: &TxContext,
+) {
+    admin_acl.verify_sponsor(ctx);
+    assert!(nwn.connected_assembly_ids.is_empty(), EAssembliesConnected);
+    assert!(nwn.fuel.quantity() == 0, ERetirementFuelNotEmpty);
+    assert!(!nwn.fuel.is_burning() && nwn.energy_source.current_energy_production() == 0 &&
+        nwn.energy_source.total_reserved_energy() == 0, EActiveEnergySource);
+    let NetworkNode { mut id, key, status, location, fuel, energy_source, metadata, connected_assembly_ids, .. } = nwn;
+    let nwn_id = object::uid_to_inner(&id);
+    location::retire_released(&mut id, &location, registry, expected_revision);
+    status.retire_released(nwn_id, key);
+    location.remove();
+    fuel::delete(fuel, nwn_id, key);
+    energy::delete(energy_source);
+    connected_assembly_ids.destroy_empty();
+    metadata.do!(|metadata| metadata.delete());
+    if (df::exists_(&id, BindingOwnerKey {})) {
+        df::remove<BindingOwnerKey, ID>(&mut id, BindingOwnerKey {});
+    };
+    id.delete();
+}
+
 /// Starts retirement and returns a receipt scoped to this Network Node.
 /// Process each connected assembly with its offline orphan handler before destroying the node.
 public fun unanchor(
@@ -636,6 +666,16 @@ public(package) fun disconnect_assembly(nwn: &mut NetworkNode, assembly_id: ID) 
     nwn.status.assert_anchored();
     let found = remove_id_from_assembly_ids(&mut nwn.connected_assembly_ids, assembly_id);
     assert!(found, EAssemblyNotConnected);
+}
+
+/// A confirmed released child has relinquished its draw already. Its terminal
+/// transaction can remove the binding even if the parent is also released.
+public(package) fun disconnect_retiring_assembly(nwn: &mut NetworkNode, assembly_id: ID) {
+    if (!nwn.status.is_anchored()) {
+        assert!(!nwn.fuel.is_burning() && nwn.energy_source.current_energy_production() == 0 &&
+            nwn.energy_source.total_reserved_energy() == 0, EActiveEnergySource);
+    };
+    assert!(remove_id_from_assembly_ids(&mut nwn.connected_assembly_ids, assembly_id), EAssemblyNotConnected);
 }
 
 // === Private Functions ===

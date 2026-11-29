@@ -39,6 +39,8 @@ const ERelocationRevision: vector<u8> = b"Assembly relocation revision changed";
 const ERelocationPhase: vector<u8> = b"Assembly relocation phase changed";
 #[error(code = 13)]
 const EInvalidProofData: vector<u8> = b"Distance proof does not match the current route revisions";
+#[error(code = 14)]
+const ERelocationAlreadyRetired: vector<u8> = b"Released assembly already has a retirement record";
 
 // === Structs ===
 
@@ -108,6 +110,11 @@ public struct RelocationChangedEvent has copy, drop {
     revision: u64,
     released: bool,
     location_hash: vector<u8>,
+}
+
+public struct ReleasedAssemblyRetiredEvent has copy, drop {
+    assembly_id: ID,
+    revision: u64,
 }
 
 public struct LocationRevealedEvent has copy, drop {
@@ -416,10 +423,7 @@ public(package) fun release_for_relocation_with_key<K: copy + drop + store>(
 ) {
     assert_relocation(id, key, false, expected_revision, revision);
     let assembly_id = object::uid_to_inner(id);
-    let mut transit_preimage = b"evejs:assembly-transit:v1";
-    transit_preimage.append(bcs::to_bytes(&assembly_id));
-    transit_preimage.append(bcs::to_bytes(&revision));
-    location.location_hash = std_hash::sha2_256(transit_preimage);
+    location.location_hash = transit_hash(assembly_id, revision);
     if (registry.locations.contains(assembly_id)) {
         registry.locations.remove(assembly_id);
     };
@@ -449,6 +453,61 @@ public(package) fun anchor_after_relocation_with_key<K: copy + drop + store>(
     assert!(location_hash != location.location_hash, EInvalidLocationHash);
     location.location_hash = location_hash;
     record_relocation(id, location, key, revision, false);
+}
+
+public fun retired_relocation_revision(registry: &LocationRegistry, assembly_id: ID): Option<u64> {
+    let marker = retirement_key(assembly_id);
+    if (df::exists_(&registry.id, marker)) {
+        option::some(*df::borrow<vector<u8>, u64>(&registry.id, marker))
+    } else {
+        option::none()
+    }
+}
+
+public(package) fun retire_released(
+    id: &mut UID,
+    location: &Location,
+    registry: &mut LocationRegistry,
+    expected_revision: u64,
+) {
+    retire_released_with_key(id, location, registry, RelocationKey {}, expected_revision);
+}
+
+public(package) fun retire_released_with_key<K: copy + drop + store>(
+    id: &mut UID,
+    location: &Location,
+    registry: &mut LocationRegistry,
+    key: K,
+    expected_revision: u64,
+) {
+    assert!(df::exists_(id, key), ERelocationPhase);
+    let state = df::borrow<K, RelocationState>(id, key);
+    assert!(state.released, ERelocationPhase);
+    assert!(state.revision == expected_revision, ERelocationRevision);
+    let assembly_id = object::uid_to_inner(id);
+    assert!(location.location_hash == transit_hash(assembly_id, expected_revision), EInvalidLocationHash);
+
+    let marker = retirement_key(assembly_id);
+    assert!(!df::exists_(&registry.id, marker), ERelocationAlreadyRetired);
+    if (registry.locations.contains(assembly_id)) {
+        registry.locations.remove(assembly_id);
+    };
+    df::remove<K, RelocationState>(id, key);
+    df::add(&mut registry.id, marker, expected_revision);
+    event::emit(ReleasedAssemblyRetiredEvent { assembly_id, revision: expected_revision });
+}
+
+fun transit_hash(assembly_id: ID, revision: u64): vector<u8> {
+    let mut preimage = b"evejs:assembly-transit:v1";
+    preimage.append(bcs::to_bytes(&assembly_id));
+    preimage.append(bcs::to_bytes(&revision));
+    std_hash::sha2_256(preimage)
+}
+
+fun retirement_key(assembly_id: ID): vector<u8> {
+    let mut key = b"evejs:assembly-retirement:v1";
+    key.append(bcs::to_bytes(&assembly_id));
+    key
 }
 
 public(package) fun remove_relocation(id: &mut UID) {

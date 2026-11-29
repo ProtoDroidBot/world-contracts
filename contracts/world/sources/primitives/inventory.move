@@ -503,6 +503,10 @@ public fun used_capacity(inventory: &Inventory): u64 {
     inventory.used_capacity
 }
 
+public(package) fun is_empty(inventory: &Inventory): bool {
+    inventory.items.is_empty() && inventory.used_capacity == 0
+}
+
 #[test_only]
 public fun item_quantity(inventory: &Inventory, type_id: u64): u32 {
     inventory.items[&type_id].quantity

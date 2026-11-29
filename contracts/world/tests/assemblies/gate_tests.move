@@ -353,6 +353,33 @@ fun link_power_fixture_travel_route(ts: &mut ts::Scenario, fixture: &PowerBindin
     route_hash
 }
 
+#[test]
+fun relocation_retirement_unlinks_the_exact_partner_and_preserves_its_binding() {
+    let mut ts = ts::begin(governor());
+    let fixture = setup_power_binding(&mut ts);
+    link_power_fixture_travel_route(&mut ts, &fixture);
+    ts.next_tx(admin());
+    let acl = ts.take_shared<AdminACL>();
+    let mut registry = ts.take_shared<LocationRegistry>();
+    let mut gate = ts.take_shared_by_id<Gate>(fixture.gate);
+    let mut partner = ts.take_shared_by_id<Gate>(fixture.travel_partner);
+    let mut node = ts.take_shared_by_id<NetworkNode>(fixture.source);
+    gate.release_for_travel_relocation(&mut registry, &acl, 0, 1, ts.ctx());
+    gate.unlink_gates_by_admin(&mut partner, &acl, ts.ctx());
+    gate.retire_released_with_node(&mut node, &mut registry, &acl, 1, ts.ctx());
+    assert!(partner.linked_gate_id().is_none());
+    assert_eq!(node.connected_assemblies(), vector[fixture.travel_partner]);
+    assert_eq!(registry.retired_relocation_revision(fixture.gate), option::some(1));
+    assert!(registry.retired_relocation_revision(fixture.travel_partner).is_none());
+    ts::return_shared(acl);
+    ts::return_shared(partner);
+    ts::return_shared(registry);
+    ts::return_shared(node);
+    let effects = ts.next_tx(admin());
+    assert!(effects.deleted().contains(&fixture.gate) && !effects.deleted().contains(&fixture.travel_partner));
+    ts.end();
+}
+
 fun make_power_binding_terms(
     ts: &mut ts::Scenario, fixture: &PowerBindingFixture, operation: vector<u8>, from: Option<ID>, to: Option<ID>,
 ): NetworkBindingChange {

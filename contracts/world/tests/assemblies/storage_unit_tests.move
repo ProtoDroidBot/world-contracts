@@ -9,6 +9,7 @@ use world::{
     fuel::FuelConfig,
     in_game_id,
     inventory::Item,
+    location::{Self, LocationRegistry},
     network_node::{Self, NetworkNode},
     object_registry::ObjectRegistry,
     storage_unit::{Self, StorageUnit},
@@ -942,6 +943,90 @@ fun test_unachor_storage_unit() {
     };
 
     ts::end(ts);
+}
+
+#[test]
+fun relocation_retirement_records_both_released_objects_and_clears_the_binding() {
+    let mut ts = ts::begin(governor());
+    setup_nwn(&mut ts);
+    let owner = create_character(&mut ts, user_a(), CHARACTER_A_ITEM_ID);
+    let (storage_id, node_id) = create_storage_unit(&mut ts, owner, LOCATION_A_HASH, STORAGE_A_ITEM_ID, STORAGE_A_TYPE_ID);
+
+    ts.next_tx(admin());
+    let acl = ts.take_shared<AdminACL>();
+    let mut registry = ts.take_shared<LocationRegistry>();
+    let mut storage = ts.take_shared_by_id<StorageUnit>(storage_id);
+    let mut node = ts.take_shared_by_id<NetworkNode>(node_id);
+    storage.release_for_relocation(&mut registry, &acl, 0, 1, ts.ctx());
+    node.release_for_relocation(&mut registry, &acl, 0, 1, vector[storage_id], ts.ctx());
+    storage.retire_released_with_node(&mut node, &mut registry, &acl, 1, ts.ctx());
+    assert!(node.connected_assemblies().is_empty());
+    node.retire_released(&mut registry, &acl, 1, ts.ctx());
+    assert_eq!(registry.retired_relocation_revision(storage_id), option::some(1));
+    assert_eq!(registry.retired_relocation_revision(node_id), option::some(1));
+    assert!(registry.get_location(storage_id).is_none() && registry.get_location(node_id).is_none());
+    ts::return_shared(registry);
+    ts::return_shared(acl);
+    let effects = ts.next_tx(admin());
+    assert!(effects.deleted().contains(&storage_id) && effects.deleted().contains(&node_id));
+    ts.end();
+}
+
+#[test]
+#[expected_failure(abort_code = location::ERelocationRevision)]
+fun relocation_retirement_requires_the_exact_release_revision() {
+    let mut ts = ts::begin(governor());
+    setup_nwn(&mut ts);
+    let owner = create_character(&mut ts, user_a(), CHARACTER_A_ITEM_ID);
+    let (storage_id, node_id) = create_storage_unit(&mut ts, owner, LOCATION_A_HASH, STORAGE_A_ITEM_ID, STORAGE_A_TYPE_ID);
+    ts.next_tx(admin());
+    let acl = ts.take_shared<AdminACL>();
+    let mut registry = ts.take_shared<LocationRegistry>();
+    let mut storage = ts.take_shared_by_id<StorageUnit>(storage_id);
+    let mut node = ts.take_shared_by_id<NetworkNode>(node_id);
+    storage.release_for_relocation(&mut registry, &acl, 0, 1, ts.ctx());
+    storage.retire_released_with_node(&mut node, &mut registry, &acl, 0, ts.ctx());
+    ts::return_shared(node);
+    ts::return_shared(registry);
+    ts::return_shared(acl);
+    ts.end();
+}
+
+#[test]
+#[expected_failure(abort_code = storage_unit::ERetirementInventoryNotEmpty)]
+fun relocation_retirement_refuses_to_burn_native_storage() {
+    let mut ts = ts::begin(governor());
+    setup_nwn(&mut ts);
+    let owner = create_character(&mut ts, user_a(), CHARACTER_A_ITEM_ID);
+    let (storage_id, node_id) = create_storage_unit(&mut ts, owner, LOCATION_A_HASH, STORAGE_A_ITEM_ID, STORAGE_A_TYPE_ID);
+    online_storage_unit(&mut ts, user_a(), owner, storage_id, node_id);
+    mint_ammo<StorageUnit>(&mut ts, storage_id, owner, user_a());
+
+    ts.next_tx(user_a());
+    let mut char = ts.take_shared_by_id<Character>(owner);
+    let mut storage = ts.take_shared_by_id<StorageUnit>(storage_id);
+    let mut node = ts.take_shared_by_id<NetworkNode>(node_id);
+    let energy = ts.take_shared<EnergyConfig>();
+    let ticket = ts::receiving_ticket_by_id<OwnerCap<StorageUnit>>(storage.owner_cap_id());
+    let (cap, receipt) = char.borrow_owner_cap(ticket, ts.ctx());
+    storage.offline(&mut node, &energy, &cap);
+    char.return_owner_cap(cap, receipt);
+    ts::return_shared(char);
+    ts::return_shared(energy);
+    ts::return_shared(storage);
+    ts::return_shared(node);
+
+    ts.next_tx(admin());
+    let acl = ts.take_shared<AdminACL>();
+    let mut registry = ts.take_shared<LocationRegistry>();
+    let mut storage = ts.take_shared_by_id<StorageUnit>(storage_id);
+    let mut node = ts.take_shared_by_id<NetworkNode>(node_id);
+    storage.release_for_relocation(&mut registry, &acl, 0, 1, ts.ctx());
+    storage.retire_released_with_node(&mut node, &mut registry, &acl, 1, ts.ctx());
+    ts::return_shared(node);
+    ts::return_shared(registry);
+    ts::return_shared(acl);
+    ts.end();
 }
 
 #[test]

@@ -805,6 +805,45 @@ public fun update_energy_source(
     abort ETurretBindingApprovalRequired
 }
 
+public fun retire_released(
+    turret: Turret,
+    registry: &mut LocationRegistry,
+    admin_acl: &AdminACL,
+    expected_revision: u64,
+    ctx: &TxContext,
+) {
+    admin_acl.verify_sponsor(ctx);
+    assert!(turret.energy_source_id.is_none(), ETurretHasEnergySource);
+    retire_released_turret(turret, registry, expected_revision);
+}
+
+public fun retire_released_with_node(
+    turret: Turret,
+    network_node: &mut NetworkNode,
+    registry: &mut LocationRegistry,
+    admin_acl: &AdminACL,
+    expected_revision: u64,
+    ctx: &TxContext,
+) {
+    admin_acl.verify_sponsor(ctx);
+    assert!(turret.energy_source_id.contains(&object::id(network_node)), ENetworkNodeMismatch);
+    network_node.disconnect_retiring_assembly(object::id(&turret));
+    retire_released_turret(turret, registry, expected_revision);
+}
+
+fun retire_released_turret(turret: Turret, registry: &mut LocationRegistry, expected_revision: u64) {
+    assert!(turret.extension.is_none(), EExtensionConfigured);
+    let Turret { mut id, key, status, location, metadata, .. } = turret;
+    let turret_id = object::uid_to_inner(&id);
+    location::retire_released(&mut id, &location, registry, expected_revision);
+    status.retire_released(turret_id, key);
+    location.remove();
+    extension_freeze::remove_frozen_marker_if_present(&mut id);
+    metadata.do!(|metadata| metadata.delete());
+    storage_unit::remove_network_binding_state(&mut id, NetworkBindingKey {});
+    id.delete();
+}
+
 public fun unanchor(
     turret: Turret,
     network_node: &mut NetworkNode,

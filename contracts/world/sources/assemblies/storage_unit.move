@@ -104,6 +104,8 @@ const MAX_NETWORK_BINDING_GRANT_MS: u64 = 600_000;
 #[error(code = 70)]
 const EStorageUnitBindingApprovalRequired: vector<u8> =
     b"Storage Unit binding change requires Network Node owner approval";
+#[error(code = 71)]
+const ERetirementInventoryNotEmpty: vector<u8> = b"Released storage still contains inventory";
 
 // Future thought: Can we make the behaviour attached dynamically using dof
 // === Structs ===
@@ -1142,6 +1144,51 @@ public fun offline_orphaned_storage_unit(
 
 // On unanchor the storage unit is scooped back into inventory in game
 // So we burn the items and delete the object
+/// Permanently retires a released, detached Storage Unit with no native inventory custody.
+public fun retire_released(
+    storage_unit: StorageUnit,
+    registry: &mut LocationRegistry,
+    admin_acl: &AdminACL,
+    expected_revision: u64,
+    ctx: &TxContext,
+) {
+    admin_acl.verify_sponsor(ctx);
+    assert!(storage_unit.energy_source_id.is_none(), ENetworkNodeMismatch);
+    retire_released_storage(storage_unit, registry, expected_revision);
+}
+
+public fun retire_released_with_node(
+    storage_unit: StorageUnit,
+    network_node: &mut NetworkNode,
+    registry: &mut LocationRegistry,
+    admin_acl: &AdminACL,
+    expected_revision: u64,
+    ctx: &TxContext,
+) {
+    admin_acl.verify_sponsor(ctx);
+    assert!(storage_unit.energy_source_id.contains(&object::id(network_node)), ENetworkNodeMismatch);
+    network_node.disconnect_retiring_assembly(object::id(&storage_unit));
+    retire_released_storage(storage_unit, registry, expected_revision);
+}
+
+fun retire_released_storage(storage_unit: StorageUnit, registry: &mut LocationRegistry, expected_revision: u64) {
+    assert!(storage_unit.extension.is_none(), ERelocationExtensionActive);
+    let StorageUnit { mut id, key, status, location, inventory_keys, metadata, .. } = storage_unit;
+    let storage_unit_id = object::uid_to_inner(&id);
+    location::retire_released(&mut id, &location, registry, expected_revision);
+    status.retire_released(storage_unit_id, key);
+    inventory_keys.destroy!(|inventory_key| {
+        let inventory = df::remove<ID, Inventory>(&mut id, inventory_key);
+        assert!(inventory.is_empty(), ERetirementInventoryNotEmpty);
+        inventory.delete(storage_unit_id, key);
+    });
+    location.remove();
+    extension_freeze::remove_frozen_marker_if_present(&mut id);
+    metadata.do!(|metadata| metadata.delete());
+    remove_network_binding_state(&mut id, NetworkBindingKey {});
+    id.delete();
+}
+
 public fun unanchor(
     storage_unit: StorageUnit,
     network_node: &mut NetworkNode,

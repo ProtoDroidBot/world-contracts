@@ -503,6 +503,45 @@ public fun offline_orphaned_assembly(
     orphaned_assemblies
 }
 
+/// Permanently retires an already released, detached assembly.
+public fun retire_released(
+    assembly: Assembly,
+    registry: &mut LocationRegistry,
+    admin_acl: &AdminACL,
+    expected_revision: u64,
+    ctx: &TxContext,
+) {
+    admin_acl.verify_sponsor(ctx);
+    assert!(assembly.energy_source_id.is_none(), EAssemblyHasEnergySource);
+    retire_released_assembly(assembly, registry, expected_revision);
+}
+
+/// Permanently retires a released assembly without restoring its power draw.
+public fun retire_released_with_node(
+    assembly: Assembly,
+    network_node: &mut NetworkNode,
+    registry: &mut LocationRegistry,
+    admin_acl: &AdminACL,
+    expected_revision: u64,
+    ctx: &TxContext,
+) {
+    admin_acl.verify_sponsor(ctx);
+    assert!(assembly.energy_source_id.contains(&object::id(network_node)), ENetworkNodeDoesNotExist);
+    network_node.disconnect_retiring_assembly(object::id(&assembly));
+    retire_released_assembly(assembly, registry, expected_revision);
+}
+
+fun retire_released_assembly(assembly: Assembly, registry: &mut LocationRegistry, expected_revision: u64) {
+    let Assembly { mut id, key, status, location, metadata, .. } = assembly;
+    let assembly_id = object::uid_to_inner(&id);
+    location::retire_released(&mut id, &location, registry, expected_revision);
+    status.retire_released(assembly_id, key);
+    location.remove();
+    metadata.do!(|metadata| metadata.delete());
+    storage_unit::remove_network_binding_state(&mut id, NetworkBindingKey {});
+    id.delete();
+}
+
 public fun unanchor(
     assembly: Assembly,
     network_node: &mut NetworkNode,

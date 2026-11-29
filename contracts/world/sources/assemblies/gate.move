@@ -85,6 +85,8 @@ const EStaleRouteRevision: vector<u8> = b"Gate location revisions changed; read 
 #[error(code = 24)]
 const EGateBindingApprovalRequired: vector<u8> =
     b"Smart Gate power binding requires Network Node owner approval";
+#[error(code = 25)]
+const ERetirementExtensionActive: vector<u8> = b"Released Gate still has an active extension";
 
 // === Structs ===
 public struct GateConfig has key {
@@ -1065,6 +1067,49 @@ public fun update_energy_source(
     _ctx: &TxContext,
 ) {
     abort EGateBindingApprovalRequired
+}
+
+/// Permanently retires a released, unlinked and detached travel assembly.
+public fun retire_released(
+    gate: Gate,
+    registry: &mut LocationRegistry,
+    admin_acl: &AdminACL,
+    expected_revision: u64,
+    ctx: &TxContext,
+) {
+    admin_acl.verify_sponsor(ctx);
+    assert!(gate.energy_source_id.is_none(), EGateHasEnergySource);
+    retire_released_gate(gate, registry, expected_revision);
+}
+
+public fun retire_released_with_node(
+    gate: Gate,
+    network_node: &mut NetworkNode,
+    registry: &mut LocationRegistry,
+    admin_acl: &AdminACL,
+    expected_revision: u64,
+    ctx: &TxContext,
+) {
+    admin_acl.verify_sponsor(ctx);
+    assert!(gate.energy_source_id.contains(&object::id(network_node)), ENetworkNodeMismatch);
+    network_node.disconnect_retiring_assembly(object::id(&gate));
+    retire_released_gate(gate, registry, expected_revision);
+}
+
+fun retire_released_gate(gate: Gate, registry: &mut LocationRegistry, expected_revision: u64) {
+    assert!(gate.linked_gate_id.is_none(), EGatesLinked);
+    assert!(gate.extension.is_none(), ERetirementExtensionActive);
+    let Gate { mut id, key, status, location, metadata, .. } = gate;
+    let gate_id = object::uid_to_inner(&id);
+    location::retire_released_with_key(&mut id, &location, registry, travel_relocation_key(), expected_revision);
+    status::destroy_released(status);
+    df::remove<TravelStatusKey, AssemblyStatus>(&mut id, travel_status_key()).retire_released(gate_id, key);
+    remove_route_validation_from_id(&mut id);
+    location.remove();
+    extension_freeze::remove_frozen_marker_if_present(&mut id);
+    metadata.do!(|metadata| metadata.delete());
+    storage_unit::remove_network_binding_state(&mut id, NetworkBindingKey {});
+    id.delete();
 }
 
 public fun unanchor(
