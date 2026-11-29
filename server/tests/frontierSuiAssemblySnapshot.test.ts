@@ -3,6 +3,7 @@ import { test } from "node:test";
 import { buildSuiAssemblySnapshot, SuiAssemblySnapshotInput } from "../src/services/frontier/suiAssemblySnapshot";
 import { clearAssemblyEnergyConfig, setAssemblyEnergyConfig } from "../src/services/frontier/networkNodeEnergyConfig";
 import { STORAGE_NETWORK_BINDING_KEY } from "../src/services/frontier/storageNetworkBindingState";
+import { buildSuiIndustrySnapshot } from "../src/services/frontier/suiIndustrySnapshot";
 
 const OWNER = 140000005;
 function assembly(itemID: string | number, typeID = 88092, options: Record<string, any> = {}) {
@@ -34,6 +35,7 @@ function fixture(items: any[] = []): SuiAssemblySnapshotInput {
       { typeID: 88086, smartDeployable: { createOnChain: 1 }, smartGate: { range: 65 } },
       { typeID: 95627, smartDeployable: { createOnChain: 1 }, smartGate: { range: 65 } },
       { typeID: 92279, smartDeployable: { createOnChain: 1 }, smartTurret: {} },
+      { typeID: 87119, smartDeployable: { createOnChain: 1 } },
       { typeID: 90184, smartDeployable: { createOnChain: 1 } },
       { typeID: 99999, smartDeployable: { createOnChain: 0 } },
     ] },
@@ -291,6 +293,76 @@ test("validates reciprocal gates and calculates range and system distance in met
   const invalid = buildSuiAssemblySnapshot({ ...source, solarSystems: undefined });
   assert.equal(invalid.assemblies.filter((row) => row.kind === "gate").length, 0);
   assert.ok(invalid.errors.some((row) => row.code === "INVALID_POSITION"));
+});
+
+test("Smart Gate power detach and foreign relink preserve the reciprocal travel route", () => {
+  const deploymentKey = "chain:package:registry";
+  const receipt = { deploymentKey, assemblyKind: "gate", assemblyOwnerID: OWNER, revision: 2,
+    operationID: "e98e35f8-9f19-43d7-a5a1-7cff485f8656" };
+  const source = fixture([
+    assembly(1),
+    assembly(2, 88092, { system: 30000005 }),
+    assembly(5, 88092, { ownerID: OWNER + 1, position: { x: 1000, y: 0, z: 0 } }),
+    assembly(4, 88086, { system: 30000005, destinationGateID: 3 }),
+  ]);
+  source.networkNodeBindings = { "3": "1", "4": "2" };
+  for (const networkNodeID of [null, 5]) {
+    const gate = assembly(3, 88086, { destinationGateID: 4, storageBinding: { ...receipt, networkNodeID,
+      networkNodeOwnerID: networkNodeID === null ? null : OWNER + 1 } });
+    const items = [...source.items as any[], gate];
+    const supported = buildSuiAssemblySnapshot({ ...source, items, gateNetworkBindingDeploymentKey: deploymentKey });
+    assert.deepEqual(supported.errors, []);
+    assert.deepEqual(supported.assemblies.filter(row => row.kind === "gate")
+      .map(row => [row.itemId, row.networkNodeId, row.networkBindingRevision, row.destinationGateId, row.gateDistanceMeters, row.status]),
+    [["3", networkNodeID === null ? null : String(networkNodeID), 2, "4", "9460730472580800", 1],
+      ["4", "2", undefined, "3", "9460730472580800", 1]]);
+    const unsupported = buildSuiAssemblySnapshot({ ...source, items, turretNetworkBindingDeploymentKey: deploymentKey });
+    assert.ok(unsupported.errors.some(row => row.itemId === "3" && row.code === "INVALID_NETWORK_NODE_BINDING"));
+  }
+
+  const catapult = assembly(6, 95627, { storageBinding: { ...receipt, networkNodeID: null, networkNodeOwnerID: null } });
+  const unsupported = buildSuiAssemblySnapshot({ ...source, items: [assembly(1), catapult], gateNetworkBindingDeploymentKey: deploymentKey });
+  assert.deepEqual(unsupported.errors.map(row => [row.itemId, row.code]), [["6", "INVALID_NETWORK_NODE_BINDING"]]);
+});
+
+test("an Industry binding projection preserves the native Assembly, blueprint, job, and both escrow partitions", () => {
+  const deploymentKey = "chain:package:registry";
+  const receipt = { deploymentKey, assemblyKind: "industry", assemblyOwnerID: OWNER, revision: 3,
+    operationID: "e98e35f8-9f19-43d7-a5a1-7cff485f8656" };
+  const host = assembly(3, 87119);
+  const metadata = JSON.parse(host.customInfo);
+  metadata.evejsFrontierIndustry = { version: 1, blueprintID: 1026, production: {
+    version: 1, jobID: 17, state: "STOPPED", requestedRuns: 2, completedRuns: 2,
+    runStartedAtMs: 1000, runEndAtMs: 4000, stopReason: "COMPLETED",
+  } };
+  host.customInfo = JSON.stringify(metadata);
+  const rows = [
+    { itemID: 4, typeID: 77803, locationID: 3, ownerID: OWNER, flagID: 20000, stacksize: 45 },
+    { itemID: 5, typeID: 83895, locationID: 3, ownerID: OWNER, flagID: 20001, stacksize: 2 },
+  ];
+  const before = buildSuiIndustrySnapshot([host, ...rows]);
+  assert.deepEqual(before.errors, []);
+  const [facility] = before.facilities;
+  assert.equal(facility.production?.job_id, "17");
+  assert.deepEqual(facility.snapshot.inputs, [{ type_id: "77803", quantity: "45" }]);
+  assert.deepEqual(facility.snapshot.outputs, [{ type_id: "83895", quantity: "2" }]);
+
+  for (const networkNodeID of [null, 2]) {
+    const confirmed = { ...host, customInfo: JSON.stringify({ ...metadata, [STORAGE_NETWORK_BINDING_KEY]: {
+      ...receipt, networkNodeID, networkNodeOwnerID: networkNodeID === null ? null : OWNER + 1,
+    } }) };
+    const items = [assembly(1), assembly(2, 88092, { ownerID: OWNER + 1 }), confirmed, ...rows];
+    const source = fixture(items);
+    source.networkNodeBindings = { "3": "1" };
+    const snapshot = buildSuiAssemblySnapshot({ ...source, industryNetworkBindingDeploymentKey: deploymentKey });
+    assert.deepEqual(snapshot.errors, []);
+    const power = snapshot.assemblies.find(row => row.itemId === "3")!;
+    assert.deepEqual([power.kind, power.status, power.networkNodeId, power.networkBindingRevision],
+      ["assembly", 1, networkNodeID === null ? null : "2", 3]);
+    assert.deepEqual(buildSuiIndustrySnapshot(items), before);
+    const wrongDeployment = buildSuiAssemblySnapshot({ ...source, gateNetworkBindingDeploymentKey: deploymentKey });
+    assert.ok(wrongDeployment.errors.some(row => row.itemId === "3" && row.code === "INVALID_NETWORK_NODE_BINDING"));
+  }
 });
 
 test("normalizes a one-way Smart Catapult route without requiring a destination gate", () => {

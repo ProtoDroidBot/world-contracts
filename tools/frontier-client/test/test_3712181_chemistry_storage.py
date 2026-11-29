@@ -73,7 +73,7 @@ class AvailableLocations:
         return tuple(self._by_key[key] for key in self._keys)
 
     def refresh(self):
-        entries = self._scan(cr_datas=())
+        entries = self._scan(cr_datas=getattr(self, "candidates", ()))
         self._by_key = {entry.key: self._by_key.get(entry.key) or entry.build() for entry in entries}
         self._keys = tuple(self._by_key)
 
@@ -118,6 +118,7 @@ class ChemistryStorageTests(unittest.TestCase):
             _candidates = {}
             _reachable_items = ()
             native_change = mock.Mock()
+            native_prime = mock.Mock()
 
             def _items_in_transfer_range(self):
                 if hasattr(self, "_evejs_fitted_onboard_chemistry_location"):
@@ -136,6 +137,9 @@ class ChemistryStorageTests(unittest.TestCase):
 
             def get_nearby_inventories(self):
                 return [SimpleNamespace(GetInvID=lambda: ("ShipCargo", 10))]
+
+            def prime_items(self, items):
+                self.native_prime(items)
 
         class ActivePanel:
             destroyed = False
@@ -161,6 +165,9 @@ class ChemistryStorageTests(unittest.TestCase):
             SimpleNamespace(itemID=90, typeID=8000, ownerID=100, name="Out of range"),
         ]
         self.candidates = mock.Mock(return_value=candidates)
+        self.available_inventories = mock.Mock()
+        self.ensure_loaded = mock.Mock()
+        self.mark_stale = mock.Mock()
         self.prompt = mock.Mock()
 
         def storage_location(item_id, type_id, owner_id, name):
@@ -181,8 +188,11 @@ class ChemistryStorageTests(unittest.TestCase):
             "frontier.inventory.client.available": SimpleNamespace(
                 AvailableLocations=AvailableLocations,
                 LocationEntry=lambda key, build: SimpleNamespace(key=key, build=build),
+                get_available_inventories=self.available_inventories,
                 get_available_storage_units=self.candidates,
             ),
+            "neotype.client": SimpleNamespace(variantdetails=SimpleNamespace(ensure_loaded=self.ensure_loaded,
+                                                                             mark_stale=self.mark_stale)),
             "frontier.smart_assemblies.client.storage.location": SimpleNamespace(
                 SmartStorageLocation=StorageLocation,
                 storage_location_for_assembly=storage_location,
@@ -324,6 +334,43 @@ class ChemistryStorageTests(unittest.TestCase):
         reader.assert_called_once_with(80)
         self.candidates.assert_not_called()
         self.rpc.assert_not_called()
+
+    def test_berth_adds_only_native_shelter_holds_to_cargo_picker(self):
+        self.controller._facility._facility_type_id = 88070
+        normal_cargo = SimpleNamespace(GetInvID=lambda: ("ShipCargo", 10))
+        shelter_inventory = SimpleNamespace(GetInvID=lambda: ("SmartHangarInventory", 50))
+        broken_inventory = SimpleNamespace(GetInvID=mock.Mock(side_effect=RuntimeError("stale hangar")))
+        self.available_inventories.return_value = [normal_cargo, broken_inventory, shelter_inventory]
+        locations = self.locations()
+        shelter = SimpleNamespace(typeID=88093, itemID=50)
+        heavy_shelter = SimpleNamespace(typeID=88094, itemID=60)
+        locations.candidates = [shelter, SimpleNamespace(typeID=91978), heavy_shelter]
+        locations.refresh()
+        self.available_inventories.assert_called_once_with(include_ship_hangars=True, include_nest=False,
+                                                           cr_datas=[shelter, heavy_shelter])
+        self.assertEqual([location.key for location in locations.locations],
+                         [("ShipCargo", 10), ("SmartHangarInventory", 50), ("SmartStorage", 80)])
+        self.assertEqual([inv.GetInvID() for inv in self.controller.get_nearby_inventories()], [("ShipCargo", 10)])
+        self.controller._facility._facility_type_id = 88068
+        locations.refresh()
+        self.assertEqual([location.key for location in locations.locations], [("ShipCargo", 10), ("SmartStorage", 80)])
+
+    def test_berth_primes_plain_stride_and_carom_materials_as_discrete_candidates(self):
+        self.controller._facility._facility_type_id = 88069
+        materials = [SimpleNamespace(itemID=700, typeID=89978), SimpleNamespace(itemID=701, typeID=89979),
+                     SimpleNamespace(itemID=702, typeID=89979, singleton=True),
+                     SimpleNamespace(itemID=703, typeID=98214)]
+        self.controller.prime_items(iter(materials))
+        self.controller.native_prime.assert_called_once_with(tuple(materials))
+        self.ensure_loaded.assert_called_once_with([700, 701])
+        self.controller.OnItemChanged(materials[1], {}, 10)
+        self.mark_stale.assert_called_once_with(701)
+        self.controller.native_change.assert_called_once_with(materials[1], {}, 10)
+        self.controller._facility._facility_type_id = 88068
+        self.controller.prime_items(materials)
+        self.ensure_loaded.assert_called_once()
+        self.controller.OnItemChanged(materials[0], {}, 10)
+        self.mark_stale.assert_called_once()
 
 
 @unittest.skipUnless(sys.version_info[:2] == (3, 12) and RETAIL.is_file(),

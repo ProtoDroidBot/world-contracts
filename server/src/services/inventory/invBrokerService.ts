@@ -7254,6 +7254,7 @@ class InvBrokerService extends BaseService {
     if (!characterID || !Array.isArray(ids) || ids.length > 1000) return buildDict([]);
 
     const catalog = require("../frontier/data/chemistry3712181.json");
+    const { plainShipyardInputs } = require("../frontier/digitalChemistry3712181Catalog");
     const { getChemistryMaterialFacts, chemistryVariantID } = require("../frontier/digitalChemistry3712181Plan");
     const entries = [];
     const seen = new Set<number>();
@@ -7264,7 +7265,13 @@ class InvBrokerService extends BaseService {
       seen.add(id);
       const item = findItemById(id);
       if (!item || Number(item.ownerID) !== characterID) continue;
-      const facts = getChemistryMaterialFacts(catalog, item);
+      const facts = getChemistryMaterialFacts(catalog, item) ?? (
+        // The Berth picker also describes the plain stacks used by Stride and Carom.
+        plainShipyardInputs.has(item.typeID) && !item.singleton && !item.chemistryVariant &&
+        Number.isSafeInteger(item.stacksize) && item.stacksize > 0
+          ? { type_id: item.typeID, quantity_kind: "discrete", quantity: item.stacksize, properties: {} }
+          : null
+      );
       if (!facts) continue;
       // Variant identity follows the material type and its ordered property
       // vector, so splitting a stack or consuming quantity preserves identity.

@@ -44,6 +44,7 @@ ASSEMBLY_FITTING_PATCHER = SCRIPT_DIR / "patch_3712181_smart_assembly_fitting.py
 ASSEMBLY_RELOCATION_PATCHER = SCRIPT_DIR / "patch_3712181_smart_assembly_relocation.py"
 CHEMISTRY_LANES_PATCHER = SCRIPT_DIR / "patch_3712181_chemistry_lanes.py"
 CHEMISTRY_STORAGE_PATCHER = SCRIPT_DIR / "patch_3712181_chemistry_storage.py"
+LEGACY_CHEMISTRY_PATCHER = SCRIPT_DIR / "patch_3712181_legacy_chemistry.py"
 OPTIONAL_PRODUCTION_PATCHER = SCRIPT_DIR / "patch_3712181_optional_production.py"
 LOCAL_SHIPYARD_PATCHER = SCRIPT_DIR / "patch_3712181_local_shipyard.py"
 STORAGE_TRANSFER_PATCHER = SCRIPT_DIR / "patch_3712181_storage_transfer.py"
@@ -774,6 +775,8 @@ CODE_PATCH_ADAPTERS = {
         ("source", "patched")),
     "chemistryStorage": _code_patch_adapter("chemistryStorage", CHEMISTRY_STORAGE_PATCHER, "Digital Chemistry storage",
         ("source", "patched", "outdated"), ("source", "outdated")),
+    "legacyChemistry": _code_patch_adapter("legacyChemistry", LEGACY_CHEMISTRY_PATCHER, "Assembler and Nursery Chemistry",
+        ("source", "patched", "outdated"), ("source", "outdated")),
     "optionalProduction": _code_patch_adapter("optionalProduction", OPTIONAL_PRODUCTION_PATCHER, "Optional production",
         ("source", "patched", "outdated"), ("source", "outdated")),
     "localShipyard": _code_patch_adapter("localShipyard", LOCAL_SHIPYARD_PATCHER, "Local shipyards",
@@ -808,7 +811,7 @@ CODE_PATCH_ADAPTERS = {
 _BASE_CODE_PATCHES = ("docking", "features")
 _3712181_UPGRADE_PATCHES = ("stationCache", "dappConfig", "creationPresets", "chemistryLanes",
                           "chemistryStorage", "storageTransfer", "storageSingletons", "assemblyFitting",
-                          "optionalProduction", "assemblyRelocation", "localShipyard")
+                          "optionalProduction", "assemblyRelocation", "localShipyard", "legacyChemistry")
 _3712181_CODE_PATCHES = (*_BASE_CODE_PATCHES, *_3712181_UPGRADE_PATCHES)
 _3502403_CHECK_PATCHES = (*_BASE_CODE_PATCHES, "industryStorage", "mapViewLifecycle", "fittingCompatibility",
     "inventoryView", "collisionVfx", "asteroidVisualScale", "creationTransform", "dungeonPropHologram", "physicsGun", "turretTracking")
@@ -1537,7 +1540,7 @@ def verify_legacy_ship_fitting_receipt(stage_root, marker, paths, code_states, e
         raise FrontierWindowsError("Invalid legacy ship Creation fitting stage receipt.")
     verify_backup(stage_root, receipt, [paths["code"], paths["manifest"], paths["marker"]])
     backup_code = Path(receipt["clientPatchBackup"]) / paths["code"].relative_to(stage_root)
-    for key in ("optionalProduction", "localShipyard"):
+    for key in ("optionalProduction", "localShipyard", "legacyChemistry"):
         if code_states[key] == "source" and marker.get(f"{key}Upgrade") is None:
             # A fitting-only transaction can retain these exact retail members.
             adapter = CODE_PATCH_ADAPTERS[key]

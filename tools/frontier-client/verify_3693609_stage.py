@@ -42,7 +42,7 @@ EXPECTED_PATCHED_MEMBER_SHA256 = {
 EXPECTED_PATCHED_MEMBERS = {
     3693609: EXPECTED_PATCHED_MEMBER_SHA256,
     3712181: {
-        "eve/client/script/ui/services/menusvc.pyc": "63591f76c59b0a280589592ed37f5f941cc9139b36b0c7e4351b6c2456faf604",
+        "eve/client/script/ui/services/menusvc.pyc": "edf1ecc3752d2e66ab00060bc37f521afb5dabc99ea9feb80712afb243be8ff2",
         "menucheckers/celestialCheckers.pyc": "f89df6b07aa62fed629dbc5f6885db37a551a57b926b26b9e61657d0faab7c75",
         "frontier/beta.pyc": "a14e82c5335a19406752d4bdf50831af491702763c6ccd935aabd33094b9c379",
         "frontier/shell/common/const.pyc": "8f6716d828aa3bbb8787610ad919ed3bcfbfb74cd3a05819c3af893b27d65499",
@@ -54,15 +54,15 @@ EXPECTED_PATCHED_MEMBERS = {
         "eveProto/generated/eve_public/assembly/storageunit/api/requests_pb2.pyc": "71a1679179887cd9780f2e776a0b605830e790d8ba08e5b84e60c0a69c07ca54",
         "frontier/creation/client/management/view.pyc": "92388c4fc30172f260cc8f34b40ce3de52d02cbdc187c5aa2ad5d3cf7e2b94b5",
         "frontier/digitalchemistry/client/facility.pyc": "772cebadc80b6c89e2096bb530b7d049f3b373e7827f569acccc43c0ed0bd26b",
-        "frontier/digitalchemistry/client/controller.pyc": "785ffda2c84b52398cb4c5f12c660d0727c8826cb97f5ec200c35c735dc10d20",
-        "frontier/digitalchemistry/client/ui/active_recipe_panel.pyc": "5894f883ac34915a6c5cb761229dcde91da40ebef452fbabcae6cb2efaa42d25",
+        "frontier/digitalchemistry/client/controller.pyc": "782c81d6dc84b1bd75fba53cfbd621841a0c9cfb01f6592b21165e39cc0a7961",
+        "frontier/digitalchemistry/client/ui/active_recipe_panel.pyc": "94640f50a89265386d7bdedcc87c9f4c08bd36421e013d58528427ee22cf2438",
         "frontier/digitalchemistry/client/ui/page.pyc": "699661afab5358566c63b2136e7beb4dc981d6324c63a23d1e4013c4b553c5ca",
         "frontier/digitalchemistry/client/ui/recipe_selection.pyc": "ae1008ef8aaaeec0aae0553f67a946024337f8a9d78fb0ba3797a87e7446060c",
         "frontier/industry/client/ui/active_blueprint_panel.pyc": "f43d35132640d84b4be22048f80a91883b2ba8fcef884df3a1fed930f526cb79",
         "frontier/base_building/client/build/browse_mode/view_mode.pyc": "8b7a99994016b36cae8f603cf30510d65a4b13f103606c6913d645f566300262",
         "frontier/industry/common/data_loader.pyc": "28eb06bfc010d175375ccea2b2267a798f7d6b4d3aee5a5465fd207b27c01dc3",
         "frontier/smart_assemblies/client/storage/controller.pyc": "385722fd5c7fde3c7f4414f51919b6d2e6273159275d75c0809f472554d290e9",
-        "frontier/smart_assemblies/client/window/window.pyc": "86c2f94586085575490ffa194de02453f2da733a83c9bd66a6f0c71ca02f77d8",
+        "frontier/smart_assemblies/client/window/window.pyc": "9e2c85cf51f266e3ba73584c68083ef363784b5b7536b4fb84f1dfee9f755204",
     },
 }
 MUTATED_FILES = frozenset(("code.ccp", "manifest.dat", "bin64/blue.pyd",
@@ -223,13 +223,15 @@ def verify_archive(source, stage, expected_hashes, build):
     return report
 
 
-def expected_core_members(build, staged_archive, marker):
+def expected_core_members(build, source_archive, staged_archive, marker):
     hashes = dict(EXPECTED_PATCHED_MEMBERS[build])
     if build != 3712181:
         return hashes
 
     import patch_3712181_local_shipyard as shipyard
     import patch_3712181_optional_production as production
+    import patch_3712181_legacy_chemistry as legacy_chemistry
+    import patch_3712181_chemistry_storage as chemistry_storage
 
     # A legacy ship fitting upgrade does not install unrelated adapters.
     # Their own inspectors distinguish exact retail, current, and prior bytes.
@@ -251,6 +253,28 @@ def expected_core_members(build, staged_archive, marker):
                     hashes[member] = member_hash
         else:
             require(state == "patched", "Unknown optional adapter state")
+
+    chemistry_state = legacy_chemistry.inspect_archive(staged_archive)
+    if chemistry_state == "patched":
+        hashes.update(legacy_chemistry.expected_member_hashes(source_archive))
+    elif chemistry_state == "outdated":
+        with zipfile.ZipFile(staged_archive) as archive:
+            member_hash = hashlib.sha256(archive.read(legacy_chemistry.MEMBER)).hexdigest()
+        require(member_hash in legacy_chemistry.PREVIOUS_SHA256, "Unknown previous Chemistry catalog fingerprint")
+        hashes[legacy_chemistry.MEMBER] = member_hash
+    else:
+        require(marker.get("legacyChemistryUpgrade") is None,
+                "Legacy Chemistry upgrade receipt has no staged patch")
+
+    storage_state = chemistry_storage.inspect_archive(staged_archive)
+    if storage_state == "outdated":
+        with zipfile.ZipFile(staged_archive) as archive:
+            for member, (kind, _source_hash) in chemistry_storage.MEMBERS.items():
+                member_hash = hashlib.sha256(archive.read(member)).hexdigest()
+                require(member_hash in chemistry_storage.PREVIOUS_SHA256[kind], "Unknown previous Chemistry storage fingerprint")
+                hashes[member] = member_hash
+    else:
+        require(storage_state == "patched", "Chemistry storage adapter is absent")
     return hashes
 
 
@@ -676,7 +700,7 @@ def verify(client_root, stage, evidence_path, node, ca, xmpp, gateway, exercise=
     native = verify_native(source / "bin64/blue.pyd", stage / "bin64/blue.pyd", profile)
     xmpp_port = verify_optional_xmpp_port(source / "code.ccp", stage / "code.ccp", stage, marker)
     strafe_input = verify_optional_strafe_input(source / "code.ccp", stage / "code.ccp", stage, marker)
-    expected_hashes = expected_core_members(build, stage / "code.ccp", marker)
+    expected_hashes = expected_core_members(build, source / "code.ccp", stage / "code.ccp", marker)
     if xmpp_port and xmpp_port["port"] != 5222:
         expected_hashes[xmpp_port["member"]] = xmpp_port["sha256"]
     if strafe_input and strafe_input["disabled"]:

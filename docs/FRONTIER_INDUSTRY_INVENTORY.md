@@ -26,13 +26,12 @@ the active ship's cargo and supported specialized holds, plus owned nearby cargo
 containers and active Mobile Depots within their normal interaction range.
 Withdrawals check destination capacity and hold item restrictions.
 
-On build 3712181, Mini Berth, Berth and Heavy Berth can withdraw packaged ship
-outputs into the owner’s nearby online Shelter or Heavy Shelter using the same
-output transfer call. The native picker supplies the Shelter item ID and cargo
-flag `5`. The whole bay counts against the Shelter’s respective 120,000 m³ or
-3,000,000 m³ capacity. Packaged native Creations and conventional hulls use
-their normal packaged volumes. Owners can collect the deposited hulls through
-the Shelter inventory. [Shipyard delivery](FRONTIER_3712181_SHIPYARD_PRODUCTION_PLAN.md#shelter-delivery)
+On build 3712181, new Mini Berth, Berth, and Heavy Berth jobs use Digital
+Chemistry. Owners can recover packages from paid legacy Industry runs into a
+nearby online Shelter or Heavy Shelter using the Industry output transfer call.
+The destination uses the Shelter item ID and cargo flag `5`. The bay counts
+normal packaged volume against its 120,000 m³ or 3,000,000 m³ capacity. Owners
+can collect the deposited hulls through the Shelter inventory. [Shipyard delivery](FRONTIER_3712181_SHIPYARD_PRODUCTION_PLAN.md#shelter-delivery)
 
 The owned, nearby Network Node fuel slot is also a bidirectional Industry
 inventory. Withdrawing an accepted fuel output into flag 172 consumes the

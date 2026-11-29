@@ -2,6 +2,7 @@
 
 import type { SuiAssemblyEnergyState } from "./suiAssemblyChain";
 import { readStorageNetworkBinding, type StorageNetworkBinding } from "./storageNetworkBindingState";
+import { isSlingshotGateType } from "./suiGateSync";
 
 const itemStore = require("../inventory/itemStore");
 const { getAssemblyRelocationState, isAssemblyRelocationSuspended } = require("./smartAssemblyRelocationState");
@@ -91,8 +92,10 @@ function boundGridEligible(assembly, node, binding = storageNetworkBinding(assem
     binding.state.networkNodeOwnerID === Number(node.ownerID) && radarEligible(assembly, node);
 }
 function requiresNetworkBindingApproval(item, component) {
-  return Boolean((component?.smartStorageUnit || component?.smartTurret) && Number(component.smartDeployable?.createOnChain) === 1) ||
-    readStorageNetworkBinding(item).kind !== "absent";
+  if (readStorageNetworkBinding(item).kind !== "absent") return true;
+  if (Number(component?.smartDeployable?.createOnChain) !== 1) return false;
+  return Boolean(component.smartStorageUnit || component.smartTurret ||
+    (component.smartGate && !isSlingshotGateType(item.typeID)) || require("./industryBlueprints").isIndustryFacilityType(item.typeID));
 }
 function assemblyKind(item, component) {
   if (component?.smartAnchor) return "network_node";
@@ -145,7 +148,10 @@ function snapshot() {
   }).sort((a, b) => Number(a.item.itemID) - Number(b.item.itemID));
   const nodes = items.filter(item => Number(item.typeID) === NETWORK_NODE_TYPE_ID);
   const bindingDeploymentKey = require("./suiAssemblySync").getSuiStorageNetworkBindingDeploymentKey;
-  const bindingDeployments = { storage_unit: bindingDeploymentKey?.(), turret: bindingDeploymentKey?.("turret") };
+  const bindingDeployments = {
+    storage_unit: bindingDeploymentKey?.(), turret: bindingDeploymentKey?.("turret"), gate: bindingDeploymentKey?.("gate"),
+    industry: bindingDeploymentKey?.("industry"),
+  };
   const bindings = new Map<number, number>();
   for (const item of items) {
     if (Number(item.typeID) === NETWORK_NODE_TYPE_ID) continue;

@@ -143,7 +143,7 @@ export function resolveSmartAssemblyFittingHost(session, assemblyID: number, { r
     return failure("ASSEMBLY_NOT_ANCHORED");
   }
   if (deployment.isAssemblyActivationPending(item) || deployment.hasPendingAssemblyStateTransition(assemblyID) ||
-      (requireOffline && isSuiAssemblyStateAuthoritative() &&
+      (requireOffline && smartAssemblyFittingUsesSui(assemblyID) && isSuiAssemblyStateAuthoritative() &&
         readSuiAssemblyStatusIntent(item)?.targetStatus === deployment.ASSEMBLY_STATUS_ONLINE)) {
     return failure("ASSEMBLY_ACTIVATING");
   }

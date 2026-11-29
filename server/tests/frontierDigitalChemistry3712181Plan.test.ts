@@ -100,6 +100,41 @@ test("one run of each assigned recipe resolves its authored slots, yields and tr
   }
 });
 
+test("all Berth recipes keep the saved Industry materials, outputs, durations and limits", () => {
+  const { chemistry3712181Catalog } = require("../src/services/frontier/digitalChemistry3712181Catalog");
+  const { getStoredBlueprintForFacility } = require("../src/services/frontier/industryBlueprints");
+  const distinctRecipes = new Set<number>();
+
+  for (const [facilityTypeID, expected] of [[88069, 7], [88070, 18], [88071, 2]]) {
+    const recipes = recipesAtFacility(chemistry3712181Catalog, facilityTypeID);
+    assert.equal(recipes.length, expected);
+    for (const recipe of recipes) {
+      const recipeID = recipe.recipe_id;
+      distinctRecipes.add(recipeID);
+      const blueprint = getStoredBlueprintForFacility(facilityTypeID, recipeID);
+      assert.ok(blueprint, `legacy recipe ${recipeID} at ${facilityTypeID}`);
+      const limits = Object.values<{ quantity_per_run: number; max_storable_quantity: number }>({ ...blueprint.inputs, ...blueprint.outputs });
+      const cap = Math.min(...limits.map(slot => slot.max_storable_quantity / slot.quantity_per_run));
+      const inputs = Object.fromEntries(recipe.inputs.map(({ index }) => [index, [index + 1]]));
+      const items = recipe.inputs.map(({ typeID, quantity }, index) => ({
+        itemID: index + 1, typeID, stacksize: quantity * (cap + 1), singleton: 0,
+      }));
+      const { plan } = preparePlan(chemistry3712181Catalog, { recipeID, facilityTypeID, inputs, multiplier: 1,
+        resolveItem: id => ({ item: items[id - 1] }) });
+      assert.equal(plan.duration, blueprint.run_time);
+      assert.equal(plan.max_multiplier, cap);
+      assert.deepEqual(Object.fromEntries(Object.values<{ type_id: number; consumed: number }>(plan.inputs)
+        .map(slot => [slot.type_id, slot.consumed])), Object.fromEntries(Object.entries<{ quantity_per_run: number }>(blueprint.inputs)
+        .map(([typeID, slot]) => [typeID, slot.quantity_per_run])));
+      assert.deepEqual(Object.fromEntries(Object.values<{ type_id: number; quantity: number }>(plan.outputs)
+        .map(slot => [slot.type_id, slot.quantity])), Object.fromEntries(Object.entries<{ quantity_per_run: number }>(blueprint.outputs)
+        .map(([typeID, slot]) => [typeID, slot.quantity_per_run])));
+    }
+  }
+  assert.equal(distinctRecipes.size, 26);
+  assert.equal(chemistry3712181Catalog.facilities[88070][1233], chemistry3712181Catalog.facilities[88071][1233]);
+});
+
 test("real target previews match the client for refining, derived module attributes and trait-gated manufacturing", () => {
   // Reference values from the packaged 3712181 neotype.recipeplan using these exact inputs.
   const refined = preparePlan(catalog, request(12, { 0: [97937, 1] }).args).plan;

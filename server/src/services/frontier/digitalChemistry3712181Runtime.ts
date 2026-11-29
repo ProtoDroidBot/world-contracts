@@ -1,6 +1,8 @@
 "use strict";
 
 import type { FittedChemistryHost } from "./digitalChemistry3712181Access";
+import { chemistry3712181Catalog } from "./digitalChemistry3712181Catalog";
+import { isLocalShipyardPolicyType, localShipyardProductionEnabled } from "./localShipyard3712181";
 
 const TABLE = "digitalChemistryState";
 const PREFIX = "3712181:";
@@ -45,7 +47,7 @@ function isPlainStorageStack(item): boolean {
 }
 
 function createDigitalChemistry3712181Runtime(options: Record<string, any> = {}) {
-  const catalog = options.catalog || require("./data/chemistry3712181.json");
+  const catalog = options.catalog || chemistry3712181Catalog;
   const repo = options.repo || require("../../gameStore/tableRepository")
     .createTableRepository("service:frontier-economy", { strict: true });
   const inventory = options.inventory || require("../inventory/itemStore");
@@ -164,6 +166,12 @@ function createDigitalChemistry3712181Runtime(options: Record<string, any> = {})
     const access = resolve(session, facilityID, fittedHost);
     const suiAssemblyHostID = assemblyHostID &&
       require("./smartAssemblyFittingRuntime").smartAssemblyFittingUsesSui(assemblyHostID) ? assemblyHostID : null;
+    function admitsNewWork() {
+      return !isLocalShipyardPolicyType(Number(access.facilityTypeID)) || localShipyardProductionEnabled();
+    }
+    function assertCanBeginWork() {
+      if (!admitsNewWork()) fail("DigitalChemistryFacilityError_FacilityOffline");
+    }
     function laneCapacity(currentAccess) {
       const configured = Number(currentAccess.laneCount);
       const base = fittedHost === null && Number.isSafeInteger(configured) &&
@@ -182,7 +190,7 @@ function createDigitalChemistry3712181Runtime(options: Record<string, any> = {})
       return job;
     }
     function getJobLanes() {
-      const { count } = laneCapacity(access);
+      const count = admitsNewWork() ? laneCapacity(access).count : 0;
       const lanes = [];
       for (let id = 1; id <= MAX_JOB_LANES; id += 1) {
         const key = jobKey(access.facilityID, id);
@@ -195,6 +203,13 @@ function createDigitalChemistry3712181Runtime(options: Record<string, any> = {})
           job: ownJob ? clientJob(job) : null });
       }
       return lanes;
+    }
+    function listRecipes() {
+      const recipes = recipesAtFacility(catalog, access.facilityTypeID);
+      // Disabled shipyards still need the paid recipe's display data to settle it.
+      const paidRecipes = admitsNewWork() ? null : new Set(getJobLanes().map(lane => lane.job?.recipe_id));
+      return recipes.filter(recipe => !paidRecipes || paidRecipes.has(recipe.recipe_id))
+        .map(recipe => ({ recipe_id: recipe.recipe_id, name: recipe.name }));
     }
     function resolveItem(itemID, currentAccess = access, refreshingStatus = false) {
       const item = inventory.findItemById(itemID);
@@ -235,6 +250,7 @@ function createDigitalChemistry3712181Runtime(options: Record<string, any> = {})
         } });
     }
     function preview(recipeID, inputs, multiplier = null, optionalInputItemID = null) {
+      assertCanBeginWork();
       return prepare(recipeID, inputs, multiplier, optionalInputItemID).plan;
     }
     function assertLaneAvailable(currentAccess) {
@@ -267,6 +283,7 @@ function createDigitalChemistry3712181Runtime(options: Record<string, any> = {})
       });
     }
     function start(recipeID, inputs, multiplier = null, destinationID = null, destinationFlagID = null, optionalInputItemID = null) {
+      assertCanBeginWork();
       const capacity = assertLaneAvailable(access);
       const selected = new Map<number, { locationID: number; flagID: number }>();
       const planned = prepare(recipeID, inputs, multiplier, optionalInputItemID, itemID => {
@@ -307,6 +324,7 @@ function createDigitalChemistry3712181Runtime(options: Record<string, any> = {})
       });
     }
     function commitStart(currentAccess, { plan, consumptions, optionalProduction }, destinationID, destinationFlagID) {
+      assertCanBeginWork();
       if (destinationID != null || destinationFlagID != null) {
         currentAccess.validateDestination(destinationID, destinationFlagID, Object.values(plan.outputs));
       }
@@ -477,8 +495,7 @@ function createDigitalChemistry3712181Runtime(options: Record<string, any> = {})
       return withCan(session, access, completeLocal);
     }
     return {
-      listRecipes: () => recipesAtFacility(catalog, access.facilityTypeID)
-        .map(recipe => ({ recipe_id: recipe.recipe_id, name: recipe.name })),
+      listRecipes,
       preview,
       previewWithOptionalInputs: preview,
       startWithOptionalInputs: (recipeID, inputs, multiplier, optionalInputItemID) => start(recipeID, inputs, multiplier, null, null, optionalInputItemID),
@@ -512,7 +529,7 @@ function getActiveDigitalChemistryJobForFacility(item, extraLaneModuleID?: numbe
   if (config.clientCompatibilityProfile !== "frontier" || Number(config.clientBuild) !== 3712181) return null;
   const facilityID = Number(item?.itemID);
   if (!Number.isSafeInteger(facilityID) || facilityID <= 0 ||
-      !require("./data/chemistry3712181.json").facilities[Number(item.typeID)]) return null;
+      !chemistry3712181Catalog.facilities[Number(item.typeID)]) return null;
   return getDigitalChemistry3712181Runtime().getActiveJob(facilityID, extraLaneModuleID);
 }
 module.exports = { createDigitalChemistry3712181Runtime, getDigitalChemistry3712181Runtime,

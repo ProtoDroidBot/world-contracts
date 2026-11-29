@@ -1,13 +1,34 @@
+import { isSlingshotGateType } from "./suiGateSync";
+
 export const STORAGE_NETWORK_BINDING_KEY = "evejsSuiStorageNetworkBinding";
 
-export type NetworkBindingAssemblyKind = "storage_unit" | "turret";
+export const NETWORK_BINDING_ASSEMBLY_KINDS = ["storage_unit", "turret", "gate", "industry"] as const;
+export type NetworkBindingAssemblyKind = typeof NETWORK_BINDING_ASSEMBLY_KINDS[number];
 
 export function isNetworkBindingAssemblyKind(kind: unknown): kind is NetworkBindingAssemblyKind {
-  return kind === "storage_unit" || kind === "turret";
+  return NETWORK_BINDING_ASSEMBLY_KINDS.some(family => family === kind);
 }
 
-export function isDetachedNetworkBinding(assembly: { kind: unknown; networkBindingRevision?: number; networkNodeId: string | null }): boolean {
-  return isNetworkBindingAssemblyKind(assembly.kind) && (assembly.networkBindingRevision ?? 0) > 0 && assembly.networkNodeId === null;
+export function networkBindingKindForAssembly(assembly: {
+  kind: string; typeId: number; isCatapult?: boolean;
+}): NetworkBindingAssemblyKind | null {
+  switch (assembly.kind) {
+    case "storage_unit":
+    case "turret":
+      return assembly.kind;
+    case "gate":
+      return assembly.isCatapult || isSlingshotGateType(assembly.typeId) ? null : "gate";
+    case "assembly":
+      return require("./industryBlueprints").isIndustryFacilityType(assembly.typeId) ? "industry" : null;
+    default:
+      return null;
+  }
+}
+
+export function isDetachedNetworkBinding(assembly: {
+  kind: string; typeId: number; isCatapult?: boolean; networkBindingRevision?: number; networkNodeId: string | null;
+}): boolean {
+  return (assembly.networkBindingRevision ?? 0) > 0 && assembly.networkNodeId === null && networkBindingKindForAssembly(assembly) !== null;
 }
 
 /** Local projection of a verified, finalized binding. Older projections are for Storage Units. */

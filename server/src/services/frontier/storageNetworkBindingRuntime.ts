@@ -3,7 +3,7 @@ import { TransactionDataBuilder } from "@mysten/sui/transactions";
 import { NETWORK_NODE_RADIUS_METERS } from "./networkNodeEnergyConfig";
 import { verifySponsoredAssemblySignature } from "./suiAssemblyAdmin";
 import type { AssemblySnapshot } from "./suiAssemblySnapshot";
-import type { NetworkBindingAssemblyKind } from "./storageNetworkBindingState";
+import { networkBindingKindForAssembly, type NetworkBindingAssemblyKind } from "./storageNetworkBindingState";
 import type { SuiStorageNetworkBindingIntent } from "./suiStorageNetworkBinding";
 
 export interface StorageNetworkBindingActor {
@@ -47,7 +47,7 @@ export function listStorageBindingCandidates(
   const nearby = assemblies.filter(assembly => assembly.solarSystemId === solarSystemID &&
     Number.isSafeInteger(Number(assembly.itemId)));
   const nodes = nearby.filter(assembly => assembly.kind === "network_node" && isAvailable(assembly));
-  const candidates = nearby.filter(assembly => assembly.kind === kind && assembly.ownerId === characterID &&
+  const candidates = nearby.filter(assembly => networkBindingKindForAssembly(assembly) === kind && assembly.ownerId === characterID &&
     assembly.status === 1 && isAvailable(assembly));
   return candidates.flatMap(storage => {
     const inRange = nodes.map(node => ({ node, distanceMeters: storageBindingDistance(storage, node) }))
@@ -116,10 +116,12 @@ export function createStorageNetworkBindingRuntime(options: {
   listCandidates: (actor: StorageNetworkBindingActor) => {
     storageUnits: StorageNetworkBindingCandidate[];
     turrets: StorageNetworkBindingCandidate[];
+    gates: StorageNetworkBindingCandidate[];
+    industryFacilities: StorageNetworkBindingCandidate[];
   };
   assertIntentCurrent: (intent: SuiStorageNetworkBindingIntent) => void;
-  assertStorageSettled?: (intent: SuiStorageNetworkBindingIntent) => Promise<void>;
-  inventoryFingerprint: (assemblyID: number) => string;
+  assertBindingSettled?: (intent: SuiStorageNetworkBindingIntent) => Promise<void>;
+  inventoryFingerprint: (intent: SuiStorageNetworkBindingIntent) => string;
   project: (context: any, intent: SuiStorageNetworkBindingIntent, revision: number) => void;
   now?: () => number;
   verifySignature?: typeof verifySponsoredAssemblySignature;
@@ -204,7 +206,7 @@ export function createStorageNetworkBindingRuntime(options: {
       : journal?.status === "failure" ? "failed" : offer?.operationID === operation.operationID && hasPrepared()
         ? "prepared" : "awaiting_approval");
     return { operationID: operation.operationID, assemblyID: operation.assemblyID,
-      assemblyKind: operation.intent.storage.kind,
+      assemblyKind: networkBindingKindForAssembly(operation.intent.storage),
       sourceNodeID: operation.sourceNodeID, destinationNodeID: operation.destinationNodeID,
       requesterID: operation.intent.storage.ownerId, expectedRevision: operation.intent.expectedRevision,
       solarSystemID: operation.intent.storage.solarSystemId, status, bindingReady,
@@ -375,9 +377,9 @@ export function createStorageNetworkBindingRuntime(options: {
         }
         assertCurrent(operation, actor, true);
         const approvals = await verifyAll(context, operation);
-        await options.assertStorageSettled?.(operation.intent);
+        await options.assertBindingSettled?.(operation.intent);
         assertCurrent(operation, actor, true);
-        const inventory = options.inventoryFingerprint(operation.assemblyID);
+        const inventory = options.inventoryFingerprint(operation.intent);
         if (offer && offer.inventory === inventory) return offerResponse(operation, offer);
         offer = null;
         const built = await context.storageBinding.buildBindingTransaction(operation.intent, approvals);
@@ -386,7 +388,7 @@ export function createStorageNetworkBindingRuntime(options: {
         const prepared = await context.executor.prepareSponsored(built.tx, built.sender);
         await context.simulateSponsored(prepared.bytes);
         assertCurrent(operation, actor, true);
-        if (inventory !== options.inventoryFingerprint(operation.assemblyID)) bindingError("ASSEMBLY_STATE_CHANGED");
+        if (inventory !== options.inventoryFingerprint(operation.intent)) bindingError("ASSEMBLY_STATE_CHANGED");
         const expiresAt = Math.min(now() + OFFER_MS, built.expiresAtMs, ...approvals.map(proof => proof.expiresAtMs));
         if (!Number.isSafeInteger(expiresAt) || expiresAt <= now()) bindingError("BINDING_APPROVAL_INVALID");
         offer = { ...prepared, expiresAt, deploymentKey: context.storageBindingDeploymentKey, operationID, inventory };
@@ -422,12 +424,12 @@ export function createStorageNetworkBindingRuntime(options: {
           if (context.executor.hasPending() || options.hasOtherPrepared()) bindingError("SPONSOR_BUSY");
           const assertPrepared = () => {
             assertCurrent(operation, actor, true);
-            if (prepared!.expiresAt <= now() || options.inventoryFingerprint(operation.assemblyID) !== prepared!.inventory) {
+            if (prepared!.expiresAt <= now() || options.inventoryFingerprint(operation.intent) !== prepared!.inventory) {
               bindingError("ASSEMBLY_STATE_CHANGED");
             }
           };
           await verifyAll(context, operation);
-          await options.assertStorageSettled?.(operation.intent);
+          await options.assertBindingSettled?.(operation.intent);
           assertPrepared();
           submitting = operation;
           try {

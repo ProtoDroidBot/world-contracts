@@ -74,6 +74,9 @@ export, and a selectable `frontier-3712181` server identity. Digital Chemistry
 supports the target's 205 facility-assigned recipes through ship modules and
 smart assemblies. The 3712181 game database and Windows client stage are prepared. Native login is pending. [Port status and commands](docs/FRONTIER_BUILD_3712181_PORT_PLAN.md)
 
+The [Digital Chemistry hardpoint plan](docs/FRONTIER_DIGITAL_CHEMISTRY_HARDPOINTS_PLAN.md)
+defines removable upgrades for fitted Chemistry modules and the first Emergency Printer pilot.
+
 The [3693609 port plan](docs/FRONTIER_BUILD_3693609_PORT_PLAN.md) covers the supplied
 Stillness cycle-7 client, exact-build staging and protocol work, target catalogs,
 explicit world-data composition, gameplay carry-forward and Windows acceptance.

@@ -8,6 +8,7 @@ const itemStore = require(path.join(__dirname, "../inventory/itemStore"));
 const { getAssemblyRelocationState, isAssemblyRelocationSuspended, resumeAnchoredAssemblyWork, } = require("./smartAssemblyRelocationState");
 const { allowsNewShipyardPlacement, getLocalShipyardFootprintRadius, isLocalShipyardPolicyType } = require("./localShipyard3712181");
 const { isShelterInventoryType } = require("./shelterInventoryRuntime");
+const { isSlingshotGateType } = require("./suiGateSync");
 const { ROLEMASK_VIEW, normalizeRoleValue, } = require(path.join(__dirname, "../account/accountRoleProfiles"));
 const ASSEMBLY_STATUS_OFFLINE = 1;
 const ASSEMBLY_STATUS_ONLINE = 2;
@@ -26,7 +27,6 @@ const FRONTIER_ASSEMBLY_RADIUS_FALLBACK_METERS = 250;
 const NPC_PLACEMENT_ATTEMPTS = 32;
 // Client type list 939 (Portable Assemblies) in build 3502403.
 const PORTABLE_ASSEMBLY_TYPE_IDS = new Set([87_160, 87_161, 87_162, 87_566]);
-const SLINGSHOT_GATE_TYPE_IDS = new Set([95_627, 95_677]);
 const ITEM_FLAG_CARGO_HOLD = 5;
 const CARGO_CONTAINER_TYPE_ID = 23;
 const CARGO_CONTAINER_CAPACITY_FALLBACK = 27_500;
@@ -384,7 +384,7 @@ function writeConstructionState(item, state, recordIntent = true) {
             !require("./networkNodeFuelRuntime").readSuiNetworkNodeFuel(item))
             state = { ...state, assemblyStatus: ASSEMBLY_STATUS_OFFLINE };
     }
-    if (recordIntent && state.constructionKind !== "creation-ship" &&
+    if (recordIntent && state.constructionKind !== "creation-ship" && getBuildDefinition(state.assemblyTypeID)?.createOnChain &&
         Number(info[CONSTRUCTION_INFO_KEY]?.assemblyStatus) !== Number(state.assemblyStatus)) {
         require("./suiAssemblyState").recordSuiAssemblyStatusIntent(info, state.assemblyStatus);
     }
@@ -595,9 +595,6 @@ function isSmartGateDefinition(definition) {
     return Boolean(definition &&
         definition.smartGate &&
         definition.smartGate.rangeLightYears > 0);
-}
-function isSlingshotGateType(typeID) {
-    return SLINGSHOT_GATE_TYPE_IDS.has(toInt(typeID, 0));
 }
 function getSmartGateActivationState(state, routeVerified = true) {
     if (!state) {
@@ -1260,7 +1257,8 @@ function beginAssemblyStateTransition(session, itemID, targetStatus) {
 }
 function setLocalAssemblyFittingPower(session, itemID, online, expectedTypeID) {
     const item = itemStore.findItemById(itemID);
-    if (![87160, 87566].includes(item?.typeID) ||
+    const { supportsLocalSmartAssemblyFittingPower } = require("./smartAssemblyLayouts");
+    if (!supportsLocalSmartAssemblyFittingPower(item?.typeID) ||
         (expectedTypeID !== undefined && item.typeID !== expectedTypeID) ||
         getBuildDefinition(item.typeID)?.createOnChain !== false) {
         return { success: false, errorMsg: "ASSEMBLY_LOCAL_POWER_UNAVAILABLE" };
@@ -1280,7 +1278,8 @@ function setLocalAssemblyFittingPower(session, itemID, online, expectedTypeID) {
             assembly.spaceState?.mode !== "STOP" || isAssemblyRelocationSuspended(assembly)) {
             return { success: false, errorMsg: "ASSEMBLY_NOT_ANCHORED" };
         }
-        if (require("./storageNetworkBindingRuntime").isStorageNetworkBindingFenced(itemID)) {
+        if (hasPendingAssemblyStateTransition(itemID) ||
+            require("./storageNetworkBindingRuntime").isStorageNetworkBindingFenced(itemID)) {
             return { success: false, errorMsg: "ASSEMBLY_STATE_PENDING" };
         }
         const assemblyStatus = online ? ASSEMBLY_STATUS_ONLINE : ASSEMBLY_STATUS_OFFLINE;
@@ -3749,7 +3748,8 @@ function validateDismantleAssembly(session, itemID) {
         return { success: false, errorMsg: "ASSEMBLY_STATE_PENDING" };
     }
     const powerBinding = require("./storageNetworkBindingState").readStorageNetworkBinding(item);
-    if (powerBinding.kind === "confirmed" && powerBinding.state.assemblyKind !== "turret" && powerBinding.state.networkNodeID === null &&
+    if (powerBinding.kind === "confirmed" && (powerBinding.state.assemblyKind ?? "storage_unit") === "storage_unit" &&
+        powerBinding.state.networkNodeID === null &&
         itemStore.listContainerItems(null, item.itemID, require("./smartStorageUnitRuntime").SMART_STORAGE_FLAG).length > 0) {
         return { success: false, errorMsg: "NETWORK_NODE_CONNECTION_REQUIRED" };
     }

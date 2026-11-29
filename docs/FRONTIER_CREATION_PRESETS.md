@@ -308,3 +308,16 @@ power control. Bring the assembly online using its normal controls to resume
 stock operation. Gate links, Catapult destinations, and Turret ammunition and
 targeting use their existing controls and rules.
 [Wave 4 layouts](FRONTIER_SMART_ASSEMBLY_FITTING_PLAN.md#wave-4-gate-catapult-and-turret-assemblies)
+
+### Monolith, Wall, SEER, HARBINGER, and RAINMAKER fittings
+
+After your assembly finishes activating, open **Fit Modules** from its
+in-space context menu. The editor is available for both variants of each
+of the five assembly families. Use **3D preview** to inspect the bay in
+its stock model.
+
+Choose **Take assembly offline** to fit, move, or remove one Structural
+Brace while the assembly is anchored. The brace adds 375 hull HP as soon
+as the fit is applied. Presets can be applied to another owned assembly
+of the same exact type. Use **Bring assembly online** to restore its
+operational state. [Wave 5 layouts](FRONTIER_SMART_ASSEMBLY_FITTING_PLAN.md#wave-5-monolith-wall-seer-harbinger-and-rainmaker-assemblies)

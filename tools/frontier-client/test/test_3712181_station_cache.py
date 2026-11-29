@@ -130,6 +130,7 @@ class StageUpgradeTest(unittest.TestCase):
                     "optionalProduction": "source",
                     "assemblyRelocation": "source",
                     "localShipyard": "source",
+                    "legacyChemistry": "source",
                 }
                 expected_writers = {
                     key: script for key, script in [
@@ -144,6 +145,7 @@ class StageUpgradeTest(unittest.TestCase):
                         ("optionalProduction", windows.OPTIONAL_PRODUCTION_PATCHER),
                         ("assemblyRelocation", windows.ASSEMBLY_RELOCATION_PATCHER),
                         ("localShipyard", windows.LOCAL_SHIPYARD_PATCHER),
+                        ("legacyChemistry", windows.LEGACY_CHEMISTRY_PATCHER),
                     ] if initial_states[key] != "patched"
                 }
                 writes = []

@@ -40,8 +40,9 @@ function digest(value: number): string { return toBase58(Uint8Array.from({ lengt
 function type(moduleName: string, name: string) { return `${world.packageId}::${moduleName}::${name}`; }
 
 function snapshot(itemId: number, ownerId: number, kind: AssemblySnapshot["kind"], position: number, source?: number): AssemblySnapshot {
+  const typeIds = { gate: 88086, turret: 92279, storage_unit: 88082, network_node: 88092, assembly: 87119 };
   return {
-    itemId: String(itemId), ownerId, kind, typeId: kind === "turret" ? 88091 : kind === "storage_unit" ? 88066 : 88092,
+    itemId: String(itemId), ownerId, kind, typeId: typeIds[kind],
     name: `Assembly ${itemId}`, status: 1, solarSystemId: 31000100, position: { x: position, y: 0, z: 0 },
     networkNodeId: source ? String(source) : null, destinationGateId: null, gateDistanceMeters: null,
     gateMaxDistanceMeters: null, fuel: { typeId: 0, quantity: 0, unitVolume: "0" },
@@ -49,8 +50,8 @@ function snapshot(itemId: number, ownerId: number, kind: AssemblySnapshot["kind"
   };
 }
 
-function fixture(kind: SuiNetworkBindingKind = "storage_unit") {
-  const storage = snapshot(31, 41, kind, 0, 32);
+function fixture(kind: SuiNetworkBindingKind = "storage_unit", travelTypeOrigin?: string) {
+  const storage = snapshot(31, 41, kind === "industry" ? "assembly" : kind, 0, 32);
   const source = snapshot(32, 42, "network_node", 1_000);
   const destination = snapshot(33, 43, "network_node", 80_000);
   const intent = { storage, source, destination, operationId, expectedRevision: 0 };
@@ -63,15 +64,16 @@ function fixture(kind: SuiNetworkBindingKind = "storage_unit") {
     objects.set(objectId, value);
     return value;
   }
-  function setMarker(parentId: string, key: string, value: unknown) {
-    const name = `${world.packageId}::${key}`;
+  function setMarker(parentId: string, key: string, value: unknown, origin = world.packageId) {
+    const name = `${origin}::${key}`;
     const fieldId = markers.get(`${parentId} ${name}`) ?? id(700 + markers.size);
     markers.set(`${parentId} ${name}`, fieldId);
     addObject(fieldId, `0x2::dynamic_field::Field<${name},u64>`, { value });
   }
   function addAssembly(assembly: AssemblySnapshot) {
     const node = assembly.kind === "network_node";
-    const objectType = type(assembly.kind, node ? "NetworkNode" : assembly.kind === "turret" ? "Turret" : "StorageUnit");
+    const names = { network_node: "NetworkNode", gate: "Gate", turret: "Turret", storage_unit: "StorageUnit", assembly: "Assembly" };
+    const objectType = type(assembly.kind, names[assembly.kind]);
     const objectId = id(assembly.itemId);
     const capId = id(Number(assembly.itemId) + 100);
     const owner = id(assembly.ownerId);
@@ -123,13 +125,14 @@ function fixture(kind: SuiNetworkBindingKind = "storage_unit") {
   function missing(objectId: string): never {
     throw new ObjectError("notFound", `Missing object ${objectId}`, { objectId, reason: "notFound" });
   }
-  const guarded = { storage_unit: true, turret: true };
+  const guarded = { storage_unit: true, turret: true, gate: true, industry: true };
   const client = {
     async getMoveFunction() { return { function: { returns: [
       { reference: null, body: { $kind: "datatype", datatype: { typeName: type("storage_unit", "NetworkBindingEndpoint") } } },
     ] } }; },
     async simulateTransaction({ transaction }) {
-      const key = transaction.getData().commands[0].MoveCall.module as SuiNetworkBindingKind;
+      const module = transaction.getData().commands[0].MoveCall.module;
+      const key = (module === "assembly" ? "industry" : module) as SuiNetworkBindingKind;
       return { $kind: "Transaction", Transaction: { status: { success: true } },
         commandResults: [{ returnValues: [{ bcs: Uint8Array.of(Number(guarded[key])) }] }, { returnValues: [{ bcs: Uint8Array.of(1) }] }] };
     },
@@ -148,7 +151,8 @@ function fixture(kind: SuiNetworkBindingKind = "storage_unit") {
   const serverSigner = Ed25519Keypair.fromSecretKey(Uint8Array.from({ length: 32 }, () => 1));
   const signWithIntent = serverSigner.signWithIntent.bind(serverSigner);
   serverSigner.signWithIntent = (...args) => { messages.push(args[0]); return signWithIntent(...args); };
-  const service = createSuiStorageNetworkBinding({ client: client as any, world, tenant, deriveId: id, serverSigner, now: () => now });
+  const service = createSuiStorageNetworkBinding({ client: client as any, world: { ...world, relocation: { travelTypeOrigin } },
+    tenant, deriveId: id, serverSigner, now: () => now });
   return { service, intent, objects, transactions, approvals, addGrant, setMarker, destinationIds, storageIds, sourceIds, expiresAtMs,
     terms, messages, signedProofs: () => messages.length, disableGuard: (family: SuiNetworkBindingKind = kind) => { guarded[family] = false; } };
 }
@@ -301,5 +305,146 @@ test("Storage Unit readiness cannot enable binding for a Turret lacking a guarde
   assert.equal(await service.supported(), true);
   assert.equal(await service.supported("turret"), false);
   await assert.rejects(service.buildBindingTransaction(intent, approvals), /Smart Turret network binding requires the guarded base World/);
+  assert.equal(signedProofs(), 0);
+});
+
+test("gate binding uses the gate ABI and requires both exact finalized approvals at the current travel revision", async () => {
+  const travelOrigin = id(657);
+  const { service, intent, objects, transactions, approvals, addGrant, setMarker, sourceIds, destinationIds, storageIds,
+    terms, signedProofs, expiresAtMs } = fixture("gate", travelOrigin);
+  const currentIntent = { ...intent, storage: { ...intent.storage, chainRelocationRevision: 2, destinationGateId: "77" } };
+  const gate = objects.get(storageIds.objectId).json;
+  gate.status.status["@variant"] = "NULL";
+  gate.location.location_hash = assemblyLocationHash(currentIntent.storage);
+  gate.linked_gate_id = id(77);
+  setMarker(storageIds.objectId, "gate::TravelRelocationKey", { released: false, revision: "2" }, travelOrigin);
+  setMarker(storageIds.objectId, "gate::TravelStatusKey", { status: { "@variant": "OFFLINE" } }, travelOrigin);
+  const currentTerms = { ...terms, location_revision: 2 };
+  const sourceApproval = addGrant(intent.source, sourceIds, 14, sourceIds.capId, currentTerms);
+  const destApproval = addGrant(intent.destination, destinationIds, 15, destinationIds.capId, currentTerms);
+  const wrongCap = addGrant(intent.destination, destinationIds, 16, id(903), currentTerms);
+  await assert.rejects(service.buildBindingTransaction(currentIntent, [sourceApproval]), /each|every affected Network Node owner/);
+  await assert.rejects(service.buildBindingTransaction(currentIntent, approvals), /exact binding terms/);
+  await assert.rejects(service.buildBindingTransaction(currentIntent, [sourceApproval, wrongCap]), /no live canonical OwnerCap authority/);
+  const finalized = transactions.get(destApproval.digest);
+  finalized.checkpoint = null;
+  await assert.rejects(service.buildBindingTransaction(currentIntent, [sourceApproval, destApproval]), /successful finalized checkpoint/);
+  assert.equal(signedProofs(), 0);
+  finalized.checkpoint = "23";
+
+  const grant = await service.buildGrantTransaction(currentIntent, intent.destination.itemId, expiresAtMs);
+  assert.equal(grant.sender, destinationIds.address);
+  assert.equal(grant.tx.getData().commands.at(-1).MoveCall?.module, "gate");
+  const { tx } = await service.buildBindingTransaction(currentIntent, [sourceApproval, destApproval]);
+  const calls = tx.getData().commands.map(command => command.MoveCall);
+  assert.deepEqual(calls.map(call => `${call?.module}::${call?.function}`), [
+    "gate::authorize_network_binding_change", "gate::authorize_network_binding_change", "character::borrow_owner_cap",
+    "gate::relink_network_node", "character::return_owner_cap",
+  ]);
+  assert.deepEqual(calls[2]?.typeArguments, [type("gate", "Gate")]);
+  assert.equal(signedProofs(), 2);
+});
+
+test("gate binding refuses release in progress and mismatched travel status", async () => {
+  const { service, intent, objects, setMarker, storageIds } = fixture("gate");
+  const moved = { ...intent.storage, chainRelocationRevision: 1 };
+  const gate = objects.get(storageIds.objectId).json;
+  gate.status.status["@variant"] = "NULL";
+  setMarker(storageIds.objectId, "gate::TravelRelocationKey", { released: true, revision: "1" });
+  await assert.rejects(service.readTopology(moved, [intent.source]), /inconsistent travel relocation state/);
+  setMarker(storageIds.objectId, "gate::TravelStatusKey", { status: { "@variant": "NULL" } });
+  await assert.rejects(service.readTopology(moved, [intent.source]), /not anchored in the required state/);
+  const catapult = { ...intent.storage, typeId: 95627 };
+  await assert.rejects(service.readTopology(catapult, [intent.source]), /does not support Network Node binding/);
+});
+
+test("gate delink reads the gate power binding revision without changing its travel partner", async () => {
+  const { service, intent, objects, transactions, setMarker, storageIds, sourceIds, addGrant, terms } = fixture("gate");
+  const delink = { ...intent, destination: null };
+  const approval = addGrant(intent.source, sourceIds, 14, sourceIds.capId, { ...terms, destination: null });
+  const { tx } = await service.buildBindingTransaction(delink, [approval]);
+  assert.ok(tx.getData().commands.some(command => command.MoveCall?.module === "gate" && command.MoveCall.function === "delink_network_node"));
+
+  const txDigest = digest(29);
+  transactions.set(txDigest, { digest: txDigest, checkpoint: "27", status: { success: true },
+    transaction: { sender: storageIds.address }, events: [{ eventType: type("storage_unit", "NetworkBindingChangedEvent"), sender: storageIds.address,
+      bcs: changeEventCodec.serialize({ operation_id: operation, storage_unit_id: storageIds.objectId, requester: storageIds.owner,
+        source_node_id: sourceIds.objectId, destination_node_id: null, revision: 1 }).toBytes() }],
+  });
+  const gate = objects.get(storageIds.objectId).json;
+  gate.energy_source_id = null;
+  gate.linked_gate_id = id(77);
+  objects.get(sourceIds.objectId).json.connected_assembly_ids = [];
+  setMarker(storageIds.objectId, "gate::NetworkBindingKey", { revision: "1" });
+  assert.deepEqual(await service.confirmBinding(delink, txDigest), {
+    revision: 1, nodeId: null, members: { [intent.source.itemId]: false },
+  });
+  assert.equal(gate.linked_gate_id, id(77));
+});
+
+test("industry waits for both exact finalized Network Node caps and builds only base Assembly binding calls", async () => {
+  const { service, intent, approvals, transactions, addGrant, setMarker, objects, storageIds, sourceIds, destinationIds,
+    terms, expiresAtMs, signedProofs } = fixture("industry");
+  const relocated = { ...intent, storage: { ...intent.storage, chainRelocationRevision: 2 } };
+  objects.get(storageIds.objectId).json.location.location_hash = assemblyLocationHash(relocated.storage);
+  setMarker(storageIds.objectId, "location::RelocationKey", { released: false, revision: "2" });
+  const liveTerms = { ...terms, location_revision: 2 };
+  const source = addGrant(intent.source, sourceIds, 14, sourceIds.capId, liveTerms);
+  const destination = addGrant(intent.destination, destinationIds, 15, destinationIds.capId, liveTerms);
+  const duplicate = addGrant(intent.destination, destinationIds, 16, id(903), liveTerms);
+  await assert.rejects(service.buildBindingTransaction(relocated, [source]), /every affected Network Node owner/);
+  await assert.rejects(service.buildBindingTransaction(relocated, approvals), /exact binding terms/);
+  await assert.rejects(service.buildBindingTransaction(relocated, [source, duplicate]), /no live canonical OwnerCap authority/);
+  const pending = transactions.get(destination.digest);
+  pending.checkpoint = null;
+  await assert.rejects(service.buildBindingTransaction(relocated, [source, destination]), /successful finalized checkpoint/);
+  assert.equal(signedProofs(), 0);
+  pending.checkpoint = "23";
+
+  const grant = await service.buildGrantTransaction(relocated, intent.destination.itemId, expiresAtMs);
+  assert.equal(grant.sender, destinationIds.address);
+  assert.equal(grant.tx.getData().commands.at(-1).MoveCall?.module, "assembly");
+  const { tx } = await service.buildBindingTransaction(relocated, [source, destination]);
+  const calls = tx.getData().commands.map(command => command.MoveCall);
+  assert.deepEqual(calls.map(call => `${call?.module}::${call?.function}`), [
+    "assembly::authorize_network_binding_change", "assembly::authorize_network_binding_change", "character::borrow_owner_cap",
+    "assembly::relink_network_node", "character::return_owner_cap",
+  ]);
+  assert.deepEqual(calls[2]?.typeArguments, [type("assembly", "Assembly")]);
+  assert.deepEqual(calls[4]?.typeArguments, [type("assembly", "Assembly")]);
+  assert.equal(signedProofs(), 2);
+});
+
+test("industry delink confirms against the native Assembly power revision key", async () => {
+  const { service, intent, objects, transactions, setMarker, storageIds, sourceIds, addGrant, terms } = fixture("industry");
+  const delink = { ...intent, destination: null };
+  const approval = addGrant(intent.source, sourceIds, 14, sourceIds.capId, { ...terms, destination: null });
+  const { tx } = await service.buildBindingTransaction(delink, [approval]);
+  assert.ok(tx.getData().commands.some(command => command.MoveCall?.module === "assembly" && command.MoveCall.function === "delink_network_node"));
+
+  const txDigest = digest(29);
+  transactions.set(txDigest, { digest: txDigest, checkpoint: "27", status: { success: true },
+    transaction: { sender: storageIds.address }, events: [{ eventType: type("storage_unit", "NetworkBindingChangedEvent"), sender: storageIds.address,
+      bcs: changeEventCodec.serialize({ operation_id: operation, storage_unit_id: storageIds.objectId, requester: storageIds.owner,
+        source_node_id: sourceIds.objectId, destination_node_id: null, revision: 1 }).toBytes() }],
+  });
+  objects.get(storageIds.objectId).json.energy_source_id = null;
+  objects.get(sourceIds.objectId).json.connected_assembly_ids = [];
+  setMarker(storageIds.objectId, "storage_unit::NetworkBindingKey", { revision: "1" });
+  await assert.rejects(service.confirmBinding(delink, txDigest), /fresh reciprocal chain topology/);
+  setMarker(storageIds.objectId, "assembly::NetworkBindingKey", { revision: "1" });
+  assert.deepEqual(await service.confirmBinding(delink, txDigest), {
+    revision: 1, nodeId: null, members: { [intent.source.itemId]: false },
+  });
+});
+
+test("industry reserves binding for authored facilities with independently guarded World support", async () => {
+  const { service, intent, approvals, disableGuard, signedProofs } = fixture("industry");
+  const otherAssembly = { ...intent, storage: { ...intent.storage, typeId: 90184 } };
+  await assert.rejects(service.buildBindingTransaction(otherAssembly, approvals), /does not support Network Node binding/);
+  disableGuard("industry");
+  assert.equal(await service.supported(), true);
+  assert.equal(await service.supported("industry"), false);
+  await assert.rejects(service.buildBindingTransaction(intent, approvals), /Smart Industry network binding requires the guarded base World/);
   assert.equal(signedProofs(), 0);
 });

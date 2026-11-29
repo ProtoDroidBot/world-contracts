@@ -10,7 +10,8 @@ from types import SimpleNamespace
 
 
 _ASSEMBLY_FITTING_FIELD_STORAGE = 87566
-_ASSEMBLY_FITTING_LOCAL_TYPES = frozenset((87160, _ASSEMBLY_FITTING_FIELD_STORAGE))
+_ASSEMBLY_FITTING_MISC_TYPES = frozenset((88098, 88099, 88100, 88101, 89775, 89776, 89777, 89778, 89779, 89780))
+_ASSEMBLY_FITTING_LOCAL_TYPES = _ASSEMBLY_FITTING_MISC_TYPES | frozenset((87160, _ASSEMBLY_FITTING_FIELD_STORAGE))
 _ASSEMBLY_FITTING_STORAGE_TYPES = frozenset((77917, 88082, 88083))
 _ASSEMBLY_FITTING_TYPES_3712181 = (_ASSEMBLY_FITTING_LOCAL_TYPES | _ASSEMBLY_FITTING_STORAGE_TYPES |
     frozenset((84955, 87119, 87120, 88063, 88064, 88067, 88086, 88092, 90184, 91871, 92279, 92401, 92404, 95627, 95677)))
@@ -984,11 +985,16 @@ def _evejs_install_3712181_smart_assembly_fitting(namespace):
         if cr_data is None:
             cr_data = runtime("sm").GetService("michelle").GetCrData(item_id)
         type_id = _assembly_fitting_value(cr_data, "typeID")
+        status = _assembly_fitting_value(cr_data, "assembly_status")
         if (_assembly_fitting_value(cr_data, "itemID", item_id) != item_id or
+                _assembly_fitting_value(cr_data, "categoryID") != namespace["inv_const"].categoryDeployable or
                 type_id not in _ASSEMBLY_FITTING_LOCAL_TYPES or
                 _assembly_fitting_value(cr_data, "ownerID") != owner_id or
-                _assembly_fitting_value(cr_data, "assembly_status") not in
-                (None, _ASSEMBLY_FITTING_OFFLINE, _ASSEMBLY_FITTING_ONLINE)):
+                status not in (None, _ASSEMBLY_FITTING_OFFLINE, _ASSEMBLY_FITTING_ONLINE) or
+                (status is None and type_id in _ASSEMBLY_FITTING_MISC_TYPES)):
+            return None
+        activation = _assembly_fitting_value(cr_data, "component_activate")
+        if isinstance(activation, (tuple, list)) and activation and not activation[0]:
             return None
         return type_id, owner_id
 

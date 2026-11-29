@@ -1,14 +1,12 @@
 "use strict";
 
 const crypto = require("node:crypto");
+const config = require("../../config");
 const staticData = require("./industryStaticData.json");
 const {
-  BERTH_TYPE_ID,
-  HEAVY_BERTH_TYPE_ID,
-  MAUL_BLUEPRINT_ID,
   RUNNER_BLUEPRINT_ID,
   RUNNER_HULL_TYPE_ID,
-  getLocalShipyardBlueprint,
+  getLocalShipyardRecipeDefinition,
   getLocalShipyardBlueprintIDs,
   isLocalShipyardPolicyType,
   localShipyardProductionEnabled,
@@ -19,6 +17,7 @@ const { getCreationShipyardHullTypeID } = require("./creationShipyardRecipes3712
 // Extracted with the client's native industry_*Loader modules, build 3502403.
 // Source resource hashes live alongside the authored rows in the JSON file.
 const INDUSTRY_INFO_KEY = "evejsFrontierIndustry";
+const ASSEMBLER_TYPE_ID = 88068;
 const FRONTIER_INDUSTRY_FACILITY_TYPE_IDS = new Set(
   Object.keys(staticData.facilities).map(Number),
 );
@@ -46,12 +45,9 @@ function getStoredBlueprintForFacility(facilityTypeID, blueprintID) {
   if (!isPositiveInteger(numericBlueprintID)) {
     return null;
   }
-  const localRecipe = getLocalShipyardBlueprint(numericFacilityTypeID, numericBlueprintID);
-  // The regular Berth uses the same MAUL blueprint and run limits as Heavy
-  // Berth on 3712181, including when recovering a saved selection.
-  const sourceFacilityTypeID = usesLocalShipyardProfile() && numericFacilityTypeID === BERTH_TYPE_ID &&
-    numericBlueprintID === MAUL_BLUEPRINT_ID ? HEAVY_BERTH_TYPE_ID : numericFacilityTypeID;
-  const configuration = localRecipe?.configuration ?? staticData.facilities[sourceFacilityTypeID]?.blueprints.find(
+  const localRecipe = usesLocalShipyardProfile()
+    ? getLocalShipyardRecipeDefinition(numericFacilityTypeID, numericBlueprintID) : null;
+  const configuration = localRecipe?.configuration ?? staticData.facilities[numericFacilityTypeID]?.blueprints.find(
     (entry) => entry.blueprintID === numericBlueprintID,
   );
   const source = localRecipe?.source ?? staticData.blueprints[numericBlueprintID];
@@ -75,7 +71,12 @@ function getStoredBlueprintForFacility(facilityTypeID, blueprintID) {
 function getBlueprintForFacility(facilityTypeID, blueprintID) {
   const numericFacilityTypeID = Number(facilityTypeID);
   const numericBlueprintID = Number(blueprintID);
-  if (!isLocalShipyardPolicyType(numericFacilityTypeID)) {
+  const localShipyard = isLocalShipyardPolicyType(numericFacilityTypeID);
+  // The 3712181 Assembler and shipyards start new work in Digital Chemistry.
+  // Stored Industry definitions still support paid runs and escrow recovery.
+  if ((numericFacilityTypeID === ASSEMBLER_TYPE_ID || localShipyard) && config.clientCompatibilityProfile === "frontier" &&
+      Number(config.clientBuild) === 3712181) return null;
+  if (!localShipyard) {
     return getStoredBlueprintForFacility(numericFacilityTypeID, numericBlueprintID);
   }
   if (!localShipyardProductionEnabled() || !getLocalShipyardBlueprintIDs(numericFacilityTypeID).includes(numericBlueprintID)) {

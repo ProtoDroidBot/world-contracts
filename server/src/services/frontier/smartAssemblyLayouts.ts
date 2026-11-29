@@ -52,6 +52,24 @@ const WAVE_FOUR_HOSTS = [
   { typeID: 92401, graphicID: 28244 },
   { typeID: 92404, graphicID: 28245 },
 ].map(host => ({ ...host, moduleTypeID: STRUCTURAL_BRACE_TYPE_ID, module: structuralBrace }));
+const WAVE_FIVE_HOSTS = [
+  { typeID: 88098, graphicID: 28058 },
+  { typeID: 88099, graphicID: 28059 },
+  { typeID: 88100, graphicID: 28060 },
+  { typeID: 88101, graphicID: 28061 },
+  { typeID: 89775, graphicID: 28394 },
+  { typeID: 89776, graphicID: 28395 },
+  { typeID: 89777, graphicID: 28396 },
+  { typeID: 89778, graphicID: 28397 },
+  { typeID: 89780, graphicID: 28399 },
+  { typeID: 89779, graphicID: 28398 },
+].map(host => ({ ...host, moduleTypeID: STRUCTURAL_BRACE_TYPE_ID, module: structuralBrace }));
+
+const LOCAL_FITTING_POWER_TYPES = new Set([87160, 87566, ...WAVE_FIVE_HOSTS.map(host => host.typeID)]);
+
+export function supportsLocalSmartAssemblyFittingPower(typeID: number) {
+  return LOCAL_FITTING_POWER_TYPES.has(typeID);
+}
 
 type MappedAssemblyHost = {
   typeID: number;
@@ -137,6 +155,7 @@ const mappedLayouts = new Map([
   ...loadMappedLayouts("wave2AssemblyMeshes3712181.json", WAVE_TWO_HOSTS),
   ...loadMappedLayouts("wave3AssemblyMeshes3712181.json", WAVE_THREE_HOSTS),
   ...loadMappedLayouts("wave4AssemblyMeshes3712181.json", WAVE_FOUR_HOSTS),
+  ...loadMappedLayouts("wave5AssemblyMeshes3712181.json", WAVE_FIVE_HOSTS),
 ]);
 
 type LayoutProfile = {

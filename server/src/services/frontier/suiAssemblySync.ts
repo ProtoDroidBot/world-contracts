@@ -11,7 +11,7 @@ import { createSuiAssemblyContents } from "./suiAssemblyContents";
 import { createSuiStorageSingletons, readSuiStorageSingletonDeployment } from "./suiStorageSingletons";
 import { registerSuiStorageSingletonAvailability } from "./suiStorageSingletonState";
 import { createSuiStorageNetworkBinding, type SuiStorageNetworkBindingIntent } from "./suiStorageNetworkBinding";
-import { isDetachedNetworkBinding, isNetworkBindingAssemblyKind, readStorageNetworkBinding,
+import { isDetachedNetworkBinding, NETWORK_BINDING_ASSEMBLY_KINDS, networkBindingKindForAssembly, readStorageNetworkBinding,
   STORAGE_NETWORK_BINDING_KEY, type NetworkBindingAssemblyKind } from "./storageNetworkBindingState";
 import { bindingActorSystemID, bindingError, createStorageNetworkBindingRuntime, listStorageBindingCandidates,
   registerStorageNetworkBindingRuntime, storageBindingDistance,
@@ -95,6 +95,20 @@ export function requestSuiAssemblyRelocationSync(): void {
   relocationSupport?.requestSync();
 }
 
+function readLocalTravelRelocationTypes(synced: SuiWorldSyncConfig): number[] {
+  if (!synced.travelRelocation) return [];
+  const file = path.join(path.dirname(synced.path), `travel-relocation.${synced.chainId}.json`);
+  try {
+    const optIn = JSON.parse(fs.readFileSync(file, "utf8"));
+    if (optIn?.worldPackageId !== synced.packageId || optIn?.objectRegistryId !== synced.objectRegistryId ||
+        !Array.isArray(optIn.typeIDs)) return [];
+    return optIn.typeIDs.filter(id => Number.isSafeInteger(id) && id > 0);
+  } catch (error: any) {
+    if (error.code === "ENOENT") return [];
+    throw error;
+  }
+}
+
 function readRelocationDeployment(env: NodeJS.ProcessEnv, synced: SuiWorldSyncConfig) {
   if (synced.build !== 3712181) return null;
   const published = synced.travelRelocation;
@@ -116,7 +130,7 @@ function readRelocationDeployment(env: NodeJS.ProcessEnv, synced: SuiWorldSyncCo
   const typeIDs = new Set((env.EVEJS_SUI_ASSEMBLY_RELOCATION_TYPES || "").split(",")
     .map(value => value.trim()).filter(value => /^[1-9]\d*$/.test(value))
     .map(Number).filter(Number.isSafeInteger));
-  return { packageId, typeOrigin, typeIDs,
+  return { packageId, typeOrigin, typeIDs, localTravelTypeIDs: new Set(readLocalTravelRelocationTypes(synced)),
     travelTypeOrigin: address("EVEJS_SUI_TRAVEL_RELOCATION_TYPE_ORIGIN", published?.travelTypeOrigin),
     gateRouteTypeOrigin: address("EVEJS_SUI_GATE_ROUTE_TYPE_ORIGIN", published?.gateRouteTypeOrigin),
     catapultTravelTypeOrigin: address("EVEJS_SUI_CATAPULT_ROUTE_TYPE_ORIGIN", published?.catapultTravelTypeOrigin) };
@@ -171,6 +185,12 @@ function gateFingerprint(assembly: any) {
     gateDistanceMeters: assembly.gateDistanceMeters, gateMaxDistanceMeters: assembly.gateMaxDistanceMeters,
     chainRelocationRevision: assembly.chainRelocationRevision, travelRouteSuspended: assembly.travelRouteSuspended,
   });
+}
+
+async function probeBindingFamilies(binding: ReturnType<typeof createSuiStorageNetworkBinding>, supported: Set<NetworkBindingAssemblyKind>) {
+  await Promise.all(NETWORK_BINDING_ASSEMBLY_KINDS.filter(kind => !supported.has(kind)).map(async kind => {
+    if (await binding.supported(kind)) supported.add(kind);
+  }));
 }
 
 /** Gate reads and flushes share the existing journal and serialized worker. */
@@ -652,7 +672,7 @@ export function startSuiAssemblySync() {
   };
   storageNetworkBindingDeployment = kind => {
     if (!context?.storageBindingDeploymentKey || context.supervisorGeneration !== supervisor.getGeneration()) return null;
-    if (!(kind === "turret" ? context.turretBindingSupported : context.storageBindingSupported)) return null;
+    if (!context.supportedBindingFamilies.has(kind)) return null;
     const current = readSyncedSuiWorldConfig(env);
     return current?.chainId === context.synced.chainId && current.packageId === context.synced.packageId &&
       current.objectRegistryId === context.synced.objectRegistryId && current.adminAclId === context.synced.adminAclId &&
@@ -740,6 +760,8 @@ export function startSuiAssemblySync() {
       networkNodeBindings: Object.fromEntries(Object.values<any>(context?.state.assemblies || {}).filter(a => a.networkNodeId).map(a => [a.itemId, a.networkNodeId])),
       storageNetworkBindingDeploymentKey: getSuiStorageNetworkBindingDeploymentKey(),
       turretNetworkBindingDeploymentKey: getSuiStorageNetworkBindingDeploymentKey("turret"),
+      gateNetworkBindingDeploymentKey: getSuiStorageNetworkBindingDeploymentKey("gate"),
+      industryNetworkBindingDeploymentKey: getSuiStorageNetworkBindingDeploymentKey("industry"),
     };
   }
 
@@ -904,7 +926,9 @@ export function startSuiAssemblySync() {
       if (Number(row.smartDeployable?.createOnChain) !== 1) continue;
       const typeID = Number(row.typeID ?? row._key);
       if (row.smartGate) travelTypeIDs.add(typeID);
-      if (relocationDeployment?.typeIDs.has(typeID) && (!row.smartGate || travelRelocationDeploymentKey)) {
+      const optedIn = relocationDeployment?.typeIDs.has(typeID) ||
+        (row.smartGate && relocationDeployment?.localTravelTypeIDs.has(typeID));
+      if (optedIn && (!row.smartGate || travelRelocationDeploymentKey)) {
         relocationTypeIDs.add(typeID);
       }
     }
@@ -1004,9 +1028,9 @@ export function startSuiAssemblySync() {
     }
     const storageBinding = Number(config.clientBuild) === 3712181 && world.serverAddressRegistryId && world.energyConfigId
       ? createSuiStorageNetworkBinding({ client, world, deriveId: chain.deriveId, tenant: "dev", serverSigner: adminSigner }) : null;
-    const [storageBindingSupported, turretBindingSupported] = storageBinding
-      ? await Promise.all([storageBinding.supported(), storageBinding.supported("turret")]) : [false, false];
-    const storageBindingDeploymentKey = storageBindingSupported || turretBindingSupported ? deploymentKey : null;
+    const supportedBindingFamilies = new Set<NetworkBindingAssemblyKind>();
+    if (storageBinding) await probeBindingFamilies(storageBinding, supportedBindingFamilies);
+    const storageBindingDeploymentKey = supportedBindingFamilies.size ? deploymentKey : null;
     const contents = createSuiAssemblyContents({ client, world, chain, execute: executor.execute, serverSigner: adminSigner, getCharacter,
       assertGateSnapshotCurrent(assembly) {
         const latest = buildSuiAssemblySnapshot(currentSnapshotInput()).assemblies.find(a => a.itemId === assembly.itemId);
@@ -1049,7 +1073,7 @@ export function startSuiAssemblySync() {
     return {
       synced, world, client, adminSigner, chain, contents, storageSingletons, industry, industryDeployment, accessDeployment,
       accessVerifier, executor, state, assertCurrent, getCharacter, storageBinding, storageBindingDeploymentKey,
-      storageBindingSupported, turretBindingSupported,
+      supportedBindingFamilies,
       relocationDeploymentKey, relocationTypeIDs, travelRelocationDeploymentKey, travelTypeIDs,
       storageBindingProbeAt: Date.now() + 30_000,
       storageBindingKey: deploymentKey,
@@ -1317,12 +1341,11 @@ export function startSuiAssemblySync() {
         energyRuntime.clearSuiNetworkNodeEnergy();
         context = await makeContext(synced, { characters: [] });
       }
-      if (context.storageBinding && (!context.storageBindingSupported || !context.turretBindingSupported) &&
+      if (context.storageBinding && context.supportedBindingFamilies.size < NETWORK_BINDING_ASSEMBLY_KINDS.length &&
           Date.now() >= context.storageBindingProbeAt) {
         context.storageBindingProbeAt = Date.now() + 30_000;
-        if (!context.storageBindingSupported) context.storageBindingSupported = await context.storageBinding.supported();
-        if (!context.turretBindingSupported) context.turretBindingSupported = await context.storageBinding.supported("turret");
-        if (context.storageBindingSupported || context.turretBindingSupported) context.storageBindingDeploymentKey = context.storageBindingKey;
+        await probeBindingFamilies(context.storageBinding, context.supportedBindingFamilies);
+        if (context.supportedBindingFamilies.size) context.storageBindingDeploymentKey = context.storageBindingKey;
       }
       // Recover and apply any confirmed owner operation BEFORE capturing the
       // mirror snapshot, otherwise stale local status would undo the wallet action.
@@ -1441,8 +1464,9 @@ export function startSuiAssemblySync() {
       }
     },
   });
-  function storageBindingOccupied(item: any) {
-    return deploymentRuntime.hasAssemblyOccupants(item, { preserveProduction: true }) ||
+  function storageBindingOccupied(item: any, kind: NetworkBindingAssemblyKind) {
+    // Offline Industry can still be settling an already-paid run into escrow.
+    return deploymentRuntime.hasAssemblyOccupants(item, { preserveProduction: kind !== "industry" }) ||
       require("./assemblyCrossOwnerInventoryRuntime").hasPendingCrossOwnerAssemblyCustody(item.itemID) ||
       require("./smartAssemblyRequestRuntime").hasClaimedRequestForAssembly(item.itemID);
   }
@@ -1457,13 +1481,14 @@ export function startSuiAssemblySync() {
     const snapshot = buildSuiAssemblySnapshot(currentSnapshotInput(), { includeStorageInventory: false });
     const storage = snapshot.assemblies.find(value => value.itemId === String(request.assemblyID));
     const item = itemStore.findItemById(request.assemblyID);
-    if (!storage || !isNetworkBindingAssemblyKind(storage.kind) || !item) bindingError("ASSEMBLY_NOT_FOUND");
-    if (!getSuiStorageNetworkBindingDeploymentKey(storage.kind)) bindingError("DEPLOYMENT_UNAVAILABLE");
+    const kind = storage && networkBindingKindForAssembly(storage);
+    if (!storage || !kind || !item) bindingError("ASSEMBLY_NOT_FOUND");
+    if (!getSuiStorageNetworkBindingDeploymentKey(kind)) bindingError("DEPLOYMENT_UNAVAILABLE");
     if (storage.status !== 1 || isAssemblyRelocationSuspended(item) || storage.networkNodeId !==
         (request.sourceNodeID === null ? null : String(request.sourceNodeID)) ||
         !context.state.assemblies[storage.itemId]) bindingError("ASSEMBLY_STATE_CHANGED");
     if (request.sourceNodeID === request.destinationNodeID) bindingError("INVALID_ACTION");
-    if (storageBindingOccupied(item)) bindingError("ASSEMBLY_OCCUPIED");
+    if (storageBindingOccupied(item, kind)) bindingError("ASSEMBLY_OCCUPIED");
     function endpoint(id: number | null) {
       if (id === null) return null;
       const node = snapshot.assemblies.find(value => value.itemId === String(id));
@@ -1492,21 +1517,26 @@ export function startSuiAssemblySync() {
       value.solarSystemId, value.position.x, value.position.y, value.position.z, value.chainRelocationRevision ?? 0, value.networkNodeId];
     return JSON.stringify([intent.operationId, intent.expectedRevision, identity(intent.storage), identity(intent.source), identity(intent.destination)]);
   }
+  function industryBindingItems(input: SuiAssemblySnapshotInput, itemId: string) {
+    return Object.values<any>(input.items).filter(item => String(item.itemID) === itemId || String(item.locationID) === itemId);
+  }
   const storageBindingRuntime = createStorageNetworkBindingRuntime({
     runExclusive: worker.runExclusive, getContext: () => context, hasOtherPrepared: () => sponsoredAdmin.hasPrepared(),
     listCandidates(actor) {
       const { assemblies } = buildSuiAssemblySnapshot(currentSnapshotInput(), { includeStorageInventory: false });
       const isAvailable = (assembly: AssemblySnapshot) => {
-        if (!context.state.assemblies[assembly.itemId]) return false;
+        if (!context.state.assemblies[assembly.itemId] || assembly.isCatapult) return false;
         const item = itemStore.findItemById(Number(assembly.itemId));
+        const kind = networkBindingKindForAssembly(assembly);
         return !storageBindingTransitionPending(item) && !isAssemblyRelocationSuspended(item) &&
-          (!isNetworkBindingAssemblyKind(assembly.kind) || !storageBindingOccupied(item));
+          (!kind || !storageBindingOccupied(item, kind));
       };
       const systemID = bindingActorSystemID(actor);
+      const forFamily = (kind: NetworkBindingAssemblyKind) => context.supportedBindingFamilies.has(kind)
+        ? listStorageBindingCandidates(assemblies, actor.characterID, systemID, isAvailable, kind) : [];
       return {
-        storageUnits: context.storageBindingSupported ? listStorageBindingCandidates(assemblies, actor.characterID, systemID, isAvailable) : [],
-        turrets: context.turretBindingSupported
-          ? listStorageBindingCandidates(assemblies, actor.characterID, systemID, isAvailable, "turret") : [],
+        storageUnits: forFamily("storage_unit"), turrets: forFamily("turret"), gates: forFamily("gate"),
+        industryFacilities: forFamily("industry"),
       };
     },
     captureIntent(request: StorageNetworkBindingRequest, actor: StorageNetworkBindingActor) {
@@ -1520,28 +1550,37 @@ export function startSuiAssemblySync() {
         destinationNodeID: intent.destination ? Number(intent.destination.itemId) : null });
       if (storageBindingFingerprint(current) !== storageBindingFingerprint(intent)) bindingError("ASSEMBLY_STATE_CHANGED");
     },
-    async assertStorageSettled(intent) {
-      // Delinking removes the worker's ability to mirror ordinary contents
-      // until a later attachment. Wait for outstanding deltas first.
-      if (intent.destination || intent.storage.kind !== "storage_unit") return;
-      const storage = buildSuiAssemblySnapshot(currentSnapshotInput()).assemblies.find(value => value.itemId === intent.storage.itemId);
-      if (!storage || await context.contents.hasInventoryChanges(storage) || await context.storageSingletons?.hasChanges(storage)) {
-        bindingError("ASSEMBLY_STATE_PENDING");
+    async assertBindingSettled(intent) {
+      if (networkBindingKindForAssembly(intent.storage) === "industry") {
+        const items = industryBindingItems(currentSnapshotInput(), intent.storage.itemId);
+        const { facilities } = buildSuiIndustrySnapshot(items);
+        if (!facilities.some(facility => facility.itemId === intent.storage.itemId)) bindingError("ASSEMBLY_STATE_PENDING");
+      } else if (intent.storage.kind === "storage_unit" && !intent.destination) {
+        // Storage inventory mirroring requires a power binding.
+        const storage = buildSuiAssemblySnapshot(currentSnapshotInput()).assemblies.find(value => value.itemId === intent.storage.itemId);
+        if (!storage || await context.contents.hasInventoryChanges(storage) || await context.storageSingletons?.hasChanges(storage)) {
+          bindingError("ASSEMBLY_STATE_PENDING");
+        }
       }
     },
-    inventoryFingerprint(assemblyID) {
-      return inventoryFingerprint(buildSuiAssemblySnapshot(currentSnapshotInput()).assemblies.find(value => value.itemId === String(assemblyID)));
+    inventoryFingerprint(intent) {
+      const input = currentSnapshotInput();
+      const { itemId } = intent.storage;
+      if (networkBindingKindForAssembly(intent.storage) === "industry") {
+        return JSON.stringify(industryBindingItems(input, itemId).sort((left, right) => Number(left.itemID) - Number(right.itemID)));
+      }
+      return inventoryFingerprint(buildSuiAssemblySnapshot(input).assemblies.find(value => value.itemId === itemId));
     },
     project(bindingContext, intent, revision) {
       const deploymentKey = bindingContext.storageBindingDeploymentKey;
       const assembly = intent.storage;
-      const kind = assembly.kind;
-      if (bindingContext !== context || !isNetworkBindingAssemblyKind(kind) ||
+      const kind = networkBindingKindForAssembly(assembly);
+      if (bindingContext !== context || !kind ||
           deploymentKey !== getSuiStorageNetworkBindingDeploymentKey(kind) || revision !== intent.expectedRevision + 1) {
         throw new Error("Network Node binding confirmation no longer matches its World");
       }
       const itemID = Number(assembly.itemId);
-      const state = { ...(kind === "turret" ? { assemblyKind: kind } : {}),
+      const state = { ...(kind !== "storage_unit" ? { assemblyKind: kind } : {}),
         deploymentKey, assemblyOwnerID: assembly.ownerId,
         networkNodeID: intent.destination ? Number(intent.destination.itemId) : null,
         networkNodeOwnerID: intent.destination?.ownerId ?? null, revision, operationID: intent.operationId };

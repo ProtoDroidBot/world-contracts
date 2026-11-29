@@ -6,6 +6,9 @@ from time import monotonic
 
 
 _storage_logger = logging.getLogger(__name__)
+_BERTH_TYPES = frozenset((88069, 88070, 88071))
+_SHELTER_TYPES = frozenset((88093, 88094))
+_BERTH_PLAIN_MATERIALS = frozenset((89978, 89979))
 
 
 def _evejs_install_chemistry_storage(namespace, member):
@@ -19,6 +22,7 @@ def _evejs_patch_chemistry_storage_controller(controller_type):
     original_items = controller_type._items_in_transfer_range
     original_item_changed = controller_type.OnItemChanged
     original_location_name = controller_type._location_name
+    original_prime_items = controller_type.prime_items
 
     def items_in_range(self):
         items = list(original_items(self))
@@ -35,6 +39,13 @@ def _evejs_patch_chemistry_storage_controller(controller_type):
         return items
 
     def on_item_changed(self, item, change, location):
+        if (getattr(self._facility, "_facility_type_id", None) in _BERTH_TYPES
+                and getattr(item, "typeID", None) in _BERTH_PLAIN_MATERIALS):
+            try:
+                from neotype.client import variantdetails
+                variantdetails.mark_stale(item.itemID)
+            except Exception:
+                _storage_logger.debug("Unable to invalidate a plain shipyard material stack", exc_info=True)
         source = getattr(self, "_evejs_chemistry_locations", None)
         if source is not None:
             try:
@@ -54,15 +65,33 @@ def _evejs_patch_chemistry_storage_controller(controller_type):
                     _storage_logger.debug("Unable to show a chemistry storage location name", exc_info=True)
         return original_location_name(self, location_id)
 
+    def prime_items(self, items):
+        if getattr(self._facility, "_facility_type_id", None) not in _BERTH_TYPES:
+            return original_prime_items(self, items)
+        items = tuple(items)
+        result = original_prime_items(self, items)
+        item_ids = [item.itemID for item in items if getattr(item, "typeID", None) in _BERTH_PLAIN_MATERIALS
+                    and not getattr(item, "singleton", False) and getattr(item, "itemID", None)]
+        if item_ids:
+            try:
+                from neotype.client import variantdetails
+                variantdetails.ensure_loaded(item_ids)
+            except Exception:
+                _storage_logger.debug("Unable to describe a plain shipyard material stack", exc_info=True)
+        return result
+
     controller_type._items_in_transfer_range = items_in_range
     controller_type.OnItemChanged = on_item_changed
     controller_type._location_name = location_name
+    controller_type.prime_items = prime_items
 
 
 def _evejs_chemistry_storage_types(namespace):
     from appConst import ixCustomInfo, ixItemID, ixLocationID
     from eve.client.script.ui.shared.inventory.invContainers import SmartStorageUnitInventory as StorageGrid
-    from frontier.inventory.client.available import AvailableLocations, LocationEntry, get_available_storage_units
+    from frontier.inventory.client.available import (
+        AvailableLocations, LocationEntry, get_available_inventories, get_available_storage_units,
+    )
     from frontier.smart_assemblies.client.storage.location import (
         SmartStorageLocation, storage_location_for_assembly, storage_location_key,
     )
@@ -215,6 +244,22 @@ def _evejs_chemistry_storage_types(namespace):
                     locations.append(LocationEntry(inv_id, partial(namespace["StandardInventoryLocation"], inv_id)))
                 except Exception:
                     _storage_logger.debug("Unable to display a nearby cargo location", exc_info=True)
+            if getattr(controller._facility, "_facility_type_id", None) in _BERTH_TYPES:
+                shelters = [row for row in cr_datas if getattr(row, "typeID", None) in _SHELTER_TYPES]
+                if shelters:
+                    try:
+                        hangars = get_available_inventories(include_ship_hangars=True, include_nest=False,
+                                                            cr_datas=shelters)
+                    except Exception:
+                        _storage_logger.debug("Unable to discover shipyard delivery Shelters", exc_info=True)
+                        hangars = ()
+                    for hangar in hangars:
+                        try:
+                            inv_id = hangar.GetInvID()
+                            if inv_id[0] == "SmartHangarInventory":
+                                locations.append(LocationEntry(inv_id, partial(namespace["StandardInventoryLocation"], inv_id)))
+                        except Exception:
+                            _storage_logger.debug("Unable to display a shipyard delivery Shelter", exc_info=True)
             try:
                 fitted_candidates = getattr(controller, "_evejs_fitted_chemistry_storage_candidates", None)
                 candidates = (fitted_candidates(cr_datas) if fitted_candidates is not None

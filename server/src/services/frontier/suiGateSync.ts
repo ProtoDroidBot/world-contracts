@@ -1,3 +1,9 @@
+const SLINGSHOT_GATE_TYPE_IDS = new Set([95_627, 95_677]);
+
+export function isSlingshotGateType(typeID: unknown): boolean {
+  return SLINGSHOT_GATE_TYPE_IDS.has(Math.trunc(Number(typeID)));
+}
+
 export type SuiGateSyncRequest = { gateID: number; characterID: number };
 export type SuiGateSyncStatus = SuiGateSyncRequest & {
   status: "disabled" | "pending" | "synced" | "error";

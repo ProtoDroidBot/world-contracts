@@ -188,7 +188,8 @@ test("3712181 opens an existing Reflex layout with the original revision marker"
 test("3712181 accounts for every unpublished legacy ship without changing recipe or registry visibility", targetBuild, t => {
   const config = require("../src/config");
   const { getAllShipTypes, getUnpublishedShipTypes } = require("../src/services/chat/shipTypeRegistry");
-  const { listBlueprintsForFacility } = require("../src/services/frontier/industryBlueprints");
+  const { chemistry3712181Catalog } = require("../src/services/frontier/digitalChemistry3712181Catalog");
+  const { recipesAtFacility } = require("../src/services/frontier/digitalChemistry3712181Plan");
   const { getCreationShipBuildDefinition } = require("../src/services/frontier/creationShipBuildRecipes3693609");
   const { getCreationTemplate, getCreationTemplateForItem } = require("../src/services/frontier/creationStaticData");
   const { getLegacyShipCreationCandidate, isLegacyShipCreationType, previewLegacyShipCreationLayout } =
@@ -215,12 +216,11 @@ test("3712181 accounts for every unpublished legacy ship without changing recipe
   config.frontierLocalShipyardEnabled = true;
   t.after(() => { config.frontierLocalShipyardEnabled = previousShipyardSetting; });
   const production = [MINI_BERTH_TYPE_ID, BERTH_TYPE_ID, HEAVY_BERTH_TYPE_ID].flatMap(facilityID =>
-    listBlueprintsForFacility(facilityID));
-  const runnerRecipe = production.find(blueprint => blueprint.blueprint_id === RUNNER_BLUEPRINT_ID);
-  assert.equal(runnerRecipe.primary_type_id, RUNNER_HULL_TYPE_ID);
-  assert.equal(runnerRecipe.outputs[RUNNER_HULL_TYPE_ID].quantity_per_run, 1);
-  assert.deepEqual(production.filter(blueprint => stockIDs.includes(blueprint.primary_type_id))
-    .map(blueprint => blueprint.primary_type_id), [RUNNER_HULL_TYPE_ID]);
+    recipesAtFacility(chemistry3712181Catalog, facilityID));
+  const runnerRecipe = production.find(recipe => recipe.recipe_id === RUNNER_BLUEPRINT_ID);
+  assert.deepEqual(runnerRecipe.outputs, [{ index: 0, typeID: RUNNER_HULL_TYPE_ID, quantity: 1 }]);
+  assert.deepEqual(production.flatMap(recipe => recipe.outputs.map(output => output.typeID))
+    .filter(typeID => stockIDs.includes(typeID)), [RUNNER_HULL_TYPE_ID]);
 
   for (const typeID of stockIDs) {
     assert.ok(isLegacyShipCreationType(typeID), `missing activation policy for ${typeID}`);

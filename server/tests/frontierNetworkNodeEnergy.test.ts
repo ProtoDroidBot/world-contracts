@@ -4,7 +4,7 @@ const assert = require("node:assert/strict");
 const test = require("node:test");
 const reference = require("../src/services/_shared/referenceData");
 const originalRows = reference.readStaticRows;
-const COMPONENTS = [88092, 77917, 88082, 92404, 88086, 87119].map(typeID => ({
+const COMPONENTS = [88092, 77917, 88082, 92404, 88086, 87119, 90184].map(typeID => ({
   typeID, smartDeployable: { createOnChain: 1, constructionCost: { 34: 1 } },
   ...(typeID === 88092 ? { smartAnchor: { maxEnergyCapacity: 1000 } } : {}),
   ...(typeID === 77917 ? { smartStorageUnit: {} } : {}),
@@ -72,7 +72,7 @@ test.beforeEach(t => {
     return { success: true, data, previousData };
   });
   if (sync.getTrackedSuiAssemblyNetworkNodeID) t.mock.method(sync, "getTrackedSuiAssemblyNetworkNodeID", () => null);
-  config.setAssemblyEnergyConfig([{ typeID: 87119, energyRequired: 100 }, { typeID: 77917, energyRequired: 500 }, { typeID: 88082, energyRequired: 50 }, { typeID: 92404, energyRequired: 40 }], { energyConfigID: "0x1" });
+  config.setAssemblyEnergyConfig([{ typeID: 87119, energyRequired: 100 }, { typeID: 90184, energyRequired: 100 }, { typeID: 77917, energyRequired: 500 }, { typeID: 88082, energyRequired: 50 }, { typeID: 92404, energyRequired: 40 }], { energyConfigID: "0x1" });
   deployment._testing.clearBuildDefinitionCache();
   deployment._testing.clearPendingAssemblyTransitions();
 });
@@ -197,7 +197,7 @@ test("competing native commits hold pending demand without changing displayed ch
 });
 
 test("connection writes succeed while chain totals await refresh", t => {
-  assembly(1); assembly(2, 88082);
+  assembly(1); assembly(2, 90184);
   useChainEnergy(t);
   energy.clearSuiNetworkNodeEnergy();
   assert.equal(energy.disconnectAssembly(SESSION, 2, 1).success, true);
@@ -252,7 +252,7 @@ test("activation blocks node power, online requests, and connection changes", ()
 test("connects completed owned assemblies within the inclusive 3D 80 km radius", () => {
   assembly(1);
   assembly(2, 88082, { x: 80000 });
-  assembly(3, 88082, { z: 80000.01 });
+  assembly(3, 90184, { z: 80000.01 });
   assembly(4, 88082, { ownerID: OWNER + 1 });
   assembly(5, 88082, { systemID: SYSTEM + 1 });
   assembly(6, 88082, { status: 5 });
@@ -362,7 +362,7 @@ test("topology uses nearest node once, persists through reload, and never charge
 });
 
 test("disconnect persists, explicit reconnect restores membership, online changes are rejected", () => {
-  assembly(1); assembly(2, 88082);
+  assembly(1); assembly(2, 90184);
   assert.equal(energy.disconnectAssembly(SESSION, 2, 1).success, true);
   energy.reconcileNetworkNodeEnergy();
   assert.equal(status().connectedAssemblies.length, 0);
@@ -370,11 +370,11 @@ test("disconnect persists, explicit reconnect restores membership, online change
   assert.equal(energy.connectAssembly(SESSION, 2, 1).success, true);
   updateStatus(2, 2);
   assert.equal(energy.disconnectAssembly(SESSION, 2, 1).errorMsg, "ASSEMBLY_MUST_BE_OFFLINE");
-  assert.equal(status().energyUsed, 50);
+  assert.equal(status().energyUsed, 100);
 });
 
 test("verified blockchain connections cannot detach or migrate to a different grid", t => {
-  assembly(1); assembly(2, 88092, { x: 1000 }); assembly(3, 88082);
+  assembly(1); assembly(2, 88092, { x: 1000 }); assembly(3, 90184);
   t.mock.method(sync, "getTrackedSuiAssemblyNetworkNodeID", id => Number(id) === 3 ? "2" : null);
   assert.equal(status(1).connectedAssemblies.length, 0);
   const connected = status(2).connectedAssemblies[0];
@@ -385,9 +385,9 @@ test("verified blockchain connections cannot detach or migrate to a different gr
   assert.equal(energy.getAssemblyEnergyState(3).networkNodeID, 2);
 });
 
-test("the legacy topology route cannot change a chain-backed Storage Unit or Smart Turret before its first chain anchor", () => {
-  assembly(1); assembly(2, 77917); assembly(3, 92404);
-  for (const itemID of [2, 3]) {
+test("legacy topology writes require approvals for chain-backed assembly binding families", () => {
+  assembly(1); assembly(2, 77917); assembly(3, 92404); assembly(4, 88082); assembly(5, 87119);
+  for (const itemID of [2, 3, 4, 5]) {
     const original = items.get(itemID).customInfo;
     assert.equal(energy.connectAssembly(SESSION, itemID, 1).errorMsg, "NETWORK_NODE_OWNER_APPROVAL_REQUIRED");
     assert.equal(energy.disconnectAssembly(SESSION, itemID, 1).errorMsg, "NETWORK_NODE_OWNER_APPROVAL_REQUIRED");

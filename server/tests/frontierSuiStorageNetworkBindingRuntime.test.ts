@@ -3,6 +3,7 @@ import { TransactionDataBuilder } from "@mysten/sui/transactions";
 import test from "node:test";
 import type { AssemblySnapshot } from "../src/services/frontier/suiAssemblySnapshot";
 import type { SuiStorageNetworkBindingIntent } from "../src/services/frontier/suiStorageNetworkBinding";
+import type { NetworkBindingAssemblyKind } from "../src/services/frontier/storageNetworkBindingState";
 import { createStorageNetworkBindingRuntime, listStorageBindingCandidates, type StorageNetworkBindingActor } from "../src/services/frontier/storageNetworkBindingRuntime";
 
 const operationID = "176c5743-e7b1-4427-8338-53fc96d063dd";
@@ -21,29 +22,29 @@ function actor(characterID: number): StorageNetworkBindingActor {
 
 function snapshot(itemID: number, ownerId: number, kind: AssemblySnapshot["kind"]): AssemblySnapshot {
   return {
-    itemId: String(itemID), ownerId, kind, typeId: { network_node: 88092, storage_unit: 88066, turret: 92279, gate: 88086 }[kind],
+    itemId: String(itemID), ownerId, kind, typeId: { network_node: 88092, storage_unit: 88066, turret: 92279, gate: 88086, assembly: 87119 }[kind],
     name: `Assembly ${itemID}`, status: 1, solarSystemId: solarSystemID, position: { x: itemID, y: 0, z: 0 },
-    networkNodeId: kind === "storage_unit" || kind === "turret" ? "50" : null, networkBindingRevision: 0,
+    networkNodeId: kind === "network_node" ? null : "50", networkBindingRevision: 0,
     destinationGateId: null, gateDistanceMeters: null, gateMaxDistanceMeters: null,
     fuel: { typeId: 0, quantity: 0, unitVolume: "0" }, fuelCapacity: "1000", burnRateMs: "1000",
     maxEnergy: "1000", storageCapacity: "1000", inventory: [],
   };
 }
 
-function fixture(kind: "storage_unit" | "turret" = "storage_unit") {
+function fixture(kind: NetworkBindingAssemblyKind = "storage_unit") {
   const requester = actor(101);
   const sourceOwner = actor(102);
   const destinationOwner = actor(103);
   const stranger = actor(104);
   const intent: SuiStorageNetworkBindingIntent = {
-    operationId: operationID, expectedRevision: 0, storage: snapshot(51, requester.characterID, kind),
+    operationId: operationID, expectedRevision: 0, storage: snapshot(51, requester.characterID, kind === "industry" ? "assembly" : kind),
     source: snapshot(50, sourceOwner.characterID, "network_node"),
     destination: snapshot(60, destinationOwner.characterID, "network_node"),
   };
   const source = { nodeID: 50, grantID: address(500), transactionDigest: "source-digest" };
   const destination = { nodeID: 60, grantID: address(600), transactionDigest: "destination-digest" };
   const grants = new Map([source, destination].map(proof => [proof.nodeID, { ...proof, finalized: true, exactCap: true, revoked: false }]));
-  const state = { calls: [] as string[], readbackAvailable: false, now: 1000, afterReadGrants: () => {} };
+  const state = { calls: [] as string[], readbackAvailable: false, now: 1000, afterReadGrants: () => {}, inventory: "unchanged" };
   let journal: { metadata: Record<string, unknown>; digest: string; status: "pending" | "success"; bytes: string } | null = null;
   const tx = {};
   const context = {
@@ -125,10 +126,11 @@ function fixture(kind: "storage_unit" | "turret" = "storage_unit") {
         sourceNode: { nodeID: 50, name: "Assembly 50", ownerID: sourceOwner.characterID, distanceMeters: 1 },
         destinations: [{ nodeID: 60, name: "Assembly 60", ownerID: destinationOwner.characterID, distanceMeters: 9 }],
       }] : [];
-      return { storageUnits: kind === "storage_unit" ? eligible : [], turrets: kind === "turret" ? eligible : [] };
+      return { storageUnits: kind === "storage_unit" ? eligible : [], turrets: kind === "turret" ? eligible : [],
+        gates: kind === "gate" ? eligible : [], industryFacilities: kind === "industry" ? eligible : [] };
     },
     assertIntentCurrent() {},
-    inventoryFingerprint: () => "inventory-unchanged",
+    inventoryFingerprint: () => state.inventory,
     project(_context: unknown, operation: SuiStorageNetworkBindingIntent, revision: number) {
       assert.equal(operation, intent);
       assert.equal(revision, 1);
@@ -184,31 +186,48 @@ test("the binding worker scopes approvals to node owners and rechecks both exact
   assert.deepEqual([50, 51, 60, 65].map(itemID => runtime.isFenced(itemID)), [true, true, true, false]);
 });
 
-test("Smart Turret rebind requires finalized exact grants from both owners before preparation", async () => {
-  const { runtime, requester, sourceOwner, destinationOwner, source, destination, grants, state } = fixture("turret");
-  const candidates = await runtime.candidates(requester);
-  assert.deepEqual(candidates.storageUnits, []);
-  assert.deepEqual(candidates.turrets.map(candidate => candidate.assemblyID), [51]);
-  assert.equal((await runtime.request(requester, request)).assemblyKind, "turret");
-  await runtime.approve(sourceOwner, operationID, source);
-  const destinationGrant = grants.get(60)!;
-  destinationGrant.finalized = false;
-  await assert.rejects(runtime.approve(destinationOwner, operationID, destination), { code: "BINDING_APPROVAL_INVALID" });
-  destinationGrant.finalized = true;
-  destinationGrant.exactCap = false;
-  await assert.rejects(runtime.approve(destinationOwner, operationID, destination), { code: "BINDING_APPROVAL_INVALID" });
-  const pending = await runtime.status(requester, operationID);
-  assert.equal(pending.bindingReady, false);
-  assert.deepEqual(pending.approvals.map(grant => grant.verified), [true, undefined]);
-  await assert.rejects(runtime.prepare(requester, operationID), { code: "BINDING_APPROVAL_REQUIRED", params: { nodeID: 60 } });
-  assert.equal(state.calls.some(call => call === "build" || call === "prepare-sponsored"), false);
+for (const [kind, title, key] of [
+  ["turret", "Smart Turret", "turrets"], ["gate", "Smart Gate power", "gates"], ["industry", "Smart Industry power", "industryFacilities"],
+] as const) {
+  test(`${title} rebind requires finalized exact grants from both owners before preparation`, async () => {
+    const { runtime, requester, sourceOwner, destinationOwner, source, destination, grants, state } = fixture(kind);
+    const candidates = await runtime.candidates(requester);
+    assert.deepEqual(candidates.storageUnits, []);
+    assert.deepEqual(candidates[key].map(candidate => candidate.assemblyID), [51]);
+    assert.equal((await runtime.request(requester, request)).assemblyKind, kind);
+    await assert.rejects(runtime.prepare(requester, operationID), { code: "BINDING_APPROVAL_REQUIRED", params: { nodeID: 50 } });
+    await runtime.approve(sourceOwner, operationID, source);
+    const destinationGrant = grants.get(60)!;
+    destinationGrant.finalized = false;
+    await assert.rejects(runtime.approve(destinationOwner, operationID, destination), { code: "BINDING_APPROVAL_INVALID" });
+    destinationGrant.finalized = true;
+    destinationGrant.exactCap = false;
+    await assert.rejects(runtime.approve(destinationOwner, operationID, destination), { code: "BINDING_APPROVAL_INVALID" });
+    const pending = await runtime.status(requester, operationID);
+    assert.equal(pending.bindingReady, false);
+    assert.deepEqual(pending.approvals.map(grant => grant.verified), [true, undefined]);
+    await assert.rejects(runtime.prepare(requester, operationID), { code: "BINDING_APPROVAL_REQUIRED", params: { nodeID: 60 } });
+    assert.equal(state.calls.some(call => call === "build" || call === "prepare-sponsored"), false);
 
-  destinationGrant.exactCap = true;
+    destinationGrant.exactCap = true;
+    await runtime.approve(destinationOwner, operationID, destination);
+    assert.equal((await runtime.status(requester, operationID)).bindingReady, true);
+    state.calls.length = 0;
+    assert.equal((await runtime.prepare(requester, operationID)).transactionBytes, signed.bytes);
+    assert.deepEqual(state.calls, ["verify:50", "verify:60", "build", "prepare-sponsored", "simulate"]);
+  });
+}
+
+test("Smart Industry inventory or production changes invalidate prepared binding bytes", async () => {
+  const { runtime, requester, sourceOwner, destinationOwner, source, destination, state } = fixture("industry");
+  await runtime.request(requester, request);
+  await runtime.approve(sourceOwner, operationID, source);
   await runtime.approve(destinationOwner, operationID, destination);
-  assert.equal((await runtime.status(requester, operationID)).bindingReady, true);
-  state.calls.length = 0;
-  assert.equal((await runtime.prepare(requester, operationID)).transactionBytes, signed.bytes);
-  assert.deepEqual(state.calls, ["verify:50", "verify:60", "build", "prepare-sponsored", "simulate"]);
+  await runtime.prepare(requester, operationID);
+  state.inventory = "changed after signing";
+  await assert.rejects(runtime.submit(requester, operationID, signed), { code: "ASSEMBLY_STATE_CHANGED" });
+  assert.equal(state.calls.includes("execute"), false);
+  assert.equal(state.calls.includes("project"), false);
 });
 
 test("submitting a prepared binding rechecks node consent after a revocation", async () => {
@@ -276,7 +295,7 @@ test("Storage Unit monitor candidates use active identity and nearby viable owne
   const { runtime, requester, stranger } = fixture();
   assert.equal((await runtime.candidates(requester)).characterID, 101);
   assert.equal((await runtime.candidates(requester)).storageUnits.length, 1);
-  assert.deepEqual(await runtime.candidates(stranger), { characterID: 104, storageUnits: [], turrets: [] });
+  assert.deepEqual(await runtime.candidates(stranger), { characterID: 104, storageUnits: [], turrets: [], gates: [], industryFacilities: [] });
 
   const storage = { ...snapshot(51, 101, "storage_unit"), energyRequired: 20 };
   const source = snapshot(50, 102, "network_node");

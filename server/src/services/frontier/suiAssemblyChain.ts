@@ -6,7 +6,7 @@ import { Transaction, type TransactionArgument } from "@mysten/sui/transactions"
 import { deriveObjectID, normalizeStructTag, normalizeSuiAddress } from "@mysten/sui/utils";
 import { assemblyDynamicFieldName, assertUnclaimedAssemblyObject, isMissingSuiObject, readAssemblyDynamicField, readAssemblyMoveObject } from "./suiAssemblyGrpc";
 import type { AssemblySnapshot } from "./suiAssemblySnapshot";
-import { isNetworkBindingAssemblyKind } from "./storageNetworkBindingState";
+import { isDetachedNetworkBinding, networkBindingKindForAssembly } from "./storageNetworkBindingState";
 
 export type SuiAssemblyKind = AssemblySnapshot["kind"];
 export type SuiAssemblyWorld = {
@@ -279,7 +279,7 @@ export function createSuiAssemblyChain(options: SuiAssemblyChainOptions) {
     assertIntegerEqual(state.fields.type_id, assembly.typeId, `Assembly ${assembly.itemId} type`);
     if (assembly.kind !== "network_node") {
       const desired = assembly.networkNodeId ? deriveId(assembly.networkNodeId) : null;
-      const approvedBinding = isNetworkBindingAssemblyKind(assembly.kind) && Number(assembly.networkBindingRevision) > 0;
+      const approvedBinding = Number(assembly.networkBindingRevision) > 0 && networkBindingKindForAssembly(assembly) !== null;
       const matches = desired ? sameId(state.networkNodeId, desired) : approvedBinding && state.networkNodeId === null && !state.online;
       if (!matches) {
         throw new Error(`Assembly ${assembly.itemId} network node binding differs from local state`);
@@ -822,7 +822,7 @@ export function createSuiAssemblyChain(options: SuiAssemblyChainOptions) {
     if (!state) throw new Error(`Assembly ${assembly.itemId} must be anchored before status sync`);
     const desiredOnline = assembly.status === 2;
     if (state.online === desiredOnline) return null;
-    if (isNetworkBindingAssemblyKind(assembly.kind) && state.networkNodeId === null) {
+    if (isDetachedNetworkBinding(assembly)) {
       throw new Error(`Assembly ${assembly.itemId} requires an approved Network Node before going online`);
     }
     const tx = new Transaction();
@@ -904,7 +904,7 @@ export function createSuiAssemblyChain(options: SuiAssemblyChainOptions) {
       tx.moveCall({ target: `${world.packageId}::network_node::destroy_network_node`, arguments: [
         tx.object(state.id), orphans, tx.object(world.adminAclId),
       ] });
-    } else if (isNetworkBindingAssemblyKind(state.kind) && state.networkNodeId === null) {
+    } else if (isDetachedNetworkBinding(assembly)) {
       tx.moveCall({ target: `${world.packageId}::${state.kind}::unanchor_orphan`, arguments: [
         tx.object(state.id), tx.object(world.adminAclId),
       ] });

@@ -4,7 +4,7 @@ Give every buildable Smart Assembly its own Creation layout and **Fit Modules** 
 
 ## Buildable assembly roster
 
-The Stillness 3712181 export and composed server data each contain 39 completed types with a nonempty, positive `smartDeployable.constructionCost`. All 39 are in Deployable category 22. Of these, 30 are published and nine are unpublished. Five follow the direct placement path and 34 use construction sites. The 11 stock `creationTemplates` belong to ship types. Waves 1 through 4 add fitting layouts and mesh previews for 20 completed assembly types. Reproduce the roster with `npm run frontier:catalogs-3712181`. Join `spaceComponentsByType._key` to `types._key`, retain the rows the deployment runtime uses to build its definition map, then read the exact graphic, publication flag, and site ID. Compare the result against the composed server seed. The audited export manifest SHA-256 is `e87df188c2127ce7a4668afb072ade1796c8625de5aaf5456920602e24e23de6`. [Deployment definitions](../server/src/services/frontier/deploymentRuntime.ts) · [3712181 static seed workflow](FRONTIER_BUILD_3712181_PORT_PLAN.md#implementation-sequence) · [Current assembly layout lookup](../server/src/services/frontier/smartAssemblyLayouts.ts)
+The Stillness 3712181 export and composed server data each contain 39 completed types with a nonempty, positive `smartDeployable.constructionCost`. All 39 are in Deployable category 22. Of these, 30 are published and nine are unpublished. Five follow the direct placement path and 34 use construction sites. The 11 stock `creationTemplates` belong to ship types. Waves 1 through 5 add fitting layouts and mesh previews for all 30 published assembly types. Reproduce the roster with `npm run frontier:catalogs-3712181`. Join `spaceComponentsByType._key` to `types._key`, retain the rows the deployment runtime uses to build its definition map, then read the exact graphic, publication flag, and site ID. Compare the result against the composed server seed. The audited export manifest SHA-256 is `e87df188c2127ce7a4668afb072ade1796c8625de5aaf5456920602e24e23de6`. [Deployment definitions](../server/src/services/frontier/deploymentRuntime.ts) · [3712181 static seed workflow](FRONTIER_BUILD_3712181_PORT_PLAN.md#implementation-sequence) · [Current assembly layout lookup](../server/src/services/frontier/smartAssemblyLayouts.ts)
 
 The last column specifies what to author or protect for each exact layout. Fit candidates and mount positions require geometry and behavior tests before release. A site ID in parentheses is present in the catalog. Portable assemblies use the direct path under the current deployment rules.
 
@@ -133,6 +133,34 @@ npm run build:tools
 $meshFile = '_local/wave4-assembly-render-meshes-3712181.json'
 python tools/frontier-static/extract-wave4-assembly-render-meshes-3712181.py 'clientbuilds/EF-3712181/EVE Frontier' > $meshFile
 node tools/frontier-static/derive-wave4-assembly-layouts.mjs $meshFile
+```
+
+### Wave 5 Monolith, Wall, SEER, HARBINGER, and RAINMAKER assemblies
+
+All ten assemblies have individual two-metre fitting bays derived from their own stock LOD0 meshes. Each layout fits one passive Structural Brace (`95759`) and has its own preset compatibility. The brace adds 375 hull HP using the stock Creation modifier and preserves the assembly's damage fraction. Stock collision and deployment clearance use the original assembly models and footprints. [Wave 5 mesh mapping](../server/src/services/frontier/data/wave5AssemblyMeshes3712181.json)
+
+| Assembly | Fitting cells |
+| --- | ---: |
+| Monolith 1 | 175 |
+| Monolith 2 | 175 |
+| Wall 1 | 84 |
+| Wall 2 | 84 |
+| SEER I | 175 |
+| SEER II | 175 |
+| HARBINGER I | 112 |
+| HARBINGER II | 175 |
+| RAINMAKER I | 175 |
+| RAINMAKER II | 54 |
+
+The Monolith bays sit in the bases, and the Wall bays sit inside their center sections. SEER I uses an off-axis support so its central aperture stays clear. Each bay has room to move the brace within the stock structure.
+
+All ten are published Miscellaneous assemblies. Their stock component records provide activation, base signature, and the deployment and recovery lifecycle. Monoliths and Walls use a 48-minute activation timer. SEER, HARBINGER, and RAINMAKER use a 192-minute activation timer. The owner opens the fitting editor from the in-space menu after activation. The editor uses the existing local power actions to take the anchored assembly offline for editing and restore it online. Construction, activation, and local fitting proceed through the existing server lifecycle for assemblies configured with `createOnChain: 0`. [Fitting controls](FRONTIER_CREATION_PRESETS.md#monolith-wall-seer-harbinger-and-rainmaker-fittings) · [Deployment runtime](../server/src/services/frontier/deploymentRuntime.ts)
+
+```powershell
+npm run build:tools
+$meshFile = '_local/wave5-assembly-render-meshes-3712181.json'
+python tools/frontier-static/extract-wave5-assembly-render-meshes-3712181.py 'clientbuilds/EF-3712181/EVE Frontier' > $meshFile
+node tools/frontier-static/derive-wave5-assembly-layouts.mjs $meshFile
 ```
 
 ### Mapping process for each assembly type

@@ -386,6 +386,23 @@ test("gate status requires a reciprocal chain pair while retaining independent c
   assert.equal(f.executed.length, 0);
 });
 
+test("power detach keeps an existing reciprocal travel link synchronized and unavailable for travel", async () => {
+  const a = snapshot({ kind: "gate", itemId: "100", destinationGateId: "101", gateDistanceMeters: "80",
+    gateMaxDistanceMeters: "100", networkNodeId: null, networkBindingRevision: 1, status: 1 });
+  const b = snapshot({ ...a, itemId: "101", destinationGateId: "100", networkNodeId: "3", networkBindingRevision: undefined });
+  const f = fixture([a, b]);
+  f.objects.set(world.gateConfigId, move(`${packageId}::gate::GateConfig`, { max_distance_by_type: { fields: { id: { id: id(999) } } } }));
+  f.dynamic.set(String(a.typeId), move("u64", { value: "100" }));
+  f.chainObjects.get("100").fields.linked_gate_id.fields.vec = [id(101)];
+  f.chainObjects.get("101").fields.linked_gate_id.fields.vec = [id(100)];
+  await f.contents.syncGateLinks([a, b]);
+  const synced = await f.contents.getGateStatus(a, b);
+  assert.equal(synced.synchronized, true);
+  assert.equal(synced.routeAvailable, false);
+  assert.equal(synced.linkedGateObjectID, id(101));
+  assert.equal(f.executed.length, 0);
+});
+
 test("gate linking rejects different types, owners and local out-of-range pairs before RPC mutation", async () => {
   const a = snapshot({ kind: "gate", itemId: "100", destinationGateId: "101", gateDistanceMeters: "80", gateMaxDistanceMeters: "100" });
   for (const [overrides, message] of [
@@ -407,7 +424,7 @@ test("gate status does not report an unanchored gate as synchronized", async () 
   f.objects.set(world.gateConfigId, move(`${packageId}::gate::GateConfig`, { max_distance_by_type: { fields: { id: { id: id(999) } } } }));
   f.chainObjects.delete(a.itemId);
   assert.deepEqual(await f.contents.getGateStatus(a), {
-    gateObjectID: id(100), linkedGateObjectID: null, online: false, reciprocal: true, synchronized: false,
+    gateObjectID: id(100), linkedGateObjectID: null, online: false, reciprocal: true, synchronized: false, routeAvailable: false,
   });
 });
 

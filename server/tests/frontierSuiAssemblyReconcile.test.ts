@@ -141,6 +141,29 @@ test("a confirmed detached Smart Turret remains offline and cannot be reanchored
   assert.equal(missing.events.includes(`ensure:${detached.itemId}`), false);
 });
 
+test("a detached Smart Gate remains in the reciprocal travel link sync", async () => {
+  const powerNode = node();
+  const detached = storage({ kind: "gate", typeId: 88086, networkNodeId: null, networkBindingRevision: 2,
+    destinationGateId: "10003", gateDistanceMeters: "100" });
+  const otherGate = storage({ itemId: "10003", kind: "gate", typeId: 88086, solarSystemId: powerNode.solarSystemId,
+    destinationGateId: detached.itemId, gateDistanceMeters: "100" });
+  const f = fixture({ tracked: [powerNode, detached, otherGate], statusAuthority: true,
+    chainStatuses: { [powerNode.itemId]: 1, [detached.itemId]: 1, [otherGate.itemId]: 1 } });
+  await reconcileSuiAssemblies(snapshot([powerNode, detached, otherGate]), f.context, new Set([powerNode.itemId, detached.itemId, otherGate.itemId]));
+  assert.deepEqual(f.calls.get("links"), [[powerNode, detached, otherGate]]);
+  assert.equal(f.events.includes(`status:${detached.itemId}:2`), false);
+  assert.deepEqual(f.context.state.assemblies[detached.itemId], detached);
+});
+
+test("a detached Smart Industry host reconciles without a node or an inventory mutation", async () => {
+  const detached = storage({ kind: "assembly", typeId: 87119, networkNodeId: null, networkBindingRevision: 2 });
+  const f = fixture({ tracked: [detached], statusAuthority: true, chainStatuses: { [detached.itemId]: 1 } });
+  await reconcileSuiAssemblies(snapshot([detached]), f.context, new Set([detached.itemId]));
+  assert.deepEqual(f.context.state.assemblies[detached.itemId], detached);
+  assert.deepEqual(f.context.state.errors, []);
+  assert.equal(f.events.some(event => /^(inventory(?:Check)?|status|remove):/.test(event)), false);
+});
+
 test("a locally retired detached Storage Unit uses its tracked identity without a Network Node", async () => {
   const detached = storage({ networkNodeId: null, networkBindingRevision: 2 });
   const f = fixture({ tracked: [detached], statusAuthority: true, chainStatuses: { [detached.itemId]: 1 } });

@@ -51,6 +51,8 @@ The same action registers the package addresses after a fresh deployment that al
 
 Package rollout leaves relocation disabled unless an operator enables individual types. Add the desired IDs to `EVEJS_SUI_ASSEMBLY_RELOCATION_TYPES` in the 3712181 server environment. The travel IDs are `84955` and `88086` for Gates and `95627` and `95677` for Catapults. The worker reads the call packages and type origins from synchronized metadata. Manual package and origin overrides remain available for deployments without that metadata. Keep the deployed type origins available to recover pending moves and operate assemblies that have already moved. [Sui worker configuration](../server/src/services/frontier/suiAssemblySync.ts)
 
+To opt in only on one Localnet, put `travel-relocation.<chainId>.json` beside its synchronized `world.private.json`. Set `worldPackageId` and `objectRegistryId` to that world's original IDs and list the selected Gate and Catapult IDs in `typeIDs`. The 3712181 server reads this file when it initializes the Sui worker for that chain. [Sui worker configuration](../server/src/services/frontier/suiAssemblySync.ts)
+
 Storage units with an installed chain extension remain ineligible until the custody path can reject proofs prepared at an earlier location. If combat destroys an already released chain-backed assembly, reconciliation quarantines the surviving chain object for relocation-aware retirement. [Storage contract](../world-contracts/contracts/world/sources/assemblies/storage_unit.move) · [Sui reconciliation](../server/src/services/frontier/suiAssemblySync.ts)
 
 ## Verification and Native Acceptance

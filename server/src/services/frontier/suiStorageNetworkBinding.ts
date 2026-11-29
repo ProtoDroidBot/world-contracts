@@ -8,18 +8,21 @@ import { assemblyLocationHash, suiAssemblyFields, suiAssemblyOption } from "./su
 import { createAssemblyLocationProof } from "./suiAssemblyContents";
 import { assemblyMoveBytes, readAssemblyDynamicField, readAssemblyMoveObject, type AssemblyMoveObject, type AssemblyReadClient } from "./suiAssemblyGrpc";
 import type { AssemblySnapshot } from "./suiAssemblySnapshot";
+import { networkBindingKindForAssembly, type NetworkBindingAssemblyKind } from "./storageNetworkBindingState";
 
 const MAX_GRANT_DURATION_MS = 600_000;
 const PROOF_DURATION_MS = 60_000;
 const BINDING_ASSEMBLIES = {
-  storage_unit: { type: "StorageUnit", label: "Storage Unit" },
-  turret: { type: "Turret", label: "Smart Turret" },
-} as const;
+  storage_unit: { module: "storage_unit", type: "StorageUnit", label: "Storage Unit" },
+  turret: { module: "turret", type: "Turret", label: "Smart Turret" },
+  gate: { module: "gate", type: "Gate", label: "Smart Gate" },
+  industry: { module: "assembly", type: "Assembly", label: "Smart Industry" },
+} as const satisfies Record<NetworkBindingAssemblyKind, { module: string; type: string; label: string }>;
 const NetworkBindingEndpoint = bcs.struct("NetworkBindingEndpoint", {
   node_id: bcs.Address,
   location_revision: bcs.u64(),
 });
-// Both assembly modules use the original Storage Unit scope, including its field order and proof domain.
+// The binding modules use the original Storage Unit scope, including its field order and proof domain.
 const NetworkBindingChange = bcs.struct("NetworkBindingChange", {
   operation_id: bcs.vector(bcs.u8()),
   storage_unit_id: bcs.Address,
@@ -68,7 +71,7 @@ export type SuiStorageNetworkBindingIntent = {
   expectedRevision: number;
 };
 
-export type SuiNetworkBindingKind = keyof typeof BINDING_ASSEMBLIES;
+export type SuiNetworkBindingKind = NetworkBindingAssemblyKind;
 export type SuiStorageNetworkBindingApproval = { nodeItemId: string; digest: string; grantId?: string };
 export type FinalizedStorageNetworkBindingApproval = Required<SuiStorageNetworkBindingApproval> & { expiresAtMs: number };
 export type SuiStorageNetworkTopology = { revision: number; nodeId: string | null; members: Record<string, boolean> };
@@ -79,6 +82,7 @@ type World = {
   objectRegistryId: string;
   energyConfigId: string;
   serverAddressRegistryId: string;
+  relocation?: { travelTypeOrigin?: string };
 };
 type Options = {
   client: AssemblyReadClient & Pick<SuiGrpcClient, "getTransaction" | "simulateTransaction" | "getMoveFunction">;
@@ -128,16 +132,22 @@ function sameBytes(a: ArrayLike<number>, b: ArrayLike<number>): boolean {
   return Buffer.from(a).equals(Buffer.from(b));
 }
 
+function statusVariant(value: unknown): string {
+  const fields = suiAssemblyFields(value);
+  const status = suiAssemblyFields(fields?.status ?? fields);
+  return typeof status === "string" ? status : status?.["@variant"] ?? status?.$kind ?? status?.variant;
+}
+
 function bindingKind(assembly: AssemblySnapshot): SuiNetworkBindingKind {
-  if (assembly.kind !== "storage_unit" && assembly.kind !== "turret") {
-    throw new Error(`Game item ${assembly.itemId} does not support Network Node binding changes`);
-  }
-  return assembly.kind;
+  const kind = networkBindingKindForAssembly(assembly);
+  if (kind) return kind;
+  throw new Error(`Game item ${assembly.itemId} does not support Network Node binding changes`);
 }
 
 export function createSuiStorageNetworkBinding({ client, world, tenant, deriveId, serverSigner, now = Date.now }: Options) {
   const packageId = address(world.packageId, "World package");
   const typeOrigin = address(world.typeOrigin ?? packageId, "World type origin");
+  const travelTypeOrigin = address(world.relocation?.travelTypeOrigin ?? typeOrigin, "Gate travel type origin");
   const registryId = address(world.objectRegistryId, "Object Registry");
   const energyConfigId = address(world.energyConfigId, "Energy Config");
   const signerRegistryId = address(world.serverAddressRegistryId, "server address registry");
@@ -145,15 +155,15 @@ export function createSuiStorageNetworkBinding({ client, world, tenant, deriveId
   const endpointType = `${typeOrigin}::storage_unit::NetworkBindingEndpoint`;
   const grantType = `${typeOrigin}::storage_unit::NetworkBindingGrant`;
   const objectId = (itemId: string) => address(deriveId(itemId), "derived game object ID");
-  const assemblyType = (kind: SuiNetworkBindingKind) => `${typeOrigin}::${kind}::${BINDING_ASSEMBLIES[kind].type}`;
-  const target = (kind: SuiNetworkBindingKind, name: string) => `${packageId}::${kind}::${name}` as const;
+  const assemblyType = (kind: SuiNetworkBindingKind) => `${typeOrigin}::${BINDING_ASSEMBLIES[kind].module}::${BINDING_ASSEMBLIES[kind].type}`;
+  const target = (kind: SuiNetworkBindingKind, name: string) => `${packageId}::${BINDING_ASSEMBLIES[kind].module}::${name}` as const;
   const verified = new Set<SuiNetworkBindingKind>();
 
   async function supported(kind: SuiNetworkBindingKind = "storage_unit"): Promise<boolean> {
     if (verified.has(kind)) return true;
     try {
       const [{ function: endpoint }, registry, energy, signers] = await Promise.all([
-        client.getMoveFunction({ packageId, moduleName: kind, name: "network_binding_endpoint" }),
+        client.getMoveFunction({ packageId, moduleName: BINDING_ASSEMBLIES[kind].module, name: "network_binding_endpoint" }),
         client.getObject({ objectId: registryId }),
         client.getObject({ objectId: energyConfigId }),
         client.getObject({ objectId: signerRegistryId }),
@@ -187,16 +197,37 @@ export function createSuiStorageNetworkBinding({ client, world, tenant, deriveId
     }
   }
 
-  async function marker(parent: string, key: string) {
-    const object = await readAssemblyDynamicField(client, parent, { type: `${typeOrigin}::${key}`, bcs: Uint8Array.of(0) }, true);
+  async function marker(parent: string, key: string, origin = typeOrigin) {
+    const object = await readAssemblyDynamicField(client, parent, { type: `${origin}::${key}`, bcs: Uint8Array.of(0) }, true);
     if (!object) return null;
     if (object.json.value === undefined || object.json.value === null) throw new Error(`Empty Sui dynamic field ${key} on ${parent}`);
     return suiAssemblyFields(object.json.value);
   }
 
+  async function readGateTravel(object: AssemblyMoveObject, legacyRelocation: unknown) {
+    const id = object.objectId;
+    if (legacyRelocation !== null) throw new Error(`Smart Gate ${id} has an obsolete relocation record`);
+    const [relocation, travelStatus] = await Promise.all([
+      marker(id, "gate::TravelRelocationKey", travelTypeOrigin),
+      marker(id, "gate::TravelStatusKey", travelTypeOrigin),
+    ]);
+    const historical = statusVariant(object.json.status);
+    if (relocation === null && travelStatus === null) return { status: historical, relocation: null };
+    const status = statusVariant(travelStatus);
+    if (!relocation || !travelStatus || historical !== "NULL" ||
+        integer(relocation.revision, "Gate travel relocation revision") === 0 || relocation.released !== (status === "NULL")) {
+      throw new Error(`Smart Gate ${id} has inconsistent travel relocation state`);
+    }
+    const { object: latest } = await client.getObject({ objectId: id });
+    if (latest.version !== object.version || latest.digest !== object.digest) {
+      throw new Error(`Smart Gate ${id} changed during the travel relocation read`);
+    }
+    return { status, relocation };
+  }
+
   async function readStructure(assembly: AssemblySnapshot, type: string) {
     const id = objectId(assembly.itemId);
-    const [object, relocation] = await Promise.all([
+    const [object, baseRelocation] = await Promise.all([
       readAssemblyMoveObject(client, id), marker(id, "location::RelocationKey"),
     ]);
     assertType(object!.type, type);
@@ -205,8 +236,8 @@ export function createSuiStorageNetworkBinding({ client, world, tenant, deriveId
     }
     matchKey(object!, assembly.itemId, tenant);
     if (String(object!.json.type_id) !== String(assembly.typeId)) throw new Error(`Sui structure ${assembly.itemId} has a different type ID`);
-    const statusFields = suiAssemblyFields(suiAssemblyFields(object!.json.status)?.status);
-    const status = typeof statusFields === "string" ? statusFields : statusFields?.["@variant"] ?? statusFields?.$kind ?? statusFields?.variant;
+    const { status, relocation } = assembly.kind === "gate" ? await readGateTravel(object!, baseRelocation)
+      : { status: statusVariant(object!.json.status), relocation: baseRelocation };
     if (status !== "OFFLINE" && (assembly.kind !== "network_node" || status !== "ONLINE")) {
       throw new Error(`Sui structure ${assembly.itemId} is not anchored in the required state`);
     }
@@ -257,7 +288,7 @@ export function createSuiStorageNetworkBinding({ client, world, tenant, deriveId
   async function readTopologyState(assembly: AssemblySnapshot, affectedNodes: AssemblySnapshot[], kind: SuiNetworkBindingKind) {
     const id = objectId(assembly.itemId);
     const [structure, binding, nodes] = await Promise.all([
-      readStructure(assembly, assemblyType(kind)), marker(id, `${kind}::NetworkBindingKey`),
+      readStructure(assembly, assemblyType(kind)), marker(id, `${BINDING_ASSEMBLIES[kind].module}::NetworkBindingKey`),
       Promise.all(affectedNodes.map(node => readNode(node, id))),
     ]);
     if (!Object.hasOwn(structure.object.json, "energy_source_id")) throw new Error("Assembly binding pointer is unavailable");

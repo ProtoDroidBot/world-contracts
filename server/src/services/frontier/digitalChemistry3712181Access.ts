@@ -1,5 +1,8 @@
-const catalog = require("./data/chemistry3712181.json");
+import { chemistry3712181Catalog } from "./digitalChemistry3712181Catalog";
+import { isLocalShipyardPolicyType } from "./localShipyard3712181";
+import { isShelterCargoHull, isShelterInventoryType, validateShelterCargoAccess } from "./shelterInventoryRuntime";
 const industry = require("./industryRuntime");
+const { isNeotype } = require("./digitalChemistry3712181Plan");
 const { resolveIndustryInventory, isIndustryInventoryItemAllowed } = require("./industryInventoryAccess");
 const { readConstructionState, isPortableAssemblyType, ASSEMBLY_STATUS_ONLINE } = require("./deploymentRuntime");
 const inventory = require("../inventory/itemStore");
@@ -58,7 +61,7 @@ function resolveAssemblyHostedFacility(session, facilityID, assemblyID: number) 
   if (!host.success) return host;
   const { item: assembly, ship } = host.data;
   const facility = findSmartAssemblyFittedModule(assembly, facilityID);
-  if (!facility || !catalog.facilities[facility.typeID]) {
+  if (!facility || !chemistry3712181Catalog.facilities[facility.typeID]) {
     return { success: false, errorMsg: "FACILITY_NOT_FOUND" };
   }
   return { success: true, data: { facility, ship, assembly } };
@@ -71,7 +74,7 @@ function resolveChemistryAccess(session, facilityID, fittedHost: FittedChemistry
     ? { creationHost: { creationID: fittedHost, moduleItemID: facilityID, characterID } } : {};
   const valid = fittedHost && typeof fittedHost === "object"
     ? resolveAssemblyHostedFacility(session, facilityID, fittedHost.assemblyID)
-    : industry.validateFacility(session, facilityID, options, typeID => Boolean(catalog.facilities[typeID]));
+    : industry.validateFacility(session, facilityID, options, typeID => Boolean(chemistry3712181Catalog.facilities[typeID]));
   if (!valid.success) {
     if (["FACILITY_OUT_OF_RANGE", "FACILITY_NOT_IN_CURRENT_SYSTEM", "ASSEMBLY_OUT_OF_RANGE",
       "ASSEMBLY_NOT_IN_CURRENT_SYSTEM"].includes(valid.errorMsg)) deny("DigitalChemistryFacilityError_OutOfRange");
@@ -153,6 +156,24 @@ function resolveChemistryAccess(session, facilityID, fittedHost: FittedChemistry
     }
     return target;
   }
+  function resolveShelterDestination(shelter, flagID: number, outputs) {
+    if (fitted || !isLocalShipyardPolicyType(Number(facility.typeID)) || flagID !== inventory.ITEM_FLAGS.CARGO_HOLD) {
+      deny("DigitalChemistryJobError_DestinationRefused");
+    }
+    const target = validateShelterCargoAccess(session, shelter, "add");
+    if (!target.success) {
+      deny(target.errorMsg === "FACILITY_OUT_OF_RANGE" ? "DigitalChemistryJobError_DestinationOutOfRange"
+        : "DigitalChemistryJobError_DestinationRefused");
+    }
+    for (const output of outputs) {
+      const typeID = output.typeID ?? output.type_id;
+      const metadata = inventory.getItemMetadata(typeID);
+      if (output.refund || isNeotype(chemistry3712181Catalog, typeID) || !isShelterCargoHull({ ...metadata, singleton: 0 })) {
+        deny("DigitalChemistryJobError_DestinationRefused");
+      }
+    }
+    return target.data;
+  }
   return {
     characterID, facilityID: facility.itemID, facilityTypeID: facility.typeID,
     laneCount: fitted || isPortableAssemblyType(facility.typeID) ? 1 : industry.configuredLaneCountForType(facility.typeID),
@@ -176,6 +197,12 @@ function resolveChemistryAccess(session, facilityID, fittedHost: FittedChemistry
       if (locationID == null || flagID == null || !Number.isSafeInteger(Number(locationID)) ||
           Number(locationID) <= 0 || !Number.isSafeInteger(Number(flagID)) || Number(flagID) < 0)
         deny("DigitalChemistryJobError_DestinationNotFound");
+      const destinationItem = inventory.findItemById(Number(locationID));
+      if (isShelterInventoryType(destinationItem?.typeID)) {
+        const shelter = resolveShelterDestination(destinationItem, Number(flagID), outputs);
+        capacities.set(`${locationID}:${flagID}`, shelter.capacity);
+        return true;
+      }
       const target = storageDelivery || (assembly && Number(flagID) === SMART_STORAGE_FLAG)
         ? resolveStorageDestination(Number(locationID))
         : container(Number(locationID), Number(flagID), "DigitalChemistryJobError_DestinationOutOfRange");

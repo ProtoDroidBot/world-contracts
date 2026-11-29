@@ -5,6 +5,8 @@
 const assert = require("node:assert/strict");
 const test = require("node:test");
 
+process.env.EVEJS_CLIENT_BUILD_PROFILE = "frontier-3712181";
+
 const OWNER = 990371074;
 const SYSTEM = 30000004;
 const STATION = 64000001;
@@ -58,7 +60,7 @@ function ok(result) {
   return result.data;
 }
 
-test("3712181 regular Berth produces all 11 native Creations with exact stock fitting", {
+test("3712181 regular Berth produces all 11 native Creations through Chemistry with exact stock fitting", {
   skip: process.env.EVEJS_TEST_3712181_LOCAL_SHIPYARD !== "1",
 }, async t => {
   t.mock.timers.enable({ apis: ["Date"], now: START });
@@ -74,10 +76,9 @@ test("3712181 regular Berth produces all 11 native Creations with exact stock fi
   const energy = require("../src/services/frontier/networkNodeEnergyConfig");
   const fuel = require("../src/services/frontier/networkNodeFuelRuntime");
   const blueprints = require("../src/services/frontier/industryBlueprints");
-  const industry = require("../src/services/frontier/industryRuntime");
-  const production = require("../src/services/frontier/industryProduction");
+  const { chemistry3712181Catalog } = require("../src/services/frontier/digitalChemistry3712181Catalog");
   const { unwrapMarshalValue } = require("../src/services/_shared/serviceHelpers");
-  const IndustryService = require("../src/services/frontier/industryService");
+  const DigitalChemistryService = require("../src/services/frontier/digitalChemistryService");
   const CreationService = require("../src/services/frontier/creationService");
   const DogmaService = require("../src/services/dogma/dogmaService");
   const { getShipFuelCharge } = require("../src/services/frontier/fuelTankRuntime");
@@ -96,7 +97,6 @@ test("3712181 regular Berth produces all 11 native Creations with exact stock fi
   energy.setAssemblyEnergyConfig([{ typeID: BERTH, energyRequired: 200 }]);
   t.after(() => {
     deployment._testing.clearCompletionTimers();
-    require("../src/services/frontier/industryProductionWorker").stopIndustryProductionWorker();
     energy.clearAssemblyEnergyConfig();
     if (previousScene) space.scenes.set(SYSTEM, previousScene);
     else space.scenes.delete(SYSTEM);
@@ -142,7 +142,7 @@ test("3712181 regular Berth produces all 11 native Creations with exact stock fi
     initialBallparkClockSynced: true, beyonceBound: true,
     emitSimClockRebase: false, spawnAsteroidBeltRats: false,
   }));
-  const rpc = new IndustryService();
+  const rpc = new DigitalChemistryService();
   const ship = new ShipService();
   const creationService = new CreationService();
   const find = itemID => inventory.findItemById(itemID);
@@ -198,17 +198,22 @@ test("3712181 regular Berth produces all 11 native Creations with exact stock fi
 
   assert.equal(inventory.getItemMetadata(RASP).published, false);
   assert.equal(inventory.getItemMetadata(RACETRACK_RUNNER).published, false);
-  const creationOffers = blueprints.listBlueprintsForFacility(BERTH)
+  const creationOffers = blueprints.getLocalShipyardBlueprints(BERTH)
     .filter(blueprint => NATIVE_CREATION_TYPES.includes(blueprint.primary_type_id));
   assert.deepEqual(creationOffers.map(blueprint => [blueprint.blueprint_id, blueprint.primary_type_id]).sort(),
     RECIPES.map(recipe => [recipe.blueprintID, recipe.typeID]).sort());
+  assert.deepEqual(blueprints.listBlueprintsForFacility(BERTH), []);
+  const offeredIDs = new Set(unwrapMarshalValue(rpc.Handle_list_recipes([facility.itemID], session))
+    .map(recipe => recipe.recipe_id));
+  assert.equal(offeredIDs.size, 18);
   for (const fixture of RECIPES) {
     const { typeID, blueprintID, siteTypeID, durationSeconds, cost } = fixture;
     assert.ok(staticCreation.getCreationTemplate(typeID));
-    const blueprint = blueprints.getBlueprintForFacility(BERTH, blueprintID);
+    assert.ok(offeredIDs.has(blueprintID));
+    const blueprint = blueprints.getStoredBlueprintForFacility(BERTH, blueprintID);
     assert.equal(blueprint.run_time, durationSeconds);
-    assert.equal(blueprints.getBlueprintForFacility(MINI_BERTH, blueprintID), null);
-    assert.equal(blueprints.getBlueprintForFacility(HEAVY_BERTH, blueprintID), null);
+    assert.equal(blueprints.getStoredBlueprintForFacility(MINI_BERTH, blueprintID), null);
+    assert.equal(blueprints.getStoredBlueprintForFacility(HEAVY_BERTH, blueprintID), null);
     assert.deepEqual(blueprint.outputs, { [typeID]: { max_storable_quantity: 1, quantity_per_run: 1, type_id: typeID } });
     assert.deepEqual(blueprint.inputs, Object.fromEntries(Object.entries(cost).map(([materialID, quantity]) =>
       [materialID, { max_storable_quantity: quantity, quantity_per_run: quantity, type_id: Number(materialID) }])));
@@ -223,42 +228,40 @@ test("3712181 regular Berth produces all 11 native Creations with exact stock fi
   const converted = t.mock.method(staticCreation, "getCreationTemplate", typeID =>
     [87847, 82430].includes(Number(typeID)) ? { _key: Number(typeID) } : retailTemplate(typeID));
   try {
-    assert.equal(blueprints.getBlueprintForFacility(MINI_BERTH, 1009).outputs[87847].quantity_per_run, 1);
-    assert.equal(blueprints.getBlueprintForFacility(BERTH, 1009), null);
-    assert.equal(blueprints.getBlueprintForFacility(BERTH, 10087847), null);
-    assert.equal(blueprints.getBlueprintForFacility(BERTH, 10082430), null);
-    assert.deepEqual(blueprints.getBlueprintForFacility(BERTH, 1233), blueprints.getBlueprintForFacility(HEAVY_BERTH, 1233));
+    assert.equal(blueprints.getStoredBlueprintForFacility(MINI_BERTH, 1009).outputs[87847].quantity_per_run, 1);
+    assert.equal(blueprints.getStoredBlueprintForFacility(BERTH, 1009), null);
+    assert.equal(blueprints.getStoredBlueprintForFacility(BERTH, 10087847), null);
+    assert.equal(blueprints.getStoredBlueprintForFacility(BERTH, 10082430), null);
+    assert.deepEqual(blueprints.getStoredBlueprintForFacility(BERTH, 1233),
+      blueprints.getStoredBlueprintForFacility(HEAVY_BERTH, 1233));
   } finally {
     converted.mock.restore();
   }
 
   async function craft({ typeID, blueprintID, durationSeconds, cost }, rollBack = false) {
-    const recipe = blueprints.getBlueprintForFacility(BERTH, blueprintID);
-    const selected = unwrapMarshalValue(rpc.Handle_get_facility_details([facility.itemID], session)).blueprint;
-    const nativeRecipe = selected?.blueprint_id === blueprintID ? selected :
-      unwrapMarshalValue(rpc.Handle_load_blueprint([facility.itemID, blueprintID], session));
-    assert.deepEqual(nativeRecipe.outputs, recipe.outputs);
-    const deposit = Object.fromEntries(Object.entries(cost).map(([materialID, quantity]) => {
-      const cargo = grant(hauler.itemID, CARGO_HOLD, materialID, quantity);
-      return [cargo.itemID, quantity];
-    }));
-    await rpc.Handle_deposit_input_items([facility.itemID, deposit], session);
-    await rpc.Handle_start_production([facility.itemID, blueprintID, recipe.content_hash, 1], session);
-    const paid = production.getProduction(find(facility.itemID));
-    assert.equal(paid.runEndAtMs, Date.now() + durationSeconds * 1000);
-    assert.deepEqual(industry.getFacilityItems(find(facility.itemID)), { inputs: {}, outputs: {} });
-    if (rollBack) {
-      config.frontierLocalShipyardEnabled = false;
-      assert.equal(blueprints.getBlueprintForFacility(BERTH, blueprintID), null);
-    }
+    const converted = chemistry3712181Catalog.recipes.find(row => row.recipe_id === blueprintID);
+    const inputRows = converted.inputs.map(({ index, typeID, quantity }) => {
+      const cargo = grant(hauler.itemID, CARGO_HOLD, typeID, quantity);
+      return [index, [cargo.itemID]];
+    });
+    const args = [facility.itemID, blueprintID, Object.fromEntries(inputRows), 1];
+    const plan = unwrapMarshalValue(rpc.Handle_preview(args, session));
+    assert.equal(plan.duration, durationSeconds);
+    assert.equal(plan.max_multiplier, 1);
+    assert.deepEqual(Object.fromEntries(Object.values<any>(plan.inputs).map(slot => [slot.type_id, slot.consumed])), cost);
+    assert.equal(plan.outputs[0].type_id, typeID);
+    assert.equal(plan.outputs[0].quantity, 1);
+    const paid = unwrapMarshalValue(await rpc.Handle_start(args, session));
+    assert.equal(paid.end_time - paid.start_time, BigInt(durationSeconds) * 10_000_000n);
+    assert.ok(inputRows.every(([, [itemID]]) => !find(itemID)));
+    const destination = [facility.itemID, hauler.itemID, CARGO_HOLD];
+    await assert.rejects(async () => rpc.Handle_complete(destination, session), /TimerNotReached/);
+    if (rollBack) config.frontierLocalShipyardEnabled = false;
     advance(durationSeconds);
-    for (let repeat = 0; repeat < 2; repeat++) ok(production.advanceProduction(facility.itemID, { nowMs: Date.now() }));
-    const escrow = inventory.listContainerItems(OWNER, facility.itemID, industry.industryOutputFlagForLane(1));
-    assert.equal(escrow.length, 1);
-    assertPackaged(escrow[0].itemID, typeID);
-    await rpc.Handle_withdraw_output_items([facility.itemID, { [typeID]: 1 }, hauler.itemID, CARGO_HOLD], session);
-    assert.deepEqual(industry.getFacilityItems(find(facility.itemID)).outputs, {});
-    const cargoID = escrow[0].itemID;
+    const completed = unwrapMarshalValue(await rpc.Handle_complete(destination, session));
+    assert.equal(completed.state, 4);
+    await assert.rejects(async () => rpc.Handle_complete(destination, session), /NothingToComplete/);
+    const cargoID = completed.minted_item_ids[0];
     assertPackaged(cargoID, typeID);
     assert.equal(find(cargoID).locationID, hauler.itemID);
     assert.equal(find(cargoID).flagID, CARGO_HOLD);

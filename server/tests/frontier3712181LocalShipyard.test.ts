@@ -5,6 +5,8 @@
 const assert = require("node:assert/strict");
 const test = require("node:test");
 
+process.env.EVEJS_CLIENT_BUILD_PROFILE = "frontier-3712181";
+
 const OWNER = 990371072;
 const GUEST = 990371073;
 const SYSTEM = 30000004;
@@ -23,10 +25,15 @@ const REFLEX_BLUEPRINT = 1009;
 const NETWORK_NODE = 88092;
 const MAUL = 82430;
 const MAUL_BLUEPRINT = 1233;
+const CHUMAQ = 81611;
+const FLEGEL = 82431;
+const FLEGEL_PACKAGED_VOLUME = 10_000;
+const BATTLESHIP_PACKAGED_VOLUME = 50_000;
 const SHELTER = 88093;
 const HEAVY_SHELTER = 88094;
 const REIVER = 97520;
 const REIVER_BLUEPRINT = 10097520;
+const ENORMOUS_FREIGHT_CONTAINER = 33003;
 const START = 1700000000000;
 const LEGACY_RECIPE_OUTPUTS = {
   [MINI_BERTH]: { 1009: REFLEX, 1224: 87848, 1226: 87846, 1227: 87698, 1470: 91106, 1471: 91107,
@@ -41,7 +48,7 @@ function ok(result) {
   return result.data;
 }
 
-test("3712181 Berths produce approved hulls and deliver packaged ships to Shelters", {
+test("3712181 Berths produce approved Chemistry hulls and deliver packaged ships to Shelters", {
   skip: process.env.EVEJS_TEST_3712181_LOCAL_SHIPYARD !== "1",
 }, async t => {
   t.mock.timers.enable({ apis: ["Date"], now: START });
@@ -55,12 +62,13 @@ test("3712181 Berths produce approved hulls and deliver packaged ships to Shelte
   const fuel = require("../src/services/frontier/networkNodeFuelRuntime");
   const blueprints = require("../src/services/frontier/industryBlueprints");
   const industry = require("../src/services/frontier/industryRuntime");
-  const production = require("../src/services/frontier/industryProduction");
+  const { chemistry3712181Catalog } = require("../src/services/frontier/digitalChemistry3712181Catalog");
   const { unwrapMarshalValue } = require("../src/services/_shared/serviceHelpers");
   const { TABLE, readStaticRows } = require("../src/services/_shared/referenceData");
   const creationStaticData = require("../src/services/frontier/creationStaticData");
   const DeploymentMgr = require("../src/services/frontier/deploymentMgrService");
   const IndustryService = require("../src/services/frontier/industryService");
+  const DigitalChemistryService = require("../src/services/frontier/digitalChemistryService");
   const { createSmartIndustryApi } = require("../src/_secondary/express/smartIndustryEndpoints");
   const ShipService = require("../src/services/ship/shipService");
   const InvBroker = require("../src/services/inventory/invBrokerService");
@@ -141,6 +149,7 @@ test("3712181 Berths produce approved hulls and deliver packaged ships to Shelte
   ok(fuel.writeNetworkNodeFuelState(node.itemID, { typeID: 77818, quantity: 1000, updatedAtMs: START }));
   const build = new DeploymentMgr();
   const rpc = new IndustryService();
+  const chemistry = new DigitalChemistryService();
   const profile = () => {
     const wire = build.Handle_get_local_shipyard_profile([], session);
     if (!wire) return null;
@@ -195,8 +204,9 @@ test("3712181 Berths produce approved hulls and deliver packaged ships to Shelte
       expectedOutputs);
     for (const recipe of legacyRecipes) {
       assert.equal(recipe.outputs[recipe.primary_type_id].quantity_per_run, 1);
-      assert.equal(blueprints.getBlueprintForFacility(Number(typeID), recipe.blueprint_id).content_hash,
+      assert.equal(blueprints.getStoredBlueprintForFacility(Number(typeID), recipe.blueprint_id).content_hash,
         recipe.content_hash);
+      assert.equal(blueprints.getBlueprintForFacility(Number(typeID), recipe.blueprint_id), null);
     }
   }
   // A legacy hull's template becoming available does not reassign its production tier.
@@ -217,7 +227,7 @@ test("3712181 Berths produce approved hulls and deliver packaged ships to Shelte
   assert.equal(blueprints.getBlueprintForFacility(HEAVY_BERTH, REFLEX_BLUEPRINT), null);
   assert.equal(blueprints.getBlueprintForFacility(HEAVY_BERTH, RUNNER_BLUEPRINT), null);
   for (const typeID of [BERTH, HEAVY_BERTH]) {
-    assert.deepEqual(blueprints.getBlueprintForFacility(typeID, MAUL_BLUEPRINT), historicalMaulBlueprint);
+    assert.deepEqual(blueprints.getStoredBlueprintForFacility(typeID, MAUL_BLUEPRINT), historicalMaulBlueprint);
   }
 
   const dapp = createSmartIndustryApi({
@@ -251,10 +261,10 @@ test("3712181 Berths produce approved hulls and deliver packaged ships to Shelte
     assert.equal(deployment.readConstructionState(find(facilityID)).assemblyStatus, deployment.ASSEMBLY_STATUS_OFFLINE);
     // The fixture has a powered local grid and uses the internal relay in place of a wallet signature.
     ok(deployment.requestAuthorizedAssemblyStateTransition(session, facilityID, deployment.ASSEMBLY_STATUS_ONLINE));
-    const nativeRecipes = profilesByType.get(typeID).blueprints;
-    const webRecipes = ok(await dapp.blueprints("test-token", facilityID)).blueprints;
-    assert.deepEqual(Object.fromEntries(webRecipes.map(recipe => [recipe.blueprintID, recipe.blueprintHash])),
-      Object.fromEntries(nativeRecipes.map(recipe => [recipe.blueprint_id, recipe.content_hash])));
+    const nativeRecipes = unwrapMarshalValue(chemistry.Handle_list_recipes([facilityID], session));
+    assert.deepEqual(nativeRecipes.map(recipe => recipe.recipe_id).sort((a, b) => a - b),
+      profilesByType.get(typeID).blueprints.map(recipe => recipe.blueprint_id).sort((a, b) => a - b));
+    assert.deepEqual(ok(await dapp.blueprints("test-token", facilityID)).blueprints, []);
     return facilityID;
   }
 
@@ -272,94 +282,82 @@ test("3712181 Berths produce approved hulls and deliver packaged ships to Shelte
   assert.throws(() => rpc.Handle_load_blueprint([berthID, 1234], session));
   assert.throws(() => rpc.Handle_load_blueprint([heavyBerthID, RUNNER_BLUEPRINT], session));
 
+  const materialContainer = ok(inventory.createSpaceItemForCharacter(OWNER, SYSTEM, ENORMOUS_FREIGHT_CONTAINER, {
+    position: { x: 100_000_000_550, y: 199_999_998_600, z: 300_000_000_000 },
+  }));
+  ok(space.spawnDynamicInventoryEntity(SYSTEM, materialContainer.itemID, { broadcast: false }));
+
   async function buildHull(facilityID, blueprintID, outputTypeID, { rollback = false } = {}) {
     const facilityTypeID = find(facilityID).typeID;
-    const native = unwrapMarshalValue(rpc.Handle_load_blueprint([facilityID, blueprintID], session));
-    const recipe = blueprints.getBlueprintForFacility(facilityTypeID, blueprintID);
+    const recipe = blueprints.getStoredBlueprintForFacility(facilityTypeID, blueprintID);
     const profileEntry = profilesByType.get(facilityTypeID).blueprints.find(row => row.blueprint_id === blueprintID);
-    const { content_hash: profileHash, primary_type_id: primaryTypeID, ...profileRecipe } = profileEntry;
-    assert.deepEqual(native, profileRecipe);
-    assert.equal(primaryTypeID, outputTypeID);
-    assert.equal(profileHash, recipe.content_hash);
-    // MAUL's historical inputs exceed the active ship's hold. Stage repeat deposits in small lots.
-    for (const slot of Object.values<any>(native.inputs)) {
-      for (let remaining = slot.quantity_per_run; remaining > 0;) {
-        const quantity = Math.min(remaining, 10);
-        const item = grantCargo(slot.type_id, quantity);
-        const usedVolume = inventory.listContainerItems(OWNER, ship.itemID, CARGO_HOLD)
-          .reduce((total, row) => total + inventory.getInventoryItemUnitVolume(row) * row.stacksize, 0);
-        assert.ok(usedVolume <= 20_800, "the local hauler can carry each material lot");
-        await rpc.Handle_deposit_input_items([facilityID, { [item.itemID]: quantity }], session);
-        remaining -= quantity;
-      }
-    }
-    assert.deepEqual(industry.getFacilityItems(find(facilityID)).inputs,
-      Object.fromEntries(Object.values<any>(native.inputs).map(slot => [slot.type_id, slot.quantity_per_run])));
-    const runs = rollback ? null : 1;
-    ok(production.previewProduction(session, facilityID, blueprintID, recipe.content_hash, runs));
-    await rpc.Handle_start_production([facilityID, blueprintID, recipe.content_hash, runs], session);
-    assert.deepEqual(industry.getFacilityItems(find(facilityID)), { inputs: {}, outputs: {} });
-    const paid = production.getProduction(find(facilityID));
-    assert.equal(paid.state, "RUNNING");
-    ok(production.advanceProduction(facilityID, { nowMs: paid.runEndAtMs - 1 }));
-    assert.deepEqual(industry.getFacilityItems(find(facilityID)).outputs, {});
+    assert.equal(profileEntry.primary_type_id, outputTypeID);
+    assert.equal(profileEntry.content_hash, recipe.content_hash);
+    // Both MAUL runs need more material than the pilot ship can hold.
+    const converted = chemistry3712181Catalog.recipes.find(row => row.recipe_id === blueprintID);
+    const inputRows = converted.inputs.map(({ index, typeID, quantity }) => {
+      const material = ok(inventory.grantItemToCharacterLocation(
+        OWNER, materialContainer.itemID, 0, typeID, quantity, { singleton: 0 },
+      )).items[0];
+      return [index, [material.itemID]];
+    });
+    const usedVolume = inventory.listContainerItems(OWNER, materialContainer.itemID, 0)
+      .reduce((total, row) => total + inventory.getInventoryItemUnitVolume(row) * row.stacksize, 0);
+    assert.ok(usedVolume <= materialContainer.capacity);
+    const args = [facilityID, blueprintID, Object.fromEntries(inputRows), 1];
+    const plan = unwrapMarshalValue(chemistry.Handle_preview(args, session));
+    assert.deepEqual(Object.fromEntries(Object.values<any>(plan.inputs).map(slot => [slot.type_id, slot.consumed])),
+      Object.fromEntries(Object.values<any>(recipe.inputs).map(slot => [slot.type_id, slot.quantity_per_run])));
+    assert.equal(plan.duration, recipe.run_time);
+    assert.equal(plan.outputs[0].type_id, outputTypeID);
+    assert.equal(plan.outputs[0].quantity, 1);
+    const paid = unwrapMarshalValue(await chemistry.Handle_start(args, session));
+    assert.equal(paid.end_time - paid.start_time, BigInt(recipe.run_time) * 10_000_000n);
+    assert.ok(inputRows.every(([, [itemID]]) => !find(itemID)));
+    await assert.rejects(async () => chemistry.Handle_complete([facilityID, ship.itemID, CARGO_HOLD], session),
+      /TimerNotReached/);
     if (rollback) {
       config.frontierLocalShipyardEnabled = false;
       assert.equal(profile().production_enabled, false);
       assert.throws(() => place());
-      assert.equal(blueprints.getBlueprintForFacility(MINI_BERTH, RUNNER_BLUEPRINT), null);
+      assert.throws(() => chemistry.Handle_preview(args, session), /FacilityOffline/);
       assert.deepEqual(ok(await dapp.blueprints("test-token", berthID)).blueprints, []);
     }
-    setTestTime(paid.runEndAtMs);
-    for (let retry = 0; retry < 2; retry++) ok(production.advanceProduction(facilityID, { nowMs: paid.runEndAtMs }));
-    const outputs = inventory.listContainerItems(OWNER, facilityID, industry.industryOutputFlagForLane(1));
-    assert.equal(outputs.length, 1);
-    const [output] = outputs;
-    assert.equal(output.typeID, outputTypeID);
+    setTestTime(Date.now() + recipe.run_time * 1000);
+    return { facilityID, outputTypeID, jobID: paid.recipe_job_id };
+  }
+
+  async function deliverHull(job, destinationID) {
+    const destination = [job.facilityID, destinationID, CARGO_HOLD];
+    const completed = unwrapMarshalValue(await chemistry.Handle_complete(destination, session));
+    assert.equal(completed.state, 4);
+    assert.equal(completed.recipe_job_id, job.jobID);
+    const output = find(completed.minted_item_ids[0]);
+    assert.equal(output.ownerID, OWNER);
+    assert.equal(output.typeID, job.outputTypeID);
     assert.equal(output.singleton, 0);
     assert.equal(output.stacksize, 1);
-    if (rollback) {
-      const stopped = production.getProduction(find(facilityID));
-      assert.equal(stopped.state, "STOPPED");
-      assert.equal(stopped.stopReason, "BLUEPRINT_CHANGED");
-      assert.equal(production.startProduction(session, facilityID, blueprintID, recipe.content_hash, 1).success, false);
-      assert.equal(unwrapMarshalValue(rpc.Handle_get_facility_details([facilityID], session)).items.outputs[outputTypeID], 1);
-      assert.equal(ok(await dapp.status("test-token", facilityID)).blueprintHash, profileHash);
-    }
+    assert.equal(output.locationID, destinationID);
+    assert.equal(output.flagID, CARGO_HOLD);
+    await assert.rejects(async () => chemistry.Handle_complete(destination, session), /NothingToComplete/);
     return output;
   }
 
-  async function withdrawHull(facilityID, output) {
-    const outputTypeID = output.typeID;
-    const withdraw = () => rpc.Handle_withdraw_output_items(
-      [facilityID, { [outputTypeID]: 1 }, ship.itemID, CARGO_HOLD], session,
-    );
-    if (outputTypeID === RUNNER) {
+  async function withdrawHull(job) {
+    if (job.outputTypeID === RUNNER) {
       // The delivered Reflex already uses 13,000 m³ of the MAUL's cargo.
       const ballast = grantCargo(84182, 740);
-      assert.equal(industry.withdrawItems(session, facilityID, { [RUNNER]: 1 }, ship.itemID, CARGO_HOLD,
-        "outputs").errorMsg, "SHIP_CARGO_CAPACITY_EXCEEDED");
-      assert.equal(find(output.itemID).locationID, facilityID);
+      await assert.rejects(async () => chemistry.Handle_complete([job.facilityID, ship.itemID, CARGO_HOLD], session),
+        /DestinationFull/);
+      assert.equal(unwrapMarshalValue(chemistry.Handle_get_facility_job([job.facilityID], session)).recipe_job_id,
+        job.jobID);
       ok(inventory.removeInventoryItem(ballast.itemID));
     }
-    ok(industry.validateFacility(session, facilityID));
-    try {
-      await withdraw();
-    } catch (error) {
-      const industryReason = error?.machoErrorResponse?.payload?.header?.[1]?.[0];
-      throw new Error(`Failed to withdraw ${outputTypeID}: ${industryReason ?? error.message}`, { cause: error });
-    }
-    assert.deepEqual(industry.getFacilityItems(find(facilityID)).outputs, {});
-    assert.equal(find(output.itemID).locationID, ship.itemID);
-    assert.equal(find(output.itemID).flagID, CARGO_HOLD);
-    return output.itemID;
+    return (await deliverHull(job, ship.itemID)).itemID;
   }
 
-  const regularMaul = await buildHull(berthID, MAUL_BLUEPRINT, MAUL);
-  const heavyMaul = await buildHull(heavyBerthID, MAUL_BLUEPRINT, MAUL);
-  assert.notEqual(regularMaul.itemID, heavyMaul.itemID);
-  assert.equal(inventory.getInventoryItemUnitVolume(regularMaul), 10_000);
-  assert.equal(inventory.getInventoryItemUnitVolume(heavyMaul), 10_000);
+  const regularMaulJob = await buildHull(berthID, MAUL_BLUEPRINT, MAUL);
+  const heavyMaulJob = await buildHull(heavyBerthID, MAUL_BLUEPRINT, MAUL);
 
   function fixtureShelter(typeID, x, ownerID = OWNER, assemblyStatus = deployment.ASSEMBLY_STATUS_ONLINE) {
     const shelter = ok(inventory.createSpaceItemForCharacter(ownerID, SYSTEM, typeID, {
@@ -400,17 +398,22 @@ test("3712181 Berths produce approved hulls and deliver packaged ships to Shelte
     await rejectShelterTransfer(facilityID, output, destinationID, "IndustryInventoryError_NoItemsAvailable");
   }
 
-  for (const destinationID of [foreignShelterID, farShelterID, offlineShelterID, heavyBerthID]) {
-    await rejectShelterTransfer(berthID, regularMaul, destinationID, "IndustryInventoryError_InventoryNotFound");
+  async function rejectHullDelivery(job, destinationID, reason, flag = CARGO_HOLD, pilot = session) {
+    await assert.rejects(async () => chemistry.Handle_complete([job.facilityID, destinationID, flag], pilot), reason);
+    assert.equal(unwrapMarshalValue(chemistry.Handle_get_facility_job([job.facilityID], session)).recipe_job_id,
+      job.jobID);
   }
-  await rejectShelterTransfer(berthID, regularMaul, shelterID, "IndustryInventoryError_InventoryNotFound", HANGAR);
-  await rejectShelterTransfer(berthID, regularMaul, foreignShelterID, "IndustryError_FacilityAccessDenied",
-    CARGO_HOLD, guest);
+  for (const destinationID of [foreignShelterID, offlineShelterID, heavyBerthID]) {
+    await rejectHullDelivery(regularMaulJob, destinationID, /DestinationRefused/);
+  }
+  await rejectHullDelivery(regularMaulJob, farShelterID, /DestinationOutOfRange/);
+  await rejectHullDelivery(regularMaulJob, shelterID, /DestinationRefused/, HANGAR);
+  await rejectHullDelivery(regularMaulJob, foreignShelterID, /FacilityError_AccessDenied/, CARGO_HOLD, guest);
   const blockingStock = ok(inventory.grantItemToCharacterLocation(
     OWNER, shelterID, CARGO_HOLD, RUNNER, 240, { singleton: 0 },
   )).items[0];
   assert.equal(inventory.getInventoryItemUnitVolume(blockingStock) * blockingStock.stacksize, 120_000);
-  await rejectShelterTransfer(berthID, regularMaul, shelterID, "IndustryInventoryError_NotEnoughCapacity");
+  await rejectHullDelivery(regularMaulJob, shelterID, /DestinationFull/);
   assert.deepEqual(find(blockingStock.itemID), blockingStock);
   ok(inventory.removeInventoryItem(blockingStock.itemID));
   const nonShipOutput = ok(inventory.grantItemToCharacterLocation(
@@ -419,17 +422,42 @@ test("3712181 Berths produce approved hulls and deliver packaged ships to Shelte
   await rejectShelterTransfer(berthID, nonShipOutput, shelterID, "IndustryInventoryError_InvalidType");
   ok(inventory.removeInventoryItem(nonShipOutput.itemID));
 
-  await deliverToShelter(berthID, regularMaul, shelterID);
-  const shelterRunner = await buildHull(miniBerthID, RUNNER_BLUEPRINT, RUNNER);
-  await deliverToShelter(miniBerthID, shelterRunner, shelterID);
-  const reiver = await buildHull(berthID, REIVER_BLUEPRINT, REIVER);
+  const regularMaul = await deliverHull(regularMaulJob, shelterID);
+  const shelterRunner = await deliverHull(await buildHull(miniBerthID, RUNNER_BLUEPRINT, RUNNER), shelterID);
+  const reiver = await deliverHull(await buildHull(berthID, REIVER_BLUEPRINT, REIVER), shelterID);
   assert.equal(reiver.groupID, 5128);
-  await deliverToShelter(berthID, reiver, shelterID);
 
-  const reflexID = await withdrawHull(miniBerthID, await buildHull(miniBerthID, REFLEX_BLUEPRINT, REFLEX));
-  const runnerID = await withdrawHull(miniBerthID, await buildHull(miniBerthID, RUNNER_BLUEPRINT, RUNNER, { rollback: true }));
+  const reflexID = await withdrawHull(await buildHull(miniBerthID, REFLEX_BLUEPRINT, REFLEX));
+  const runnerID = await withdrawHull(await buildHull(miniBerthID, RUNNER_BLUEPRINT, RUNNER, { rollback: true }));
   // Disabling new shipyard work leaves paid products available for delivery.
-  await deliverToShelter(heavyBerthID, heavyMaul, heavyShelterID);
+  const heavyMaul = await deliverHull(heavyMaulJob, heavyShelterID);
+  assert.notEqual(regularMaul.itemID, heavyMaul.itemID);
+  assert.equal(inventory.getInventoryItemUnitVolume(regularMaul), 10_000);
+  assert.equal(inventory.getInventoryItemUnitVolume(heavyMaul), 10_000);
+
+  // Provision output escrow to exercise the intended delivery routes before recipes exist.
+  const cruiserTypes = [FLEGEL, 81809, 81905, 83930];
+  const qualificationRoutes = [
+    { facilityID: miniBerthID, destinationID: shelterID, volume: 500, hullTypes: [85036, 87184, 85156, 85157] },
+    { facilityID: berthID, destinationID: shelterID, volume: 2500, hullTypes: [85158] },
+    { facilityID: berthID, destinationID: shelterID, volume: 5000, hullTypes: [82428] },
+    { facilityID: berthID, destinationID: shelterID, volume: FLEGEL_PACKAGED_VOLUME, hullTypes: cruiserTypes },
+    { facilityID: heavyBerthID, destinationID: heavyShelterID, volume: FLEGEL_PACKAGED_VOLUME, hullTypes: cruiserTypes },
+    { facilityID: heavyBerthID, destinationID: heavyShelterID, volume: 15_000, hullTypes: [82483] },
+    { facilityID: heavyBerthID, destinationID: shelterID, volume: BATTLESHIP_PACKAGED_VOLUME, hullTypes: [81907] },
+    { facilityID: heavyBerthID, destinationID: heavyShelterID, volume: BATTLESHIP_PACKAGED_VOLUME, hullTypes: [81906] },
+  ];
+  const qualificationDeliveries = [];
+  for (const { facilityID, destinationID, volume, hullTypes } of qualificationRoutes) {
+    for (const typeID of hullTypes) {
+      const hull = ok(inventory.grantItemToCharacterLocation(
+        OWNER, facilityID, industry.industryOutputFlagForLane(1), typeID, 1, { singleton: 0 },
+      )).items[0];
+      assert.equal(inventory.getInventoryItemUnitVolume(hull), volume);
+      await deliverToShelter(facilityID, hull, destinationID);
+      qualificationDeliveries.push({ itemID: hull.itemID, typeID, destinationID, volume });
+    }
+  }
   const invBroker = new InvBroker();
   function bindInventory(itemID) {
     session.currentBoundObjectID = invBroker._extractBoundObjectId(
@@ -437,21 +465,21 @@ test("3712181 Berths produce approved hulls and deliver packaged ships to Shelte
     );
     assert.ok(session.currentBoundObjectID);
   }
+  function assertShelterCargo(destinationID, capacity, baselineItems) {
+    bindInventory(destinationID);
+    const deliveries = qualificationDeliveries.filter(delivery => delivery.destinationID === destinationID);
+    const expectedIDs = [...baselineItems, ...deliveries].map(row => row.itemID);
+    const actualIDs = invBroker.Handle_List([CARGO_HOLD], session).items.map(row => row.fields.itemID);
+    assert.deepEqual(new Set(actualIDs), new Set(expectedIDs));
+    assert.deepEqual(Object.fromEntries(invBroker.Handle_GetCapacity([CARGO_HOLD], session).args.entries), {
+      capacity,
+      used: baselineItems.reduce((total, row) => total + inventory.getInventoryItemUnitVolume(row), 0) +
+        deliveries.reduce((total, row) => total + row.volume, 0),
+    });
+  }
   assert.throws(() => invBroker.Handle_GetInventoryFromId([shelterID], guest, {}));
-  bindInventory(heavyShelterID);
-  assert.deepEqual(invBroker.Handle_List([CARGO_HOLD], session).items.map(row => row.fields.itemID), [heavyMaul.itemID]);
-  assert.deepEqual(Object.fromEntries(invBroker.Handle_GetCapacity([CARGO_HOLD], session).args.entries), {
-    capacity: 3_000_000,
-    used: 10_000,
-  });
-  bindInventory(shelterID);
-  const shelterStock = invBroker.Handle_List([CARGO_HOLD], session).items.map(row => row.fields.itemID);
-  assert.deepEqual(new Set(shelterStock), new Set([regularMaul.itemID, shelterRunner.itemID, reiver.itemID]));
-  const reiverVolume = inventory.getInventoryItemUnitVolume(reiver);
-  assert.deepEqual(Object.fromEntries(invBroker.Handle_GetCapacity([CARGO_HOLD], session).args.entries), {
-    capacity: 120_000,
-    used: 10_500 + reiverVolume,
-  });
+  assertShelterCargo(heavyShelterID, 3_000_000, [heavyMaul]);
+  assertShelterCargo(shelterID, 120_000, [regularMaul, shelterRunner, reiver]);
   bindInventory(ship.itemID);
   assert.equal(invBroker.Handle_Add([reiver.itemID, shelterID], session, { flag: CARGO_HOLD }), reiver.itemID);
   assert.equal(find(reiver.itemID).locationID, ship.itemID);
@@ -513,7 +541,37 @@ test("3712181 Berths produce approved hulls and deliver packaged ships to Shelte
   assert.equal(restoredScene.getEntityByID(heavyBerthID).typeID, HEAVY_BERTH);
   assert.equal(find(regularMaul.itemID).locationID, shelterID);
   assert.equal(find(shelterRunner.itemID).locationID, shelterID);
+  for (const { itemID, destinationID, typeID } of qualificationDeliveries) {
+    assert.equal(find(itemID).locationID, destinationID);
+    assert.equal(find(itemID).typeID, typeID);
+  }
   assert.equal(find(heavyMaul.itemID).locationID, heavyShelterID);
   assert.equal(find(reiver.itemID).locationID, STATION);
   assert.equal(find(reiver.itemID).singleton, 0);
+
+  // Chumaq is an existing published Heavy Berth output with room to collect both battleships.
+  const hauler = ok(inventory.createSpaceItemForCharacter(OWNER, SYSTEM, CHUMAQ, {
+    position: { x: 100_000_000_000, y: 200_000_000_000, z: 300_000_000_000 },
+  }));
+  ok(inventory.setActiveShipForCharacter(OWNER, hauler.itemID));
+  space.scenes.set(SYSTEM, new space._testing.SolarSystemScene(SYSTEM));
+  const recoveryPilot = { ...returningPilot, _space: null, shipid: hauler.itemID, shipID: hauler.itemID,
+    currentBoundObjectID: null };
+  assert.equal(transitions.restoreSpaceSession(recoveryPilot), true);
+  recoveryPilot.currentBoundObjectID = invBroker._extractBoundObjectId(
+    invBroker.Handle_GetInventoryFromId([hauler.itemID], recoveryPilot, {}),
+  );
+  assert.ok(recoveryPilot.currentBoundObjectID);
+  const battleshipDeliveries = qualificationDeliveries.filter(row => row.volume === BATTLESHIP_PACKAGED_VOLUME);
+  assert.equal(battleshipDeliveries.length, 2);
+  for (const { itemID, destinationID, typeID } of battleshipDeliveries) {
+    assert.equal(invBroker.Handle_Add([itemID, destinationID], recoveryPilot, { flag: CARGO_HOLD }), itemID);
+    assert.equal(find(itemID).locationID, hauler.itemID);
+    assert.equal(find(itemID).singleton, 0);
+    assert.equal(find(itemID).typeID, typeID);
+  }
+  assert.deepEqual(Object.fromEntries(invBroker.Handle_GetCapacity([CARGO_HOLD], recoveryPilot).args.entries), {
+    capacity: 312_000,
+    used: 100_000,
+  });
 });

@@ -29,6 +29,7 @@ const ERROR_MESSAGES: Record<string, string> = {
   ASSEMBLY_ALREADY_CONNECTED: "This assembly is already connected to a Network Node.",
   ASSEMBLY_NOT_CONNECTED: "This assembly is not connected to that Network Node.",
   ASSEMBLY_MUST_BE_OFFLINE: "Take this assembly offline before changing its energy connection.",
+  ASSEMBLY_OCCUPIED: "Wait for pending production, custody, or other assembly work to finish before changing its power binding.",
   NETWORK_NODE_REQUIRED: "Select a Network Node to manage its grid.",
   NETWORK_NODE_NOT_FOUND: "That Network Node no longer exists.",
   NETWORK_NODE_OFFLINE: "Bring the Network Node online before supplying energy.",
@@ -136,7 +137,7 @@ function failedBinding(rawCode: unknown, params?: Record<string, unknown>) {
 export function createSmartAssemblyEnergyApi(overrides: Record<string, any> = {}) {
   const auth = overrides.auth || createSmartStorageApi(overrides.authDependencies, {
     scope: "Smart Assembly energy grid",
-    description: "This signature authorizes viewing the Network Node's nearby Smart Assembly radar, starting privacy-preserving remote solar-system scans, connecting or disconnecting assemblies you own in your active character's energy grid, and managing Storage Unit and Smart Turret binding requests. Each on-chain approval and binding transaction requires a separate wallet signature.",
+    description: "This signature authorizes viewing the Network Node's nearby Smart Assembly radar, starting privacy-preserving remote solar-system scans, connecting or disconnecting assemblies you own in your active character's energy grid, and managing power binding requests for Storage Units, Smart Turrets, Smart Gates, and Smart Industry facilities. Each on-chain approval and binding transaction requires a separate wallet signature.",
   });
   const runtime = () => overrides.runtime || require("../../services/frontier/networkNodeEnergyRuntime");
   const scanRuntime = () => overrides.scanRuntime || require("../../services/frontier/remoteSystemScanRuntime");

@@ -1,0 +1,126 @@
+{
+  "facilities": {
+    "88069": {
+      "blueprintIDs": [
+        1009,
+        10084216,
+        1224,
+        1226,
+        1227,
+        1471,
+        1470
+      ],
+      "footprintRadius": 187
+    },
+    "88070": {
+      "blueprintIDs": [
+        1228,
+        1229,
+        1230,
+        1231,
+        1232,
+        1483,
+        1233,
+        10095276,
+        10095735,
+        10095968,
+        10097231,
+        10097232,
+        10097233,
+        10097520,
+        10097521,
+        10098269,
+        10098323,
+        10098324
+      ],
+      "footprintRadius": 325
+    },
+    "88071": {
+      "blueprintIDs": [
+        1233,
+        1234
+      ],
+      "footprintRadius": 641
+    }
+  },
+  "legacyAssignmentSources": {
+    "88070": { "1233": 88071 }
+  },
+  "labels": {
+    "1009": { "name": "Reflex", "nameID": 1010350 },
+    "1224": { "name": "Reiver", "nameID": 1010352 },
+    "1226": { "name": "Recurve", "nameID": 1010348 },
+    "1227": { "name": "Wend", "nameID": 1009912 },
+    "1228": { "name": "LORHA", "nameID": 712467 },
+    "1229": { "name": "MCF", "nameID": 710950 },
+    "1230": { "name": "TADES", "nameID": 710775 },
+    "1231": { "name": "HAF", "nameID": 712463 },
+    "1232": { "name": "USV", "nameID": 710474 },
+    "1233": { "name": "MAUL", "nameID": 712476 },
+    "1234": { "name": "Chumaq", "nameID": 710488 },
+    "1470": { "name": "Stride", "nameID": 1030404 },
+    "1471": { "name": "Carom", "nameID": 1030406 },
+    "1483": { "name": "LAI", "nameID": 712465 },
+    "10084216": { "name": "Runner", "nameID": 724356 },
+    "10095276": { "name": "LAI", "nameID": 1046387 },
+    "10095735": { "name": "OLD Refuge Ship", "nameID": 1048529 },
+    "10095968": { "name": "Creation", "nameID": 1049277 },
+    "10097231": { "name": "Thunderdome Brawler", "nameID": 1053153 },
+    "10097232": { "name": "Thunderdome Ranger", "nameID": 1053154 },
+    "10097233": { "name": "Racetrack Runner", "nameID": 1053169 },
+    "10097520": { "name": "Reiver", "nameID": 1054725 },
+    "10097521": { "name": "Refuge Ship", "nameID": 1054726 },
+    "10098269": { "name": "EREV", "nameID": 1059564 },
+    "10098323": { "name": "RASP", "nameID": 1059797 },
+    "10098324": { "name": "VATRA", "nameID": 1059798 }
+  },
+  "runner": {
+    "configuration": { "blueprintID": 10084216, "maxInputRuns": 6, "maxOutputRuns": 1 },
+    "source": {
+      "inputs": [
+        { "typeID": 78418, "quantity": 1 },
+        { "typeID": 84182, "quantity": 12 },
+        { "typeID": 89258, "quantity": 20 }
+      ],
+      "outputs": [
+        { "typeID": 84216, "quantity": 1 }
+      ],
+      "primaryTypeID": 84216,
+      "runTime": 50
+    }
+  },
+  "creation": {
+    "95276": { "runTime": 300 },
+    "95735": {
+      "runTime": 360,
+      "localCost": { "98176": 6, "98210": 84, "98214": 360, "98376": 14, "98381": 2 }
+    },
+    "95968": {
+      "runTime": 90,
+      "localCost": { "98210": 24, "98214": 45, "98376": 5, "98381": 1 }
+    },
+    "97231": {
+      "runTime": 360,
+      "localCost": { "98176": 6, "98210": 78, "98214": 360, "98376": 13, "98381": 3 }
+    },
+    "97232": {
+      "runTime": 360,
+      "localCost": { "98176": 6, "98210": 78, "98214": 360, "98376": 13, "98381": 3 }
+    },
+    "97233": {
+      "runTime": 330,
+      "localCost": { "98176": 5, "98210": 72, "98214": 330, "98376": 12, "98381": 3 }
+    },
+    "97520": { "runTime": 60 },
+    "97521": {
+      "runTime": 120,
+      "localCost": { "98176": 2, "98210": 36, "98214": 60, "98376": 6, "98381": 1 }
+    },
+    "98269": { "runTime": 1200 },
+    "98323": {
+      "runTime": 1800,
+      "localCost": { "98176": 18, "98210": 360, "98214": 1800, "98376": 60, "98381": 6 }
+    },
+    "98324": { "runTime": 1500 }
+  }
+}

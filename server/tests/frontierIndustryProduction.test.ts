@@ -451,6 +451,91 @@ test("the dApp start endpoint commits real escrow, notifies the game and tracks 
   assert.equal((await api.start("token", String(FACILITY), body)).errorMsg, "PRODUCTION_CHANGED");
 });
 
+async function verifyLegacyIndustryRecovery(t, facilityTypeID, blueprintID) {
+  const previous = {
+    clientCompatibilityProfile: config.clientCompatibilityProfile, clientBuild: config.clientBuild,
+    frontierLocalShipyardEnabled: config.frontierLocalShipyardEnabled,
+  };
+  Object.assign(config, { clientCompatibilityProfile: "frontier", clientBuild: 3502403,
+    frontierLocalShipyardEnabled: true });
+  t.after(() => { Object.assign(config, previous); });
+
+  const blueprint = blueprints.getBlueprintForFacility(facilityTypeID, blueprintID);
+  const f = fixture(t, 0);
+  const seeded = f.snapshot();
+  const facility = seeded[FACILITY];
+  facility.typeID = facilityTypeID;
+  facility.categoryID = 22;
+  const info = JSON.parse(facility.customInfo);
+  info.evejsFrontierConstruction.assemblyTypeID = facilityTypeID;
+  info.evejsFrontierIndustry.blueprintID = blueprintID;
+  facility.customInfo = JSON.stringify(info);
+  const inputs: Record<string, number> = {};
+  const outputs: Record<string, number> = {};
+  for (const [index, slot] of Object.values<any>(blueprint.inputs).entries()) {
+    const itemID = 5000000011 + index;
+    inputs[slot.type_id] = slot.quantity_per_run;
+    seeded[itemID] = row(itemID, slot.type_id, FACILITY, inventory.INDUSTRY_INPUT_FLAG, slot.quantity_per_run * 2);
+  }
+  for (const slot of Object.values<any>(blueprint.outputs)) outputs[slot.type_id] = slot.quantity_per_run;
+  assert.equal(itemStore._writeItemsForTest(seeded), true);
+  ok(production.startProduction(f.session, FACILITY, blueprintID, blueprint.content_hash, null, { nowMs: START }));
+  assert.deepEqual(f.items(), { inputs, outputs: {} });
+
+  config.clientBuild = 3712181;
+  const { createSmartIndustryApi } = require("../src/_secondary/express/smartIndustryEndpoints");
+  const api = createSmartIndustryApi({
+    auth: { authenticate: () => ({ success: true, data: { characterID: OWNER, walletAddress: "0x1", session: f.session } }) },
+    readChain: async request => ({ ...request, status: "disabled" }),
+    settleProduction: () => f.tick(START + 2 * blueprint.run_time * 1000),
+  });
+  const active = ok(await api.status("token", String(FACILITY)));
+  assert.equal(active.blueprintHash, blueprint.content_hash);
+  assert.equal(active.production.state, "RUNNING");
+  assert.deepEqual(ok(await api.blueprints("token", String(FACILITY))).blueprints, []);
+  assert.ok(blueprints.getBlueprintForFacility(91978, 1475), "Nursery still admits its historical blueprint");
+  assert.ok(blueprints.getBlueprintForFacility(87119, 1026), "Mini Printer still admits its historical blueprint");
+  assert.equal(blueprints.getBlueprintForFacility(facilityTypeID, blueprintID), null);
+  assert.deepEqual(blueprints.getStoredBlueprintForFacility(facilityTypeID, blueprintID), blueprint);
+
+  ok(f.tick(START + 2 * blueprint.run_time * 1000));
+  assert.equal(f.state().completedRuns, 1);
+  assert.equal(f.state().state, "STOPPED");
+  assert.equal(ok(await api.status("token", String(FACILITY))).production.state, "STOPPED");
+  assert.deepEqual(f.items(), { inputs, outputs });
+  const settled = f.snapshot();
+  assert.equal(production.previewProduction(f.session, FACILITY, blueprintID, blueprint.content_hash, 1).errorMsg,
+    "BLUEPRINT_NOT_LOADED");
+  assert.equal(inventory.loadBlueprint(f.session, FACILITY, blueprintID).errorMsg, "BLUEPRINT_NOT_FOUND");
+  assert.equal((await inventory.depositInputItems(f.session, FACILITY, { 5000000011: 1 })).errorMsg, "BLUEPRINT_NOT_LOADED");
+  const restart = await api.start("token", String(FACILITY), {
+    blueprintID: String(blueprintID), blueprintHash: blueprint.content_hash,
+    runs: "1", expectedJobID: active.production.job_id,
+  });
+  assert.equal(restart.errorMsg, "BLUEPRINT_NOT_LOADED");
+  assert.deepEqual(f.snapshot(), settled);
+
+  const storage = require("../src/services/frontier/smartStorageUnitRuntime");
+  t.mock.method(storage, "getShipCargoCapacity", () => 1_000_000);
+  const findItem = itemStore.findItemById;
+  t.mock.method(itemStore, "findItemById", itemID => {
+    const item = findItem(itemID);
+    return Number(itemID) === SHIP && item ? { ...item, categoryID: 6 } : item;
+  });
+  const cargo = itemStore.ITEM_FLAGS.CARGO_HOLD;
+  ok(await inventory.withdrawItems(f.session, FACILITY, inputs, SHIP, cargo, "inputs"));
+  ok(await inventory.withdrawItems(f.session, FACILITY, outputs, SHIP, cargo, "outputs"));
+  assert.deepEqual(f.items(), { inputs: {}, outputs: {} });
+  const recovered = itemStore.listContainerItems(OWNER, SHIP, cargo);
+  assert.deepEqual(Object.fromEntries(recovered.map(item => [item.typeID, item.stacksize])), { ...inputs, ...outputs });
+}
+
+test("3712181 Assembler finishes its paid Industry run and preserves escrow after the Chemistry cutover", t =>
+  verifyLegacyIndustryRecovery(t, 88068, 1011));
+
+test("3712181 Heavy Berth finishes its paid Industry run and preserves escrow after the Chemistry cutover", t =>
+  verifyLegacyIndustryRecovery(t, 88071, 1233));
+
 test("a delayed tick and a freshly loaded runtime recover multiple runs from persisted deadlines", t => {
   const f = fixture(t);
   ok(f.start());

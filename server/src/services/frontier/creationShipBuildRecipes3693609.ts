@@ -6,12 +6,11 @@
 // These are Creation construction depots, distinct from smartDeployable assemblies.
 // Evidence: docs/client-builds/E6C7mc-Stillness-3693609/creation-ship-build-evidence.json
 // 3712181 util SHA256: 0f20f22f02b066ea956751429b6a5af4e3ff0e70f01d3c1150f823eaed6e2f8b
-const RECIPES = Object.freeze({
-  97520: Object.freeze({ siteTypeID: 96050, cost: Object.freeze({ 98214: 30, 98376: 3, 98210: 18, 98381: 1 }) }),
-  95276: Object.freeze({ siteTypeID: 97511, cost: Object.freeze({ 98214: 300, 98376: 10, 98210: 60, 98381: 2, 98176: 4 }) }),
-  98269: Object.freeze({ siteTypeID: 98460, cost: Object.freeze({ 98214: 1200, 98376: 40, 98210: 240, 98381: 4, 98176: 12 }) }),
-  98324: Object.freeze({ siteTypeID: 98461, cost: Object.freeze({ 98214: 1500, 98376: 50, 98210: 300, 98381: 4, 98176: 16, 98185: 20 }) }),
-});
+const RECIPES = require("./data/creationShipBuildRecipes3693609.json");
+for (const recipe of Object.values<{ siteTypeID: number; cost: Record<number, number> }>(RECIPES)) {
+  Object.freeze(recipe.cost);
+  Object.freeze(recipe);
+}
 
 function supportsCreationShipConstruction(clientBuild) {
   return clientBuild === 3693609 || clientBuild === 3712181;

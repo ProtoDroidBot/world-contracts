@@ -9,7 +9,9 @@ import time
 
 
 _V1_RELOCATABLE_ASSEMBLIES = frozenset((87160, 87566))
-_STANDALONE_FITTING_TYPES_3712181 = frozenset((87160, 87566))
+_STANDALONE_FITTING_TYPES_3712181 = frozenset((
+    87160, 87566, 88098, 88099, 88100, 88101, 89775, 89776, 89777, 89778, 89779, 89780,
+))
 _relocation_log = logging.getLogger(__name__)
 
 

@@ -11,13 +11,16 @@ const SYSTEM = 30000004;
 const STATION = 64000001;
 const MAUL = 82430;
 const LORHA = 82426;
+const CHUMAQ = 81611;
 const RUNNER = 84216;
+const FLEGEL = 82431;
+const HACKATHON_FLEGEL = 83930;
 const UNSTABLE_FUEL = 77818;
 const EU40_FUEL = 78516;
 const START = 1700000000000;
 const QUALIFICATIONS = [
   {
-    name: "Crawler and Jauv for Mini Berth", ownerID: 990371075,
+    facility: "Mini Berth",
     haulerTypeID: MAUL, haulerCapacity: 20_800, fuelTypeID: UNSTABLE_FUEL,
     candidates: [
       { typeID: 84213, name: "Crawler", groupID: 31, graphicID: 27630,
@@ -27,13 +30,75 @@ const QUALIFICATIONS = [
     ],
   },
   {
-    name: "Samoskyd-1 and Harpia for regular Berth", ownerID: 990371076,
+    facility: "Mini Berth",
+    haulerTypeID: LORHA, haulerCapacity: 6240, fuelTypeID: UNSTABLE_FUEL,
+    candidates: [
+      { typeID: 85036, name: "Explorer", groupID: 31, graphicID: 27371,
+        packagedVolume: 500, cargo: 520, fuel: 230, speed: 400, slots: [1, 1, 0], engineTypeID: 77753 },
+      { typeID: 87184, name: "Explorer", groupID: 31, graphicID: 27629,
+        packagedVolume: 500, cargo: 520, fuel: 280, speed: 400, slots: [1, 0, 0], engineTypeID: 77753 },
+      { typeID: 85156, name: "Forager", groupID: 31, graphicID: 28005,
+        packagedVolume: 500, cargo: 1040, fuel: 120, speed: 350, slots: [1, 1, 2], engineTypeID: 77753 },
+      { typeID: 85157, name: "Ant", groupID: 31, graphicID: 27836,
+        packagedVolume: 500, cargo: 2000, fuel: 150, speed: 350, slots: [0, 1, 4], engineTypeID: 77753,
+        brakeSeconds: 300, warpAlignmentSeconds: 180, reserveFuel: true },
+    ],
+  },
+  {
+    facility: "Berth",
     haulerTypeID: LORHA, haulerCapacity: 6240, fuelTypeID: EU40_FUEL,
     candidates: [
       { typeID: 81810, name: "Samoskyd-1", groupID: 25, graphicID: 27369,
         packagedVolume: 2500, cargo: 5720, fuel: 300, speed: 305, slots: [0, 2, 4], engineTypeID: 78490 },
       { typeID: 82427, name: "Harpia", groupID: 420, graphicID: 27402,
         packagedVolume: 5000, cargo: 3120, fuel: 1020, speed: 324, slots: [3, 4, 3], engineTypeID: 78490 },
+      { typeID: 85158, name: "Usojnica", groupID: 25, graphicID: 27629,
+        packagedVolume: 2500, cargo: 510, fuel: 150, speed: 350, slots: [2, 2, 2], engineTypeID: 78490,
+        accelerationSeconds: 30, brakeSeconds: 520, warpAlignmentSeconds: 180, reserveFuel: true },
+      { typeID: 82428, name: "Strix", groupID: 420, graphicID: 27403,
+        packagedVolume: 5000, cargo: 4160, fuel: 1550, speed: 304, slots: [3, 5, 3], engineTypeID: 78490 },
+    ],
+  },
+  {
+    facility: "Berth and Heavy Berth",
+    haulerTypeID: MAUL, haulerCapacity: 20_800, fuelTypeID: EU40_FUEL,
+    candidates: [
+      { typeID: FLEGEL, name: "Flegel", groupID: 26, graphicID: 27419,
+        packagedVolume: 10_000, cargo: 31_200, fuel: 2860, speed: 275, slots: [0, 4, 4], engineTypeID: 78502 },
+      { typeID: 81809, name: "Klinge", groupID: 26, graphicID: 27374,
+        packagedVolume: 10_000, cargo: 31_200, fuel: 21_970, speed: 295, slots: [3, 5, 4], engineTypeID: 78502,
+        accelerationSeconds: 20, brakeSeconds: 260 },
+      { typeID: 81905, name: "Anser", groupID: 26, graphicID: 27406,
+        packagedVolume: 10_000, cargo: 36_400, fuel: 7050, speed: 270, slots: [4, 4, 5], engineTypeID: 78502 },
+      { typeID: HACKATHON_FLEGEL, name: "Hackathon Flegel", groupID: 26, graphicID: 27419,
+        packagedVolume: 10_000, cargo: 15_000, fuel: 550, speed: 275, slots: [4, 4, 4], engineTypeID: 78502 },
+    ],
+  },
+  {
+    facility: "Heavy Berth",
+    haulerTypeID: MAUL, haulerCapacity: 20_800, fuelTypeID: EU40_FUEL,
+    candidates: [
+      { typeID: 82483, name: "Axte", groupID: 419, graphicID: 27418,
+        packagedVolume: 15_000, cargo: 33_800, fuel: 22_030, speed: 255, slots: [4, 6, 4], engineTypeID: 78508 },
+    ],
+  },
+  {
+    facility: "Heavy Berth",
+    haulerTypeID: CHUMAQ, haulerCapacity: 312_000, fuelTypeID: EU40_FUEL,
+    candidates: [
+      { typeID: 81907, name: "Caruda", groupID: 27, graphicID: 27393,
+        packagedVolume: 50_000, cargo: 54_600, fuel: 49_870, speed: 220, slots: [6, 6, 6], engineTypeID: 78508 },
+      { typeID: 81906, name: "Grus", groupID: 27, graphicID: 27400,
+        packagedVolume: 50_000, cargo: 286_000, fuel: 71_340, speed: 195, slots: [4, 6, 6], engineTypeID: 78508 },
+    ],
+  },
+  {
+    facility: "Berth prototype audit",
+    haulerTypeID: LORHA, haulerCapacity: 6240, fuelTypeID: EU40_FUEL,
+    candidates: [
+      { typeID: 77746, name: "RVS ‘SOTA’", groupID: 25, graphicID: 27327,
+        packagedVolume: 2500, cargo: 250, fuel: 100, speed: 570, slots: [4, 5, 5], engineTypeID: 78490,
+        nativeCollision: false, skill: { typeID: 3327, level: 2 } },
     ],
   },
 ];
@@ -47,13 +112,20 @@ function distance(left, right) {
   return Math.hypot(left.x - right.x, left.y - right.y, left.z - right.z);
 }
 
-for (const qualification of QUALIFICATIONS) {
-  test(`3712181 qualifies ${qualification.name} without exposing shipyard recipes`, {
-    skip: process.env.EVEJS_TEST_3712181_UNPUBLISHED_LEGACY !== "1",
-  }, t => qualifyCandidates(t, qualification));
+let nextOwnerID = 990371075;
+for (const { facility, candidates, ...transport } of QUALIFICATIONS) {
+  for (const candidate of candidates) {
+    const ownerID = nextOwnerID++;
+    test(`3712181 qualifies ${candidate.name} ${candidate.typeID} for ${facility}`, {
+      skip: process.env.EVEJS_TEST_3712181_UNPUBLISHED_LEGACY !== "1",
+    }, t => qualifyCandidate(t, { ...transport, ownerID, candidate }));
+  }
 }
 
-function qualifyCandidates(t, { ownerID, haulerTypeID, haulerCapacity, fuelTypeID, candidates }) {
+function qualifyCandidate(t, { ownerID, haulerTypeID, haulerCapacity, fuelTypeID, candidate }) {
+  const { typeID, name, groupID, graphicID, packagedVolume, cargo, fuel, slots, engineTypeID,
+    accelerationSeconds = 15, brakeSeconds = 180, warpAlignmentSeconds = 90, reserveFuel = false,
+    nativeCollision = true, skill } = candidate;
   t.mock.timers.enable({ apis: ["Date"], now: START });
   const config = require("../src/config");
   const database = require("../src/gameStore");
@@ -63,7 +135,8 @@ function qualifyCandidates(t, { ownerID, haulerTypeID, haulerCapacity, fuelTypeI
   const transitions = require("../src/space/transitions");
   const { getCreationTemplate, getCreationTemplateForItem } = require("../src/services/frontier/creationStaticData");
   const { readCreationState } = require("../src/services/frontier/creationRuntime");
-  const { listBlueprintsForFacility } = require("../src/services/frontier/industryBlueprints");
+  const { recipesAtFacility } = require("../src/services/frontier/digitalChemistry3712181Plan");
+  const { chemistry3712181Catalog } = require("../src/services/frontier/digitalChemistry3712181Catalog");
   const { getShipFuelCharge } = require("../src/services/frontier/fuelTankRuntime");
   const { loadCollisionBundle } = require("../src/space/destiny/collision/collisionBundle");
   const ShipService = require("../src/services/ship/shipService");
@@ -113,8 +186,23 @@ function qualifyCandidates(t, { ownerID, haulerTypeID, haulerCapacity, fuelTypeI
   const controls = new BeyonceService();
   const find = itemID => inventory.findItemById(itemID);
   const enabledOutputs = [88069, 88070, 88071].flatMap(facilityTypeID =>
-    listBlueprintsForFacility(facilityTypeID).map(blueprint => blueprint.primary_type_id));
+    recipesAtFacility(chemistry3712181Catalog, facilityTypeID).flatMap(recipe => recipe.outputs.map(output => output.typeID)));
   assert.ok(enabledOutputs.includes(RUNNER), "existing opt-in recipes are visible during the qualification");
+
+  function assertFlegelConversionBoundary(hull) {
+    const { LEGACY_SHIP_CREATION_REVISION_KEY, getLegacyShipCreationCandidate } =
+      require("../src/services/frontier/reflexCreationCandidate");
+    const flegel = getLegacyShipCreationCandidate(FLEGEL);
+    assert.equal(flegel.template._key, FLEGEL);
+    assert.equal(getLegacyShipCreationCandidate(HACKATHON_FLEGEL).template._key, HACKATHON_FLEGEL);
+    assert.equal(inventory.getItemMetadata(HACKATHON_FLEGEL).name, "Hackathon Flegel");
+    assert.ok(!enabledOutputs.includes(HACKATHON_FLEGEL));
+    const withRevision = revision => ({
+      ...hull, customInfo: JSON.stringify({ [LEGACY_SHIP_CREATION_REVISION_KEY]: revision }),
+    });
+    assert.equal(getCreationTemplateForItem(withRevision(flegel.revision))._key, FLEGEL);
+    assert.equal(getCreationTemplateForItem(withRevision(flegel.revision + 1)), null);
+  }
 
   function readyForFlight() {
     Object.assign(session._space, { beyonceBound: true, initialStateSent: true,
@@ -141,12 +229,23 @@ function qualifyCandidates(t, { ownerID, haulerTypeID, haulerCapacity, fuelTypeI
     session.currentBoundObjectID = broker._extractBoundObjectId(result);
     assert.ok(session.currentBoundObjectID);
   }
+  let reserveFuelItemID = 0;
   function warp(entity, point, label) {
+    const refillQuantity = Math.floor(fuel - getShipFuelCharge(entity));
+    if (reserveFuelItemID && refillQuantity > 0) {
+      const supplyBefore = find(reserveFuelItemID).stacksize;
+      assert.equal(dogma.Handle_LoadFuel(
+        [entity.itemID, fuelTypeID, refillQuantity, [reserveFuelItemID], entity.itemID], session,
+      ), null);
+      assert.equal(find(reserveFuelItemID).stacksize, supplyBefore - refillQuantity);
+      assert.ok(getShipFuelCharge(entity) >= fuel - 1);
+    }
     const capacitorBefore = scene.getShipCapacitorState(session).amount;
     const fuelBefore = getShipFuelCharge(entity);
     ok(space.warpToPoint(session, point), label);
     assert.ok(entity.pendingWarp, `${label}: accepted as a real warp`);
-    assert.ok(tickUntil(() => Boolean(entity.warpState) && !entity.pendingWarp), `${label}: alignment entered warp`);
+    const enteredWarp = tickUntil(() => Boolean(entity.warpState) && !entity.pendingWarp, warpAlignmentSeconds);
+    assert.ok(enteredWarp, `${label}: alignment entered warp (fuel ${getShipFuelCharge(entity)}/${fuelBefore})`);
     assert.ok(scene.getShipCapacitorState(session).amount < capacitorBefore, `${label}: capacitor debit`);
     assert.ok(tickUntil(() => !entity.warpState && !entity.pendingWarp), `${label}: landed`);
     assert.ok(distance(entity.position, point) < 500, `${label}: reached the specified coordinates`);
@@ -155,100 +254,111 @@ function qualifyCandidates(t, { ownerID, haulerTypeID, haulerCapacity, fuelTypeI
 
   const hauler = grant(haulerTypeID, 1);
   assert.equal(inventory.getItemMetadata(haulerTypeID).published, true);
-  for (const candidate of candidates) {
-    const { typeID, name, groupID, graphicID, packagedVolume, cargo, fuel, slots, engineTypeID } = candidate;
-    const metadata = inventory.getItemMetadata(typeID);
-    assert.equal(metadata.name, name);
-    assert.equal(metadata.groupID, groupID);
-    assert.equal(metadata.categoryID, 6);
-    assert.equal(metadata.graphicID, graphicID);
-    assert.equal(metadata.published, false);
-    assert.ok(collision.getMetadata(graphicID)?.boundingRadius > 0, `${name}: exact hull collision exists`);
-    assert.equal(getCreationTemplate(typeID), null);
-    assert.ok(!enabledOutputs.includes(typeID), `${name}: qualification adds no recipe`);
-    const count = fitting.getShipSlotCounts(typeID);
-    assert.deepEqual([count.high, count.med, count.low], slots);
-    assert.equal(count.engine, 1);
-
-    const packaged = grant(typeID);
-    const itemID = packaged.itemID;
-    assert.equal(packaged.singleton, 0);
-    assert.equal(getCreationTemplateForItem(packaged), null);
-    assert.equal(inventory.getInventoryItemUnitVolume(packaged), packagedVolume);
-    assert.ok(ship.Handle_ActivateShip([hauler.itemID], session, {}));
-    bindInventory(broker.Handle_GetInventoryFromId([hauler.itemID], session, {}));
-    assert.equal(broker.Handle_Add([itemID, STATION], session, { flag: CARGO_HOLD }), itemID);
-    assert.deepEqual(Object.fromEntries(broker.Handle_GetCapacity([CARGO_HOLD], session).args.entries), {
-      capacity: haulerCapacity,
-      used: packagedVolume,
-    });
-    assert.equal(find(itemID).locationID, hauler.itemID);
-    assert.equal(find(itemID).singleton, 0);
-    bindInventory(broker.Handle_GetInventory([STATION], session));
-    assert.equal(broker.Handle_Add([itemID, hauler.itemID], session, { flag: HANGAR }), itemID);
-    assert.equal(find(itemID).locationID, STATION);
-    assert.equal(ship.Handle_AssembleShip([[itemID]], session, {})[0].items.length, 1);
-    assert.equal(find(itemID).singleton, 1);
-    assert.equal(find(itemID).typeID, typeID);
-    assert.equal(getCreationTemplateForItem(find(itemID)), null);
-    assert.equal(readCreationState(find(itemID)), null);
-    assert.deepEqual(inventory.listContainerItems(ownerID, itemID), []);
-    assert.ok(ship.Handle_ActivateShip([itemID], session, {}));
-
-    const engine = grant(engineTypeID);
-    bindInventory(broker.Handle_GetInventoryFromId([itemID], session, {}));
-    assert.equal(broker.Handle_Add([engine.itemID, STATION], session, { flag: 0, qty: 1 }), engine.itemID);
-    assert.equal(find(engine.itemID).locationID, itemID);
-    assert.equal(find(engine.itemID).flagID, ENGINE_SLOT);
-    assert.equal(find(engine.itemID).moduleState.online, true);
-    if (fuelTypeID === EU40_FUEL) {
-      const source = grant(fuelTypeID, 0, fuel);
-      assert.equal(dogma.Handle_LoadFuel([itemID, fuelTypeID, fuel, [source.itemID], STATION], session), null);
-      assert.equal(find(source.itemID), null);
-    } else {
-      assert.equal(dogma.Handle_LoadFuel([itemID, fuelTypeID, fuel], session), null);
-    }
-    assert.equal(getShipFuelCharge(find(itemID)), fuel);
-
-    ok(transitions.undockSession(session), `${name} undock`);
-    let entity = readyForFlight();
-    assert.equal(entity.itemID, itemID);
-    assert.equal(entity.typeID, typeID);
-    assert.equal(entity.maxVelocity, candidate.speed);
-    assert.equal(entity.passiveDerivedState.cargoCapacity, cargo);
-    const undockPosition = { ...entity.position };
-    controls.Handle_CmdSetHeading([[1, 0, 0]], session);
-    controls.Handle_CmdSetSpeedFraction([1], session);
-    assert.ok(tickUntil(() => speed(entity) > 100 && distance(entity.position, undockPosition) > 100, 15),
-      `${name} accelerates and moves on a heading`);
-    assert.ok(speed(entity) <= candidate.speed);
-    controls.Handle_CmdStop([], session);
-    assert.equal(entity.mode, "STOP");
-    assert.ok(tickUntil(() => speed(entity) < 0.01, 180), `${name} brakes to a stop`);
-    warp(entity, { ...undockPosition, x: undockPosition.x + 2_000_000 }, `${name} outbound warp`);
-
-    ok(space.persistSessionShipState(session), `${name} save`);
-    ok(database.flushAllSync(), `${name} flush`);
-    const saved = structuredClone(find(itemID));
-    scene = new space._testing.SolarSystemScene(SYSTEM);
-    space.scenes.set(SYSTEM, scene);
-    session = makeSession(itemID, null);
-    assert.equal(transitions.restoreSpaceSession(session), true);
-    entity = readyForFlight();
-    assert.equal(entity.itemID, itemID);
-    assert.equal(entity.typeID, typeID);
-    assert.deepEqual(entity.position, saved.spaceState.position);
-    assert.equal(getShipFuelCharge(entity), getShipFuelCharge(saved));
-    assert.equal(find(engine.itemID).locationID, itemID);
-    assert.equal(find(engine.itemID).moduleState.online, true);
-
-    warp(entity, undockPosition, `${name} return warp`);
-    assert.ok(space.canDockAtStation(session, STATION), `${name} is eligible to dock at its origin station`);
-    assert.ok(controls.Handle_CmdDock([STATION], session));
-    assert.ok(tickUntil(() => Number(session.stationid2 || session.stationid) === STATION), `${name} docked`);
-    assert.equal(find(itemID).locationID, STATION);
-    assert.equal(find(itemID).flagID, HANGAR);
-    assert.equal(find(itemID).typeID, typeID);
-    assert.equal(getCreationTemplateForItem(find(itemID)), null);
+  const metadata = inventory.getItemMetadata(typeID);
+  assert.equal(metadata.name, name);
+  assert.equal(metadata.groupID, groupID);
+  assert.equal(metadata.categoryID, 6);
+  assert.equal(metadata.graphicID, graphicID);
+  assert.equal(metadata.published, false);
+  assert.equal(collision.getMetadata(graphicID)?.boundingRadius > 0, nativeCollision, `${name}: native collision`);
+  assert.equal(getCreationTemplate(typeID), null);
+  assert.ok(!enabledOutputs.includes(typeID), `${name}: qualification adds no recipe`);
+  const count = fitting.getShipSlotCounts(typeID);
+  assert.deepEqual([count.high, count.med, count.low], slots);
+  assert.equal(count.engine, 1);
+  if (skill) {
+    assert.deepEqual(fitting.getRequiredSkillRequirements(typeID), [{ skillTypeID: skill.typeID, level: skill.level }]);
+    const { grantCharacterSkillLevels } = require("../src/services/skills/skillState");
+    grantCharacterSkillLevels(ownerID, [skill]);
   }
+
+  const packaged = grant(typeID);
+  const itemID = packaged.itemID;
+  assert.equal(packaged.singleton, 0);
+  assert.equal(getCreationTemplateForItem(packaged), null);
+  assert.equal(inventory.getInventoryItemUnitVolume(packaged), packagedVolume);
+  assert.ok(ship.Handle_ActivateShip([hauler.itemID], session, {}));
+  bindInventory(broker.Handle_GetInventoryFromId([hauler.itemID], session, {}));
+  assert.equal(broker.Handle_Add([itemID, STATION], session, { flag: CARGO_HOLD }), itemID);
+  assert.deepEqual(Object.fromEntries(broker.Handle_GetCapacity([CARGO_HOLD], session).args.entries), {
+    capacity: haulerCapacity,
+    used: packagedVolume,
+  });
+  assert.equal(find(itemID).locationID, hauler.itemID);
+  assert.equal(find(itemID).singleton, 0);
+  bindInventory(broker.Handle_GetInventory([STATION], session));
+  assert.equal(broker.Handle_Add([itemID, hauler.itemID], session, { flag: HANGAR }), itemID);
+  assert.equal(find(itemID).locationID, STATION);
+  assert.equal(ship.Handle_AssembleShip([[itemID]], session, {})[0].items.length, 1);
+  assert.equal(find(itemID).singleton, 1);
+  assert.equal(find(itemID).typeID, typeID);
+  assert.equal(getCreationTemplateForItem(find(itemID)), null);
+  assert.equal(readCreationState(find(itemID)), null);
+  assert.deepEqual(inventory.listContainerItems(ownerID, itemID), []);
+  if (typeID === FLEGEL) assertFlegelConversionBoundary(find(itemID));
+  assert.ok(ship.Handle_ActivateShip([itemID], session, {}));
+
+  const engine = grant(engineTypeID);
+  bindInventory(broker.Handle_GetInventoryFromId([itemID], session, {}));
+  assert.equal(broker.Handle_Add([engine.itemID, STATION], session, { flag: 0, qty: 1 }), engine.itemID);
+  assert.equal(find(engine.itemID).locationID, itemID);
+  assert.equal(find(engine.itemID).flagID, ENGINE_SLOT);
+  assert.equal(find(engine.itemID).moduleState.online, true);
+  if (fuelTypeID === EU40_FUEL) {
+    const source = grant(fuelTypeID, 0, fuel);
+    assert.equal(dogma.Handle_LoadFuel([itemID, fuelTypeID, fuel, [source.itemID], STATION], session), null);
+    assert.equal(find(source.itemID), null);
+  } else {
+    assert.equal(dogma.Handle_LoadFuel([itemID, fuelTypeID, fuel], session), null);
+  }
+  assert.equal(getShipFuelCharge(find(itemID)), fuel);
+  if (reserveFuel) {
+    const extraFuel = ok(inventory.grantItemToCharacterLocation(
+      ownerID, STATION, HANGAR, fuelTypeID, fuel * 3, { singleton: 0, forceNewStack: true },
+    ), "provision ordinary reserve fuel").items[0];
+    assert.equal(broker.Handle_Add([extraFuel.itemID, STATION], session, { flag: CARGO_HOLD }), extraFuel.itemID);
+    assert.equal(find(extraFuel.itemID).locationID, itemID);
+    reserveFuelItemID = extraFuel.itemID;
+  }
+
+  ok(transitions.undockSession(session), `${name} undock`);
+  let entity = readyForFlight();
+  assert.equal(entity.itemID, itemID);
+  assert.equal(entity.typeID, typeID);
+  assert.equal(entity.maxVelocity, candidate.speed);
+  assert.equal(entity.passiveDerivedState.cargoCapacity, cargo);
+  const undockPosition = { ...entity.position };
+  controls.Handle_CmdSetHeading([[1, 0, 0]], session);
+  controls.Handle_CmdSetSpeedFraction([1], session);
+  assert.ok(tickUntil(() => speed(entity) > 100 && distance(entity.position, undockPosition) > 100, accelerationSeconds),
+    `${name} accelerates and moves on a heading`);
+  assert.ok(speed(entity) <= candidate.speed);
+  controls.Handle_CmdStop([], session);
+  assert.equal(entity.mode, "STOP");
+  assert.ok(tickUntil(() => speed(entity) < 0.01, brakeSeconds), `${name} brakes to a stop`);
+  warp(entity, { ...undockPosition, x: undockPosition.x + 2_000_000 }, `${name} outbound warp`);
+
+  ok(space.persistSessionShipState(session), `${name} save`);
+  ok(database.flushAllSync(), `${name} flush`);
+  const saved = structuredClone(find(itemID));
+  scene = new space._testing.SolarSystemScene(SYSTEM);
+  space.scenes.set(SYSTEM, scene);
+  session = makeSession(itemID, null);
+  assert.equal(transitions.restoreSpaceSession(session), true);
+  entity = readyForFlight();
+  assert.equal(entity.itemID, itemID);
+  assert.equal(entity.typeID, typeID);
+  assert.deepEqual(entity.position, saved.spaceState.position);
+  assert.equal(getShipFuelCharge(entity), getShipFuelCharge(saved));
+  assert.equal(find(engine.itemID).locationID, itemID);
+  assert.equal(find(engine.itemID).moduleState.online, true);
+
+  warp(entity, undockPosition, `${name} return warp`);
+  assert.ok(space.canDockAtStation(session, STATION), `${name} is eligible to dock at its origin station`);
+  assert.ok(controls.Handle_CmdDock([STATION], session));
+  assert.ok(tickUntil(() => Number(session.stationid2 || session.stationid) === STATION), `${name} docked`);
+  assert.equal(find(itemID).locationID, STATION);
+  assert.equal(find(itemID).flagID, HANGAR);
+  assert.equal(find(itemID).typeID, typeID);
+  assert.equal(getCreationTemplateForItem(find(itemID)), null);
 }

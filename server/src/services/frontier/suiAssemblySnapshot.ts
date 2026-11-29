@@ -2,14 +2,14 @@
 import { getAssemblyEnergyRequirements, NETWORK_NODE_RADIUS_METERS } from "./networkNodeEnergyConfig";
 import { isStorageModuleSingleton } from "./suiStorageSingletonState";
 import { getAssemblyRelocationState } from "./smartAssemblyRelocationState";
-import { isNetworkBindingAssemblyKind, readStorageNetworkBinding, type StorageNetworkBindingState } from "./storageNetworkBindingState";
+import { networkBindingKindForAssembly, readStorageNetworkBinding, type StorageNetworkBindingState } from "./storageNetworkBindingState";
+import { isSlingshotGateType } from "./suiGateSync";
 const { chemistryVariantID } = require("./digitalChemistry3712181Plan");
 export const SUI_ASSEMBLY_VOLUME_SCALE = "1000000";
 // Move compares volume * quantity with capacity without prescribing units. Both
 // are encoded in micro-m³ here to preserve the client's fractional m³ volumes.
 export const SUI_ASSEMBLY_DEFAULT_MAX_ENERGY = "1000";
 const METERS_PER_LIGHT_YEAR = 9_460_730_472_580_800n;
-const CATAPULT_TYPE_IDS = new Set([95_627, 95_677]);
 const U64_MAX = (1n << 64n) - 1n;
 const U32_MAX = 0xffffffff;
 type Row = Record<string, any>;
@@ -78,6 +78,8 @@ export interface SuiAssemblySnapshotInput {
   networkNodeBindings?: Record<string, string>;
   storageNetworkBindingDeploymentKey?: string | null;
   turretNetworkBindingDeploymentKey?: string | null;
+  gateNetworkBindingDeploymentKey?: string | null;
+  industryNetworkBindingDeploymentKey?: string | null;
   getStorageSingletonUnitVolume?: (item: Row) => number;
 }
 export interface SuiAssemblySnapshot {
@@ -234,9 +236,13 @@ export function buildSuiAssemblySnapshot(
       const solarSystemId = integer(state.solarSystemID ?? item.locationID, "Assembly solar system ID", U32_MAX);
       if (item.locationID !== undefined && integer(item.locationID, "Item solar system ID", U32_MAX) !== solarSystemId) fail("SYSTEM_MISMATCH", "Item and construction solar systems differ");
       const kind: AssemblySnapshot["kind"] = component.smartAnchor ? "network_node" : component.smartGate ? "gate" : component.smartStorageUnit ? "storage_unit" : component.smartTurret ? "turret" : "assembly";
-      const guardedKind = isNetworkBindingAssemblyKind(kind) ? kind : undefined;
-      const deploymentKey = kind === "turret" ? input.turretNetworkBindingDeploymentKey : input.storageNetworkBindingDeploymentKey;
-      const storageBinding = readStorageNetworkBinding({ ownerID: ownerId, customInfo: info }, deploymentKey ?? null, guardedKind);
+      const isCatapult = kind === "gate" && isSlingshotGateType(typeId);
+      const guardedKind = networkBindingKindForAssembly({ kind, typeId, isCatapult });
+      const deploymentKey = guardedKind ? {
+        storage_unit: input.storageNetworkBindingDeploymentKey, turret: input.turretNetworkBindingDeploymentKey,
+        gate: input.gateNetworkBindingDeploymentKey, industry: input.industryNetworkBindingDeploymentKey,
+      }[guardedKind] : null;
+      const storageBinding = readStorageNetworkBinding({ ownerID: ownerId, customInfo: info }, deploymentKey ?? null, guardedKind ?? undefined);
       if (storageBinding.kind !== "absent" && (!guardedKind || storageBinding.kind !== "confirmed")) {
         fail("INVALID_NETWORK_NODE_BINDING", "The confirmed binding is invalid for the active deployment, assembly kind, or owner");
       }
@@ -285,7 +291,7 @@ export function buildSuiAssemblySnapshot(
         if (assembly.status === 2 && assembly.fuel.quantity === 0 && !chainFuel) fail("MISSING_FUEL", "An online Network Node requires fuel before chain synchronization");
       }
       if (kind === "gate") {
-        assembly.isCatapult = CATAPULT_TYPE_IDS.has(typeId);
+        assembly.isCatapult = isCatapult;
         assembly.gateMaxDistanceMeters = decimal(component.smartGate.range, "Gate range", METERS_PER_LIGHT_YEAR);
         if (state.destinationGateID !== undefined && Number(state.destinationGateID) !== 0) assembly.destinationGateId = id(state.destinationGateID, "Destination gate ID");
         if (state.targetSolarSystemID !== undefined && Number(state.targetSolarSystemID) !== 0) {
@@ -361,12 +367,10 @@ export function buildSuiAssemblySnapshot(
           : input.networkNodeBindings?.[assembly.itemId] ?? null;
         continue;
       }
-      if (assembly.kind !== "network_node") {
+      if (storageBinding && storageBinding.networkNodeID === null) {
+        if (assembly.status !== 1) fail("DISCONNECTED_NETWORK_NODE", "A detached assembly must remain offline");
+      } else if (assembly.kind !== "network_node") {
         let selected: AssemblySnapshot;
-        if (storageBinding && storageBinding.networkNodeID === null) {
-          if (assembly.status !== 1) fail("DISCONNECTED_NETWORK_NODE", "A detached assembly must remain offline");
-          continue;
-        }
         const localBinding = localBindings.get(assembly.itemId);
         const verifiedBinding = storageBinding ? String(storageBinding.networkNodeID) :
           input.networkNodeBindings && Object.hasOwn(input.networkNodeBindings, assembly.itemId)

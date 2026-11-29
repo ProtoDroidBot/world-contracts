@@ -24,6 +24,7 @@ FIELD_STORAGE_TYPE = 87566
 REFUGE_TYPE = 87160
 RELAY_TYPE = 90184
 MINI_STORAGE_TYPE = 88082
+WAVE_FIVE_TYPES = (88098, 88099, 88100, 88101, 89775, 89776, 89777, 89778, 89779, 89780)
 PRINTER_TYPE = 95302
 BRACE_TYPE = 95759
 SHIP_ID = 6001
@@ -415,7 +416,7 @@ class SmartAssemblyFittingWindowTests(unittest.TestCase):
             self.assertFalse(self.window.main_container.display)
             if type_id in (77917, 88082, 88083, 91871, 88092):
                 self.assertIsNone(panel._assembly_power)
-        self.window.controller.type_id = 88100
+        self.window.controller.type_id = 88068
         self.window._layout()
         self.assertTrue(self.window.main_container.display)
         self.assertIsNone(self.window._evejs_assembly_fitting_button)
@@ -477,10 +478,36 @@ class SmartAssemblyFittingWindowTests(unittest.TestCase):
     def test_refuge_context_composes_with_berthing_and_ship_fitting_menu(self):
         self.open_local_assembly_context(REFUGE_TYPE)
 
+    def test_wave_five_context_admits_only_completed_owned_assemblies(self):
+        self.session.solarsystemid = 30000001
+        context_entry = self.namespace["_evejs_assembly_fitting_context_entry"]
+        row = dict(itemID=ASSEMBLY_ID, categoryID=22, ownerID=OWNER_ID, component_activate=(True, None))
+        for type_id in WAVE_FIVE_TYPES:
+            for state in (1, 2):
+                with self.subTest(type_id=type_id, state=state):
+                    entry = context_entry(ASSEMBLY_ID, {**row, "typeID": type_id, "assembly_status": state})
+                    self.assertEqual(entry[0], "Fit Modules")
+                    self.assertEqual(entry[2], (ASSEMBLY_ID,))
+
+        row.update(typeID=WAVE_FIVE_TYPES[0], assembly_status=1)
+        for disallowed in ({"assembly_status": None}, {"assembly_status": 4}, {"assembly_status": 5},
+                           {"component_activate": (False, 10)}, {"categoryID": 6},
+                           {"ownerID": OWNER_ID + 1}, {"typeID": 88097}):
+            self.assertIsNone(context_entry(ASSEMBLY_ID, {**row, **disallowed}))
+        self.assertIsNone(context_entry(ASSEMBLY_ID + 1, row))
+        self.session.solarsystemid = None
+        self.assertIsNone(context_entry(ASSEMBLY_ID, row))
+
+    def test_wave_five_context_keeps_stock_actions_and_changes_local_assembly_power(self):
+        self.open_local_assembly_context(WAVE_FIVE_TYPES[0])
+
     def open_local_assembly_context(self, type_id):
         self.remote.snapshot["type_id"] = type_id
+        if type_id in WAVE_FIVE_TYPES:
+            self.remote.snapshot["modules"][FITTED_ID] = {"type_id": BRACE_TYPE, "abilities": []}
         self.session.solarsystemid = 30000001
-        cr_data = SimpleNamespace(itemID=ASSEMBLY_ID, ownerID=OWNER_ID, typeID=type_id, assembly_status=2)
+        cr_data = SimpleNamespace(itemID=ASSEMBLY_ID, categoryID=22, ownerID=OWNER_ID, typeID=type_id,
+                                   assembly_status=2, component_activate=(True, None))
         manager = self.namespace["sm"]
         manager.GetService("michelle").GetCrData = lambda _item_id: cr_data
         self.namespace["AssemblyController"] = lambda item_id, type_id, owner_id, _wallet: SimpleNamespace(
@@ -505,7 +532,13 @@ class SmartAssemblyFittingWindowTests(unittest.TestCase):
             def GetMainArea(self):
                 return self
 
-        stock_actions = ["Open cargo"] if type_id == FIELD_STORAGE_TYPE else ["Berth ship", "Fit visiting ship"]
+        if type_id == FIELD_STORAGE_TYPE:
+            stock_actions = ["Open cargo"]
+        elif type_id == REFUGE_TYPE:
+            stock_actions = ["Berth ship", "Fit visiting ship"]
+        else:
+            stock_actions = ["Show Info", "Dismantle"]
+        relocation_actions = [] if type_id in WAVE_FIVE_TYPES else ["Relocate Assembly"]
 
         class MenuSvc:
             def CelestialMenu(self, item_id, *_args):
@@ -522,7 +555,7 @@ class SmartAssemblyFittingWindowTests(unittest.TestCase):
             })
             menu = MenuSvc()
             options = menu.CelestialMenu(ASSEMBLY_ID)
-            self.assertEqual([row[0] for row in options], stock_actions + ["Relocate Assembly", "Fit Modules"])
+            self.assertEqual([row[0] for row in options], stock_actions + relocation_actions + ["Fit Modules"])
             cr_data.ownerID = OWNER_ID + 1
             self.assertEqual([row[0] for row in menu.CelestialMenu(ASSEMBLY_ID)], stock_actions)
             options[-1][1](*options[-1][2])
@@ -535,6 +568,10 @@ class SmartAssemblyFittingWindowTests(unittest.TestCase):
         self.assertEqual((panel._model.snapshot["item_id"], panel._model.snapshot["type_id"]), (ASSEMBLY_ID, type_id))
         self.assertTrue(self.window.main_container.display)
         self.assertEqual(panel._assembly_power.label, "Take assembly offline")
+        if type_id in WAVE_FIVE_TYPES:
+            panel._choose_item(FITTED_ID)
+            self.assertFalse(panel._power.display)
+            self.assertFalse(panel._recipe_button.display)
         panel._assembly_power.func()
         self.assertTrue(panel._model.editable)
         self.assertEqual(window.controller.state, 1)
