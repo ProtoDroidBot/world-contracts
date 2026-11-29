@@ -2,6 +2,7 @@ export type SuiGateSyncRequest = { gateID: number; characterID: number };
 export type SuiGateSyncStatus = SuiGateSyncRequest & {
   status: "disabled" | "pending" | "synced" | "error";
   synchronized?: boolean;
+  routeAvailable?: boolean;
   gateObjectID?: string;
   linkedGateObjectID?: string | null;
   maxDistanceMeters?: string;

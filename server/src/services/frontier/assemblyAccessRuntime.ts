@@ -2,6 +2,7 @@
 
 const crypto = require("crypto");
 const path = require("path");
+const { getAssemblyRelocationState } = require("./smartAssemblyRelocationState");
 
 const ASSEMBLY_ACCESS_TABLE = "assemblyAccessPolicies";
 const STATE_VERSION = 1;
@@ -280,12 +281,15 @@ function createAssemblyAccessRuntime(options: Record<string, any> = {}) {
       supportedCapabilities(assembly),
       ALL_CAPABILITIES,
     ) || [...ALL_CAPABILITIES];
+    const relocation = getAssemblyRelocationState(assembly.item);
     return {
       success: true as const,
       data: {
         ...assembly,
         itemID: numericID,
         ownerPrincipal,
+        relocationPhase: assembly.relocationPhase ?? relocation.phase,
+        relocationRevision: toNonNegativeInt(assembly.relocationRevision ?? relocation.revision),
         createOnChain: assembly.createOnChain === true,
         supportedCapabilities: supported,
       },
@@ -409,7 +413,7 @@ function createAssemblyAccessRuntime(options: Record<string, any> = {}) {
     return true;
   }
 
-  function resolveAccess(actor, assemblyID, requiredCapabilities: any = []) {
+  function resolveAccess(actor, assemblyID, requiredCapabilities: any = [], options: { relocationOnly?: boolean } = {}) {
     const assemblyResult = getAssembly(assemblyID);
     if (!assemblyResult.success) return assemblyResult;
     const subjectResult = subject(actor);
@@ -419,6 +423,16 @@ function createAssemblyAccessRuntime(options: Record<string, any> = {}) {
       ? [] : normalizeCapabilities(requiredCapabilities, assemblyResult.data.supportedCapabilities);
     if (required === null) {
       return { success: false as const, errorMsg: "ASSEMBLY_ACCESS_CAPABILITY_INVALID" };
+    }
+    const relocationOnly = options.relocationOnly === true && required.length === 1 &&
+      required[0] === ASSEMBLY_ACCESS_CAPABILITY.CONFIGURE;
+    if (!relocationOnly && required.some(capability => capability !== ASSEMBLY_ACCESS_CAPABILITY.MANAGE_ACCESS)) {
+      if (assemblyResult.data.relocationPhase !== "anchored") {
+        return { success: false as const, errorMsg: "ASSEMBLY_RELOCATION_NOT_ANCHORED" };
+      }
+      if (Number(assemblyResult.data.activationCompleteAtMs) > 0) {
+        return { success: false as const, errorMsg: "ASSEMBLY_ACTIVATING" };
+      }
     }
     const state = readReconciledState();
     const isOwner = subjectResult.data.principal === assemblyResult.data.ownerPrincipal;
@@ -934,6 +948,7 @@ function createAssemblyAccessRuntime(options: Record<string, any> = {}) {
       principal: access.data.principal,
       capabilities: access.data.capabilities,
       policyRevision: access.data.policyRevision,
+      relocationRevision: access.data.assembly.relocationRevision,
       sessionBinding,
       expiresAtMs: now() + ttl,
     };
@@ -957,6 +972,7 @@ function createAssemblyAccessRuntime(options: Record<string, any> = {}) {
     const access = resolveAccess(actor, assemblyID, required);
     if (!access.success || access.data.principal !== session.principal ||
         access.data.policyRevision !== session.policyRevision ||
+        access.data.assembly.relocationRevision !== session.relocationRevision ||
         !includesCapabilities(session.capabilities, required)) {
       guiSessions.delete(tokenDigest);
       return { success: false as const, errorMsg: "ASSEMBLY_GUI_SESSION_STALE" };

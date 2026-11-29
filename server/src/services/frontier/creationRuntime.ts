@@ -73,7 +73,7 @@ const {
 
 const CREATION_STATE_KEY = "evejsFrontierCreation";
 const CREATION_STATE_VERSION = 1;
-const CREATION_FITTING_FLAG_ID = 183;
+const CREATION_FITTING_FLAG_ID = ITEM_FLAGS.CREATION_FITTING;
 const HIDDEN_CREATION_MODULE_FLAG_ID = CREATION_FITTING_FLAG_ID;
 const CREATION_ONLINE_EFFECT_ID = 16;
 const ATTRIBUTE_IS_ONLINE = getAttributeIDByNames("isOnline") || 2;
@@ -409,6 +409,9 @@ function normalizeCreationState(value, options: Record<string, any> = {}) {
   const normalizePartID = raw => structured
     ? (raw !== null && raw !== undefined && Number.isSafeInteger(Number(raw)) && Number(raw) >= 0 ? Number(raw) : -1)
     : toInt(raw, 0);
+  const resolveModuleAbilities = typeof options.getModuleAbilities === "function"
+    ? options.getModuleAbilities
+    : (typeID: number) => getCreationModuleAbilities(typeID, options);
 
   const modules = (Array.isArray(value.modules) ? value.modules : [])
     .map((module) => {
@@ -416,7 +419,7 @@ function normalizeCreationState(value, options: Record<string, any> = {}) {
       return {
         itemID: toInt(module && module.itemID, 0),
         typeID,
-        abilities: getCreationModuleAbilities(typeID, options),
+        abilities: resolveModuleAbilities(typeID),
       };
     })
     .filter((module) => module.itemID > 0 && module.typeID > 0);
@@ -1151,6 +1154,7 @@ function normalizeStructuredDraftPlacement(change, hardpoint) {
   };
 }
 
+// The caller validates source and destination access for its Creation host.
 function stageCreationChanges(state, template, creationID, characterID, changes, options: Record<string, any> = {}) {
   const next = cloneValue(state);
   const inventoryActions: any[] = [];
@@ -1160,6 +1164,9 @@ function stageCreationChanges(state, template, creationID, characterID, changes,
     characterID,
     ...(Array.isArray(options.allowedOwnerIDs) ? options.allowedOwnerIDs : []),
   ].map((id) => toInt(id, 0)).filter(Boolean));
+  const resolveModule = typeof options.getModule === "function"
+    ? options.getModule
+    : getCreationModule;
   const structuredLayout = usesStructuredCreationLayout();
 
   for (const rawChange of changes) {
@@ -1179,7 +1186,7 @@ function stageCreationChanges(state, template, creationID, characterID, changes,
 
     if (op === "add") {
       const typeID = toInt(change.typeID, 0);
-      const definition = getCreationModule(typeID);
+      const definition = resolveModule(typeID);
       const source = validateOwnedSourceItem(itemID, typeID, characterID, change, allowedOwnerIDs);
       if (
         !definition ||
@@ -1196,7 +1203,6 @@ function stageCreationChanges(state, template, creationID, characterID, changes,
       next.modules.push({
         itemID,
         typeID,
-        abilities: getCreationModuleAbilities(typeID),
       });
       next.interiorPlacements = next.interiorPlacements
         .filter((placement) => placement.itemID !== itemID);
@@ -1248,7 +1254,7 @@ function stageCreationChanges(state, template, creationID, characterID, changes,
     if (op === "place") {
       const interiorModule = next.modules
         .find((module) => module.itemID === interiorItemID);
-      const definition = interiorModule && getCreationModule(interiorModule.typeID);
+      const definition = interiorModule && resolveModule(interiorModule.typeID);
       const hardpointTypes = definition && definition.placement &&
         Array.isArray(definition.placement.hardpoints)
         ? definition.placement.hardpoints
@@ -1284,10 +1290,10 @@ function stageCreationChanges(state, template, creationID, characterID, changes,
         return { diagnostic: buildDiagnostic("item_unavailable", change) };
       }
       const target = findHardpoint(next, interiorItemID, toInt(change.hardpointIndex, 0));
-      const exteriorDefinition = getCreationModule(typeID);
+      const exteriorDefinition = resolveModule(typeID);
       const interiorModule = next.modules
         .find((module) => module.itemID === interiorItemID);
-      const interiorDefinition = interiorModule && getCreationModule(interiorModule.typeID);
+      const interiorDefinition = interiorModule && resolveModule(interiorModule.typeID);
       const hardpointType = interiorDefinition && interiorDefinition.placement &&
         Array.isArray(interiorDefinition.placement.hardpoints)
         ? interiorDefinition.placement.hardpoints[toInt(change.hardpointIndex, 0)]
@@ -1333,7 +1339,6 @@ function stageCreationChanges(state, template, creationID, characterID, changes,
       next.modules.push({
         itemID: attachedItemID,
         typeID,
-        abilities: getCreationModuleAbilities(typeID),
       });
       const attachmentAction = {
         item: source.item,
@@ -1395,7 +1400,7 @@ function stageCreationChanges(state, template, creationID, characterID, changes,
   }
 
   return {
-    state: normalizeCreationState(next),
+    state: normalizeCreationState(next, options),
     inventoryActions,
     diagnostic: null,
   };
@@ -1534,7 +1539,7 @@ function syncInventoryChangesForSession(session, changes) {
   }
 }
 
-function remapCreationStateItemIDs(state, itemIDMap) {
+function remapCreationStateItemIDs(state, itemIDMap, options: Record<string, any> = {}) {
   const resolveItemID = (value) => {
     const itemID = toInt(value, 0);
     return itemIDMap instanceof Map && itemIDMap.has(itemID)
@@ -1558,7 +1563,7 @@ function remapCreationStateItemIDs(state, itemIDMap) {
         ? null
         : resolveItemID(hardpoint.attachedItemID),
     })),
-  });
+  }, options);
 }
 
 function commitCreationStateTransition(
@@ -2455,6 +2460,7 @@ module.exports = {
   isCreationModuleOnline,
   normalizeCreationState,
   readCreationState,
+  remapCreationStateItemIDs,
   subscribeCreationStateChanges,
   setCreationModuleOnlineState,
   setCreationPowerState,

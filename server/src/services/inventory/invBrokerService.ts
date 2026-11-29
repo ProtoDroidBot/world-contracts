@@ -57,6 +57,7 @@ const {
   findShipItemById,
   getItemMetadata,
   getInventoryItemUnitVolume,
+  isAssemblyInventoryReserved,
   grantItemToCharacterLocation,
   moveItemToLocation,
   removeInventoryItem,
@@ -821,6 +822,7 @@ class InvBrokerService extends BaseService {
 
     const context = this._boundContexts.get(session.currentBoundObjectID) || null;
     this._assert369CreationInventoryOwner(session, context && context.inventoryID);
+    this._assertAnchoredAssemblyInventoryContext(context);
     return context;
   }
 
@@ -1347,6 +1349,7 @@ class InvBrokerService extends BaseService {
   }
 
   _makeBoundSubstruct(context, session = null) {
+    this._assertAnchoredAssemblyInventoryContext(context);
     if (
       this._isUnanchoredStructureHullInventoryID(
         context && context.inventoryID,
@@ -2752,6 +2755,7 @@ class InvBrokerService extends BaseService {
   }
 
   _getSpaceContainerScopeAccessError(session, containerID) {
+    if (this._isAssemblyRelocationInventorySuspended(containerID)) return "ASSEMBLY_RELOCATION_SUSPENDED";
     const dockingAccessError = require("../frontier/dockingPointRuntime")
       .getCargoAccessError(session, containerID);
     if (dockingAccessError) return dockingAccessError;
@@ -2782,6 +2786,27 @@ class InvBrokerService extends BaseService {
     return shipEntity && canEntitiesInteractLocally(shipEntity, targetEntity)
       ? null
       : "CONTAINER_NOT_VISIBLE";
+  }
+
+  _isAssemblyRelocationInventorySuspended(itemOrID) {
+    const { isAssemblyRelocationSuspended } = require("../frontier/smartAssemblyRelocationState");
+    let item = typeof itemOrID === "object"
+      ? itemOrID : findItemById(this._normalizeInventoryId(itemOrID, 0));
+    const visited = new Set<number>();
+    while (item && !visited.has(item.itemID)) {
+      if (isAssemblyRelocationSuspended(item)) return true;
+      visited.add(item.itemID);
+      item = findItemById(item.locationID);
+    }
+    return false;
+  }
+
+  _assertAnchoredAssemblyInventoryContext(context) {
+    if (context && (this._isAssemblyRelocationInventorySuspended(context.inventoryID) ||
+        (context.locationID !== context.inventoryID &&
+          this._isAssemblyRelocationInventorySuspended(context.locationID)))) {
+      this._throwSpaceContainerScopeAccessError("ASSEMBLY_RELOCATION_SUSPENDED");
+    }
   }
 
   _validateSpaceContainerScopeTransferAccess(
@@ -2950,6 +2975,11 @@ class InvBrokerService extends BaseService {
   }
 
   _throwSpaceContainerScopeAccessError(errorMsg = null) {
+    if (errorMsg === "ASSEMBLY_RELOCATION_SUSPENDED") {
+      throwWrappedUserError("CustomNotify", {
+        notify: "Anchor this assembly before accessing its inventory.",
+      });
+    }
     if (errorMsg === "ASSEMBLY_ACTIVATING") {
       throwWrappedUserError("CustomNotify", {
         notify: "Wait for this structure's anchoring or onlining timer to finish before transferring cargo.",
@@ -5032,7 +5062,8 @@ class InvBrokerService extends BaseService {
       return false;
     }
 
-    if (isShipFittingFlag(item.flagID)) {
+    if (isShipFittingFlag(item.flagID) || isAssemblyInventoryReserved(item) ||
+        this._isAssemblyRelocationInventorySuspended(item)) {
       return false;
     }
 
@@ -5092,6 +5123,10 @@ class InvBrokerService extends BaseService {
     }
 
     const sourceItem = sourceItemDescriptor.item;
+    if (this._isAssemblyRelocationInventorySuspended(sourceItem) ||
+        this._isAssemblyRelocationInventorySuspended(destination.locationID)) {
+      return { success: false as const, errorMsg: "ASSEMBLY_RELOCATION_SUSPENDED" };
+    }
     if (isDirectSpaceUnanchoredStructureHullInventoryRecord(sourceItem)) {
       return {
         success: false as const,
@@ -5802,6 +5837,11 @@ class InvBrokerService extends BaseService {
     const containerID = boundContext && Number(boundContext.inventoryID)
       ? Number(boundContext.inventoryID)
       : stationId;
+
+    this._assertAnchoredAssemblyInventoryContext({
+      inventoryID: containerID,
+      locationID: boundContext?.locationID,
+    });
 
     // An unanchored hull exposes no inventory, and a container still mid-unanchor
     // must refuse rather than serve a half-migrated view.
@@ -6683,6 +6723,9 @@ class InvBrokerService extends BaseService {
     const itemIDs = this._normalizeItemIdList(
       args && args.length > 0 ? args[0] : [],
     );
+    if (itemIDs.some(itemID => this._isAssemblyRelocationInventorySuspended(itemID))) {
+      this._throwSpaceContainerScopeAccessError("ASSEMBLY_RELOCATION_SUSPENDED");
+    }
     if (
       itemIDs.some((itemID) =>
         this._isUnanchoredStructureHullInventoryID(itemID),
@@ -7837,6 +7880,10 @@ class InvBrokerService extends BaseService {
       const destinationItem = findItemById(op.destinationItemID);
       this._assert369CreationInventoryOwner(session, sourceItem && sourceItem.locationID);
       this._assert369CreationInventoryOwner(session, destinationItem && destinationItem.locationID);
+      if (this._isAssemblyRelocationInventorySuspended(sourceItem) ||
+          this._isAssemblyRelocationInventorySuspended(destinationItem)) {
+        this._throwSpaceContainerScopeAccessError("ASSEMBLY_RELOCATION_SUSPENDED");
+      }
       if (
         this._getPendingStructureUnanchorContainerAncestor(sourceItem) ||
         this._getPendingStructureUnanchorContainerAncestor(destinationItem)

@@ -9,6 +9,19 @@ const ASSEMBLY_STATUS_OFFLINE = 1;
 const ASSEMBLY_STATUS_ONLINE = 2;
 const ERROR_MESSAGES = Object.freeze({
     ASSEMBLY_ACTIVATING: "Wait for this assembly's anchoring or onlining timer to finish.",
+    ASSEMBLY_RELOCATION_ALREADY_UNANCHORED: "This assembly is already unanchored.",
+    ASSEMBLY_RELOCATION_CHAIN_PENDING: "Wait for the chain to confirm this assembly's current relocation step.",
+    ASSEMBLY_RELOCATION_CHAIN_UNAVAILABLE: "The Sui deployment for this relocation is unavailable.",
+    ASSEMBLY_RELOCATION_INVALID_POSE: "Choose a valid destination position and rotation.",
+    ASSEMBLY_RELOCATION_NOT_ANCHORED: "Anchor this assembly before using it.",
+    ASSEMBLY_RELOCATION_NOT_IN_GRID: "Stay on the same grid as the assembly and its destination.",
+    ASSEMBLY_RELOCATION_NOT_IN_SPACE: "Relocation requires a deployed assembly and your active ship in space.",
+    ASSEMBLY_RELOCATION_NOT_UNANCHORED: "Unanchor this assembly before moving or anchoring it.",
+    ASSEMBLY_RELOCATION_OUT_OF_RANGE: "Bring your ship closer and choose a move of at most 2,500 m.",
+    ASSEMBLY_PLACEMENT_OCCUPIED: "An object is in the way. Choose a clear path and destination.",
+    ASSEMBLY_RELOCATION_PERSIST_FAILED: "The relocation could not be saved. Refresh the assembly and retry.",
+    ASSEMBLY_RELOCATION_STALE: "The assembly's relocation state changed. Refresh it and retry.",
+    ASSEMBLY_RELOCATION_UNSUPPORTED_TYPE: "Relocation is unavailable for this assembly type on this deployment.",
     NETWORK_NODE_CONNECTION_REQUIRED: "Connect this assembly to a Network Node within 80 km before bringing it online.",
     NETWORK_NODE_OFFLINE: "The connected Network Node must be online and fueled.",
     NETWORK_NODE_ENERGY_EXCEEDED: "The Network Node does not have enough available energy for this assembly.",
@@ -262,6 +275,29 @@ class SmartAssemblyService extends BaseService {
     }
     Handle_get_my_assemblies(_args, session) {
         return buildList(getDeploymentRuntime().listMyAssemblies(session).map((record) => (buildDict(Object.entries(record)))));
+    }
+    Handle_get_assembly_relocation_protocol(_args, session) {
+        return buildAccessValue(require("./smartAssemblyRelocationRuntime").getAssemblyRelocationProtocol(session));
+    }
+    Handle_get_assembly_relocation(args, session) {
+        const result = require("./smartAssemblyRelocationRuntime").getAssemblyRelocation(session, args?.[0]);
+        return buildAccessValue(requireRequestResult(result).data);
+    }
+    Handle_unanchor_assembly(args, session) {
+        const result = require("./smartAssemblyRelocationRuntime").unanchorAssembly(session, args?.[0], args?.[1]);
+        return buildAccessValue(requireRequestResult(result).data);
+    }
+    Handle_preview_assembly_move(args, session) {
+        const result = require("./smartAssemblyRelocationRuntime").previewAssemblyMove(session, args?.[0], args?.[1], args?.[2]);
+        return buildAccessValue(requireRequestResult(result).data);
+    }
+    Handle_move_assembly(args, session) {
+        const result = require("./smartAssemblyRelocationRuntime").moveAssembly(session, args?.[0], args?.[1], args?.[2], args?.[3]);
+        return buildAccessValue(requireRequestResult(result).data);
+    }
+    Handle_anchor_assembly(args, session) {
+        const result = require("./smartAssemblyRelocationRuntime").anchorAssembly(session, args?.[0], args?.[1]);
+        return buildAccessValue(requireRequestResult(result).data);
     }
     Handle_get_construction_template_protocol() {
         const runtime = getConstructionTemplateRuntime();

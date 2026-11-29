@@ -359,5 +359,7 @@ export function createAssemblyTransactionExecutor(options: {
     const rejected = journal.rejectedTransactions?.find(value => value.sponsored?.transactionUUID === transactionUUID);
     if (rejected) return { metadata: rejected.sponsored!, digest: rejected.digest, bytes: rejected.bytes, status: "failure" };
   }
-  return { execute, recover, prepareSponsored, executeSponsored, getSponsored, hasPending: () => Boolean(journal.pending) };
+  return { execute, recover, prepareSponsored, executeSponsored, getSponsored,
+    getLastTransaction: () => journal.lastTransaction ? { ...journal.lastTransaction } : null,
+    hasPending: () => Boolean(journal.pending) };
 }

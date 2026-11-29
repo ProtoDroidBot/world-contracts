@@ -1,6 +1,7 @@
 /** Pure normalization of EveJS state; never opens a store or submits a transaction. */
 import { getAssemblyEnergyRequirements, NETWORK_NODE_RADIUS_METERS } from "./networkNodeEnergyConfig";
 import { isStorageModuleSingleton } from "./suiStorageSingletonState";
+import { getAssemblyRelocationState } from "./smartAssemblyRelocationState";
 const { chemistryVariantID } = require("./digitalChemistry3712181Plan");
 export const SUI_ASSEMBLY_VOLUME_SCALE = "1000000";
 // Move compares volume * quantity with capacity without prescribing units. Both
@@ -27,6 +28,7 @@ export interface AssemblySnapshot {
   status: 1 | 2;
   solarSystemId: number;
   position: { x: number; y: number; z: number };
+  chainRelocationRevision?: number;
   networkNodeId: string | null;
   energyRequired?: number;
   destinationGateId: string | null;
@@ -34,6 +36,7 @@ export interface AssemblySnapshot {
   isCatapult?: boolean;
   gateDistanceMeters: string | null;
   gateMaxDistanceMeters: string | null;
+  travelRouteSuspended?: true;
   fuel: { typeId: number; quantity: number; unitVolume: string };
   fuelIntent?: { id: string; typeID: number; quantityDelta: number };
   fuelCapacity: string;
@@ -162,7 +165,8 @@ function index(input: Rows | undefined, fields: string[], wrapper?: string): Map
 function compareIds(a: string, b: string): number { return BigInt(a) < BigInt(b) ? -1 : BigInt(a) > BigInt(b) ? 1 : 0; }
 
 export function buildSuiAssemblySnapshot(
-  input: SuiAssemblySnapshotInput, { includeStorageInventory = true } = {},
+  input: SuiAssemblySnapshotInput,
+  { includeStorageInventory = true, relocationItemId }: { includeStorageInventory?: boolean; relocationItemId?: string } = {},
 ): SuiAssemblySnapshot {
   const errors: SuiAssemblySnapshotError[] = [];
   const addError = (itemId: string | null, error: any) => errors.push({
@@ -192,6 +196,7 @@ export function buildSuiAssemblySnapshot(
   const candidates = new Map<string, AssemblySnapshot>();
   const localBindings = new Map<string, { nodeId: string | null; autoConnect: boolean }>();
   const duplicateIds = new Set<string>();
+  const suspended = new Set<string>();
   for (const [key, item] of items) {
     let itemId: string | null = null;
     try {
@@ -206,6 +211,11 @@ export function buildSuiAssemblySnapshot(
       if (!record(info) || !record(info.evejsFrontierConstruction)) continue;
       const state = info.evejsFrontierConstruction;
       itemId = id(item.itemID ?? key, "Assembly item ID");
+      const relocation = getAssemblyRelocationState(item as { customInfo?: string });
+      if (relocationItemId ? itemId !== relocationItemId : relocation.phase !== "anchored") {
+        if (!relocationItemId) suspended.add(itemId);
+        continue;
+      }
       if (Number(state.assemblyStatus) === 5) continue;
       const typeId = integer(state.assemblyTypeID, "Assembly type ID", U32_MAX);
       const component = components.get(String(typeId));
@@ -233,6 +243,7 @@ export function buildSuiAssemblySnapshot(
         itemId, typeId, ownerId, name: name.trim(), kind,
         status: Number(state.assemblyStatus) as 1 | 2, solarSystemId,
         position: vector(item.spaceState?.position, "Assembly position"),
+        ...(relocation.chainRevision ? { chainRelocationRevision: relocation.chainRevision } : {}),
         networkNodeId: null, destinationGateId: null,
         destinationSolarSystemId: null, isCatapult: false,
         gateDistanceMeters: null, gateMaxDistanceMeters: null,
@@ -328,6 +339,12 @@ export function buildSuiAssemblySnapshot(
   }
   for (const assembly of [...candidates.values()]) {
     try {
+      if (relocationItemId) {
+        // A released assembly keeps its last verified binding, even when its
+        // current unanchored pose would be invalid for that attachment.
+        assembly.networkNodeId = input.networkNodeBindings?.[assembly.itemId] ?? null;
+        continue;
+      }
       if (assembly.kind !== "network_node") {
         let selected: AssemblySnapshot;
         const localBinding = localBindings.get(assembly.itemId);
@@ -345,6 +362,11 @@ export function buildSuiAssemblySnapshot(
         }
         const boundId = verifiedBinding ?? localBinding?.nodeId;
         if (boundId) {
+          if (suspended.has(boundId)) {
+            suspended.add(assembly.itemId);
+            candidates.delete(assembly.itemId);
+            continue;
+          }
           const bound = candidates.get(boundId);
           if (!bound) fail("MISSING_NETWORK_NODE", `Previously bound Network Node ${boundId} is missing or cannot be normalized`);
           if (bound.kind !== "network_node" || bound.ownerId !== assembly.ownerId || bound.solarSystemId !== assembly.solarSystemId) fail("INVALID_NETWORK_NODE_BINDING", `Previously bound Network Node ${boundId} no longer matches the assembly owner and system`);
@@ -369,8 +391,15 @@ export function buildSuiAssemblySnapshot(
         const distance = Math.ceil(Math.hypot(sourcePosition.x - targetPosition.x, sourcePosition.y - targetPosition.y, sourcePosition.z - targetPosition.z));
         if (!Number.isFinite(distance) || distance < 0) fail("INVALID_CATAPULT_DISTANCE", "Smart Catapult distance is invalid");
         assembly.gateDistanceMeters = decimal(BigInt(distance), "Catapult distance", 1n, false);
-        if (BigInt(assembly.gateDistanceMeters) > BigInt(assembly.gateMaxDistanceMeters!)) fail("CATAPULT_OUT_OF_RANGE", "Smart Catapult destination exceeds its authored range");
+        if (BigInt(assembly.gateDistanceMeters) > BigInt(assembly.gateMaxDistanceMeters!)) {
+          if (!assembly.chainRelocationRevision) fail("CATAPULT_OUT_OF_RANGE", "Smart Catapult destination exceeds its authored range");
+          assembly.travelRouteSuspended = true;
+        }
       } else if (assembly.kind === "gate" && assembly.destinationGateId) {
+        if (suspended.has(assembly.destinationGateId)) {
+          assembly.travelRouteSuspended = true;
+          continue;
+        }
         const target = candidates.get(assembly.destinationGateId);
         if (!target || target.kind !== "gate" || target.typeId !== assembly.typeId || target.ownerId !== assembly.ownerId || target.destinationGateId !== assembly.itemId || target.solarSystemId === assembly.solarSystemId) fail("INVALID_GATE_LINK", "Gate destination must be a reciprocal same-type owned gate in a different system");
         const sourcePosition = vector(systems.get(String(assembly.solarSystemId))?.position, "Source system position");
@@ -378,15 +407,25 @@ export function buildSuiAssemblySnapshot(
         const distance = Math.ceil(Math.hypot(sourcePosition.x - targetPosition.x, sourcePosition.y - targetPosition.y, sourcePosition.z - targetPosition.z));
         if (!Number.isFinite(distance) || distance < 0) fail("INVALID_GATE_DISTANCE", "Gate distance is invalid");
         assembly.gateDistanceMeters = decimal(BigInt(distance), "Gate distance", 1n, false);
-        if (BigInt(assembly.gateDistanceMeters) > BigInt(assembly.gateMaxDistanceMeters!)) fail("GATE_OUT_OF_RANGE", "Gate destination exceeds its authored range");
+        if (BigInt(assembly.gateDistanceMeters) > BigInt(assembly.gateMaxDistanceMeters!)) {
+          if (!assembly.chainRelocationRevision && !target.chainRelocationRevision) {
+            fail("GATE_OUT_OF_RANGE", "Gate destination exceeds its authored range");
+          }
+          assembly.travelRouteSuspended = true;
+          target.travelRouteSuspended = true;
+        }
       }
     } catch (error) { candidates.delete(assembly.itemId); addError(assembly.itemId, error); }
   }
   // If a paired gate failed later in traversal, never retain a dangling link.
   for (const assembly of [...candidates.values()]) {
-    if (assembly.destinationGateId && !candidates.has(assembly.destinationGateId)) {
-      candidates.delete(assembly.itemId);
-      addError(assembly.itemId, { code: "INVALID_GATE_LINK", message: "Destination gate could not be normalized" });
+    if (!relocationItemId && assembly.destinationGateId && !candidates.has(assembly.destinationGateId)) {
+      if (suspended.has(assembly.destinationGateId)) {
+        assembly.travelRouteSuspended = true;
+      } else {
+        candidates.delete(assembly.itemId);
+        addError(assembly.itemId, { code: "INVALID_GATE_LINK", message: "Destination gate could not be normalized" });
+      }
     }
   }
   const assemblies = [...candidates.values()].sort((a, b) => Number(b.kind === "network_node") - Number(a.kind === "network_node") || compareIds(a.itemId, b.itemId));

@@ -8,6 +8,8 @@ const inventoryAccess = require("./industryInventoryAccess");
 const { SMART_STORAGE_FLAG } = require("./smartStorageUnitRuntime");
 const networkNodeFuel = require("./networkNodeFuelRuntime");
 const { runWithSuiAssemblyStates } = require("./suiAssemblyState");
+const { getOptionalProductionDefinition } = require("./optionalProductionInputs");
+const { isAssemblyRelocationSuspended } = require("./smartAssemblyRelocationState");
 
 // Server escrow partitions, deliberately separate from cargo, fittings and SSU
 // partitions. The Industry client displays type totals, never these row flags.
@@ -59,7 +61,7 @@ function getSessionSolarSystemID(session) {
 }
 function canReadFacility(item, session) {
   const characterID = positiveInteger(session?.characterID || session?.charid);
-  return Boolean(item && characterID && (Number(item.ownerID) === characterID ||
+  return Boolean(item && characterID && !isAssemblyRelocationSuspended(item) && (Number(item.ownerID) === characterID ||
     (getSessionSolarSystemID(session) > 0 && getItemSolarSystemID(item) === getSessionSolarSystemID(session))));
 }
 function validateCreationHostedFacility(session, facility, facilityID, options: Record<string, any> = {}) {
@@ -163,6 +165,7 @@ function validateNpcFacility(facility, facilityID, options: Record<string, any> 
       return fail("ASSEMBLY_UNDER_CONSTRUCTION");
     }
     if (isAssemblyActivationPending(facility)) return fail("ASSEMBLY_ACTIVATING");
+    if (isAssemblyRelocationSuspended(facility)) return fail("FACILITY_OFFLINE");
 
     const ship = itemStore.findItemById(actor.shipID);
     if (!ship || Number(ship.categoryID) !== 6 ||
@@ -217,6 +220,7 @@ function validateFacility(session, facilityID, options: Record<string, any> = {}
   const state = readConstructionState(facility);
   if (state?.assemblyStatus === ASSEMBLY_STATUS_UNDER_CONSTRUCTION) return fail("ASSEMBLY_UNDER_CONSTRUCTION");
   if (isAssemblyActivationPending(facility)) return fail("ASSEMBLY_ACTIVATING");
+  if (isAssemblyRelocationSuspended(facility)) return fail("FACILITY_OFFLINE");
   const shipID = positiveInteger(session?._space?.shipID || session?.shipid || session?.shipID);
   const ship = itemStore.findItemById(shipID);
   if (!ship || Number(ship.ownerID) !== characterID || getItemSolarSystemID(ship) !== solarSystemID) {
@@ -251,6 +255,30 @@ function getFacilityItems(facility, requestedLaneID = 1) {
     inputs: aggregate(storedRows(facility, industryInputFlagForLane(laneID))),
     outputs: aggregate(storedRows(facility, industryOutputFlagForLane(laneID))),
   };
+}
+function industryInputCapacity(blueprint, typeID) {
+  const slot = blueprint.inputs[typeID];
+  if (!slot) return 0;
+  const optional = getOptionalProductionDefinition("industry", blueprint.blueprint_id)?.choices
+    .find(choice => choice.type_id === typeID);
+  // Leave the native blueprint hash and normal required-input count intact.
+  return slot.max_storable_quantity + (optional?.quantity_per_run ?? 0);
+}
+function isOptionalOutput(item) {
+  return item.singleton === 1 && item.chemistryVariant?.optionalProduction === true;
+}
+function listOptionalOutputItems(session, facilityID, options: Record<string, any> = {}) {
+  const access = validateFacility(session, facilityID, options);
+  if (!access.success) return access;
+  const { facility, characterID } = access.data;
+  if (Number(facility.ownerID) !== characterID) return fail("ACCESS_DENIED");
+  const laneID = industryLaneID(options.laneID);
+  if (!laneID) return fail("INVALID_JOB_LANE");
+  const items = storedRows(facility, industryOutputFlagForLane(laneID))
+    .filter(isOptionalOutput)
+    .sort((left, right) => left.itemID - right.itemID)
+    .map(item => ({ item_id: item.itemID, type_id: item.typeID, properties: item.chemistryVariant.properties }));
+  return { success: true as const, data: items };
 }
 // Do not round, discard invalid entries, or let duplicate decoded dict keys
 // turn a request into an unintended quantity. None is the deposit-all contract.
@@ -307,7 +335,7 @@ function depositInputItems(session, facilityID, rawItems, options: Record<string
   if (!requested) return fail("INVALID_QUANTITY");
   const laneID = industryLaneID(options?.laneID);
   if (!laneID) return fail("INVALID_JOB_LANE");
-  const blueprint = blueprints.getSelectedBlueprint(facility, laneID);
+  const blueprint = blueprints.getSelectedBlueprint(facility, laneID, { admitNewWork: true });
   if (!blueprint) return fail("BLUEPRINT_NOT_LOADED");
   const totals = getFacilityItems(facility, laneID).inputs;
   const moved: Record<string, number> = {};
@@ -327,10 +355,10 @@ function depositInputItems(session, facilityID, rawItems, options: Record<string
     if (item.singleton) return fail("SINGLETON_NOT_ACCEPTED");
     const quantity = requestedQuantity === null ? itemQuantity(item) : requestedQuantity;
     if (!quantity || quantity > itemQuantity(item)) return fail("INSUFFICIENT_SOURCE_ITEMS");
-    const slot = blueprint.inputs[item.typeID];
-    if (!slot) return fail("INVALID_INPUT_TYPE");
+    const capacity = industryInputCapacity(blueprint, item.typeID);
+    if (!capacity) return fail("INVALID_INPUT_TYPE");
     const total = (totals[item.typeID] || 0) + quantity;
-    if (!Number.isSafeInteger(total) || total > slot.max_storable_quantity) return fail("INPUT_CAPACITY_EXCEEDED");
+    if (!Number.isSafeInteger(total) || total > capacity) return fail("INPUT_CAPACITY_EXCEEDED");
     totals[item.typeID] = total;
     moved[item.typeID] = (moved[item.typeID] || 0) + quantity;
     moves.push({ itemID, quantity, destinationLocationID: facility.itemID,
@@ -342,8 +370,12 @@ function withdrawItems(session, facilityID, rawItems, inventoryID, flagID, side 
   options: Record<string, any> = {}) {
   const access = validateFacility(session, facilityID, options);
   if (!access.success) return access;
-  const { facility } = access.data;
+  const { facility, characterID } = access.data;
   if (side !== "inputs" && side !== "outputs") return fail("INVALID_INVENTORY");
+  const byOptionalItemID = options.byOptionalItemID === true;
+  if (byOptionalItemID && (side !== "outputs" || Number(facility.ownerID) !== characterID)) {
+    return fail("ACCESS_DENIED");
+  }
   const laneID = industryLaneID(options?.laneID);
   if (!laneID) return fail("INVALID_JOB_LANE");
   const destination = inventoryAccess.resolveIndustryInventory(session, inventoryID, flagID, options);
@@ -353,24 +385,29 @@ function withdrawItems(session, facilityID, rawItems, inventoryID, flagID, side 
   if (!requested) return fail("INVALID_QUANTITY");
   const sourceEscrowFlag = industryEscrowFlag(laneID, side);
   const rows = storedRows(facility, sourceEscrowFlag)
-    .sort((left, right) => left.itemID - right.itemID);
+    .sort(compareEscrowRowsForWithdrawal);
   const moves = [];
+  const movedByType = new Map<number, number>();
   let volume = 0;
-  for (const [typeID, quantity] of requested) {
+  for (const [id, quantity] of requested) {
     let remaining = quantity;
     for (const item of rows) {
-      if (Number(item.typeID) !== typeID || remaining <= 0) continue;
+      if (remaining <= 0) break;
+      const typeID = Number(item.typeID);
+      const matches = byOptionalItemID ? item.itemID === id && isOptionalOutput(item) : typeID === id;
+      if (!matches) continue;
       if (!inventoryAccess.isIndustryInventoryItemAllowed(destination.data, item)) return fail("INVALID_DESTINATION_TYPE");
       const take = Math.min(remaining, itemQuantity(item));
       if (!take) continue;
       volume += Math.max(0, itemStore.getInventoryItemUnitVolume(item)) * take;
       moves.push({ itemID: item.itemID, quantity: take,
         destinationLocationID: destinationItem.itemID, destinationFlagID: destinationFlag });
+      movedByType.set(typeID, (movedByType.get(typeID) ?? 0) + take);
       remaining -= take;
     }
     if (remaining > 0) return fail("INSUFFICIENT_STORED_ITEMS");
   }
-  const fits = validateWithdrawalCapacity(destination.data, requested, volume);
+  const fits = validateWithdrawalCapacity(destination.data, movedByType, volume);
   if (!fits.success) return fits;
   if (destination.data.virtualInventory === "network_node_fuel") {
     const deposited = networkNodeFuel.depositNetworkNodeFuelFromInventory({
@@ -387,7 +424,7 @@ function withdrawItems(session, facilityID, rawItems, inventoryID, flagID, side 
       characterID: access.data.characterID,
       side,
       laneID,
-      items: Object.fromEntries(requested),
+      items: Object.fromEntries(movedByType),
       changes: deposited.data.changes,
       storageTransfers: [],
       networkNodeFuelTransfer: {
@@ -398,7 +435,13 @@ function withdrawItems(session, facilityID, rawItems, inventoryID, flagID, side 
       },
     } };
   }
-  return commit(access.data, moves, Object.fromEntries(requested), side, laneID);
+  return commit(access.data, moves, Object.fromEntries(movedByType), side, laneID);
+}
+
+function compareEscrowRowsForWithdrawal(left, right) {
+  // The type-count withdrawal can still take enhanced items when those are the
+  // only products available. Prefer ordinary stock when a type is mixed.
+  return Number(isOptionalOutput(left)) - Number(isOptionalOutput(right)) || left.itemID - right.itemID;
 }
 
 function prepareJettisonWithdrawal(
@@ -418,7 +461,7 @@ function prepareJettisonWithdrawal(
   if (!requested) return fail("INVALID_QUANTITY");
   const sourceFlagID = industryEscrowFlag(laneID, side);
   const rows = storedRows(facility, sourceFlagID)
-    .sort((left, right) => left.itemID - right.itemID);
+    .sort(compareEscrowRowsForWithdrawal);
   const moves: any[] = [];
   for (const [typeID, quantity] of requested) {
     let remaining = quantity;
@@ -705,7 +748,7 @@ function depositStorageInputItems(session, facilityID, storageUnitID, rawItems,
       const entries = Array.from(requested);
       if (entries.length !== 1) return fail("INVALID_INPUT_TYPE");
       const [typeID, quantity] = entries[0];
-      const blueprint = blueprints.getSelectedBlueprint(currentAccess.data.facility, laneID);
+      const blueprint = blueprints.getSelectedBlueprint(currentAccess.data.facility, laneID, { admitNewWork: true });
       const slot = blueprint?.inputs?.[typeID];
       if (!blueprint) return fail("BLUEPRINT_NOT_LOADED");
       if (!slot || !networkNodeFuel.isAcceptedNetworkNodeFuelType(typeID)) return fail("INVALID_INPUT_TYPE");
@@ -814,6 +857,7 @@ module.exports = {
   getFacilityItems, depositInputItems: depositInputItemsWithStorageState,
   depositStorageInputItems,
   prepareJettisonWithdrawal,
+  listOptionalOutputItems,
   withdrawItems: withdrawItemsWithStorageState, emptyActiveBlueprint, loadBlueprint,
   validateFacility,
   getProduction: (...args) => require("./industryProduction").getProduction(...args),
@@ -824,6 +868,9 @@ module.exports = {
   getJobLanes: (...args) => require("./industryProduction").getJobLanes(...args),
   setLaneAccessPolicy: (...args) => require("./industryProduction").setLaneAccessPolicy(...args),
   hasActiveProduction: (...args) => require("./industryProduction").hasActiveProduction(...args),
+  getOptionalPilotBlueprint: (...args) => require("./industryProduction").getOptionalPilotBlueprint(...args),
+  getOptionalInputs: (...args) => require("./industryProduction").getOptionalInputs(...args),
+  previewProduction: (...args) => require("./industryProduction").previewProduction(...args),
   startProduction: (...args) => require("./industryProduction").startProduction(...args),
   discontinueProduction: (...args) => require("./industryProduction").discontinueProduction(...args),
   advanceProduction: (...args) => require("./industryProduction").advanceProduction(...args),

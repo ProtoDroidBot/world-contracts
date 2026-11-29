@@ -1,6 +1,7 @@
 "use strict";
 const itemStore = require("../inventory/itemStore");
 const deployment = require("./deploymentRuntime");
+const { isAssemblyRelocationSuspended } = require("./smartAssemblyRelocationState");
 const { canEntitiesInteractLocally } = require("../../space/destiny/identity/interactionScope");
 const KEY = "evejsFrontierLocationPublication";
 const CAIRNS = new Set([88400, 93141]);
@@ -23,7 +24,7 @@ function isPublished(item, dependencies: Record<string, any> = {}) {
   const dep = dependencies.deployment || deployment;
   const state = dep.readConstructionState(item);
   return Boolean(publish?.published === true && !item?.spaceState?.dungeonInstanceID && !item?.spaceState?.airEncounterID && state && state.assemblyStatus !== dep.ASSEMBLY_STATUS_UNDER_CONSTRUCTION &&
-    !dep.isAssemblyActivationPending(item) && Number(item.flagID) === 0 &&
+    !dep.isAssemblyActivationPending(item) && !isAssemblyRelocationSuspended(item) && Number(item.flagID) === 0 &&
     Number(item.ownerID) === publish.ownerID && Number(item.typeID) === publish.typeID &&
     Number(item.locationID) === publish.systemID && Number(state.solarSystemID) === publish.systemID &&
     JSON.stringify(position(item)) === JSON.stringify(publish.position));
@@ -37,7 +38,8 @@ function createStructurePublicationRuntime(dependencies: Record<string, any> = {
     const item = inventory.findItemById(Number(itemID));
     if (!Number.isSafeInteger(characterID) || characterID <= 0 || !item || Number(item.ownerID) !== characterID) return { success: false as const, errorMsg: "ASSEMBLY_ACCESS_DENIED" };
     const state = dep.readConstructionState(item);
-    if (!state || state.assemblyStatus === dep.ASSEMBLY_STATUS_UNDER_CONSTRUCTION || dep.isAssemblyActivationPending(item) || Number(item.flagID) !== 0 || !position(item)) return { success: false as const, errorMsg: "ASSEMBLY_NOT_DEPLOYED" };
+    if (!state || state.assemblyStatus === dep.ASSEMBLY_STATUS_UNDER_CONSTRUCTION || dep.isAssemblyActivationPending(item) ||
+        isAssemblyRelocationSuspended(item) || Number(item.flagID) !== 0 || !position(item)) return { success: false as const, errorMsg: "ASSEMBLY_NOT_DEPLOYED" };
     if (Number(item.locationID) !== systemID || Number(state.solarSystemID) !== systemID) return { success: false as const, errorMsg: "ASSEMBLY_NOT_IN_CURRENT_SYSTEM" };
     const runtime = dependencies.spaceRuntime || require("../../space/runtime");
     const ship = runtime.getEntity(session, Number(session.shipid || session.shipID || session?._space?.shipID));

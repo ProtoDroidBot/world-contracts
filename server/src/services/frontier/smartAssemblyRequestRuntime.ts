@@ -2,6 +2,7 @@
 
 const crypto = require("crypto");
 const path = require("path");
+const { getAssemblyRelocationState, isAssemblyRelocationSuspended } = require("./smartAssemblyRelocationState");
 
 const REQUEST_TABLE = "smartAssemblyRequests";
 const STATE_VERSION = 3;
@@ -306,6 +307,9 @@ function createSmartAssemblyRequestRuntime(options: Record<string, any> = {}) {
     if (state.assemblyStatus === ASSEMBLY_STATUS_UNDER_CONSTRUCTION) {
       return { success: false as const, errorMsg: "ASSEMBLY_UNDER_CONSTRUCTION" };
     }
+    if (isAssemblyRelocationSuspended(item)) {
+      return { success: false as const, errorMsg: "ASSEMBLY_OFFLINE" };
+    }
     if (settings.requireOnline === true &&
         (state.assemblyStatus !== ASSEMBLY_STATUS_ONLINE ||
           toInt(state.activationCompleteAtMs, 0) > 0)) {
@@ -335,6 +339,21 @@ function createSmartAssemblyRequestRuntime(options: Record<string, any> = {}) {
     state.signals.push(signal);
     request.updatedSequence = sequence;
     return signal;
+  }
+
+  function cancelInvalidatedRequest(state, request, reason, timestamp, actorAssemblyID = null) {
+    request.status = "cancelled";
+    request.claimToken = null;
+    request.claimExpiresAtMs = null;
+    request.completedAtMs = timestamp;
+    request.updatedAtMs = timestamp;
+    request.revision = Math.max(1, toInt(request.revision, 1)) + 1;
+    request.failure = reason;
+    if (request.chainLink?.required === true) {
+      request.chainLink.status = "revoked_locally";
+      request.chainLink.error = reason;
+    }
+    appendSignal(state, request, "cancelled", actorAssemblyID, { reason });
   }
 
   /**
@@ -423,9 +442,22 @@ function createSmartAssemblyRequestRuntime(options: Record<string, any> = {}) {
   function reconcileState(state) {
     const currentTime = now();
     let changed = false;
+    const revisions = new Map<number, number>();
+    const revisionOf = (assemblyID: number) => {
+      if (!revisions.has(assemblyID)) {
+        const assembly = findAssembly(assemblyID);
+        revisions.set(assemblyID, getAssemblyRelocationState(assembly?.item || assembly).revision);
+      }
+      return revisions.get(assemblyID);
+    };
     for (const request of Object.values<any>(state.requests)) {
       if (!request || typeof request !== "object") continue;
-      if (PENDING_STATES.has(request.status) && toInt(request.expiresAtMs, 0) <= currentTime) {
+      if (PENDING_STATES.has(request.status) &&
+          (revisionOf(request.sourceAssemblyID) !== (request.sourceRelocationRevision ?? 0) ||
+            revisionOf(request.targetAssemblyID) !== (request.targetRelocationRevision ?? 0))) {
+        cancelInvalidatedRequest(state, request, "ASSEMBLY_RELOCATED", currentTime);
+        changed = true;
+      } else if (PENDING_STATES.has(request.status) && toInt(request.expiresAtMs, 0) <= currentTime) {
         request.status = "expired";
         request.claimedAtMs = null;
         request.claimExpiresAtMs = null;
@@ -555,6 +587,8 @@ function createSmartAssemblyRequestRuntime(options: Record<string, any> = {}) {
     if (!requestID) {
       return { success: false as const, errorMsg: "ASSEMBLY_REQUEST_ID_INVALID" };
     }
+    const sourceRelocationRevision = getAssemblyRelocationState(source.item).revision;
+    const targetRelocationRevision = getAssemblyRelocationState(target.item).revision;
     const immutable = {
       expiresAtMs: createdAtMs + requestedTTL,
       requestTtlMs: requestedTTL,
@@ -590,6 +624,8 @@ function createSmartAssemblyRequestRuntime(options: Record<string, any> = {}) {
       }
       const request: Record<string, any> = {
         ...immutable,
+        ...(sourceRelocationRevision ? { sourceRelocationRevision } : {}),
+        ...(targetRelocationRevision ? { targetRelocationRevision } : {}),
         requestID,
         status: "queued",
         revision: 1,
@@ -928,6 +964,8 @@ function createSmartAssemblyRequestRuntime(options: Record<string, any> = {}) {
     if (!numericID) return { success: false as const, errorMsg: "ASSEMBLY_NOT_FOUND" };
     return mutate((state) => {
       const cancelled: any[] = [];
+      const timestamp = now();
+      const normalizedReason = normalizeText(reason, 256) || "ASSEMBLY_REMOVED";
       const operationalPrefix = `${numericID}:`;
       for (const key of Object.keys(state.operationalStates)) {
         if (key.startsWith(operationalPrefix)) delete state.operationalStates[key];
@@ -937,22 +975,20 @@ function createSmartAssemblyRequestRuntime(options: Record<string, any> = {}) {
             (request.sourceAssemblyID !== numericID && request.targetAssemblyID !== numericID)) {
           continue;
         }
-        request.status = "cancelled";
-        request.claimToken = null;
-        request.claimExpiresAtMs = null;
-        request.completedAtMs = now();
-        request.updatedAtMs = request.completedAtMs;
-        request.revision += 1;
-        request.failure = normalizeText(reason, 256) || "ASSEMBLY_REMOVED";
-        if (request.chainLink?.required === true) {
-          request.chainLink.status = "revoked_locally";
-          request.chainLink.error = request.failure;
-        }
-        appendSignal(state, request, "cancelled", numericID, { reason: request.failure });
+        cancelInvalidatedRequest(state, request, normalizedReason, timestamp, numericID);
         cancelled.push(cloneValue(request));
       }
       return { success: true as const, data: cancelled };
     });
+  }
+
+  function hasClaimedRequestForAssembly(assemblyID) {
+    const numericID = normalizeID(assemblyID);
+    if (!numericID) return false;
+    const currentTime = now();
+    return Object.values<any>(readState().requests).some(request => request?.status === "claimed" &&
+      request.claimExpiresAtMs > currentTime && request.expiresAtMs > currentTime &&
+      (request.sourceAssemblyID === numericID || request.targetAssemblyID === numericID));
   }
 
   function attachCreationChainProof(requestID, proof) {
@@ -1253,6 +1289,7 @@ function createSmartAssemblyRequestRuntime(options: Record<string, any> = {}) {
     failRequest,
     cancelRequest,
     cancelRequestsForAssembly,
+    hasClaimedRequestForAssembly,
     attachCreationChainProof,
     rejectCreationChainProof,
     publishAssemblyStatusSignal,

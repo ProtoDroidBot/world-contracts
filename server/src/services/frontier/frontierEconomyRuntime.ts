@@ -3,6 +3,7 @@ const { randomUUID, createHash } = require("node:crypto");
 const { verifyTransactionSignature } = require("@mysten/sui/verify");
 const { bcs } = require("@mysten/sui/bcs");
 const { normalizeSuiAddress } = require("@mysten/sui/utils");
+const { getAssemblyRelocationState, isAssemblyRelocationSuspended } = require("./smartAssemblyRelocationState");
 const TABLE = "frontierEconomyState";
 const TOKEN_SCALE = 1000000000n;
 const DEFAULT_POLICY = Object.freeze({ mode: "local", denomination: "EVE", luxCentsPerToken: 100,
@@ -160,7 +161,9 @@ function createFrontierEconomyRuntime(options: Record<string, any> = {}) {
     const distance = ship && relay && scope.canEntitiesInteractLocally(ship, relay) ? scene?.getCommandTimeEntitySurfaceDistance?.(ship, relay) : Infinity;
     if (Number(assembly.solarSystemID) !== Number(identity.currentSystemID || session.solarsystemid2) || !Number.isFinite(distance) || distance > 5000) fail("OUT_OF_RANGE");
     const relayItem = inventory.findItemById(relayID);
+    if (isAssemblyRelocationSuspended(relayItem)) fail("RELAY_OFFLINE");
     return { sourceLocationIDs: [shipID, Number(relayID)], sourceFlagIDs: [5], sourceOwnerIDs: [identity.characterID],
+      relocationRevision: getAssemblyRelocationState(relayItem).revision,
       accessibleLocationIDs: [Number(relayID)], destinationOwnerIDs: [Number(relayItem.ownerID)],
       getDestinationCapacity: ({ locationID }) => Number(locationID) === Number(relayID) ? Number(relayItem.capacity) :
         require("./smartStorageUnitRuntime").getShipCargoCapacity(identity.characterID, inventory.findItemById(locationID)) };
@@ -173,7 +176,8 @@ function createFrontierEconomyRuntime(options: Record<string, any> = {}) {
     const cost = BigInt(policy.lensPriceAtoms) * BigInt(lensCount);
     if (cost <= 0n) fail("INVALID_ECONOMY_POLICY");
     if (BigInt(walletState(wallet).balanceAtoms) < cost) fail("INSUFFICIENT_TOKENS");
-    const prepared = prepare(identity, "lens", { wallet, relayID: id(relayID), lensCount, tokenAtoms: cost.toString(), locationID, flagID });
+    const prepared = prepare(identity, "lens", { wallet, relayID: id(relayID), lensCount, tokenAtoms: cost.toString(),
+      locationID, flagID, relayRelocationRevision: access.relocationRevision ?? 0 });
     return { prepared_transaction: { uuid: Buffer.from(prepared.operation.operationID.replaceAll("-", ""), "hex") },
       prepared_transaction_attributes: { bcs_data_b64_bytes: prepared.unsigned.toString("base64") } };
   }
@@ -181,6 +185,7 @@ function createFrontierEconomyRuntime(options: Record<string, any> = {}) {
     const operation = await verifiedOperation(identity, operationID, signature, "lens");
     if (operation.status === "committed") return operation.response;
     const access = authorizeRelay(identity, operation.relayID), state = walletState(operation.wallet), cost = BigInt(operation.tokenAtoms);
+    if ((operation.relayRelocationRevision ?? 0) !== (access.relocationRevision ?? 0)) fail("ASSEMBLY_RELOCATED");
     if (BigInt(state.balanceAtoms) < cost) fail("INSUFFICIENT_TOKENS");
     state.balanceAtoms = (BigInt(state.balanceAtoms) - cost).toString(); state.revision++;
     let response;

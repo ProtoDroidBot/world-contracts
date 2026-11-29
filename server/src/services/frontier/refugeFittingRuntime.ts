@@ -14,6 +14,7 @@ const {
   readStaticRows,
 } = require(path.join(__dirname, "../_shared/referenceData"));
 const deploymentRuntime = require(path.join(__dirname, "./deploymentRuntime"));
+const { isAssemblyRelocationSuspended } = require("./smartAssemblyRelocationState");
 
 const REFUGE_TYPE_ID = 87160;
 const DEFAULT_REFUGE_FITTING_RANGE_METERS = 5_000;
@@ -179,7 +180,7 @@ function validateRefugeFittingAccess(
     !state ||
     toInt(state.assemblyTypeID, 0) !== REFUGE_TYPE_ID ||
     toInt(state.assemblyStatus, 0) !== deploymentRuntime.ASSEMBLY_STATUS_ONLINE ||
-    isAssemblyActivationPending(item)
+    isAssemblyRelocationSuspended(item) || isAssemblyActivationPending(item)
   ) {
     return {
       success: false as const,

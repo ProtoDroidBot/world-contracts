@@ -24,8 +24,14 @@ MEMBERS = {
     ),
 }
 PREVIOUS_SHA256 = {
-    "controller": "748511d208a7fa9dfdeef5aaf6f13eb92fc3625a9dec7679b28b6845cb779f6b",
-    "panel": "947654edae53e4b2f1c283f816885958a9ca1bfd6676ed79b2b10dee61134441",
+    "controller": {
+        "748511d208a7fa9dfdeef5aaf6f13eb92fc3625a9dec7679b28b6845cb779f6b",
+        "525fb4fa35e8ceb5ed428273d035376612b01363423dd2243889061bcce3a325",
+    },
+    "panel": {
+        "947654edae53e4b2f1c283f816885958a9ca1bfd6676ed79b2b10dee61134441",
+        "1927c6aac67a5fc54926ea2f0f4955beb8d26091aa6c558ab172e540bd4cfbf4",
+    },
 }
 SOURCE_SENTINEL = b"EVEJS_3712181_CHEMISTRY_STORAGE_ORIGINAL_V1"
 ADAPTER_SENTINEL = b"EVEJS_3712181_CHEMISTRY_STORAGE_ADAPTER_V1"
@@ -59,7 +65,7 @@ def _inspect_member(data, member, expected):
         originals = [value for value in wrapper.co_consts if isinstance(value, bytes)
                      and hashlib.sha256(value).hexdigest() == expected]
         if len(originals) == 1:
-            if digest == PREVIOUS_SHA256[member]:
+            if digest in PREVIOUS_SHA256[member]:
                 return "outdated", originals[0]
             if patched_member(originals[0], member) == data:
                 return "patched", originals[0]

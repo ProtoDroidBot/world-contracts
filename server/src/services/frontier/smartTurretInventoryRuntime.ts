@@ -11,6 +11,7 @@
 const path = require("path");
 const itemStore = require(path.join(__dirname, "../inventory/itemStore"));
 const { TABLE, readStaticRows } = require(path.join(__dirname, "../_shared/referenceData"));
+const { isAssemblyRelocationSuspended } = require("./smartAssemblyRelocationState");
 const {
   ASSEMBLY_STATUS_OFFLINE,
   ASSEMBLY_STATUS_ONLINE,
@@ -60,6 +61,7 @@ function validateTurretInventory(characterID, turretID, options: Record<string, 
     return { errorMsg: "ASSEMBLY_UNDER_CONSTRUCTION" };
   }
   if (isAssemblyActivationPending(item)) return { errorMsg: "ASSEMBLY_ACTIVATING" };
+  if (isAssemblyRelocationSuspended(item)) return { errorMsg: "ASSEMBLY_OFFLINE" };
   if (options.refreshingStatus !== true &&
       state.assemblyStatus !== ASSEMBLY_STATUS_OFFLINE &&
       state.assemblyStatus !== ASSEMBLY_STATUS_ONLINE) {

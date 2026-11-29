@@ -18,6 +18,7 @@ const fieldStorageInventory = require(path.join(__dirname, "./fieldStorageInvent
 const networkNodeFuel = require(path.join(__dirname, "./networkNodeFuelRuntime"));
 const { runWithSuiAssemblyState, runWithSuiAssemblyStates, } = require("./suiAssemblyState");
 const { isSuiStorageSingletonAvailable, isStorageModuleSingleton } = require("./suiStorageSingletonState");
+const { getAssemblyRelocationState, isAssemblyRelocationSuspended } = require("./smartAssemblyRelocationState");
 const { chemistryVariantID } = require("./digitalChemistry3712181Plan");
 const { encodeSuiStorageCapacity, encodeSuiStorageItemVolume, SUI_ASSEMBLY_VOLUME_SCALE, } = require("./suiAssemblySnapshot");
 const { TABLE, readStaticRows, } = require(path.join(__dirname, "../_shared/referenceData"));
@@ -110,6 +111,9 @@ function validateStorageUnit(characterID, storageUnitID, options = {}) {
     }
     if (isAssemblyActivationPending(item)) {
         return { errorMsg: "ASSEMBLY_ACTIVATING" };
+    }
+    if (isAssemblyRelocationSuspended(item)) {
+        return { errorMsg: "ASSEMBLY_OFFLINE" };
     }
     if (options.refreshingStatus !== true &&
         state.assemblyStatus !== ASSEMBLY_STATUS_OFFLINE &&
@@ -763,8 +767,18 @@ function pruneTransactions(nowMs = Date.now()) {
         }
     }
 }
+function storageRelocationRevisions(storageUnitID, request) {
+    const ids = new Set([storageUnitID, request.sourceLocationID, request.destinationLocationID,
+        request.destinationStorageUnitID].map(value => toInt(value, 0)));
+    return [...ids].filter(id => id > 0).sort((a, b) => a - b)
+        .map(id => [id, getAssemblyRelocationState(itemStore.findItemById(id)).revision])
+        .filter(([, revision]) => revision > 0);
+}
 function createPendingTransaction(action, characterID, storageUnitID, request, walletAddress) {
     pruneTransactions();
+    const relocationRevisions = storageRelocationRevisions(storageUnitID, request);
+    if (relocationRevisions.length)
+        request = { ...request, relocationRevisions };
     const transactionUUID = crypto.randomUUID().toLowerCase();
     const nowMs = Date.now();
     const expiresAtMs = nowMs + STORAGE_TRANSACTION_TTL_MS;
@@ -1041,6 +1055,10 @@ function executeStorageTransaction({ action, characterID, transactionUUID, signa
     }
     if (!isValidAssemblyTransitionSignature(signature)) {
         return { success: false, errorMsg: "INVALID_SIGNATURE" };
+    }
+    if (JSON.stringify(transaction.request.relocationRevisions || []) !==
+        JSON.stringify(storageRelocationRevisions(transaction.storageUnitID, transaction.request))) {
+        return { success: false, errorMsg: "ASSEMBLY_RELOCATED" };
     }
     const executionAccess = typeof resolveAccess === "function"
         ? resolveAccess(transaction.storageUnitID)

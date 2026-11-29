@@ -15471,17 +15471,28 @@ function persistInventoryBackedEntity(entity) {
     if (!isInventoryBackedDynamicEntity(entity) || entity.persistSpaceState !== true) {
         return;
     }
-    const result = updateInventoryItem(entity.itemID, (currentItem) => ({
-        ...currentItem,
-        locationID: entity.systemID,
-        flagID: 0,
-        spaceState: serializeSpaceState(entity),
-        conditionState: normalizeShipConditionState(entity.conditionState),
-        createdAtMs: toFiniteNumber(entity.createdAtMs, 0) || null,
-        expiresAtMs: toFiniteNumber(entity.expiresAtMs, 0) || null,
-        launcherID: toInt(entity.launcherID, 0) || null,
-        dunRotation: coerceDunRotationTuple(entity.dunRotation),
-    }));
+    let staleRelocation = false;
+    const result = updateInventoryItem(entity.itemID, (currentItem) => {
+        if (entity.kind === "deployable") {
+            const { getAssemblyRelocationState } = lazyRequire("../services/frontier/smartAssemblyRelocationState");
+            staleRelocation = (entity.assemblyRelocationRevision ?? 0) !== getAssemblyRelocationState(currentItem).revision;
+            if (staleRelocation)
+                return null;
+        }
+        return {
+            ...currentItem,
+            locationID: entity.systemID,
+            flagID: 0,
+            spaceState: serializeSpaceState(entity),
+            conditionState: normalizeShipConditionState(entity.conditionState),
+            createdAtMs: toFiniteNumber(entity.createdAtMs, 0) || null,
+            expiresAtMs: toFiniteNumber(entity.expiresAtMs, 0) || null,
+            launcherID: toInt(entity.launcherID, 0) || null,
+            dunRotation: coerceDunRotationTuple(entity.dunRotation),
+        };
+    });
+    if (staleRelocation)
+        return;
     if (!result.success) {
         log.warn(`[SpaceRuntime] Failed to persist ${entity.kind} ${entity.itemID}: ${result.errorMsg}`);
         return;
@@ -19709,6 +19720,40 @@ class SolarSystemScene {
             },
         };
     }
+    applySmartAssemblyRelocation(entityID) {
+        const entity = this.getEntityByID(entityID);
+        const item = findItemById(entityID);
+        if (entity?.kind !== "deployable" || !item?.spaceState)
+            return;
+        const { getAssemblyRelocationState } = lazyRequire("../services/frontier/smartAssemblyRelocationState");
+        if (!entity.assemblyRelocationPendingPresentation &&
+            entity.assemblyRelocationRevision === getAssemblyRelocationState(item).revision)
+            return;
+        const position = item.spaceState.position;
+        const rotation = coerceDunRotationTuple(item.dunRotation);
+        const moved = entity.assemblyRelocationPendingPresentation === "pose" ||
+            entity.position.x !== position.x || entity.position.y !== position.y ||
+            entity.position.z !== position.z ||
+            JSON.stringify(entity.dunRotation) !== JSON.stringify(rotation);
+        entity.assemblyRelocationPendingPresentation = moved ? "pose" : "state";
+        entity.position = cloneVector(position);
+        entity.targetPoint = cloneVector(position);
+        entity.dunRotation = rotation;
+        refreshInventoryBackedEntityPresentationFields(entity);
+        for (const session of this.sessions.values()) {
+            forgetResolvedScanningContact(session, entityID);
+        }
+        if (moved) {
+            this.reconcileEntityPublicGrid(entity);
+            this.reconcileEntityBubble(entity);
+            this.requestFinalSceneVisibilityReconciliation();
+            this.broadcastAddBalls([entity], null, { replaceExisting: true });
+        }
+        else {
+            this.broadcastSlimItemChanges([entity]);
+        }
+        delete entity.assemblyRelocationPendingPresentation;
+    }
     getShipEntityForSession(session) {
         if (!session || !session._space) {
             return null;
@@ -23618,6 +23663,7 @@ class SolarSystemScene {
         this.unregisterDynamicEntity(entity, options);
         const removeResult = removeInventoryItem(entity.itemID, {
             removeContents: options.removeContents !== false,
+            destroyAssemblyContents: true,
         });
         if (!removeResult.success) {
             return removeResult;

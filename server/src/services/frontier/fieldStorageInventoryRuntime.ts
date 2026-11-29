@@ -5,6 +5,7 @@
 const path = require("path");
 const itemStore = require(path.join(__dirname, "../inventory/itemStore"));
 const { TABLE, readStaticRows } = require(path.join(__dirname, "../_shared/referenceData"));
+const { isAssemblyRelocationSuspended } = require("./smartAssemblyRelocationState");
 const {
   ASSEMBLY_STATUS_ONLINE,
   ASSEMBLY_STATUS_UNDER_CONSTRUCTION,
@@ -64,7 +65,9 @@ function validateFieldStorageInventory(characterID, storageID, options: Record<s
     return { errorMsg: "ASSEMBLY_UNDER_CONSTRUCTION" };
   }
   if (isAssemblyActivationPending(item)) return { errorMsg: "ASSEMBLY_ACTIVATING" };
-  if (state.assemblyStatus !== ASSEMBLY_STATUS_ONLINE) return { errorMsg: "ASSEMBLY_OFFLINE" };
+  if (isAssemblyRelocationSuspended(item) || state.assemblyStatus !== ASSEMBLY_STATUS_ONLINE) {
+    return { errorMsg: "ASSEMBLY_OFFLINE" };
+  }
   const access = options.access;
   if (!access || access.authorized !== true || toInt(access.solarSystemID, 0) <= 0) {
     return { errorMsg: "ACCESS_DENIED" };

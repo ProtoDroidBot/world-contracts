@@ -1,8 +1,12 @@
 const itemStore = require("../inventory/itemStore");
 const blueprints = require("./industryBlueprints");
 const config = require("../../config");
+const { defaultProperties } = require("./digitalChemistry3712181Plan");
+const { getOptionalProductionDefinition, readOptionalProductionSelection,
+  applyOptionalProductionChoice } = require("./optionalProductionInputs");
 const { readConstructionState, isAssemblyActivationPending, isPortableAssemblyType,
   ASSEMBLY_STATUS_ONLINE } = require("./deploymentRuntime");
+const { getAssemblyWorkClock, isAssemblyRelocationSuspended } = require("./smartAssemblyRelocationState");
 
 const INPUT_FLAG = 20000;
 const OUTPUT_FLAG = 20001;
@@ -62,6 +66,13 @@ function rawLane(info, numericLaneID) {
   const entry = info?.lanes?.[String(numericLaneID)];
   return entry && typeof entry === "object" && !Array.isArray(entry) ? entry : null;
 }
+function validOptionalOutput(output) {
+  if (!output || !integer(output.typeID, 1) || !output.properties ||
+      typeof output.properties !== "object" || Array.isArray(output.properties)) return false;
+  const properties = Object.entries(output.properties);
+  return properties.length > 0 && properties.every(([id, value]) =>
+    /^[1-9]\d*$/.test(id) && integer(Number(id), 1) && Number.isFinite(value));
+}
 function parseProduction(raw) {
   if (raw === null || raw === undefined) return null;
   if (!raw || typeof raw !== "object" || Array.isArray(raw) || raw.version !== 1 ||
@@ -70,23 +81,36 @@ function parseProduction(raw) {
       (raw.requestedRuns !== null && raw.completedRuns > raw.requestedRuns) ||
       (raw.state !== "STOPPED" && raw.requestedRuns !== null && raw.completedRuns >= raw.requestedRuns) ||
       !integer(raw.runStartedAtMs) || !integer(raw.runEndAtMs, raw.runStartedAtMs + 1) ||
+      (raw.relocationDelayMs !== undefined && !integer(raw.relocationDelayMs)) ||
       !(raw.stopReason === null || typeof raw.stopReason === "string") ||
       !(raw.executorKey === undefined || raw.executorKey === null ||
         typeof raw.executorKey === "string" && raw.executorKey.length > 0 &&
         raw.executorKey.length <= 192 && /^[A-Za-z0-9._:/-]+$/u.test(raw.executorKey)) ||
-      (raw.state !== "STOPPED" && raw.stopReason !== null)) return null;
+      (raw.state !== "STOPPED" && raw.stopReason !== null) ||
+      (raw.optionalOutput !== undefined && (!validOptionalOutput(raw.optionalOutput) ||
+        raw.completedRuns !== 0 || raw.state === "STOPPED"))) return null;
   return { version: 1, jobID: raw.jobID, state: raw.state, requestedRuns: raw.requestedRuns,
     completedRuns: raw.completedRuns, runStartedAtMs: raw.runStartedAtMs,
     runEndAtMs: raw.runEndAtMs, stopReason: raw.stopReason,
-    ...(raw.executorKey ? { executorKey: raw.executorKey } : {}) };
+    ...(raw.relocationDelayMs ? { relocationDelayMs: raw.relocationDelayMs } : {}),
+    ...(raw.executorKey ? { executorKey: raw.executorKey } : {}),
+    ...(raw.optionalOutput ? { optionalOutput: raw.optionalOutput } : {}) };
 }
-function getProduction(facility, requestedLaneID = 1) {
+function getProduction(facility, requestedLaneID = 1, nowMs = Date.now()) {
   const numericLaneID = laneID(requestedLaneID);
   if (!numericLaneID) return null;
   const info = industryInfo(facility);
   const lane = rawLane(info, numericLaneID);
   const raw = lane?.production ?? (numericLaneID === 1 ? info?.production : null);
-  return parseProduction(raw);
+  const production = parseProduction(raw);
+  if (!production || production.state === "STOPPED") return production;
+  const { delayMs } = getAssemblyWorkClock(facility, nowMs);
+  const shift = Math.max(0, delayMs - (production.relocationDelayMs ?? 0));
+  return shift === 0 ? production : {
+    ...production, relocationDelayMs: delayMs,
+    runStartedAtMs: production.runStartedAtMs + shift,
+    runEndAtMs: production.runEndAtMs + shift,
+  };
 }
 function storedLaneIDs(facility) {
   const info = industryInfo(facility);
@@ -269,6 +293,7 @@ function getCreationHostedFacilityState(facility) {
 }
 
 function online(facility) {
+  if (isAssemblyRelocationSuspended(facility)) return false;
   const creationState = getCreationHostedFacilityState(facility);
   if (creationState) {
     return creationState.poweredOff !== true &&
@@ -295,6 +320,7 @@ function getProductionRecipe(facility, production, requestedLaneID = 1) {
   const recipe = saved?.blueprint;
   if (saved?.jobID !== production.jobID || !validateBlueprint(recipe) ||
       blueprints.getBlueprintContentHash(recipe) !== recipe.content_hash ||
+      (production.optionalOutput && recipe.outputs[production.optionalOutput.typeID]?.quantity_per_run !== 1) ||
       production.runEndAtMs - production.runStartedAtMs !== recipe.run_time * 1000) return null;
   return recipe;
 }
@@ -313,8 +339,7 @@ function totalByType(items) {
   }
   return totals;
 }
-function planInputs(facility, blueprint, requestedLaneID = 1) {
-  const inputs = rows(facility, inputFlag(requestedLaneID));
+function planInputs(inputs, blueprint) {
   const consumptions: any[] = [];
   for (const [typeID, slot] of Object.entries<any>(blueprint.inputs)) {
     let remaining = slot.quantity_per_run;
@@ -329,6 +354,63 @@ function planInputs(facility, blueprint, requestedLaneID = 1) {
   }
   return consumptions;
 }
+function unallocatedInputQuantity(item, consumptions) {
+  const required = consumptions.find(consumption => consumption.itemID === item.itemID);
+  return item.stacksize - (required?.quantity ?? 0);
+}
+
+function getOptionalPilotBlueprint(session, facilityID, options: Record<string, any> = {}) {
+  if (!getOptionalProductionDefinition("industry", 1515)) return { success: true as const, data: null };
+  const access = productionAccess(session, facilityID, options);
+  if (!access.success) return access;
+  const { facility, characterID } = access.data;
+  const blueprint = Number(facility.ownerID) === characterID
+    ? blueprints.getBlueprintForFacility(facility.typeID, 1515) : null;
+  return { success: true as const, data: blueprint };
+}
+
+function getOptionalInputs(session, facilityID, blueprintID, options: Record<string, any> = {}) {
+  const access = productionAccess(session, facilityID, options);
+  if (!access.success) return access;
+  const { facility, characterID, requestedLaneID } = access.data;
+  const blueprint = blueprints.getSelectedBlueprint(facility, requestedLaneID);
+  if (blueprint?.blueprint_id !== Number(blueprintID)) return fail("BLUEPRINT_NOT_LOADED");
+  const definition = getOptionalProductionDefinition("industry", blueprint.blueprint_id);
+  if (!definition || Number(facility.ownerID) !== characterID) return { success: true as const, data: null };
+  const inputs = rows(facility, inputFlag(requestedLaneID));
+  const required = planInputs(inputs, blueprint);
+  const choices = definition.choices.map(choice => ({ ...choice, items: required ? inputs
+    .filter(item => !item.singleton && item.typeID === choice.type_id && integer(item.stacksize, 1))
+    .map(item => ({ item_id: item.itemID, quantity: unallocatedInputQuantity(item, required) }))
+    .filter(item => item.quantity >= choice.quantity_per_run) : [] }));
+  return { success: true as const, data: { slot_id: definition.slot_id, stat_name: definition.stat_name, choices } };
+}
+
+function planOptionalInput(facility, characterID, blueprint, inputs, consumptions, selection) {
+  let itemID;
+  try { itemID = readOptionalProductionSelection(selection); }
+  catch { return fail("INVALID_OPTIONAL_INPUT"); }
+  if (itemID === null) return { success: true as const, data: null };
+  if (Number(facility.ownerID) !== characterID) return fail("JOB_LANE_ACCESS_DENIED");
+  const definition = getOptionalProductionDefinition("industry", blueprint.blueprint_id);
+  const item = inputs.find(item => item.itemID === itemID);
+  const choice = definition?.choices.find(choice => choice.type_id === item?.typeID);
+  if (!choice || item.singleton || !integer(item.stacksize, 1)) return fail("INVALID_OPTIONAL_INPUT");
+  if (unallocatedInputQuantity(item, consumptions) < choice.quantity_per_run) {
+    return fail("INSUFFICIENT_OPTIONAL_INPUT");
+  }
+  const material = consumptions.find(consumption => consumption.itemID === itemID);
+  if (material) material.quantity += choice.quantity_per_run;
+  else consumptions.push({ itemID, quantity: choice.quantity_per_run });
+  const typeID = definition.output_type_id;
+  const { properties, stat } = applyOptionalProductionChoice(definition, choice,
+    defaultProperties(require("./data/chemistry3712181.json"), typeID));
+  return { success: true as const, data: {
+    output: { typeID, properties },
+    input: { item_id: itemID, type_id: item.typeID, quantity: choice.quantity_per_run, stat },
+  } };
+}
+
 function outputCapacity(facility, blueprint, runs = 1, requestedLaneID = 1) {
   const totals = totalByType(rows(facility, outputFlag(requestedLaneID)));
   if (!totals) return false;
@@ -363,8 +445,7 @@ function event(type, production, timestampMs, requestedLaneID = 1) {
     ...(production.stopReason ? { stopReason: production.stopReason } : {}) };
 }
 
-function startProduction(session, facilityID, blueprintID, hash, runs = null,
-  options: Record<string, any> = {}) {
+function productionAccess(session, facilityID, options) {
   const requestedLaneID = laneID(options?.laneID);
   if (!requestedLaneID) return fail("INVALID_JOB_LANE");
   const access = require("./industryRuntime").validateFacility(session, facilityID, {
@@ -375,10 +456,17 @@ function startProduction(session, facilityID, blueprintID, hash, runs = null,
   const { facility } = access.data;
   if (requestedLaneID > getFacilityLaneCount(facility)) return fail("INVALID_JOB_LANE");
   if (invalidStoredProduction(facility)) return fail("INVALID_PRODUCTION_STATE");
+  return { success: true as const, data: { ...access.data, requestedLaneID } };
+}
+
+function planProductionStart(session, facilityID, blueprintID, hash, runs, options) {
+  const access = productionAccess(session, facilityID, options);
+  if (!access.success) return access;
+  const { facility, characterID, requestedLaneID } = access.data;
   const previous = getProduction(facility, requestedLaneID);
   if (previous && previous.state !== "STOPPED") return fail("PRODUCTION_ALREADY_RUNNING");
   if (!online(facility)) return fail("FACILITY_OFFLINE");
-  const blueprint = blueprints.getSelectedBlueprint(facility, requestedLaneID);
+  const blueprint = blueprints.getSelectedBlueprint(facility, requestedLaneID, { admitNewWork: true });
   if (!blueprint || Number(blueprintID) !== blueprint.blueprint_id) return fail("BLUEPRINT_NOT_LOADED");
   if (typeof hash !== "string" || !blueprint.content_hash || hash !== blueprint.content_hash) return fail("INVALID_BLUEPRINT_HASH");
   if (!validateBlueprint(blueprint) || blueprints.getBlueprintContentHash(blueprint) !== blueprint.content_hash) return fail("BLUEPRINT_NOT_FOUND");
@@ -390,17 +478,40 @@ function startProduction(session, facilityID, blueprintID, hash, runs = null,
     .map(({ production }) => Number(production?.jobID) || 0)) + 1;
   if (nowMs === null || !integer(nowMs + blueprint.run_time * 1000) || !integer(jobID, 1)) return fail("INVALID_PRODUCTION_TIME");
   if (!outputCapacity(facility, blueprint, 1, requestedLaneID)) return fail("OUTPUT_CAPACITY_EXCEEDED");
-  const consumptions = planInputs(facility, blueprint, requestedLaneID);
+  const inputs = rows(facility, inputFlag(requestedLaneID));
+  const consumptions = planInputs(inputs, blueprint);
   if (!consumptions) return fail("INSUFFICIENT_INPUTS");
+  const optionalInput = planOptionalInput(facility, characterID, blueprint, inputs,
+    consumptions, options.optionalInputs);
+  if (!optionalInput.success) return optionalInput;
   const executorKey = options.executorKey == null
     ? null : String(options.executorKey).trim();
   if (executorKey && (executorKey.length > 192 ||
       !/^[A-Za-z0-9._:/-]+$/u.test(executorKey))) return fail("INVALID_PRODUCTION_EXECUTOR");
+  const { delayMs: relocationDelayMs } = getAssemblyWorkClock(facility, nowMs);
   const production = { version: 1, jobID, state: "RUNNING", requestedRuns, completedRuns: 0,
     runStartedAtMs: nowMs, runEndAtMs: nowMs + blueprint.run_time * 1000, stopReason: null,
-    ...(executorKey ? { executorKey } : {}) };
+    ...(relocationDelayMs ? { relocationDelayMs } : {}),
+    ...(executorKey ? { executorKey } : {}),
+    ...(optionalInput.data ? { optionalOutput: optionalInput.data.output } : {}) };
+  return { success: true as const, data: { facility, production, consumptions, blueprint, requestedLaneID,
+    optionalInput: optionalInput.data?.input ?? null } };
+}
+
+function previewProduction(session, facilityID, blueprintID, hash, runs = null,
+  options: Record<string, any> = {}) {
+  const planned = planProductionStart(session, facilityID, blueprintID, hash, runs, options);
+  if (!planned.success) return planned;
+  return { success: true as const, data: { optional_input: planned.data.optionalInput } };
+}
+
+function startProduction(session, facilityID, blueprintID, hash, runs = null,
+  options: Record<string, any> = {}) {
+  const planned = planProductionStart(session, facilityID, blueprintID, hash, runs, options);
+  if (!planned.success) return planned;
+  const { facility, production, consumptions, blueprint, requestedLaneID } = planned.data;
   const result = commit(facility, production, consumptions, [], blueprint, requestedLaneID);
-  if (result.success) result.data.events.push(event("started", production, nowMs, requestedLaneID));
+  if (result.success) result.data.events.push(event("started", production, production.runStartedAtMs, requestedLaneID));
   return result;
 }
 
@@ -412,6 +523,10 @@ function advanceProduction(facilityID, options: Record<string, any> = {}) {
   if (nowMs === null) return fail("INVALID_PRODUCTION_TIME");
   const selectedLaneID = options?.laneID == null ? 1 : laneID(options.laneID, 0);
   if (!selectedLaneID) return fail("INVALID_JOB_LANE");
+  const clock = getAssemblyWorkClock(facility, nowMs);
+  if (clock.paused || (clock.suspended && !clock.retainedPower)) {
+    return { success: true as const, data: productionData(facility, [], [], selectedLaneID) };
+  }
   const lanes = options?.laneID == null ? storedLaneIDs(facility) : [selectedLaneID];
   const changes: any[] = [];
   const events: any[] = [];
@@ -422,29 +537,34 @@ function advanceProduction(facilityID, options: Record<string, any> = {}) {
   for (const currentLaneID of lanes) {
     while (advancedRuns < MAX_ADVANCE_RUNS) {
       if (advancedRuns > 0 && performance.now() - advanceStartedAt >= MAX_ADVANCE_MS) break;
-      const current = getProduction(facility, currentLaneID);
+      const current = getProduction(facility, currentLaneID, nowMs);
       if (!current || current.state === "STOPPED" || current.runEndAtMs > nowMs) break;
       // Preserve the paid recipe across server/static-data upgrades. Its products
       // belong to this run even if the newly authored recipe has changed.
       const blueprint = getProductionRecipe(facility, current, currentLaneID);
       if (!blueprint) return failed("INVALID_PRODUCTION_STATE");
-      const selected = blueprints.getSelectedBlueprint(facility, currentLaneID);
+      const selected = blueprints.getSelectedBlueprint(facility, currentLaneID, { admitNewWork: true });
       // Each running record has already paid for exactly one run. Keep it pending
       // if external changes occupied its reserved output space; never lose it.
       if (!outputCapacity(facility, blueprint, 1, currentLaneID)) return failed("OUTPUT_CAPACITY_EXCEEDED");
-      const outputs = Object.entries<any>(blueprint.outputs).map(([typeID, slot]) =>
-        ({ typeID: Number(typeID), quantity: slot.quantity_per_run }));
-      const production = { ...current, completedRuns: current.completedRuns + 1 };
+      const { optionalOutput, ...remaining } = current;
+      const outputs = Object.entries<any>(blueprint.outputs).map(([typeID, slot]) => ({
+        typeID: Number(typeID), quantity: slot.quantity_per_run,
+        ...(optionalOutput?.typeID === Number(typeID) ? { chemistryVariant: {
+          quantity: 1, properties: optionalOutput.properties, optionalProduction: true,
+        } } : {}),
+      }));
+      const production = { ...remaining, completedRuns: current.completedRuns + 1 };
       if (!integer(production.completedRuns)) return failed("INVALID_PRODUCTION_STATE");
       let stopReason = current.state === "DISCONTINUING" ? "DISCONTINUED" :
         production.requestedRuns !== null && production.completedRuns >= production.requestedRuns ? "COMPLETED" :
           selected?.content_hash !== blueprint.content_hash ? "BLUEPRINT_CHANGED" :
-          !online(facility) ? "FACILITY_OFFLINE" : null;
+           !clock.retainedPower && !online(facility) ? "FACILITY_OFFLINE" : null;
       let consumptions = [];
       if (!stopReason) {
         if (!outputCapacity(facility, blueprint, 2, currentLaneID)) stopReason = "OUTPUT_CAPACITY_EXCEEDED";
         else {
-          consumptions = planInputs(facility, blueprint, currentLaneID);
+          consumptions = planInputs(rows(facility, inputFlag(currentLaneID)), blueprint);
           if (!consumptions) { stopReason = "INSUFFICIENT_INPUTS"; consumptions = []; }
         }
       }
@@ -509,6 +629,9 @@ module.exports = {
   getLaneAccessPolicy,
   canUseLane,
   setLaneAccessPolicy,
+  getOptionalPilotBlueprint,
+  getOptionalInputs,
+  previewProduction,
   startProduction,
   discontinueProduction,
   advanceProduction,

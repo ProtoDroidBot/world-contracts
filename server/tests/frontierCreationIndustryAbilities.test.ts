@@ -3,6 +3,8 @@
 const assert = require("node:assert/strict");
 const test = require("node:test");
 
+const config = require("../src/config");
+const database = require("../src/gameStore");
 const itemStore = require("../src/services/inventory/itemStore");
 const spaceRuntime = require("../src/space/runtime");
 const creationRuntime = require("../src/services/frontier/creationRuntime");
@@ -119,6 +121,66 @@ function fixture(t, { docked = false } = {}) {
   return { ship, printer, processor, session, notifications };
 }
 
+function optionalIndustryFixture(t, blueprint) {
+  const registry = require("../src/services/inventory/itemTypeRegistry");
+  const staticData = require("../src/services/frontier/creationStaticData");
+  const shipTypeID = 95735;
+  const shipID = 5000008001;
+  const printerID = shipID + 1;
+  const layout = { 0: { type_id: 97291, position: [0, 5, 5], rotation: [0, 0, 0, 1] } };
+  const catalog = require("../src/services/frontier/data/chemistry3712181.json");
+  registry._setEntriesForTests([...catalog.types, { typeID: shipTypeID, categoryID: 6, name: "Fixture Creation" }]);
+  const read = database.read.bind(database);
+  t.mock.method(database, "read", (table, key, ...args) => {
+    if (table === "creationTemplates" && key === "/") {
+      return { success: true, data: { templates: [{ typeID: shipTypeID, parts: layout }] } };
+    }
+    if (table === "creationModules" && key === "/") {
+      return { success: true, data: { modules: [{ typeID: PRINTER_TYPE_ID, behavior: "industry" }] } };
+    }
+    return read(table, key, ...args);
+  });
+  const tableExists = database.tableExists.bind(database);
+  t.mock.method(database, "tableExists", name => ["creationTemplates", "creationModules"].includes(name) || tableExists(name));
+  const storage = require("../src/services/frontier/smartStorageUnitRuntime");
+  t.mock.method(storage, "getShipCargoCapacity", () => 1000);
+  const isOnline = creationRuntime.isCreationModuleOnline;
+  t.mock.method(creationRuntime, "isCreationModuleOnline", item => item?.itemID === printerID
+    ? item.moduleState?.online === true : isOnline(item));
+  staticData.resetCreationStaticDataForTests();
+  const previous = itemStore.getAllItems();
+  const rows = { ...previous };
+  const addItem = options => {
+    const item = itemStore.buildInventoryItem({ ownerID: OWNER_ID, ...options });
+    rows[item.itemID] = item;
+    return item;
+  };
+  const printer = addItem({ itemID: printerID, typeID: PRINTER_TYPE_ID, locationID: shipID,
+    flagID: creationRuntime.CREATION_FITTING_FLAG_ID, singleton: 1, moduleState: { online: true } });
+  const ship = addItem({ itemID: shipID, typeID: shipTypeID, locationID: STATION_ID,
+    flagID: itemStore.ITEM_FLAGS.HANGAR, singleton: 1, customInfo: JSON.stringify({
+      [creationRuntime.CREATION_STATE_KEY]: { templateTypeID: shipTypeID,
+        modules: [{ itemID: printerID, typeID: PRINTER_TYPE_ID }],
+        interiorPlacements: [{ itemID: printerID, partID: 0, x: 1, y: 6, z: 0 }] },
+    }) });
+  const inputs = {};
+  for (const [index, slot] of Object.values<any>(blueprint.inputs).entries()) {
+    const quantity = slot.quantity_per_run + (slot.type_id === 77801 ? 4 : 0);
+    const item = addItem({ itemID: printerID + index + 1, typeID: slot.type_id,
+      locationID: shipID, flagID: CARGO_FLAG, quantity });
+    inputs[item.itemID] = quantity;
+  }
+  assert.equal(itemStore._writeItemsForTest(rows), true);
+  t.after(() => {
+    itemStore._writeItemsForTest(previous);
+    staticData.resetCreationStaticDataForTests();
+    registry._setEntriesForTests(null);
+  });
+  const session = { characterID: OWNER_ID, shipid: shipID, stationid: STATION_ID, locationid: STATION_ID,
+    sendNotification() {} };
+  return { ship, printer, session, inputs };
+}
+
 test("Creation Industry modules advertise every native modular-facility ability", t => {
   const f = fixture(t);
   for (const module of [f.printer, f.processor]) {
@@ -184,6 +246,40 @@ test("Emergency Printer loads, deposits, starts, discontinues, completes and wit
   assert.notEqual(withdrawn, false);
   assert.equal(withdrawn.withdrawn[Number(outputTypeID)], outputSlot.quantity_per_run);
   assert.equal(totalAt(OWNER_ID, f.ship.itemID, CARGO_FLAG, Number(outputTypeID)), outputSlot.quantity_per_run);
+});
+
+test("fitted Emergency Printer previews, produces and withdraws the chosen enhanced product", t => {
+  const previous = { clientCompatibilityProfile: config.clientCompatibilityProfile, clientBuild: config.clientBuild };
+  Object.assign(config, { clientCompatibilityProfile: "frontier", clientBuild: 3712181 });
+  t.after(() => { Object.assign(config, previous); });
+  registerCreationIndustryAbilityHandlers();
+  const service = new CreationService();
+  const blueprint = industryBlueprints.getBlueprintForFacility(PRINTER_TYPE_ID, 1515);
+  const f = optionalIndustryFixture(t, blueprint);
+  const kwargs = { blueprint_id: 1515, blueprint_hash: blueprint.content_hash };
+  const definition = invoke(service, f, f.printer, "industry_get_optional_pilot_blueprint").blueprint;
+  assert.equal(definition.blueprint_id, 1515);
+  assert.equal(definition.inputs[77801].max_storable_quantity, 1);
+  assert.notEqual(invoke(service, f, f.printer, "industry_load_blueprint", kwargs), false);
+  assert.notEqual(invoke(service, f, f.printer, "industry_deposit_input", { items: f.inputs }), false);
+  const candidates = invoke(service, f, f.printer, "industry_get_optional_inputs", kwargs).optional_inputs;
+  const [{ item_id }] = candidates.choices.find(choice => choice.type_id === 77801).items;
+  const selection = { ...kwargs, optional_input_item_id: item_id };
+  const preview = invoke(service, f, f.printer, "industry_preview_with_optional_inputs", selection);
+  assert.deepEqual(preview.optional_input.stat, { name: "Repair amount", base_value: 300, value: 324 });
+  assert.equal(invoke(service, f, f.printer, "industry_start_production", selection).state, "RUNNING");
+  assert.equal(totalAt(OWNER_ID, f.printer.itemID, industryRuntime.INDUSTRY_INPUT_FLAG, 77801), 0);
+  const active = industryRuntime.getProduction(itemStore.findItemById(f.printer.itemID));
+  assert.equal(industryRuntime.advanceProduction(f.printer.itemID, { nowMs: active.runEndAtMs }).success, true);
+  const output = invoke(service, f, f.printer, "industry_get_optional_output_items").items[0];
+  assert.equal(output.properties[114], 324);
+  const withdrawn = invoke(service, f, f.printer, "industry_withdraw_optional_output_items", {
+    items: { [output.item_id]: 1 }, inventory_id: f.ship.itemID, inventory_flag: CARGO_FLAG,
+  });
+  assert.equal(withdrawn.withdrawn[95316], 1);
+  const moved = itemStore.findItemById(output.item_id);
+  assert.equal(moved.locationID, f.ship.itemID);
+  assert.equal(moved.chemistryVariant.properties[114], 324);
 });
 
 test("Creation-host validation keeps module tabs separate and rejects remote, cargo and foreign spoofing", t => {

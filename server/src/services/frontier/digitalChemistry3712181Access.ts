@@ -3,6 +3,7 @@ const industry = require("./industryRuntime");
 const { resolveIndustryInventory, isIndustryInventoryItemAllowed } = require("./industryInventoryAccess");
 const { readConstructionState, isPortableAssemblyType, ASSEMBLY_STATUS_ONLINE } = require("./deploymentRuntime");
 const inventory = require("../inventory/itemStore");
+const reference = require("../_shared/referenceData");
 const { SMART_STORAGE_FLAG } = require("./smartStorageUnitRuntime");
 const { isSuiStorageSingletonAvailable } = require("./suiStorageSingletonState");
 const jettison = require("../ship/jettisonRuntime");
@@ -10,48 +11,102 @@ const { MAX_CARGO_CONTAINER_TRANSFER_DISTANCE_METERS } = require("../ship/cargoC
 const space = require("../../space/runtime");
 const { canEntitiesInteractLocally } = require("../../space/destiny/identity/interactionScope");
 
+export type FittedChemistryHost = number | { assemblyID: number };
+
 function deny(code: string): never {
   throw Object.assign(new Error(code), { code });
 }
 
-function resolveChemistryAccess(session, facilityID, creationID = null) {
+export function readSmartAssemblyChemistryCargoBay(assembly) {
+  if (Number(assembly?.categoryID) !== 22) return null;
+  const capacity = Number(assembly.capacity ?? inventory.getItemMetadata(assembly.typeID)?.capacity);
+  if (!Number.isFinite(capacity) || capacity <= 0) return null;
+
+  const component = reference.readStaticRows(reference.TABLE.SPACE_COMPONENTS_BY_TYPE)
+    .find(row => Number(row.typeID ?? row._key) === Number(assembly.typeID));
+  const bay = component?.cargoBay;
+  if (!component?.smartDeployable || !bay || Number(bay.hidden) === 1) return null;
+
+  const allow_take = Number(bay.allowUserTake) === 1;
+  const allow_add = Number(bay.allowUserAdd) === 1;
+  return allow_take || allow_add ? {
+    location_id: assembly.itemID,
+    flag_id: inventory.ITEM_FLAGS.CARGO_HOLD,
+    capacity,
+    allow_take,
+    allow_add,
+  } : null;
+}
+
+function resolveAssemblyHostedFacility(session, facilityID, assemblyID: number) {
+  const { resolveSmartAssemblyFittingHost, findSmartAssemblyFittedModule } = require("./smartAssemblyFittingRuntime");
+  const host = resolveSmartAssemblyFittingHost(session, assemblyID);
+  if (!host.success) return host;
+  const { item: assembly, ship } = host.data;
+  const facility = findSmartAssemblyFittedModule(assembly, facilityID);
+  if (!facility || !catalog.facilities[facility.typeID]) {
+    return { success: false, errorMsg: "FACILITY_NOT_FOUND" };
+  }
+  return { success: true, data: { facility, ship, assembly } };
+}
+
+function resolveChemistryAccess(session, facilityID, fittedHost: FittedChemistryHost = null) {
   const characterID = Number(session?.characterID || session?.charid);
-  const fitted = creationID !== null;
-  const options = fitted ? { creationHost: { creationID, moduleItemID: facilityID, characterID } } : {};
-  const valid = industry.validateFacility(session, facilityID, options, typeID => Boolean(catalog.facilities[typeID]));
+  const fitted = fittedHost !== null;
+  const options = typeof fittedHost === "number"
+    ? { creationHost: { creationID: fittedHost, moduleItemID: facilityID, characterID } } : {};
+  const valid = fittedHost && typeof fittedHost === "object"
+    ? resolveAssemblyHostedFacility(session, facilityID, fittedHost.assemblyID)
+    : industry.validateFacility(session, facilityID, options, typeID => Boolean(catalog.facilities[typeID]));
   if (!valid.success) {
-    if (valid.errorMsg === "FACILITY_OUT_OF_RANGE" || valid.errorMsg === "FACILITY_NOT_IN_CURRENT_SYSTEM") deny("DigitalChemistryFacilityError_OutOfRange");
-    if (valid.errorMsg === "ASSEMBLY_UNDER_CONSTRUCTION" || valid.errorMsg === "ASSEMBLY_ACTIVATING") deny("DigitalChemistryFacilityError_FacilityOffline");
-    if (valid.errorMsg === "FACILITY_NOT_FOUND") deny("DigitalChemistryFacilityError_NotAFacility");
+    if (["FACILITY_OUT_OF_RANGE", "FACILITY_NOT_IN_CURRENT_SYSTEM", "ASSEMBLY_OUT_OF_RANGE",
+      "ASSEMBLY_NOT_IN_CURRENT_SYSTEM"].includes(valid.errorMsg)) deny("DigitalChemistryFacilityError_OutOfRange");
+    if (["ASSEMBLY_UNDER_CONSTRUCTION", "ASSEMBLY_ACTIVATING", "FACILITY_OFFLINE"].includes(valid.errorMsg))
+      deny("DigitalChemistryFacilityError_FacilityOffline");
+    if (valid.errorMsg === "FACILITY_NOT_FOUND" || valid.errorMsg === "ASSEMBLY_NOT_FOUND") deny("DigitalChemistryFacilityError_NotAFacility");
     deny("DigitalChemistryFacilityError_AccessDenied");
   }
-  const { facility, ship } = valid.data;
+  const { facility, ship, assembly } = valid.data;
   if (Number(facility.categoryID) !== (fitted ? 7 : 22)) deny("DigitalChemistryFacilityError_NotAFacility");
-  const online = fitted
-    ? facility.moduleState?.online !== false && !require("./creationRuntime").readCreationState(ship)?.poweredOff
-    : readConstructionState(facility)?.assemblyStatus === ASSEMBLY_STATUS_ONLINE;
-  if (!online) {
+  const hostOnline = fitted && !assembly
+    ? !require("./creationRuntime").readCreationState(ship)?.poweredOff
+    : readConstructionState(assembly || facility)?.assemblyStatus === ASSEMBLY_STATUS_ONLINE;
+  if (!hostOnline || (fitted && facility.moduleState?.online === false)) {
     deny("DigitalChemistryFacilityError_FacilityOffline");
   }
   const stationID = Number(session.stationid2 || session.stationid || 0);
-  const anchorID = fitted ? ship.itemID : facility.itemID;
-  // AssemblyClientFacility measures from the pilot's ship with
-  // maxAssemblyInteractionDistance. Creation uses the cargo transfer distance.
+  const anchorID = assembly?.itemID ?? (fitted ? ship.itemID : facility.itemID);
+  const onboardCargo = assembly ? readSmartAssemblyChemistryCargoBay(assembly) : null;
+  const assemblyLaneEffect = fitted ? null : require("./smartAssemblyFittingRuntime")
+    .readSmartAssemblyChemistryLaneEffect(facility);
+  // Unfitted facilities measure from the pilot's ship. A fitted facility uses
+  // the cargo transfer distance from the hull or assembly carrying its module.
   const range = fitted ? MAX_CARGO_CONTAINER_TRANSFER_DISTANCE_METERS : 5000;
   const locations = new Set<number>(), flags = new Set<number>();
   const capacities = new Map<string, number>();
   const destinationOwners = new Map<string, number>();
   function container(locationID: number, flagID: number, rangeError: string,
     storageSource = false, refreshingStatus = false) {
+    if (onboardCargo) {
+      if (locationID !== onboardCargo.location_id || flagID !== onboardCargo.flag_id ||
+          !(storageSource ? onboardCargo.allow_take : onboardCargo.allow_add)) return null;
+      return { item: assembly, flagID, capacity: onboardCargo.capacity };
+    }
     if (fitted && stationID && locationID === stationID && flagID === inventory.ITEM_FLAGS.HANGAR) {
       return { flagID, capacity: Infinity, station: true };
     }
-    const resolved = resolveIndustryInventory(session, locationID, flagID, { ...options, refreshingStatus }, range);
+    const resolved = resolveIndustryInventory(session, locationID, flagID, { ...options, refreshingStatus },
+      range, assembly?.itemID ?? null);
     if (["FACILITY_OUT_OF_RANGE", "FACILITY_NOT_IN_CURRENT_SYSTEM", "ASSEMBLY_OUT_OF_RANGE",
       "ASSEMBLY_NOT_IN_CURRENT_SYSTEM"].includes(resolved.errorMsg)) deny(rangeError);
     if (!resolved.success || resolved.data.virtualInventory) return null;
-    if (resolved.data.smartAssemblyID && !(storageSource && !fitted && resolved.data.smartAssemblyKind === "storage_unit")) return null;
-    if (locationID !== ship.itemID && !stationID) {
+    if (resolved.data.smartAssemblyID &&
+        !(resolved.data.smartAssemblyKind === "storage_unit" && (assembly || (storageSource && !fitted)))) return null;
+    if (assembly && resolved.data.inventoryKind === "field_storage") {
+      const policy = require("./fieldStorageInventoryRuntime").getFieldStorageComponent(resolved.data.item.typeID);
+      if (!(storageSource ? policy?.allowUserTake : policy?.allowUserAdd)) return null;
+    }
+    if (!assembly && locationID !== ship.itemID && !stationID) {
       const anchor = space.getEntity(session, ship.itemID), other = space.getEntity(session, locationID);
       if (!anchor || !other || !canEntitiesInteractLocally(anchor, other)) return null;
       const distance = space.getSceneForSession(session)?.getCommandTimeEntitySurfaceDistance?.(anchor, other);
@@ -75,6 +130,9 @@ function resolveChemistryAccess(session, facilityID, creationID = null) {
   return {
     characterID, facilityID: facility.itemID, facilityTypeID: facility.typeID,
     laneCount: fitted || isPortableAssemblyType(facility.typeID) ? 1 : industry.configuredLaneCountForType(facility.typeID),
+    assemblyLaneEffect,
+    assemblyCargoOriginID: assembly?.itemID,
+    onboardCargo,
     locationID: anchorID, shipID: ship.itemID,
     get sourceLocationIDs() { return [...locations]; },
     get sourceFlagIDs() { return [...flags]; },
@@ -92,7 +150,7 @@ function resolveChemistryAccess(session, facilityID, creationID = null) {
       if (locationID == null || flagID == null || !Number.isSafeInteger(Number(locationID)) ||
           Number(locationID) <= 0 || !Number.isSafeInteger(Number(flagID)) || Number(flagID) < 0)
         deny("DigitalChemistryJobError_DestinationNotFound");
-      const target = storageDelivery
+      const target = storageDelivery || (assembly && Number(flagID) === SMART_STORAGE_FLAG)
         ? resolveStorageDestination(Number(locationID))
         : container(Number(locationID), Number(flagID), "DigitalChemistryJobError_DestinationOutOfRange");
       if (!target) deny("DigitalChemistryJobError_DestinationRefused");
@@ -111,12 +169,14 @@ function resolveChemistryAccess(session, facilityID, creationID = null) {
 
 function withChemistryJettison(session, access, deliver) {
   if (!session?._space || session.stationid || session.stationid2) deny("DigitalChemistryJobError_DestinationNotFound");
+  if (access.onboardCargo) deny("DigitalChemistryJobError_DestinationRefused");
   const created = jettison.createJetcanForSession(session);
   if (!created.success) deny("DigitalChemistryJobError_DestinationNotFound");
   const canID = created.data.containerID;
   try {
     const capacity = Number(inventory.findItemById(canID)?.capacity);
     if (!(capacity > 0)) deny("DigitalChemistryJobError_DestinationRefused");
+    if (access.assemblyCargoOriginID) access.validateDestination(canID, 0);
     deliver(canID, 0, { ...access,
       validateDestination: (locationID, flagID) => {
         if (locationID !== canID || flagID !== 0) deny("DigitalChemistryJobError_DestinationRefused");
@@ -131,4 +191,4 @@ function withChemistryJettison(session, access, deliver) {
   }
 }
 
-module.exports = { resolveChemistryAccess, withChemistryJettison };
+export { resolveChemistryAccess, withChemistryJettison };

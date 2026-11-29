@@ -568,6 +568,25 @@ function clearTarget(scene: any, turretEntity: any, state: SmartTurretRuntimeSta
   state.lockStartedAtMs = 0;
 }
 
+function quiesceSmartTurretForRelocation(scene: any, entity: any): void {
+  if (!getComponentsByTypeID().get(toInt(entity?.typeID, 0))?.smartTurret ||
+      !entity.smartTurretRuntimeState) return;
+  const state = getState(entity);
+  clearTarget(scene, entity, state, Date.now());
+  state.pendingFingerprint = null;
+  entity.smartTurretRuntimeState = {
+    ...state,
+    priorityFingerprint: null,
+    priorityEntries: [],
+    priorityResolvedAtMs: 0,
+    priorityRequestedAtMs: 0,
+  };
+  delete entity.activeSmartTurretWeaponTypeID;
+  delete entity.smartTurretEngagementRange;
+  delete entity.smartTurretOptimalRange;
+  delete entity.smartTurretFalloffRange;
+}
+
 function normalizePriorityEntries(
   entries: SuiTurretPriorityEntry[],
   candidates: SuiTurretTargetCandidate[],
@@ -867,6 +886,7 @@ function isOnlineSmartTurret(entity: any, componentOverride: any = null): boolea
     entity &&
     entity.kind === "deployable" &&
     component?.smartTurret &&
+    entity.assemblyRelocationSuspended !== true &&
     toInt(entity.assembly_status, 0) === deploymentRuntime.ASSEMBLY_STATUS_ONLINE &&
     (!Array.isArray(entity.component_activate) || entity.component_activate[0] === true),
   );
@@ -878,6 +898,14 @@ function tickTurret(
   nowMs: number,
   options: Record<string, any> = {},
 ): boolean {
+  if (turretEntity.assemblyRelocationSuspended === true) {
+    const state = turretEntity.smartTurretRuntimeState;
+    if (state && (state.selectedTargetID !== null || state.priorityFingerprint !== null ||
+        state.pendingFingerprint !== null)) {
+      quiesceSmartTurretForRelocation(scene, turretEntity);
+    }
+    return false;
+  }
   const state = getState(turretEntity);
   if (!isOnlineSmartTurret(turretEntity, options.component)) {
     clearTarget(scene, turretEntity, state, nowMs);
@@ -1012,6 +1040,7 @@ function clearCaches(): void {
 
 module.exports = {
   noteIncomingAggression,
+  quiesceSmartTurretForRelocation,
   tickScene,
   _testing: {
     SMART_TURRET_AGGRESSION_TTL_MS,

@@ -1,5 +1,6 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
+const { isAssemblyRelocationSuspended } = require("./smartAssemblyRelocationState");
 const path = require("path");
 const { currentFileTime, } = require(path.join(__dirname, "../_shared/serviceHelpers"));
 const { TABLE, readStaticRows, } = require(path.join(__dirname, "../_shared/referenceData"));
@@ -289,7 +290,7 @@ function validateBerthingRequest(session, hostAssemblyID, dependencies = {}) {
     const constructionState = readConstructionState(hostItem);
     if ((constructionState &&
         constructionState.assemblyStatus === deploymentRuntime.ASSEMBLY_STATUS_UNDER_CONSTRUCTION) ||
-        deploymentRuntime.isAssemblyActivationPending(hostItem)) {
+        deploymentRuntime.isAssemblyActivationPending(hostItem) || isAssemblyRelocationSuspended(hostItem)) {
         return { success: false, errorMsg: "BERTHING_HOST_NOT_OPERATIONAL" };
     }
     if (toInt(hostItem.locationID, 0) !== solarSystemID ||

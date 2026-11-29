@@ -37,6 +37,7 @@ const CHARACTERS_TABLE = "characters";
 const ITEMS_TABLE = "items";
 const SHIP_CATEGORY_ID = 6;
 const BLUEPRINT_CATEGORY_ID = 9;
+const DEPLOYABLE_CATEGORY_ID = 22;
 const DEFAULT_SHIP_TYPE_ID = 606;
 const CAPSULE_TYPE_ID = 670;
 const CAPSULE_TYPE_ID_GOLDEN = 33328;
@@ -82,11 +83,43 @@ const ITEM_FLAGS = {
     SPECIALIZED_ICE_HOLD: 181,
     SPECIALIZED_ASTEROID_HOLD: 182,
     MOBILE_DEPOT_HOLD: 183,
+    CREATION_FITTING: 183,
     COLONY_RESOURCES_HOLD: 185,
     INFRASTRUCTURE_HOLD: 185,
     CAPSULEER_DELIVERIES: 187,
     EXPEDITION_HOLD: 188,
 };
+const ASSEMBLY_FITTING_RESERVED = "ASSEMBLY_FITTING_RESERVED";
+function isAssemblyFittingLocation(items, locationID, flagID) {
+    if (Number(flagID) !== ITEM_FLAGS.CREATION_FITTING)
+        return false;
+    const parent = items[String(locationID)];
+    if (!parent || Number(parent.categoryID ?? getItemMetadata(parent.typeID).categoryID) !== DEPLOYABLE_CATEGORY_ID) {
+        return false;
+    }
+    // Ship depots also have construction records and Mobile Depots use flag 183
+    // for cargo. Reserve the flag only for Smart Assembly inventory.
+    const { readConstructionState } = require("../frontier/deploymentRuntime");
+    const construction = readConstructionState(parent);
+    if (construction?.constructionKind === "creation-ship")
+        return false;
+    if (construction?.assemblyTypeID > 0)
+        return true;
+    const { TABLE, readStaticRows } = require("../_shared/referenceData");
+    return readStaticRows(TABLE.SPACE_COMPONENTS_BY_TYPE).some(row => Number(row.typeID ?? row._key) === Number(parent.typeID) && Boolean(row.smartDeployable));
+}
+function isAssemblyFittedItem(items, item) {
+    return isAssemblyFittingLocation(items, item?.locationID, item?.flagID);
+}
+function hasAssemblyFittingChildren(items, rootItemID) {
+    return isAssemblyFittingLocation(items, rootItemID, ITEM_FLAGS.CREATION_FITTING) &&
+        Object.values(items).some(item => Number(item?.locationID) === rootItemID &&
+            Number(item?.flagID) === ITEM_FLAGS.CREATION_FITTING);
+}
+function isAssemblyInventoryReserved(item) {
+    const items = readItems();
+    return isAssemblyFittedItem(items, item) || hasAssemblyFittingChildren(items, Number(item?.itemID));
+}
 const STRUCTURE_DEED_GROUP_ID = 4086;
 const FIGHTER_TUBE_FLAGS = Object.freeze([
     ITEM_FLAGS.FIGHTER_TUBE_0,
@@ -495,14 +528,14 @@ function applyItemIndexDelta(indexes, data, delta) {
 // Build a fresh index + filing map from the current items. Pure: returns new
 // structures and never touches the live cache (so the self-check can rebuild a
 // parallel copy to compare against).
-function buildItemIndexes() {
+function buildItemIndexes(items = readItems()) {
     const indexes = {
         byID: new Map(),
         byLocation: new Map(),
         byOwner: new Map(),
     };
     const keys = new Map();
-    for (const rawItem of Object.values(readItems())) {
+    for (const rawItem of Object.values(items)) {
         const item = normalizeInventoryItem(rawItem);
         if (!item) {
             continue;
@@ -522,9 +555,9 @@ function buildItemIndexes() {
 function formatElapsedMs(ms) {
     return Number(ms).toFixed(ms >= 10 ? 1 : 3);
 }
-function rebuildItemIndexes(reason = "unknown") {
+function rebuildItemIndexes(reason = "unknown", items) {
     const startedAtMs = performance.now();
-    const built = buildItemIndexes();
+    const built = buildItemIndexes(items);
     itemIndexFullRebuildCount += 1;
     const elapsedMs = performance.now() - startedAtMs;
     if (elapsedMs >= ITEM_INDEX_REBUILD_WARN_MS) {
@@ -544,12 +577,16 @@ function snapshotItemIndexes(indexes) {
         byOwner: bucketEntries(indexes.byOwner),
     };
 }
-function ensureItemIndexes() {
-    ensureMigrated();
+function ensureItemIndexes({ readOnly = false } = {}) {
+    // Migration previews can read indexed locations without repairing legacy stacks.
+    if (!readOnly) {
+        ensureMigrated();
+    }
     if (!itemIndexesDirty && itemIndexesCache) {
         return itemIndexesCache;
     }
-    const built = rebuildItemIndexes("ensure");
+    const rollbackSnapshot = readOnly ? pendingLogisticsPersistenceRollback?.snapshot : undefined;
+    const built = rebuildItemIndexes("ensure", rollbackSnapshot);
     itemIndexesCache = built.indexes;
     itemIndexKeys = built.keys;
     itemIndexesDirty = false;
@@ -1712,12 +1749,12 @@ function findCharacterShipItem(charId, shipId) {
     return (listCharacterShipItems(charId).find((entry) => entry.itemID === numericShipId) ||
         null);
 }
-function findShipItemById(shipId) {
+function findShipItemById(shipId, options = {}) {
     const numericShipId = toNumber(shipId, 0);
     if (numericShipId <= 0) {
         return null;
     }
-    const entry = ensureItemIndexes().byID.get(numericShipId) || null;
+    const entry = ensureItemIndexes(options).byID.get(numericShipId) || null;
     return entry && entry.categoryID === SHIP_CATEGORY_ID ? cloneValue(entry) : null;
 }
 function findItemById(itemId) {
@@ -2216,6 +2253,9 @@ function grantItemsToCharacterLocation(charId, locationId, flagId, grantEntries 
     }
     const numericLocationId = toNumber(locationId, 0);
     const numericFlagId = toNumber(flagId, ITEM_FLAGS.HANGAR);
+    if (isAssemblyFittingLocation(items, numericLocationId, numericFlagId)) {
+        return { success: false, errorMsg: ASSEMBLY_FITTING_RESERVED };
+    }
     const changes = [];
     const createdItems = [];
     const grantedEntries = [];
@@ -2817,7 +2857,7 @@ function createShipItemForCharacter(charId, stationId, shipType) {
         changes: createResult.data.changes,
     };
 }
-function updateInventoryItem(itemId, updater) {
+function updateInventoryItem(itemId, updater, options = {}) {
     ensureMigrated();
     const numericItemId = toNumber(itemId, 0);
     if (numericItemId <= 0) {
@@ -2826,7 +2866,7 @@ function updateInventoryItem(itemId, updater) {
             errorMsg: "ITEM_NOT_FOUND",
         };
     }
-    const items = readItems();
+    const items = options.durable === true ? { ...readItems() } : readItems();
     const currentItem = normalizeInventoryItem(items[String(numericItemId)]);
     if (!currentItem) {
         return {
@@ -2842,8 +2882,18 @@ function updateInventoryItem(itemId, updater) {
             errorMsg: "INVALID_ITEM_STATE",
         };
     }
+    if (["itemID", "ownerID", "locationID", "flagID", "typeID", "quantity", "stacksize", "singleton"]
+        .some(field => currentItem[field] !== normalizedItem[field]) &&
+        (isAssemblyFittedItem(items, currentItem) || isAssemblyFittedItem(items, normalizedItem))) {
+        return { success: false, errorMsg: ASSEMBLY_FITTING_RESERVED };
+    }
     items[String(numericItemId)] = normalizedItem;
-    if (!writeItems(items, { indexDelta: { upsertedIDs: [numericItemId] } })) {
+    if (options.durable === true) {
+        const commit = commitStagedInventoryRows(items, [{ item: normalizedItem }]);
+        if (!commit.success)
+            return commit;
+    }
+    else if (!writeItems(items, { indexDelta: { upsertedIDs: [numericItemId] } })) {
         return {
             success: false,
             errorMsg: "WRITE_ERROR",
@@ -2895,6 +2945,14 @@ function removeInventoryItem(itemId, options = {}) {
         orderedRemovalIDs.push(normalizedCurrentID);
     };
     collect(numericItemId);
+    if (orderedRemovalIDs.some(id => {
+        const item = items[String(id)];
+        return isAssemblyFittedItem(items, item) && !(options.destroyAssemblyContents === true &&
+            id !== numericItemId && Number(item.locationID) === numericItemId);
+    }) ||
+        (!removeContents && hasAssemblyFittingChildren(items, numericItemId))) {
+        return { success: false, errorMsg: ASSEMBLY_FITTING_RESERVED };
+    }
     const changes = [];
     const removedItems = [];
     const removedIDs = [];
@@ -2956,6 +3014,9 @@ function commitContainerizedInventoryRemoval(request) {
     const rootItem = normalizeInventoryItem(items[String(rootItemID)]);
     if (!rootItem) {
         return { success: false, errorMsg: "ITEM_NOT_FOUND" };
+    }
+    if (isAssemblyFittedItem(items, rootItem)) {
+        return { success: false, errorMsg: ASSEMBLY_FITTING_RESERVED };
     }
     if (request.expectedCustomInfo !== undefined &&
         JSON.stringify(rootItem.customInfo) !== JSON.stringify(request.expectedCustomInfo)) {
@@ -3056,7 +3117,7 @@ function commitContainerizedInventoryRemoval(request) {
         const spec = normalizedSpecs[index];
         const container = containers[index];
         for (const move of spec.moves) {
-            const stageResult = stageItemMoveToLocation(items, characters, move.itemID, container.itemID, 0, move.quantity);
+            const stageResult = stageItemMoveToLocation(items, characters, move.itemID, container.itemID, 0, move.quantity, {}, rootItemID);
             if (!stageResult.success) {
                 return stageResult;
             }
@@ -3178,7 +3239,11 @@ function commitInventoryProduction(request) {
         request.outputFlag < 0 || request.inputFlag === request.outputFlag) {
         return { success: false, errorMsg: "INVALID_PRODUCTION_STATE" };
     }
-    const grants = outputs.map(output => ({ itemType: output.typeID, quantity: output.quantity }));
+    if ([request.inputFlag, request.outputFlag].some(flagID => isAssemblyFittingLocation(items, facility.itemID, flagID))) {
+        return { success: false, errorMsg: ASSEMBLY_FITTING_RESERVED };
+    }
+    const grants = outputs.map(output => ({ itemType: output.typeID, quantity: output.quantity,
+        ...(output.chemistryVariant ? { singleton: 1, chemistryVariant: output.chemistryVariant } : {}) }));
     const invalidGrant = validateGrantEntries(grants);
     if (invalidGrant)
         return invalidGrant;
@@ -3206,6 +3271,14 @@ function commitInventoryProduction(request) {
     }
     const stackIndex = buildStackIndex(items);
     for (const grant of grants) {
+        if (grant.singleton) {
+            const item = buildInventoryItem({ itemID: nextItemID(facility.ownerID, items), typeID: grant.itemType,
+                ownerID: facility.ownerID, locationID: facility.itemID, flagID: request.outputFlag,
+                quantity: 1, stacksize: 1, singleton: 1, chemistryVariant: grant.chemistryVariant });
+            items[String(item.itemID)] = item;
+            changes.push({ created: true, item: cloneValue(item), previousState: { locationID: 0, flagID: 0 } });
+            continue;
+        }
         applyStackableGrant({ ownerID: facility.ownerID, locationID: facility.itemID,
             flagID: request.outputFlag, metadata: resolveItemTypeReference(grant.itemType),
             quantity: grant.quantity, options: { singleton: 0 }, items, stackIndex, changes,
@@ -3246,6 +3319,9 @@ function consumeInventoryItemQuantity(itemId, quantity = 1, options = {}) {
             success: false,
             errorMsg: "FREE_STATION_FUEL_SUPPLY_RESERVED",
         };
+    }
+    if (isAssemblyFittedItem(items, currentItem)) {
+        return { success: false, errorMsg: ASSEMBLY_FITTING_RESERVED };
     }
     const availableQuantity = currentItem.singleton === 1
         ? 1
@@ -3377,6 +3453,9 @@ function stageMergeItemStacks(items, sourceItemId, destinationItemId, quantity =
             errorMsg: "STACK_REQUIRED",
         };
     }
+    if (isAssemblyFittedItem(items, sourceItem) || isAssemblyFittedItem(items, destinationItem)) {
+        return { success: false, errorMsg: ASSEMBLY_FITTING_RESERVED };
+    }
     if (toNumber(sourceItem.typeID, 0) !== toNumber(destinationItem.typeID, 0) ||
         toNumber(sourceItem.ownerID, 0) !== toNumber(destinationItem.ownerID, 0)) {
         return {
@@ -3504,7 +3583,7 @@ function buildMovedItemState(currentItem, destinationLocationID, destinationFlag
     }
     return nextState;
 }
-function stageItemMoveToLocation(items, characters, itemId, destinationLocationId, destinationFlagId, quantity = null, options = {}) {
+function stageItemMoveToLocation(items, characters, itemId, destinationLocationId, destinationFlagId, quantity = null, options = {}, assemblyFittingMutationHostID = 0) {
     const numericItemId = toNumber(itemId, 0);
     const destinationLocationID = toNumber(destinationLocationId, 0);
     const destinationFlagID = toNumber(destinationFlagId, ITEM_FLAGS.HANGAR);
@@ -3528,6 +3607,11 @@ function stageItemMoveToLocation(items, characters, itemId, destinationLocationI
         };
     }
     const moveOptions = options && typeof options === "object" ? options : {};
+    if ((Number(currentItem.locationID) !== assemblyFittingMutationHostID && isAssemblyFittedItem(items, currentItem)) ||
+        (destinationLocationID !== assemblyFittingMutationHostID &&
+            isAssemblyFittingLocation(items, destinationLocationID, destinationFlagID))) {
+        return { success: false, errorMsg: ASSEMBLY_FITTING_RESERVED };
+    }
     // A crafted batch is one inventory singleton with its count and properties
     // in chemistryVariant. Fitting takes one physical module out of that batch.
     const fittingVariant = moveOptions.treatDestinationAsFitting === true &&
@@ -3869,6 +3953,9 @@ function consumeInventoryItems(consumptionRequests, options = {}) {
         if (!source || isFreeStationFuelSupplyItem(source)) {
             return { success: false, errorMsg: "SOURCE_ITEM_NOT_FOUND" };
         }
+        if (isAssemblyFittedItem(items, source)) {
+            return { success: false, errorMsg: ASSEMBLY_FITTING_RESERVED };
+        }
         const expected = request && request.expected || {};
         for (const [field, actual] of [
             ["ownerID", source.ownerID],
@@ -3953,6 +4040,9 @@ function consumeInventoryItemsAndUpdateItem(consumptionRequests, itemId, updater
         const source = normalizeInventoryItem(items[String(sourceItemID)]);
         if (!source || isFreeStationFuelSupplyItem(source)) {
             return { success: false, errorMsg: "SOURCE_ITEM_NOT_FOUND" };
+        }
+        if (isAssemblyFittedItem(items, source)) {
+            return { success: false, errorMsg: ASSEMBLY_FITTING_RESERVED };
         }
         const expected = request && request.expected || {};
         for (const [field, actual] of [
@@ -4167,6 +4257,9 @@ function grantStackableItemsToCharacterLocationAndUpdateItem(charId, locationId,
         return { success: false, errorMsg: "CHARACTER_NOT_FOUND" };
     const previousItems = readItems();
     const items = cloneValue(previousItems);
+    if (isAssemblyFittingLocation(items, destinationLocationID, destinationFlagID)) {
+        return { success: false, errorMsg: ASSEMBLY_FITTING_RESERVED };
+    }
     const target = normalizeInventoryItem(items[String(targetItemID)]);
     if (!target)
         return { success: false, errorMsg: "ITEM_NOT_FOUND" };
@@ -4257,11 +4350,14 @@ function applyInventoryTransactionWithAtomicRows(request, additionalRows = []) {
     const validDestination = (locationID, flagID) => {
         if (!Number.isSafeInteger(locationID) || locationID <= 0 || !Number.isSafeInteger(flagID) || flagID < 0)
             return false;
+        if (isAssemblyFittingLocation(items, locationID, flagID))
+            return false;
         const location = items[String(locationID)];
         return location ? (Number(location.ownerID) === ownerID || (accessible.has(locationID) && (request.destinationOwnerIDs || []).map(Number).includes(Number(location.ownerID)))) : accessible.has(locationID);
     };
     const authorizedSource = source => source && sourceOwners.has(Number(source.ownerID)) &&
-        sourceLocations.has(Number(source.locationID)) && sourceFlags.has(Number(source.flagID)) && !isFreeStationFuelSupplyItem(source);
+        sourceLocations.has(Number(source.locationID)) && sourceFlags.has(Number(source.flagID)) &&
+        !isFreeStationFuelSupplyItem(source) && !isAssemblyFittedItem(items, source);
     for (const entry of consumptions) {
         const itemID = Number(entry.itemID), quantity = Number(entry.quantity);
         if (!Number.isSafeInteger(itemID) || itemID <= 0 || touched.has(itemID) || !Number.isFinite(quantity) || quantity <= 0)
@@ -4305,7 +4401,9 @@ function applyInventoryTransactionWithAtomicRows(request, additionalRows = []) {
         }
         else {
             const next = variantDebit
-                ? buildInventoryItem({ ...source, singleton: 1, chemistryVariant: { quantity: remainder, properties: variantDebit.properties } })
+                ? buildInventoryItem({ ...source, singleton: 1, chemistryVariant: {
+                        ...source.chemistryVariant, quantity: remainder, properties: variantDebit.properties,
+                    } })
                 : buildInventoryItem({ ...source, quantity: remainder, stacksize: remainder });
             items[String(itemID)] = next;
             changes.push({ removed: false, previousData: cloneValue(source), previousState: captureItemState(source), item: cloneValue(next) });
@@ -4583,7 +4681,7 @@ function moveItemsToLocationsAndUpdateItem(moveRequests, itemId, updater, option
                 (!Number.isSafeInteger(quantity) || quantity <= 0))) {
             return { success: false, errorMsg: "INVALID_MOVE_REQUEST" };
         }
-        const stageResult = stageItemMoveToLocation(items, characters, requestItemID, destinationLocationID, destinationFlagID, quantity, request && request.options);
+        const stageResult = stageItemMoveToLocation(items, characters, requestItemID, destinationLocationID, destinationFlagID, quantity, request && request.options, request?.options?.allowAssemblyFittingMutation === true ? numericItemID : 0);
         if (!stageResult.success) {
             return stageResult;
         }
@@ -5019,6 +5117,10 @@ function transferAssemblyItemType(request = {}) {
         Number(destinationEndpoint.ownerID) !== operation.destinationOwnerID) {
         return { success: false, errorMsg: "LOGISTICS_ENDPOINT_MISMATCH" };
     }
+    if (isAssemblyFittingLocation(previousItems, operation.sourceLocationID, operation.sourceFlagID) ||
+        isAssemblyFittingLocation(previousItems, operation.destinationLocationID, operation.destinationFlagID)) {
+        return { success: false, errorMsg: ASSEMBLY_FITTING_RESERVED };
+    }
     const hasCapacity = request.destinationCapacity !== undefined;
     const capacity = Number(request.destinationCapacity);
     const hasMaxTypeQuantity = request.maxTypeQuantity !== undefined;
@@ -5187,6 +5289,9 @@ function transferItemToOwnerLocation(itemId, destinationOwnerId, destinationLoca
             success: false,
             errorMsg: "FREE_STATION_FUEL_SUPPLY_RESERVED",
         };
+    }
+    if (isAssemblyFittedItem(items, currentItem) || isAssemblyFittingLocation(items, destinationLocationID, destinationFlagID)) {
+        return { success: false, errorMsg: ASSEMBLY_FITTING_RESERVED };
     }
     const operationKey = String(options.operationKey || "").trim().toLowerCase();
     const operationFingerprint = String(options.operationFingerprint || "").trim().toLowerCase();
@@ -5470,6 +5575,9 @@ function setShipPackagingState(shipId, packaged) {
     return result;
 }
 function setItemPackagingState(itemId, packaged) {
+    if (packaged && findItemById(itemId)?.chemistryVariant?.optionalProduction === true) {
+        return { success: false, errorMsg: "OPTIONAL_PRODUCTION_ITEM_CANNOT_BE_REPACKAGED" };
+    }
     return updateInventoryItem(itemId, (currentItem) => ({
         ...currentItem,
         singleton: packaged ? 0 : 1,
@@ -5674,11 +5782,11 @@ function ensureCapsuleForCharacter(charId, stationId) {
         name: targetCapsuleType.name,
     });
 }
-function listContainerItems(ownerId, locationId, flagId = null) {
+function listContainerItems(ownerId, locationId, flagId = null, options = {}) {
     const numericLocationId = toNumber(locationId, 0);
     const numericOwnerId = ownerId === null || ownerId === undefined ? null : toNumber(ownerId, 0);
     const numericFlagId = flagId === null || flagId === undefined ? null : toNumber(flagId, 0);
-    return (ensureItemIndexes().byLocation.get(numericLocationId) || [])
+    return (ensureItemIndexes(options).byLocation.get(numericLocationId) || [])
         .filter((entry) => entry &&
         entry.locationID === numericLocationId &&
         (numericOwnerId === null || entry.ownerID === numericOwnerId) &&
@@ -5853,6 +5961,7 @@ module.exports = {
     findShipItemById,
     findCharacterShipByType,
     isFreeStationFuelSupplyItem,
+    isAssemblyInventoryReserved,
     isCapsuleTypeID,
     ensureCharacterActiveShipItem,
     ensureFreeStationFuelSupply,

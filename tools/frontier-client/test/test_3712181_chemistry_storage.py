@@ -267,6 +267,19 @@ class ChemistryStorageTests(unittest.TestCase):
         self.assertEqual(self.page._construct_cargo(), "native panel")
         self.candidates.assert_not_called()
 
+    def test_assembly_fitted_picker_uses_its_own_authorized_storage_reader(self):
+        self.controller._facility = SimpleNamespace()
+        reader = mock.Mock(return_value=self.rpc.return_value)
+        candidates = mock.Mock(return_value=[SimpleNamespace(itemID=80, typeID=8000, ownerID=100, name="Storage")])
+        self.controller._evejs_fitted_chemistry_storage_reader = reader
+        self.controller._evejs_fitted_chemistry_storage_candidates = candidates
+        storage = self.locations().locations[1]
+        self.assertEqual(storage.invController.GetItems()[0].itemID, 700)
+        candidates.assert_called_once_with(())
+        reader.assert_called_once_with(80)
+        self.candidates.assert_not_called()
+        self.rpc.assert_not_called()
+
 
 @unittest.skipUnless(sys.version_info[:2] == (3, 12) and RETAIL.is_file(),
                      "Requires CPython 3.12 and the retail 3712181 archive")

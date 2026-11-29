@@ -232,3 +232,26 @@ placement controls. The server reads the editor's nested XYZ position and
 rotation, resolves hardpoints from the target part catalog, and stores the
 orientation with the preset. Use the existing Windows stage patch command to
 upgrade a stopped 3712181 client. [Windows staging](FRONTIER_BUILD_3712181_PORT_PLAN.md#verification-and-rollout)
+
+### Mini Printer fittings
+
+Open your Mini Printer's Smart Assembly panel within interaction range and choose
+**Fit Modules**. With the completed assembly offline, pick an Emergency Printer
+from your ship cargo, set its local position and rotation, and apply the draft.
+Move or remove a fitted module through the same draft. A **Refresh** reloads the
+committed fitting if another session has saved a newer revision.
+
+Save a committed assembly fitting under **Presets**. A preview shows the changes
+and checks that the required modules are available. Apply the preview while the
+assembly is offline. A Mini Printer preset can be used on another Mini Printer
+you own.
+
+A powered Emergency Printer enables **Open fitted recipes** and runs its own
+Digital Chemistry jobs while the assembly is online. It also enables one
+additional job lane on the Mini Printer, up to the existing lane limit.
+Fitted recipes use the assembly's own cargo bay when it has one. The stock Mini
+Printer uses authorized ship cargo and other nearby inventories within transfer
+range of the assembly.
+Reopen the assembly window if the lane selector was opened before the power
+change. A paid job must finish and its output must be collected before removing
+the module that provides its lane.

@@ -1,5 +1,7 @@
 "use strict";
 
+const { isAssemblyRelocationSuspended } = require("./smartAssemblyRelocationState");
+
 const path = require("path");
 
 const BaseService = require(path.join(__dirname, "../baseService"));
@@ -296,7 +298,7 @@ function listEligibleCloneAssemblies(
       if (
         !state ||
         Number(state.assemblyStatus) !== deploymentRuntime.ASSEMBLY_STATUS_ONLINE ||
-        isActivationPending(item)
+        isActivationPending(item) || isAssemblyRelocationSuspended(item)
       ) {
         return null;
       }

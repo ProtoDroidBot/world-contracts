@@ -285,9 +285,20 @@ export function createSuiAssemblyActionQueueBridge(options: {
     return `${normalizeSuiAddress(context.accessDeployment.actionPackageId)}::${binding.module}::${fn}`;
   }
 
-  async function execute(context: any, label: string, transaction: Transaction) {
+  function assertOperationalEndpoints(context: any, sourceID: string, targetID: string) {
+    const active = new Set(options.getSnapshot().assemblies.map(value =>
+      normalizeSuiAddress(context.chain.deriveId(value.itemId))));
+    if (!active.has(sourceID) || !active.has(targetID)) {
+      throw Object.assign(new Error("Action assemblies must be deployed and anchored"), {
+        code: "ASSEMBLY_RELOCATION_NOT_ANCHORED",
+      });
+    }
+  }
+
+  async function execute(context: any, label: string, transaction: Transaction, assertEndpoints?: () => void) {
     await context.assertCurrent();
-    const result = await context.executor.execute(label, transaction);
+    assertEndpoints?.();
+    const result = await context.executor.execute(label, transaction, undefined, assertEndpoints);
     await context.assertCurrent();
     return { digest: result.digest };
   }
@@ -369,6 +380,7 @@ export function createSuiAssemblyActionQueueBridge(options: {
         }
         const sourceAssemblyObjectID = localObject(context, request.sourceAssemblyID);
         const targetAssemblyObjectID = localObject(context, request.targetAssemblyID);
+        const assertEndpoints = () => assertOperationalEndpoints(context, sourceAssemblyObjectID, targetAssemblyObjectID);
         const binding = actionBinding(context);
         const queueID = queueObjectID(
           context.accessDeployment.actionRegistryId,
@@ -395,6 +407,7 @@ export function createSuiAssemblyActionQueueBridge(options: {
               code: "ASSEMBLY_ACTION_MISMATCH",
             });
           }
+          assertEndpoints();
           return { digest: null, actionID, actionObjectID: expectedObjectID, replayed: true };
         } catch (error: any) {
           if (error?.code !== "ASSEMBLY_ACTION_NOT_FOUND") throw error;
@@ -417,7 +430,7 @@ export function createSuiAssemblyActionQueueBridge(options: {
             transaction.object(SUI_CLOCK_OBJECT_ID),
           ],
         });
-        const receipt = await execute(context, `queue assembly action ${actionID}`, transaction);
+        const receipt = await execute(context, `queue assembly action ${actionID}`, transaction, assertEndpoints);
         return {
           ...receipt,
           actionID,
@@ -433,6 +446,8 @@ export function createSuiAssemblyActionQueueBridge(options: {
 
     claimServerAction(actionID: string, claimTtlMs = DEFAULT_CLAIM_TTL_MS) {
       return withContext(async context => {
+        const action = await read(context, actionID);
+        const assertEndpoints = () => assertOperationalEndpoints(context, action.sourceAssemblyObjectID, action.targetAssemblyObjectID);
         const transaction = new Transaction();
         transaction.moveCall({
           target: target(context, "claim_server_action"),
@@ -443,7 +458,7 @@ export function createSuiAssemblyActionQueueBridge(options: {
             transaction.object(SUI_CLOCK_OBJECT_ID),
           ],
         });
-        return execute(context, `claim assembly action ${actionID}`, transaction);
+        return execute(context, `claim assembly action ${actionID}`, transaction, assertEndpoints);
       });
     },
 
@@ -464,6 +479,10 @@ export function createSuiAssemblyActionQueueBridge(options: {
 
     completeServerAction(actionID: string, succeeded: boolean, outcome: any) {
       return withContext(async context => {
+        const action = succeeded ? await read(context, actionID) : null;
+        const assertEndpoints = action
+          ? () => assertOperationalEndpoints(context, action.sourceAssemblyObjectID, action.targetAssemblyObjectID)
+          : undefined;
         const rawOutcome = bytes(outcome ?? null, "Assembly action outcome");
         const transaction = new Transaction();
         transaction.moveCall({
@@ -476,7 +495,7 @@ export function createSuiAssemblyActionQueueBridge(options: {
             transaction.object(SUI_CLOCK_OBJECT_ID),
           ],
         });
-        return execute(context, `complete assembly action ${actionID}`, transaction);
+        return execute(context, `complete assembly action ${actionID}`, transaction, assertEndpoints);
       });
     },
   };

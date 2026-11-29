@@ -5,6 +5,7 @@ const database = require(path.join(__dirname, "../../gameStore"));
 
 const CREATION_PRESETS_TABLE = "creationPresets";
 const CREATION_PRESET_SCHEMA_VERSION = 2;
+const SMART_ASSEMBLY_PRESET_SCOPE = "smartAssembly";
 const MAX_CREATION_PRESETS_PER_OWNER = 100;
 const MAX_CREATION_PRESET_NAME_LENGTH = 50;
 const MAX_CREATION_PRESET_DESCRIPTION_LENGTH = 500;
@@ -72,7 +73,8 @@ function normalizePresetRecord(record, ownerID = null) {
   const composition = record.composition && typeof record.composition === "object"
     ? cloneValue(record.composition)
     : null;
-  if (!normalizedOwnerID || !presetID || !name || !creationTypeID || !composition) {
+  if (!normalizedOwnerID || !presetID || !name || !creationTypeID || !composition ||
+    (record.scope != null && record.scope !== SMART_ASSEMBLY_PRESET_SCOPE)) {
     return null;
   }
   return {
@@ -92,6 +94,7 @@ function normalizePresetRecord(record, ownerID = null) {
     sdeFingerprint: String(record.sdeFingerprint || ""),
     compositionHash: String(record.compositionHash || ""),
     composition,
+    ...(record.scope != null ? { scope: record.scope } : {}),
   };
 }
 
@@ -113,24 +116,33 @@ function ownerRecord(root, ownerID, create = false) {
 }
 
 function writeOwner(ownerID, record) {
+  const ownerPath = `/owners/${toPositiveInt(ownerID, 0)}`;
+  const previous = database.read(CREATION_PRESETS_TABLE, ownerPath);
   const result = database.write(
     CREATION_PRESETS_TABLE,
-    `/owners/${toPositiveInt(ownerID, 0)}`,
+    ownerPath,
     record,
   );
   if (!result.success) {
     return result;
   }
   const flush = database.flushTablesSync([CREATION_PRESETS_TABLE]);
-  return flush && flush.success === true
-    ? { success: true as const }
-    : { success: false as const, errorMsg: "PERSISTENCE_FLUSH_ERROR" };
+  if (flush && flush.success === true) return { success: true as const };
+  if (previous.success) database.write(CREATION_PRESETS_TABLE, ownerPath, previous.data);
+  else database.remove(CREATION_PRESETS_TABLE, ownerPath);
+  return { success: false as const, errorMsg: "PERSISTENCE_FLUSH_ERROR" };
 }
 
-function listCreationPresets(ownerID) {
+function matchesPresetScope(record, options: Record<string, any> = {}) {
+  return record && (record.scope ?? null) === (options.scope ?? null) &&
+    (options.creationTypeID == null || toPositiveInt(record.creationTypeID) === options.creationTypeID);
+}
+
+function listCreationPresets(ownerID, options: Record<string, any> = {}) {
   const root = readRoot();
   const owner = ownerRecord(root, ownerID, false);
   return Object.values<any>(owner && owner.presets || {})
+    .filter(record => matchesPresetScope(record, options))
     .map((record) => normalizePresetRecord(record, ownerID))
     .filter(Boolean)
     .sort((left, right) => (
@@ -140,13 +152,11 @@ function listCreationPresets(ownerID) {
     ));
 }
 
-function getCreationPreset(ownerID, presetID) {
+function getCreationPreset(ownerID, presetID, options: Record<string, any> = {}) {
   const root = readRoot();
   const owner = ownerRecord(root, ownerID, false);
-  return normalizePresetRecord(
-    owner && owner.presets && owner.presets[String(presetID || "")],
-    ownerID,
-  );
+  const record = owner?.presets[String(presetID || "")];
+  return matchesPresetScope(record, options) ? normalizePresetRecord(record, ownerID) : null;
 }
 
 function createCreationPreset(ownerID, input, options: Record<string, any> = {}) {
@@ -157,7 +167,8 @@ function createCreationPreset(ownerID, input, options: Record<string, any> = {})
   }
   const root = readRoot();
   const owner = ownerRecord(root, numericOwnerID, true);
-  if (Object.keys(owner.presets).length >= MAX_CREATION_PRESETS_PER_OWNER) {
+  if (Object.values(owner.presets).filter(record => matchesPresetScope(record, { scope: input.scope })).length >=
+    MAX_CREATION_PRESETS_PER_OWNER) {
     return { success: false as const, errorMsg: "PRESET_LIMIT_REACHED" };
   }
   const nowMs = Math.max(0, Number(options.nowMs) || Date.now());
@@ -194,10 +205,8 @@ function updateCreationPresetMetadata(
   const numericOwnerID = toPositiveInt(ownerID, 0);
   const root = readRoot();
   const owner = ownerRecord(root, numericOwnerID, false);
-  const current = normalizePresetRecord(
-    owner && owner.presets && owner.presets[String(presetID || "")],
-    numericOwnerID,
-  );
+  const record = owner?.presets[String(presetID || "")];
+  const current = matchesPresetScope(record, options) ? normalizePresetRecord(record, numericOwnerID) : null;
   if (!current) {
     return { success: false as const, errorMsg: "PRESET_NOT_FOUND" };
   }
@@ -223,12 +232,12 @@ function updateCreationPresetMetadata(
     : writeResult;
 }
 
-function deleteCreationPreset(ownerID, presetID) {
+function deleteCreationPreset(ownerID, presetID, options: Record<string, any> = {}) {
   const numericOwnerID = toPositiveInt(ownerID, 0);
   const root = readRoot();
   const owner = ownerRecord(root, numericOwnerID, false);
   const key = String(presetID || "");
-  if (!owner || !Object.prototype.hasOwnProperty.call(owner.presets, key)) {
+  if (!owner || !Object.hasOwn(owner.presets, key) || !matchesPresetScope(owner.presets[key], options)) {
     return { success: false as const, errorMsg: "PRESET_NOT_FOUND" };
   }
   delete owner.presets[key];
@@ -241,6 +250,7 @@ function deleteCreationPreset(ownerID, presetID) {
 module.exports = {
   CREATION_PRESETS_TABLE,
   CREATION_PRESET_SCHEMA_VERSION,
+  SMART_ASSEMBLY_PRESET_SCOPE,
   MAX_CREATION_PRESETS_PER_OWNER,
   MAX_CREATION_PRESET_DESCRIPTION_LENGTH,
   MAX_CREATION_PRESET_NAME_LENGTH,

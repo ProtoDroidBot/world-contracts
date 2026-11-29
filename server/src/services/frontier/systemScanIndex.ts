@@ -11,6 +11,7 @@
 
 const crypto = require("crypto");
 const path = require("path");
+const { isAssemblyRelocationSuspended } = require("./smartAssemblyRelocationState");
 
 const cacheBySystem = new Map<number, any>();
 const dirtySystems = new Set<number>();
@@ -255,6 +256,7 @@ function createSystemScanIndex(options: Record<string, any> = {}) {
   }
 
   function itemKind(item) {
+    if (item?.assemblyRelocationSuspended || isAssemblyRelocationSuspended(item)) return null;
     const metadata = itemStore.getItemMetadata ? itemStore.getItemMetadata(item.typeID) : null;
     const categoryID = positiveInt(item.categoryID ?? (metadata && metadata.categoryID), 0);
     if (categoryID === Number(itemStore.SHIP_CATEGORY_ID || 6)) return "ship";

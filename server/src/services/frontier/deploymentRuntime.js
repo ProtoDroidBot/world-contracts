@@ -5,6 +5,8 @@ const path = require("path");
 const log = require(path.join(__dirname, "../../utils/logger"));
 const { TABLE, readStaticRows, } = require(path.join(__dirname, "../_shared/referenceData"));
 const itemStore = require(path.join(__dirname, "../inventory/itemStore"));
+const { getAssemblyRelocationState, isAssemblyRelocationSuspended } = require("./smartAssemblyRelocationState");
+const { allowsNewShipyardPlacement, isLocalShipyardPolicyType } = require("./localShipyard3712181");
 const { ROLEMASK_VIEW, normalizeRoleValue, } = require(path.join(__dirname, "../account/accountRoleProfiles"));
 const ASSEMBLY_STATUS_OFFLINE = 1;
 const ASSEMBLY_STATUS_ONLINE = 2;
@@ -355,7 +357,7 @@ function findFrontierAssemblyOverlap(position, radius, obstacles, ignoredItemID 
     return null;
 }
 function validateFrontierAssemblyClearance(solarSystemID, definition, position, options = {}) {
-    const radius = getFrontierAssemblyFootprintRadius(definition);
+    const radius = Math.max(getFrontierAssemblyFootprintRadius(definition), toFiniteNumber(options.footprintRadius, 0));
     const obstacles = options.obstacles || listFrontierAssemblyObstacles(solarSystemID);
     const conflict = findFrontierAssemblyOverlap(position, radius, obstacles, options.ignoredItemID);
     return conflict
@@ -442,6 +444,18 @@ function prunePendingAssemblyTransitions(nowMs = Date.now()) {
         }
     }
 }
+function hasPendingAssemblyStateTransition(itemID) {
+    const numericItemID = toInt(itemID, 0);
+    prunePendingAssemblyTransitions();
+    for (const transition of pendingAssemblyTransitions.values()) {
+        if (transition.itemID === numericItemID &&
+            (transition.targetStatus === ASSEMBLY_STATUS_OFFLINE ||
+                transition.targetStatus === ASSEMBLY_STATUS_ONLINE)) {
+            return true;
+        }
+    }
+    return false;
+}
 function buildDefinitionsFromRows(rows) {
     const definitions = new Map();
     for (const row of Array.isArray(rows) ? rows : []) {
@@ -478,6 +492,16 @@ function getBuildDefinition(assemblyTypeID) {
     return buildDefinitionsByTypeID.get(toInt(assemblyTypeID, 0)) ||
         require("./creationShipBuildRecipes3693609").getCreationShipBuildDefinition(assemblyTypeID);
 }
+function getNewPlacementDefinition(assemblyTypeID, session = null) {
+    const typeID = toInt(assemblyTypeID, 0);
+    if (!allowsNewShipyardPlacement(typeID))
+        return null;
+    if (session && isLocalShipyardPolicyType(typeID) &&
+        !require("./frontierClaimsRuntime").getFrontierClaimsRuntime().canBuild(session, typeID)) {
+        return null;
+    }
+    return getBuildDefinition(typeID);
+}
 function listAssemblyDefinitions() {
     if (!buildDefinitionsByTypeID) {
         getBuildDefinition(0);
@@ -501,7 +525,8 @@ function buildAssemblyRecord(item, state = readConstructionState(item)) {
     }
     const definition = getBuildDefinition(state.assemblyTypeID);
     const metadata = itemStore.getItemMetadata(state.assemblyTypeID);
-    const position = normalizeWorldVector(item.spaceState && item.spaceState.position);
+    const relocation = getAssemblyRelocationState(item);
+    const position = relocation.phase !== "anchored" ? null : normalizeWorldVector(item.spaceState && item.spaceState.position);
     return {
         activationCompleteAtMs: state.activationCompleteAtMs,
         assemblyStatus: state.assemblyStatus,
@@ -515,6 +540,8 @@ function buildAssemblyRecord(item, state = readConstructionState(item)) {
         name: String(item.itemName || metadata && metadata.name || `Type ${state.assemblyTypeID}`),
         ownerID: toInt(item.ownerID, 0),
         position,
+        relocationPhase: relocation.phase,
+        relocationRevision: relocation.revision,
         published: metadata ? metadata.published !== false : false,
         solarSystemID: state.solarSystemID,
         targetSolarSystemID: state.targetSolarSystemID,
@@ -898,6 +925,9 @@ function validateOwnedChainAssembly(session, itemID) {
     if (characterID <= 0 || toInt(item.ownerID, 0) !== characterID) {
         return { success: false, errorMsg: "ASSEMBLY_ACCESS_DENIED" };
     }
+    if (isAssemblyRelocationSuspended(item)) {
+        return { success: false, errorMsg: "ASSEMBLY_RELOCATION_NOT_ANCHORED" };
+    }
     if (state.assemblyStatus === ASSEMBLY_STATUS_UNDER_CONSTRUCTION) {
         return { success: false, errorMsg: "ASSEMBLY_UNDER_CONSTRUCTION" };
     }
@@ -925,6 +955,9 @@ function validateOwnedSmartGateForCharacter(characterID, itemID, allowActivating
     if (characterID <= 0 || toInt(item.ownerID, 0) !== characterID) {
         return { success: false, errorMsg: "ASSEMBLY_ACCESS_DENIED" };
     }
+    if (isAssemblyRelocationSuspended(item)) {
+        return { success: false, errorMsg: "ASSEMBLY_RELOCATION_NOT_ANCHORED" };
+    }
     if (state.assemblyStatus === ASSEMBLY_STATUS_UNDER_CONSTRUCTION) {
         return { success: false, errorMsg: "ASSEMBLY_UNDER_CONSTRUCTION" };
     }
@@ -942,6 +975,9 @@ function validateSmartGate(itemID) {
     const state = readConstructionState(item);
     if (!item || !state) {
         return { success: false, errorMsg: "ASSEMBLY_NOT_FOUND" };
+    }
+    if (isAssemblyRelocationSuspended(item)) {
+        return { success: false, errorMsg: "ASSEMBLY_RELOCATION_NOT_ANCHORED" };
     }
     if (state.assemblyStatus === ASSEMBLY_STATUS_UNDER_CONSTRUCTION) {
         return { success: false, errorMsg: "ASSEMBLY_UNDER_CONSTRUCTION" };
@@ -1261,6 +1297,8 @@ function reconcileSuiAssemblyState(assembly, targetStatus, expectedIntentID = nu
         throw new Error(`Assembly ${assembly.itemId} changed identity during its chain state read`);
     }
     const intent = require("./suiAssemblyState").readSuiAssemblyStatusIntent(item);
+    if (isAssemblyRelocationSuspended(item))
+        return false;
     if (targetStatus === ASSEMBLY_STATUS_ONLINE && isAssemblyActivationPending(item))
         return false;
     if ((intent?.id ?? null) !== expectedIntentID || (intent && intent.targetStatus !== targetStatus))
@@ -1936,7 +1974,7 @@ function buildDeployable(session, assemblyTypeID, rawPosition, rawRotation) {
     if (characterID <= 0 || solarSystemID <= 0) {
         return { success: false, errorMsg: "NOT_IN_SPACE" };
     }
-    const definition = getBuildDefinition(assemblyTypeID);
+    const definition = getNewPlacementDefinition(assemblyTypeID, session);
     if (!definition) {
         return { success: false, errorMsg: "ASSEMBLY_TYPE_NOT_SUPPORTED" };
     }
@@ -2074,7 +2112,7 @@ function previewDeployablePlacement(session, assemblyTypeID, rawPosition, rawRot
     if (characterID <= 0 || solarSystemID <= 0) {
         return { success: false, errorMsg: "NOT_IN_SPACE" };
     }
-    const definition = getBuildDefinition(assemblyTypeID);
+    const definition = getNewPlacementDefinition(assemblyTypeID, session);
     if (!definition) {
         return { success: false, errorMsg: "ASSEMBLY_TYPE_NOT_SUPPORTED" };
     }
@@ -2403,7 +2441,7 @@ function planNpcConstructionSitePlacement(actorInput, input) {
     if (!actorResult.success)
         return actorResult;
     const actor = actorResult.data;
-    const definition = getBuildDefinition(input && input.assemblyTypeID);
+    const definition = getNewPlacementDefinition(input && input.assemblyTypeID);
     if (!definition)
         return { success: false, errorMsg: "ASSEMBLY_TYPE_NOT_SUPPORTED" };
     if (input?.allowDirect === true &&
@@ -2513,7 +2551,7 @@ function placeNpcDirectAssembly(actorInput, input) {
         }
         return { success: true, data: { item: existing, directPlacement: true, idempotent: true } };
     }
-    const definition = getBuildDefinition(input && input.assemblyTypeID);
+    const definition = getNewPlacementDefinition(input && input.assemblyTypeID);
     if (!definition)
         return { success: false, errorMsg: "ASSEMBLY_TYPE_NOT_SUPPORTED" };
     if (!isConstructionDepotExemptAssemblyType(definition.assemblyTypeID)) {
@@ -2687,7 +2725,7 @@ function placeNpcConstructionSite(actorInput, input) {
             data: { item: existing, idempotent: true, placement: metadata?.placement || null },
         };
     }
-    const definition = getBuildDefinition(input && input.assemblyTypeID);
+    const definition = getNewPlacementDefinition(input && input.assemblyTypeID);
     if (!definition)
         return { success: false, errorMsg: "ASSEMBLY_TYPE_NOT_SUPPORTED" };
     if (Boolean(definition.createOnChain) && (!actor.suiProfileObjectID || !actor.suiWalletAddress)) {
@@ -2841,7 +2879,7 @@ function validateNpcConstructionItem(actor, itemID, jobID = null) {
  * including members of the same faction, must hold an active `configure`
  * grant in the shared assembly access runtime.
  */
-function validateNpcAssemblyControl(actor, itemID, jobID = null) {
+function validateNpcAssemblyControl(actor, itemID, jobID = null, options = {}) {
     const actorResult = validateNpcAssemblyActor(actor);
     if (!actorResult.success)
         return actorResult;
@@ -2850,6 +2888,9 @@ function validateNpcAssemblyControl(actor, itemID, jobID = null) {
     const metadata = readNpcConstructionMetadata(item);
     if (!item || !state || !metadata) {
         return { success: false, errorMsg: "CONSTRUCTION_SITE_NOT_FOUND" };
+    }
+    if (!options.relocationOnly && isAssemblyRelocationSuspended(item)) {
+        return { success: false, errorMsg: "ASSEMBLY_RELOCATION_NOT_ANCHORED" };
     }
     const originalOperator = toInt(item.ownerID, 0) === actorResult.data.ownerPrincipalID &&
         metadata.operator?.actorID === actorResult.data.actorID &&
@@ -2861,7 +2902,7 @@ function validateNpcAssemblyControl(actor, itemID, jobID = null) {
             return { success: false, errorMsg: "CONSTRUCTION_SITE_ACCESS_DENIED" };
         }
         const access = require("./assemblyAccessRuntime")
-            .resolveAccess(actorResult.data, item.itemID, ["configure"]);
+            .resolveAccess(actorResult.data, item.itemID, ["configure"], options);
         if (!access.success) {
             return { success: false, errorMsg: access.errorMsg || "ASSEMBLY_ACCESS_DENIED" };
         }
@@ -3383,6 +3424,8 @@ function buildDismantleCargoPlan(item, state) {
         entriesByOwner.get(numericOwnerID).push(entry);
         return true;
     };
+    // Move fitted modules with the other direct children. Their nested inventory
+    // follows the existing module item ID, and the layout never grants a copy.
     const existingItems = itemStore.listContainerItems(null, item.itemID, null)
         .filter((child) => toInt(child && child.locationID, 0) === toInt(item.itemID, 0))
         .sort((left, right) => (toInt(left && left.ownerID, 0) - toInt(right && right.ownerID, 0) ||
@@ -3527,6 +3570,25 @@ function syncDismantleChanges(session, changes) {
         syncChanges(findAssemblyOwnerSession(session, ownerID), ownerChanges);
     }
 }
+function hasActiveAssemblyProduction(item) {
+    const industryProduction = require("./industryProduction");
+    const { getActiveDigitalChemistryJobForFacility } = require("./digitalChemistry3712181Runtime");
+    const hasActiveJob = (facility) => (industryProduction.invalidStoredProduction(facility) ||
+        industryProduction.hasActiveProduction(facility) ||
+        Boolean(getActiveDigitalChemistryJobForFacility(facility)));
+    if (hasActiveJob(item))
+        return true;
+    const { CREATION_FITTING_FLAG_ID } = require("./creationRuntime");
+    // Check physical children so an invalid or unavailable layout cannot hide
+    // a fitted facility with unsettled output or malformed production state.
+    return itemStore.listContainerItems(null, item.itemID, CREATION_FITTING_FLAG_ID)
+        .some(hasActiveJob);
+}
+function hasAssemblyOccupants(item) {
+    const berthing = require("./berthingRuntime");
+    return hasActiveAssemblyProduction(item) || hasPersistedBerthReference(item.itemID) ||
+        berthing.hasActiveContractForHostAssembly?.(item.itemID) === true;
+}
 function validateDismantleAssembly(session, itemID) {
     const characterID = getCharacterID(session);
     const item = itemStore.findItemById(toInt(itemID, 0));
@@ -3540,19 +3602,13 @@ function validateDismantleAssembly(session, itemID) {
     if (getSolarSystemID(session) !== state.solarSystemID) {
         return { success: false, errorMsg: "ASSEMBLY_NOT_IN_CURRENT_SYSTEM" };
     }
+    if (isAssemblyRelocationSuspended(item)) {
+        return { success: false, errorMsg: "ASSEMBLY_RELOCATION_NOT_ANCHORED" };
+    }
     if (state.destinationGateID > 0 || listAssemblies().some((candidate) => (candidate.itemID !== item.itemID && candidate.destinationGateID === item.itemID))) {
         return { success: false, errorMsg: "SMART_GATE_MUST_BE_UNLINKED" };
     }
-    const industryProduction = require("./industryProduction");
-    if (industryProduction.invalidStoredProduction(item) ||
-        industryProduction.hasActiveProduction(item) ||
-        require("./digitalChemistry3712181Runtime").getActiveDigitalChemistryJobForFacility(item)) {
-        return { success: false, errorMsg: "ASSEMBLY_OCCUPIED" };
-    }
-    const berthingRuntime = require(path.join(__dirname, "./berthingRuntime"));
-    if (hasPersistedBerthReference(item.itemID) ||
-        (typeof berthingRuntime.hasActiveContractForHostAssembly === "function" &&
-            berthingRuntime.hasActiveContractForHostAssembly(item.itemID))) {
+    if (hasAssemblyOccupants(item)) {
         return { success: false, errorMsg: "ASSEMBLY_OCCUPIED" };
     }
     return { success: true, characterID, item, state };
@@ -3775,6 +3831,9 @@ function adminSetAssemblyState(session, itemID, targetStatus) {
     const definition = state && getBuildDefinition(state.assemblyTypeID);
     if (!item || !state || !definition) {
         return { success: false, errorMsg: "ASSEMBLY_NOT_FOUND" };
+    }
+    if (isAssemblyRelocationSuspended(item)) {
+        return { success: false, errorMsg: "ASSEMBLY_RELOCATION_NOT_ANCHORED" };
     }
     if (state.assemblyStatus === ASSEMBLY_STATUS_UNDER_CONSTRUCTION) {
         return { success: false, errorMsg: "ASSEMBLY_UNDER_CONSTRUCTION" };
@@ -4076,6 +4135,9 @@ function adminRemoveAssembly(session, itemID) {
     if (!item || !state) {
         return { success: false, errorMsg: "ASSEMBLY_NOT_FOUND" };
     }
+    if (isAssemblyRelocationSuspended(item)) {
+        return { success: false, errorMsg: "ASSEMBLY_RELOCATION_NOT_ANCHORED" };
+    }
     if (state.assemblyStatus !== ASSEMBLY_STATUS_UNDER_CONSTRUCTION &&
         state.assemblyStatus !== ASSEMBLY_STATUS_OFFLINE) {
         return { success: false, errorMsg: "ASSEMBLY_MUST_BE_OFFLINE" };
@@ -4085,10 +4147,7 @@ function adminRemoveAssembly(session, itemID) {
     }
     // A paid industry run can temporarily have no escrow rows. Its owed products
     // still occupy the facility until the run completes and they are withdrawn.
-    const industryProduction = require("./industryProduction");
-    if (industryProduction.invalidStoredProduction(item) ||
-        industryProduction.hasActiveProduction(item) ||
-        require("./digitalChemistry3712181Runtime").getActiveDigitalChemistryJobForFacility(item)) {
+    if (hasActiveAssemblyProduction(item)) {
         return { success: false, errorMsg: "ASSEMBLY_OCCUPIED" };
     }
     const inboundGate = listAssemblies().find((candidate) => (candidate.itemID !== numericItemID &&
@@ -4187,12 +4246,16 @@ function hydrateConstructionEntityFromInventoryItem(entity, item) {
     if (!entity || !state) {
         return entity;
     }
+    const relocation = getAssemblyRelocationState(item);
+    entity.assemblyRelocationRevision = relocation.revision;
+    entity.assemblyRelocationSuspended = relocation.phase !== "anchored";
     entity.assembly_status = state.assemblyStatus;
     if (state.assemblyStatus === ASSEMBLY_STATUS_UNDER_CONSTRUCTION) {
         delete entity.component_activate;
         delete entity.activate_comp_durationSeconds;
         delete entity.activationState;
         delete entity.targetSolarsystemID;
+        delete entity.creationLayoutRevision;
         scheduleConstruction(item.itemID);
         return entity;
     }
@@ -4215,6 +4278,13 @@ function hydrateConstructionEntityFromInventoryItem(entity, item) {
         delete entity.activationState;
         delete entity.targetSolarsystemID;
     }
+    const fitting = require("./smartAssemblyFittingRuntime").readSmartAssemblyFittingState(item);
+    if (fitting) {
+        entity.creationLayoutRevision = fitting.revision;
+    }
+    else {
+        delete entity.creationLayoutRevision;
+    }
     return entity;
 }
 function listMyAssemblies(session) {
@@ -4232,7 +4302,7 @@ function listMyAssemblies(session) {
         if (state.assemblyStatus === ASSEMBLY_STATUS_UNDER_CONSTRUCTION) {
             scheduleConstruction(item.itemID, session);
         }
-        const position = normalizeWorldVector(item.spaceState && item.spaceState.position);
+        const position = isAssemblyRelocationSuspended(item) ? null : normalizeWorldVector(item.spaceState?.position);
         records.push({
             item_id: item.itemID,
             type_id: state.assemblyStatus === ASSEMBLY_STATUS_ONLINE
@@ -4319,6 +4389,9 @@ function recordAssemblyInteraction(session, itemID) {
     if (getSolarSystemID(session) !== state.solarSystemID) {
         return { success: false, errorMsg: "ASSEMBLY_NOT_IN_CURRENT_SYSTEM" };
     }
+    if (isAssemblyRelocationSuspended(item)) {
+        return { success: false, errorMsg: "ASSEMBLY_RELOCATION_NOT_ANCHORED" };
+    }
     log.info(`[FrontierDeployment] Assembly interaction char=${getCharacterID(session)} ` +
         `item=${numericItemID} type=${state.assemblyTypeID} ` +
         `state=${state.assemblyStatus} destination=${state.targetSolarSystemID || 0}`);
@@ -4350,6 +4423,7 @@ module.exports = {
     completeNpcConstruction,
     getNpcAssemblyLifecycle,
     getNpcAssemblyControlLifecycle,
+    validateNpcAssemblyControl,
     requestNpcAssemblyState,
     registerNpcAssemblyForFaction,
     findNpcAssemblyByJobID,
@@ -4366,6 +4440,7 @@ module.exports = {
     completeAssemblyActivation,
     scheduleAssemblyActivation,
     isAssemblyActivationPending,
+    hasPendingAssemblyStateTransition,
     isConstructionDepotExemptAssemblyType,
     isPortableAssemblyType,
     depositItems,
@@ -4383,6 +4458,13 @@ module.exports = {
     listMyAssemblies,
     recordAssemblyInteraction,
     refreshAssemblyStatePresentation,
+    getBuildDefinition,
+    getFrontierAssemblyFootprintRadius,
+    hasAssemblyOccupants,
+    normalizeRotationDegrees,
+    normalizeWorldVector,
+    sequenceItems,
+    validateFrontierAssemblyClearance,
     offlineAssemblyForFuelDepletion,
     notifyAssemblyFuelDepleted,
     reconcileSponsoredAssemblyState,

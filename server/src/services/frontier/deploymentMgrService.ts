@@ -1,7 +1,8 @@
 const BaseService = require("../baseService");
-const { buildList } = require("../_shared/serviceHelpers");
+const { buildDict, buildList } = require("../_shared/serviceHelpers");
 const { throwWrappedUserError } = require("../../common/machoErrors");
 const log = require("../../utils/logger");
+const { MINI_BERTH_TYPE_ID, localShipyardProductionEnabled, usesLocalShipyardProfile } = require("./localShipyard3712181");
 
 const ERROR_MESSAGES = Object.freeze({
   ASSEMBLY_CREATE_FAILED: "The assembly could not be created in the current ballpark.",
@@ -35,6 +36,30 @@ class DeploymentMgrService extends BaseService {
 
   Handle_get_claimed_packs(args, session) {
     return buildList(require("./frontierClaimsRuntime").getFrontierClaimsRuntime().getClaimedPacks(session));
+  }
+
+  Handle_get_local_shipyard_profile(_args, session) {
+    const characterID = Number(session?.characterID || session?.charid);
+    if (!Number.isSafeInteger(characterID) || characterID <= 0 || !usesLocalShipyardProfile()) return null;
+
+    const productionEnabled = localShipyardProductionEnabled();
+    const buildEnabled = productionEnabled && require("./frontierClaimsRuntime")
+      .getFrontierClaimsRuntime().canBuild(session, MINI_BERTH_TYPE_ID);
+    const recipes = require("./industryBlueprints").getLocalMiniBerthBlueprints();
+    const blueprints = recipes.map(blueprint => buildDict([
+      ["blueprint_id", blueprint.blueprint_id],
+      ["run_time", blueprint.run_time],
+      ["content_hash", blueprint.content_hash],
+      ...["inputs", "outputs"].map(side => [side, buildDict(
+        Object.entries(blueprint[side]).map(([typeID, slot]) => [Number(typeID), buildDict(Object.entries(slot))]),
+      )]),
+    ]));
+    return buildDict([
+      ["facility_type_id", MINI_BERTH_TYPE_ID],
+      ["build_enabled", buildEnabled],
+      ["production_enabled", productionEnabled],
+      ["blueprints", buildList(blueprints)],
+    ]);
   }
 
   Handle_build_deployable(args, session) {

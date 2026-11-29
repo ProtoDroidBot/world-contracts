@@ -10,6 +10,7 @@ const { FUEL_BAY_ATTRIBUTE_ID, FUEL_BAY_RESOURCE_KEY, } = require(path.join(__di
 const { getActiveImplantLocationModifierSources, getActiveImplantShipModifierEntries, } = require(path.join(__dirname, "../dogma/implants/activeImplantModifiers"));
 const { buildActiveShellDogmaRecord, } = require(path.join(__dirname, "../frontier/shellEquipmentRuntime"));
 const { getProgressionDogma } = require("../frontier/progressionDogma");
+const { getOptionalProductionRepairAmount, HULL_REPAIR_AMOUNT_ATTRIBUTE_ID } = require("../frontier/optionalProductionInputs");
 const { evaluateChargeCompatibility, } = require(path.join(__dirname, "chargeCompatibilityPolicy"));
 const CHARGE_CATEGORY_ID = 8;
 const STRUCTURE_CATEGORY_ID = 65;
@@ -1043,6 +1044,9 @@ function buildEffectiveItemAttributeMap(itemOrTypeID, otherItem = null) {
     const attributes = getTypeAttributeMap(sourceTypeID || typeID);
     if (itemOrTypeID && typeof itemOrTypeID === "object") {
         Object.assign(attributes, getDynamicItemAttributeOverrides(itemOrTypeID));
+        const repairAmount = getOptionalProductionRepairAmount(itemOrTypeID);
+        if (repairAmount !== null)
+            attributes[HULL_REPAIR_AMOUNT_ATTRIBUTE_ID] = repairAmount;
     }
     applyOtherItemModifiersToAttributes(attributes, otherItem);
     return attributes;

@@ -4,8 +4,9 @@ import { createHash } from "node:crypto";
 import { readAssemblyMoveObject } from "./suiAssemblyGrpc";
 import { Ed25519Keypair } from "@mysten/sui/keypairs/ed25519";
 import { normalizeStructTag, normalizeSuiAddress } from "@mysten/sui/utils";
-import { buildSuiAssemblySnapshot, type SuiAssemblySnapshotInput } from "./suiAssemblySnapshot";
+import { buildSuiAssemblySnapshot, type AssemblySnapshot, type SuiAssemblySnapshotInput } from "./suiAssemblySnapshot";
 import { createSuiAssemblyChain, suiAssemblyFields, suiAssemblyOption } from "./suiAssemblyChain";
+import { getAssemblyRelocationState, isAssemblyRelocationSuspended } from "./smartAssemblyRelocationState";
 import { createSuiAssemblyContents } from "./suiAssemblyContents";
 import { createSuiStorageSingletons, readSuiStorageSingletonDeployment } from "./suiStorageSingletons";
 import { registerSuiStorageSingletonAvailability } from "./suiStorageSingletonState";
@@ -22,6 +23,8 @@ import { createSponsoredAssemblyAdmin, registerSuiAssemblyAdminBridge } from "./
 import {
   assertAssemblyEnergyConfigMatches,
   clearAssemblyEnergyConfig,
+  NETWORK_NODE_RADIUS_METERS,
+  NETWORK_NODE_TYPE_ID,
   setAssemblyEnergyConfig,
 } from "./networkNodeEnergyConfig";
 import { registerSuiAssemblyStatesRunner, readSuiAssemblyStatusIntent } from "./suiAssemblyState";
@@ -55,6 +58,46 @@ const { registerAssemblyCustodyChainVerifier } = require("./assemblyCrossOwnerIn
 let trackedNetworkNodeBinding: ((itemId: string) => string | null) | null = null;
 type EnergyMutationRunner = <T>(operation: () => T | Promise<T>) => Promise<T>;
 let energyMutationRunner: EnergyMutationRunner | null = null;
+type RelocationDestinationResult = { success: true } | { success: false; errorMsg: string };
+type RelocationPosition = AssemblySnapshot["position"];
+type RelocationSupport = {
+  deploymentKey: () => string | null;
+  supports: (typeID: number) => boolean;
+  validateDestination: (itemID: number, position: RelocationPosition) => RelocationDestinationResult;
+  requestSync: () => void;
+};
+let relocationSupport: RelocationSupport | null = null;
+
+export function getSuiAssemblyRelocationDeploymentKey(): string | null {
+  return relocationSupport?.deploymentKey() ?? null;
+}
+
+export function isSuiAssemblyRelocationSupported(typeID: number): boolean {
+  return relocationSupport?.supports(typeID) === true;
+}
+
+export function validateSuiAssemblyRelocationDestination(itemID: number, position: RelocationPosition): RelocationDestinationResult {
+  return relocationSupport?.validateDestination(itemID, position) ?? { success: false, errorMsg: "ASSEMBLY_RELOCATION_CHAIN_UNAVAILABLE" };
+}
+
+export function requestSuiAssemblyRelocationSync(): void {
+  relocationSupport?.requestSync();
+}
+
+function readRelocationDeployment(env: NodeJS.ProcessEnv, clientBuild: number) {
+  const packageId = env.EVEJS_SUI_ASSEMBLY_RELOCATION_PACKAGE_ID?.trim();
+  const typeOrigin = env.EVEJS_SUI_ASSEMBLY_RELOCATION_TYPE_ORIGIN?.trim();
+  if (clientBuild !== 3712181 || !packageId || !typeOrigin ||
+      !/^0x[0-9a-f]{1,64}$/i.test(packageId) || !/^0x[0-9a-f]{1,64}$/i.test(typeOrigin)) return null;
+  const typeIDs = new Set((env.EVEJS_SUI_ASSEMBLY_RELOCATION_TYPES || "").split(",")
+    .map(value => value.trim()).filter(value => /^[1-9]\d*$/.test(value))
+    .map(Number).filter(Number.isSafeInteger));
+  return { packageId: normalizeSuiAddress(packageId), typeOrigin: normalizeSuiAddress(typeOrigin), typeIDs };
+}
+
+function industryItems(input: SuiAssemblySnapshotInput) {
+  return Object.fromEntries(Object.entries(input.items).filter(([, item]) => !isAssemblyRelocationSuspended(item)));
+}
 /** Existing Move links cannot be detached without deleting their Network Node. */
 export function getTrackedSuiAssemblyNetworkNodeID(itemId: string | number): string | null {
   return trackedNetworkNodeBinding?.(String(itemId)) ?? null;
@@ -92,6 +135,7 @@ function gateFingerprint(assembly: any) {
     networkNodeId: assembly.networkNodeId, destinationGateId: assembly.destinationGateId,
     destinationSolarSystemId: assembly.destinationSolarSystemId, isCatapult: assembly.isCatapult,
     gateDistanceMeters: assembly.gateDistanceMeters, gateMaxDistanceMeters: assembly.gateMaxDistanceMeters,
+    chainRelocationRevision: assembly.chainRelocationRevision, travelRouteSuspended: assembly.travelRouteSuspended,
   });
 }
 
@@ -119,7 +163,8 @@ export function createSuiGateSyncWorkerBridge(options: {
     const current = [assembly, ...(destination ? [destination] : [])].every(expected =>
       gateFingerprint(latest.assemblies.find(a => a.itemId === expected.itemId)) === gateFingerprint(expected));
     const synchronized = current && chain.synchronized && !context.executor.hasPending();
-    return { ...request, ...chain, synchronized, status: synchronized ? "synced" : "pending",
+    return { ...request, ...chain, synchronized, routeAvailable: synchronized && chain.routeAvailable === true,
+      status: synchronized ? "synced" : "pending",
       ...(synchronized ? {} : { message: options.getLastError() || "Gate link is awaiting blockchain confirmation" }) };
   });
   return {
@@ -402,6 +447,11 @@ export async function reconcileSuiAssemblies(snapshot: any, context: any, localI
   const removed: any[] = [];
   const retirementNodes: any[] = [];
   for (const assembly of Object.values<any>(context.state.assemblies).filter(a => !localItemIds.has(a.itemId))) {
+    if (assembly.networkNodeId && context.state.relocationReleased?.[assembly.networkNodeId]) continue;
+    if (context.state.relocationReleased?.[assembly.itemId]) {
+      failures.push(`Assembly ${assembly.itemId} disappeared while released and requires relocation-aware retirement`);
+      continue;
+    }
     await attempt(`inspect removed ${assembly.itemId}`, async () => {
       let current;
       try { current = await context.chain.readAssembly(assembly); }
@@ -542,6 +592,7 @@ export function startSuiAssemblySync() {
       path.resolve(__dirname, "../../../../_local/frontier-world", String(config.clientBuild), "world.private.json"),
   };
   const root = path.join(path.dirname(database._sqliteDbPath), "sui-assembly-sync");
+  const relocationDeployment = readRelocationDeployment(env, Number(config.clientBuild));
   // O_EXCL prevents two servers from submitting different deltas to this runtime.
   const lockPath = path.join(root, "worker.lock");
   fs.mkdirSync(root, { recursive: true });
@@ -563,6 +614,62 @@ export function startSuiAssemblySync() {
     return context.state.assemblies[itemId]?.networkNodeId ?? null;
   };
   const industryEnv = () => ({ ...process.env, EVEJS_SUI_WORLD_CONFIG_PATH: env.EVEJS_SUI_WORLD_CONFIG_PATH });
+
+  function currentRelocationDeploymentKey() {
+    if (!context?.relocationDeploymentKey || context.supervisorGeneration !== supervisor.getGeneration()) return null;
+    const synced = readSyncedSuiWorldConfig(env);
+    if (!synced || synced.chainId !== context.synced.chainId || synced.packageId !== context.synced.packageId ||
+        synced.objectRegistryId !== context.synced.objectRegistryId || synced.adminAclId !== context.synced.adminAclId) return null;
+    return context.relocationDeploymentKey as string;
+  }
+
+  function trackedNodeDependents(nodeID: number) {
+    return Object.values<AssemblySnapshot>(context.state.assemblies).filter(child => child.networkNodeId === String(nodeID));
+  }
+
+  function validDestination(itemID: number, position: RelocationPosition): RelocationDestinationResult {
+    if (!currentRelocationDeploymentKey()) return { success: false, errorMsg: "ASSEMBLY_RELOCATION_CHAIN_UNAVAILABLE" };
+    if (!position || ![position.x, position.y, position.z].every(Number.isFinite)) {
+      return { success: false, errorMsg: "ASSEMBLY_RELOCATION_INVALID_POSE" };
+    }
+    const item = itemStore.findItemById(itemID);
+    if (!item) return { success: false, errorMsg: "ASSEMBLY_NOT_FOUND" };
+    if (item.typeID === NETWORK_NODE_TYPE_ID) {
+      const childIDs = new Set(trackedNodeDependents(itemID).map(child => Number(child.itemId)));
+      for (const child of itemStore.listSystemSpaceItems(item.locationID)) {
+        if (child.ownerID !== item.ownerID) continue;
+        let info;
+        try { info = JSON.parse(child.customInfo || "null"); }
+        catch { continue; }
+        if (Number(info?.evejsFrontierEnergy?.networkNodeID) === itemID) childIDs.add(child.itemID);
+      }
+      for (const childID of childIDs) {
+        const child = itemStore.findItemById(childID);
+        const p = child?.spaceState?.position;
+        if (!child || !p || child.ownerID !== item.ownerID || child.locationID !== item.locationID ||
+            isAssemblyRelocationSuspended(child) || ![p.x, p.y, p.z].every(Number.isFinite) ||
+            deploymentRuntime.readConstructionState(child)?.assemblyStatus !== deploymentRuntime.ASSEMBLY_STATUS_OFFLINE) {
+          return { success: false, errorMsg: "ASSEMBLY_OCCUPIED" };
+        }
+        if (Math.hypot(p.x - position.x, p.y - position.y, p.z - position.z) > NETWORK_NODE_RADIUS_METERS) {
+          return { success: false, errorMsg: "NETWORK_NODE_OUT_OF_RANGE" };
+        }
+      }
+    }
+    const dock = context.state.assemblies[String(itemID)]?.networkNodeId;
+    if (!dock) return { success: true };
+    const node = itemStore.findItemById(Number(dock));
+    const p = node?.spaceState?.position;
+    if (!item || !node || isAssemblyRelocationSuspended(node) || node.ownerID !== item.ownerID ||
+        node.locationID !== item.locationID || node.typeID !== NETWORK_NODE_TYPE_ID || !p ||
+        ![p.x, p.y, p.z].every(Number.isFinite)) {
+      return { success: false, errorMsg: "NETWORK_NODE_CONNECTION_REQUIRED" };
+    }
+    if (Math.hypot(p.x - position.x, p.y - position.y, p.z - position.z) > NETWORK_NODE_RADIUS_METERS) {
+      return { success: false, errorMsg: "NETWORK_NODE_OUT_OF_RANGE" };
+    }
+    return { success: true };
+  }
 
   function currentSnapshotInput(): SuiAssemblySnapshotInput {
     const npcCharacters = npcPilotIdentityStore.list().map((pilot: any) => ({
@@ -591,6 +698,7 @@ export function startSuiAssemblySync() {
     return JSON.stringify(assembly && {
       itemId: assembly.itemId, typeId: assembly.typeId, ownerId: assembly.ownerId,
       status: assembly.status, networkNodeId: assembly.networkNodeId,
+      chainRelocationRevision: assembly.chainRelocationRevision,
       inventory: assembly.inventory, singletons: assembly.singletons, singletonCapacity: assembly.singletonCapacity,
     });
   }
@@ -615,6 +723,7 @@ export function startSuiAssemblySync() {
       catapultPackageId: accessDeployment.catapultPackageId,
       catapultTypeOrigin: accessDeployment.catapultTypeOrigin,
       catapultRegistryId: accessDeployment.catapultRegistryId,
+      relocation: relocationDeployment ? { packageId: relocationDeployment.packageId, typeOrigin: relocationDeployment.typeOrigin } : undefined,
     };
     const rpcUrl = "http://127.0.0.1:9000";
     const rpcDeadlineMs = Math.max(1_000, Number(process.env.EVEJS_SUI_ASSEMBLY_RPC_TIMEOUT_MS) || 10_000);
@@ -700,8 +809,35 @@ export function startSuiAssemblySync() {
     let snapshotItemIds = new Set<string>();
     let snapshotNodeStatuses = new Map<string, number>();
     const deploymentKey = `${synced.chainId}:${synced.packageId}:${synced.objectRegistryId}`;
+    const relocationDeploymentKey = relocationDeployment
+      ? `${deploymentKey}:${synced.adminAclId}:${relocationDeployment.typeOrigin}` : null;
+    const relocationTypeIDs = new Set<number>(relocationDeployment
+      ? readStaticRows(TABLE.SPACE_COMPONENTS_BY_TYPE).filter((row: any) => (
+        Number(row.smartDeployable?.createOnChain) === 1 && !row.smartGate &&
+        relocationDeployment.typeIDs.has(Number(row.typeID ?? row._key))
+      )).map((row: any) => Number(row.typeID ?? row._key)) : []);
+
+    function assertAssemblyAnchored(assembly: Pick<AssemblySnapshot, "itemId" | "networkNodeId">, allowMissing = false) {
+      const item = itemStore.findItemById(Number(assembly.itemId));
+      const node = assembly.networkNodeId ? itemStore.findItemById(Number(assembly.networkNodeId)) : null;
+      if ((!item && (!allowMissing || state.relocationReleased?.[assembly.itemId])) ||
+          isAssemblyRelocationSuspended(item) || isAssemblyRelocationSuspended(node) ||
+          (!node && assembly.networkNodeId && state.relocationReleased?.[assembly.networkNodeId])) {
+        throw Object.assign(new Error("Assembly and its Network Node must be anchored"), {
+          code: "ASSEMBLY_RELOCATION_NOT_ANCHORED",
+        });
+      }
+    }
+
     const chain = createSuiAssemblyChain({ client, world, execute: executor.execute, tenant: "dev", fuelAuthority: true,
+      assertAssemblyAnchored,
+      getRelocationPowerBudget(assembly, observed) {
+        const nodeID = Number(assembly.networkNodeId);
+        const reserved = energyRuntime.getNetworkNodeRelocationReservedEnergy(nodeID, Number(assembly.itemId), observed);
+        return { reserved, required: assembly.energyRequired ?? 0 };
+      },
       assertFuelSnapshotCurrent(assembly) {
+        assertAssemblyAnchored(assembly, true);
         // Retiring nodes intentionally have no local item. Live snapshot nodes
         // must retain their quantity throughout asynchronous transaction builds.
         if (!snapshotItemIds.has(assembly.itemId)) return;
@@ -794,6 +930,7 @@ export function startSuiAssemblySync() {
       industryTypeOrigin: industryDeployment.industryTypeOrigin,
       industryRegistryId: industryDeployment.industryRegistryId,
       assertSnapshotCurrent(facility) {
+        assertAssemblyAnchored({ itemId: facility.itemId, networkNodeId: state.assemblies[facility.itemId]?.networkNodeId ?? null });
         const latest = buildSuiIndustrySnapshot(itemStore.getAllItems()).facilities.find(f => f.itemId === facility.itemId);
         if (industryFingerprint(latest) !== industryFingerprint(facility)) {
           throw new Error(`Industry ${facility.itemId} changed during synchronization; retry the current snapshot`);
@@ -815,6 +952,7 @@ export function startSuiAssemblySync() {
     return {
       synced, world, client, adminSigner, chain, contents, storageSingletons, industry, industryDeployment, accessDeployment,
       accessVerifier, executor, state, assertCurrent, getCharacter,
+      relocationDeploymentKey, relocationTypeIDs,
       supervisorGeneration: journalStore.generation,
       statusAuthority: true,
       fuelAuthority: true,
@@ -895,7 +1033,20 @@ export function startSuiAssemblySync() {
     for (const restoration of restores) {
       const { intent } = restoration;
       let assembly = restoration.assembly;
-      if (assembly.kind === "network_node" && !itemStore.findItemById(Number(assembly.itemId))) {
+      const item = itemStore.findItemById(Number(assembly.itemId));
+      const node = assembly.networkNodeId ? itemStore.findItemById(Number(assembly.networkNodeId)) : null;
+      const phase = getAssemblyRelocationState(item).phase;
+      const nodePhase = getAssemblyRelocationState(node).phase;
+      if (phase !== "anchored" || nodePhase !== "anchored") {
+        // Pending release settles any temporary draw atomically. A confirmed
+        // release has already settled it, including a released Node's children.
+        if (phase === "unanchored" || nodePhase === "unanchored") {
+          delete context.state.temporaryStatuses[assembly.itemId];
+          context.save();
+        }
+        continue;
+      }
+      if (assembly.kind === "network_node" && !item) {
         const state = await context.chain.readAssembly(assembly);
         if (!state) {
           delete context.state.temporaryStatuses[assembly.itemId];
@@ -926,6 +1077,123 @@ export function startSuiAssemblySync() {
   async function refreshChainStates(assemblyID?: number, settleFuel = false) {
     await refreshSuiAssemblyChainStates(context, currentSnapshotInput, assemblyID, { settleFuel });
   }
+
+  async function reconcileRelocations() {
+    const failures: string[] = [];
+    const input = currentSnapshotInput();
+    for (const itemId of Object.keys(context.state.relocationReleased || {})) {
+      const item = itemStore.findItemById(Number(itemId));
+      if (item && getAssemblyRelocationState(item).phase === "anchored") {
+        const retired = context.state.relocationReleased[itemId];
+        delete context.state.relocationReleased[itemId];
+        try { context.save(); }
+        catch (error) { context.state.relocationReleased[itemId] = retired; throw error; }
+      }
+    }
+    for (const item of Object.values<any>(input.items)) {
+      const relocation = getAssemblyRelocationState(item);
+      const intent = relocation.pendingChain;
+      if (!intent || (relocation.phase !== "unanchoring" && relocation.phase !== "anchoring")) continue;
+      const itemID = Number(item.itemID);
+      const itemId = String(itemID);
+      const label = `assembly:${itemId}:relocation:${intent.action}:${intent.operationID}`;
+      let confirmed = false;
+      try {
+        if (!context.relocationDeploymentKey || intent.deploymentKey !== context.relocationDeploymentKey) {
+          throw new Error("Relocation deployment changed");
+        }
+        if (intent.action !== (relocation.phase === "unanchoring" ? "unanchor" : "anchor") ||
+            !/^[0-9a-f-]{36}$/i.test(intent.operationID) ||
+            intent.expectedChainRevision !== (relocation.chainRevision ?? 0)) {
+          throw new Error("Invalid saved relocation intent");
+        }
+        const snapshot = buildSuiAssemblySnapshot(input, { includeStorageInventory: false, relocationItemId: itemId });
+        const assembly = snapshot.assemblies[0];
+        if (!assembly || assembly.kind === "gate") throw new Error(snapshot.errors[0]?.message || "Assembly identity is unavailable");
+        let submitting = false;
+        function transactionFailed() {
+          const receipt = context.executor.getLastTransaction();
+          return receipt?.label === label && receipt.status === "failure";
+        }
+        const position = assembly.position;
+        function assertIntentCurrent() {
+          const latest = itemStore.findItemById(itemID);
+          const latestState = getAssemblyRelocationState(latest);
+          if (!latest || latest.ownerID !== item.ownerID || latest.typeID !== item.typeID || latest.locationID !== item.locationID ||
+              latestState.phase !== relocation.phase || latestState.revision !== relocation.revision ||
+              latestState.pendingChain?.operationID !== intent.operationID ||
+              latestState.pendingChain.deploymentKey !== intent.deploymentKey ||
+              latestState.pendingChain.expectedChainRevision !== intent.expectedChainRevision ||
+              latestState.pendingChain.wasOnline !== intent.wasOnline ||
+              latest.spaceState?.position?.x !== position.x || latest.spaceState?.position?.y !== position.y ||
+              latest.spaceState?.position?.z !== position.z) throw new Error("Assembly relocation changed before confirmation");
+        }
+        function assertCanSubmit(connectedAssemblyIDs: readonly string[]) {
+          if (transactionFailed()) throw Object.assign(new Error("Chain relocation was rejected"), { code: "ASSEMBLY_RELOCATION_CHAIN_REJECTED" });
+          const clearance = validDestination(itemID, assembly.position);
+          if (clearance.success === false) throw Object.assign(new Error(clearance.errorMsg), { code: clearance.errorMsg });
+          if (deploymentRuntime.hasAssemblyOccupants(itemStore.findItemById(itemID), { preserveProduction: true }) ||
+              require("./smartAssemblyRequestRuntime").hasClaimedRequestForAssembly(itemID) ||
+              (assembly.kind === "network_node" && (
+                require("./networkNodeEnergyHoldRuntime").getNetworkNodeHeldEnergy(itemID) > 0 ||
+                require("./remoteSystemScanRuntime").hasActiveNetworkNodeScan(itemID)
+              ))) {
+            throw Object.assign(new Error("Assembly has an active commitment"), { code: "ASSEMBLY_OCCUPIED" });
+          }
+          if (assembly.kind === "network_node") {
+            const tracked = new Set(trackedNodeDependents(itemID).map(child => normalizeSuiAddress(context.chain.deriveId(child.itemId))));
+            if (connectedAssemblyIDs.some(id => !tracked.has(id))) {
+              throw Object.assign(new Error("Network Node has an attachment with no verified game binding"), { code: "ASSEMBLY_OCCUPIED" });
+            }
+          }
+          submitting = true;
+        }
+        function complete(chainRevision: number, errorMsg?: string) {
+          const result = require("./smartAssemblyRelocationRuntime").completeSuiAssemblyRelocation(itemID, intent.operationID, { chainRevision, errorMsg });
+          if (!result?.success) throw new Error(result?.errorMsg || "Relocation outcome could not be saved");
+          if (!errorMsg && context.state.temporaryStatuses?.[itemId] !== undefined) {
+            delete context.state.temporaryStatuses[itemId];
+            context.save();
+          }
+          if ((intent.action === "anchor" && !errorMsg) || (intent.action === "unanchor" && errorMsg)) {
+            delete context.state.relocationReleased[itemId];
+            context.save();
+          }
+        }
+
+        // Mark the row before submission so combat destruction during an
+        // uncertain or confirmed release cannot trigger destructive retirement.
+        context.state.relocationReleased ??= {};
+        if (!context.state.relocationReleased[itemId]) {
+          context.state.relocationReleased[itemId] = intent.operationID;
+          try { context.save(); }
+          catch (error) { delete context.state.relocationReleased[itemId]; throw error; }
+        }
+        try {
+          const settlesTemporaryOnline = intent.action === "unanchor" && context.state.temporaryStatuses?.[itemId] !== undefined;
+          const chainIntent = settlesTemporaryOnline ? { ...intent, wasOnline: true } : intent;
+          const chainRevision = await context.chain.relocateAssembly(assembly, chainIntent, assertIntentCurrent, assertCanSubmit);
+          confirmed = true;
+          complete(chainRevision);
+        } catch (error: any) {
+          const confirmedSubmissionFailure = submitting && transactionFailed();
+          if (!context.executor.hasPending() && (confirmedSubmissionFailure || ["ASSEMBLY_MUST_BE_OFFLINE", "ASSEMBLY_OCCUPIED",
+            "NETWORK_NODE_CONNECTION_REQUIRED", "NETWORK_NODE_OUT_OF_RANGE", "ASSEMBLY_RELOCATION_CHAIN_REJECTED",
+            "ASSEMBLY_RELOCATION_EXTENSION_ACTIVE"].includes(error?.code))) {
+            complete(intent.expectedChainRevision, confirmedSubmissionFailure ? "ASSEMBLY_RELOCATION_CHAIN_REJECTED" : error.code);
+          } else throw error;
+        }
+      } catch (error: any) {
+        const receipt = context.executor.getLastTransaction();
+        // A confirmed release may have freed the physical draw while its local
+        // power reservation still has the pre-release accounting phase.
+        if (context.executor.hasPending() || confirmed ||
+            (receipt?.label === label && receipt.status === "success")) throw error;
+        failures.push(`${itemId}: ${error?.message || error}`);
+      }
+    }
+    return failures;
+  }
   const worker = createAssemblySyncWorker({
     admission: supervisor,
     maxPending: Math.max(1, Number(process.env.EVEJS_SUI_ASSEMBLY_MAX_PENDING) || 64),
@@ -949,9 +1217,17 @@ export function startSuiAssemblySync() {
       }
       // Recover and apply any confirmed owner operation BEFORE capturing the
       // mirror snapshot, otherwise stale local status would undo the wallet action.
-      await context.executor.recover();
+      try { await context.executor.recover(); }
+      catch (error) {
+        const receipt = context.executor.getLastTransaction();
+        // A definitive failed relocation needs local rollback in addition to
+        // clearing its signed transaction journal. Unknown outcomes stay pending.
+        if (context.executor.hasPending() || receipt?.status !== "failure" ||
+            !/^assembly:\d+:relocation:(?:unanchor|anchor):/.test(receipt.label)) throw error;
+      }
       if (sponsoredAdmin.hasPrepared()) return;
       await restoreTemporaryStatuses();
+      const relocationFailures = await reconcileRelocations();
       await refreshChainStates(undefined, true);
       // Replace the shared cache only after a complete successful read. A
       // transient RPC failure preserves the last valid table for this world.
@@ -992,8 +1268,9 @@ export function startSuiAssemblySync() {
       // Capture its latest inventory and recipe together, then use this worker's
       // durable executor for the separately derived SmartIndustry object.
       const industryInput = currentSnapshotInput();
-      await reconcileSuiIndustryFacilities(buildSuiIndustrySnapshot(industryInput.items),
+      await reconcileSuiIndustryFacilities(buildSuiIndustrySnapshot(industryItems(industryInput)),
         buildSuiAssemblySnapshot(industryInput).assemblies, context);
+      if (relocationFailures.length) throw new Error(`Assembly relocation: ${relocationFailures.join("; ")}`);
       const summary = JSON.stringify(snapshot.assemblies);
       if (summary !== lastSummary) {
         if (snapshot.assemblies.length) log.info(`[SuiAssemblySync] ${snapshot.assemblies.length} assemblies synchronized on ${synced.chainId}`);
@@ -1001,6 +1278,12 @@ export function startSuiAssemblySync() {
       }
     },
   });
+  relocationSupport = {
+    deploymentKey: currentRelocationDeploymentKey,
+    supports: typeID => Boolean(currentRelocationDeploymentKey() && context.relocationTypeIDs.has(typeID)),
+    validateDestination: validDestination,
+    requestSync() { void worker.runOnce().catch(error => log.warn(`[SuiAssemblySync] Relocation wakeup failed: ${error.message}`)); },
+  };
   const sponsoredAdmin = createSponsoredAssemblyAdmin({
     runExclusive: worker.runExclusive,
     getContext: () => context,
@@ -1076,7 +1359,12 @@ export function startSuiAssemblySync() {
       await context.executor.recover();
       if (context.executor.hasPending()) throw Object.assign(new Error("Assembly transaction is pending"), { code: "ASSEMBLY_STATE_PENDING" });
       await restoreTemporaryStatuses();
-      for (const assemblyID of assemblyIDs) await refreshChainStates(assemblyID);
+      for (const assemblyID of assemblyIDs) {
+        if (isAssemblyRelocationSuspended(itemStore.findItemById(assemblyID))) {
+          throw Object.assign(new Error("Assembly relocation is pending"), { code: "ASSEMBLY_STATE_PENDING" });
+        }
+        await refreshChainStates(assemblyID);
+      }
     } catch (error: any) {
       if (error.code === "ASSEMBLY_STATE_PENDING") throw error;
       throw Object.assign(new Error("Assembly chain state is unavailable", { cause: error }), { code: "ASSEMBLY_STATE_UNAVAILABLE" });
@@ -1130,16 +1418,18 @@ export function startSuiAssemblySync() {
     runExclusive: worker.runExclusive, runOnce: worker.runOnce, getContext: () => context,
     getSnapshot: () => {
       const input = currentSnapshotInput();
-      return { ...buildSuiIndustrySnapshot(input.items), assemblies: buildSuiAssemblySnapshot(input).assemblies };
+      return { ...buildSuiIndustrySnapshot(industryItems(input)), assemblies: buildSuiAssemblySnapshot(input).assemblies };
     },
     getLastError: worker.getLastError, hasPrepared: () => sponsoredAdmin.hasPrepared(),
   }));
   const unregisterTransferSnapshot = registerSuiIndustryStorageSnapshotReader(request => {
     const input = currentSnapshotInput();
-    const facility = buildSuiIndustrySnapshot(input.items).facilities.find(f => f.itemId === String(request.facilityID));
-    const storage = buildSuiAssemblySnapshot(input).assemblies.find(a => a.itemId === String(request.storageUnitID));
-    if (!facility || !storage) throw new Error("Transfer assemblies are not available");
-    return JSON.stringify([industryFingerprint(facility), inventoryFingerprint(storage),
+    const facility = buildSuiIndustrySnapshot(industryItems(input)).facilities.find(f => f.itemId === String(request.facilityID));
+    const assemblies = buildSuiAssemblySnapshot(input).assemblies;
+    const storage = assemblies.find(a => a.itemId === String(request.storageUnitID));
+    const assembly = assemblies.find(a => a.itemId === String(request.facilityID));
+    if (!facility || !storage || !assembly) throw new Error("Transfer assemblies are not available");
+    return JSON.stringify([industryFingerprint(facility), inventoryFingerprint(storage), assembly.chainRelocationRevision ?? 0,
       context?.synced.chainId, context?.synced.packageId, context?.industryDeployment.fingerprint]);
   });
   process.once("exit", () => {
@@ -1150,6 +1440,7 @@ export function startSuiAssemblySync() {
   return { ...worker, stop() {
     unregisterStorageSingletons(); unregisterStorageSync(); unregisterGateSync(); unregisterIndustrySync(); unregisterTransferSnapshot(); unregisterActionQueue(); unregisterRequestLink(); unregisterCustodyVerifier(); unregisterAccessVerifier(); unregisterAdmin(); unregisterState(); trackedNetworkNodeBinding = null;
     energyMutationRunner = null;
+    relocationSupport = null;
     const stopped = worker.stop();
     clearAssemblyEnergyConfig();
     energyRuntime.clearSuiNetworkNodeEnergy();

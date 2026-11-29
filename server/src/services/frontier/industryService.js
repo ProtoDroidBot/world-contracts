@@ -18,6 +18,15 @@ function getSessionCharacterID(session) {
 function quantityDict(totals) {
     return buildDict(Object.entries(totals).map(([typeID, quantity]) => [Number(typeID), quantity]));
 }
+function optionalProductionValue(value) {
+    if (Array.isArray(value))
+        return buildList(value.map(optionalProductionValue));
+    if (value && typeof value === "object")
+        return buildDict(Object.entries(value).map(([key, entry]) => [
+            /^[1-9]\d*$/.test(key) ? Number(key) : key, optionalProductionValue(entry),
+        ]));
+    return value;
+}
 function blueprintDict(blueprint) {
     if (!blueprint)
         return null;
@@ -113,6 +122,8 @@ const ERROR_REASONS = {
     PRODUCTION_ALREADY_RUNNING: "IndustryError_AlreadyRunning",
     PRODUCTION_NOT_RUNNING: "IndustryDiscontinueError_NotRunning",
     INSUFFICIENT_INPUTS: "IndustryStartError_MissingInput",
+    INSUFFICIENT_OPTIONAL_INPUT: "IndustryStartError_MissingInput",
+    INVALID_OPTIONAL_INPUT: "IndustryInventoryError_InvalidType",
     OUTPUT_CAPACITY_EXCEEDED: "IndustryStartError_OutputCapacity",
     FACILITY_OFFLINE: "IndustryError_FacilityOffline",
     INVALID_JOB_LANE: "IndustryError_Generic",
@@ -265,6 +276,27 @@ class IndustryService extends BaseService {
             ? runtime.withdrawItems(session, args?.[0], args?.[1], args?.[2], args?.[3], "outputs", options)
             : runtime.withdrawItems(session, args?.[0], args?.[1], args?.[2], args?.[3], "outputs"));
     }
+    Handle_get_optional_output_items(args, session) {
+        settleOwnedFacility(session, args?.[0]);
+        return optionalProductionValue(requireSuccess(runtime.listOptionalOutputItems(session, args?.[0], { laneID: args?.[1] })));
+    }
+    Handle_withdraw_optional_output_items(args, session) {
+        settleOwnedFacility(session, args?.[0]);
+        return finishTransfer(session, runtime.withdrawItems(session, args?.[0], args?.[1], args?.[2], args?.[3], "outputs", { laneID: args?.[4], byOptionalItemID: true }));
+    }
+    Handle_get_optional_inputs(args, session) {
+        return optionalProductionValue(requireSuccess(runtime.getOptionalInputs(session, args?.[0], args?.[1], { laneID: args?.[2] })));
+    }
+    Handle_get_optional_pilot_blueprint(args, session) {
+        return blueprintDict(requireSuccess(runtime.getOptionalPilotBlueprint(session, args?.[0], { laneID: args?.[1] })));
+    }
+    Handle_preview_with_optional_inputs(args, session) {
+        return optionalProductionValue(requireSuccess(runtime.previewProduction(session, args?.[0], args?.[1], args?.[2], args?.[3], { optionalInputs: args?.[4], laneID: args?.[5] })));
+    }
+    Handle_start_with_optional_inputs(args, session) {
+        settleOwnedFacility(session, args?.[0]);
+        return finishProduction(session, runtime.startProduction(session, args?.[0], args?.[1], args?.[2], args?.[3], { optionalInputs: args?.[4], laneID: args?.[5] }));
+    }
     Handle_start_production(args, session) {
         settleOwnedFacility(session, args?.[0]);
         const options = args?.[4] == null ? undefined : { laneID: args[4] };
@@ -302,6 +334,7 @@ class IndustryService extends BaseService {
     }
 }
 module.exports = IndustryService;
+module.exports.optionalProductionValue = optionalProductionValue;
 module.exports.publishIndustryTransferResult = publishIndustryTransferResult;
 module.exports._testing = {
     FRONTIER_INDUSTRY_FACILITY_TYPE_IDS,

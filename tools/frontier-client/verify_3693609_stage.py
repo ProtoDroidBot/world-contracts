@@ -42,6 +42,7 @@ EXPECTED_PATCHED_MEMBER_SHA256 = {
 EXPECTED_PATCHED_MEMBERS = {
     3693609: EXPECTED_PATCHED_MEMBER_SHA256,
     3712181: {
+        "eve/client/script/ui/services/menusvc.pyc": "58dcd4ef8d8845eab6b3add5f4d82b6c991c357e7cf1d0675c265f5804bb1046",
         "menucheckers/celestialCheckers.pyc": "f89df6b07aa62fed629dbc5f6885db37a551a57b926b26b9e61657d0faab7c75",
         "frontier/beta.pyc": "a14e82c5335a19406752d4bdf50831af491702763c6ccd935aabd33094b9c379",
         "frontier/shell/common/const.pyc": "8f6716d828aa3bbb8787610ad919ed3bcfbfb74cd3a05819c3af893b27d65499",
@@ -53,10 +54,15 @@ EXPECTED_PATCHED_MEMBERS = {
         "eveProto/generated/eve_public/assembly/storageunit/api/requests_pb2.pyc": "71a1679179887cd9780f2e776a0b605830e790d8ba08e5b84e60c0a69c07ca54",
         "frontier/creation/client/management/view.pyc": "92388c4fc30172f260cc8f34b40ce3de52d02cbdc187c5aa2ad5d3cf7e2b94b5",
         "frontier/digitalchemistry/client/facility.pyc": "772cebadc80b6c89e2096bb530b7d049f3b373e7827f569acccc43c0ed0bd26b",
-        "frontier/digitalchemistry/client/controller.pyc": "525fb4fa35e8ceb5ed428273d035376612b01363423dd2243889061bcce3a325",
-        "frontier/digitalchemistry/client/ui/active_recipe_panel.pyc": "1927c6aac67a5fc54926ea2f0f4955beb8d26091aa6c558ab172e540bd4cfbf4",
+        "frontier/digitalchemistry/client/controller.pyc": "57ce6965de0e10aab77b4d0aa1fb27801dfb3c81c51ff7e70fed3ca329ec3426",
+        "frontier/digitalchemistry/client/ui/active_recipe_panel.pyc": "dc6a4b7251345b58369f7e82349629149a97e0533602cafe332b0dd7acdfbb62",
         "frontier/digitalchemistry/client/ui/page.pyc": "699661afab5358566c63b2136e7beb4dc981d6324c63a23d1e4013c4b553c5ca",
+        "frontier/digitalchemistry/client/ui/recipe_selection.pyc": "9b3837825e5eccfff5172610b0164c3e68b8bb619ed9c7691a4ddccae755b6d0",
+        "frontier/industry/client/ui/active_blueprint_panel.pyc": "7d8b64bf4b07e1019e6db899161574e9ed36b4f2f9522024b9a9a82c61e66206",
+        "frontier/base_building/client/build/browse_mode/view_mode.pyc": "2a23b7baec778c53c1bc69e2640b03e2f3035b8cb6fd77b5f9a5d26f50979333",
+        "frontier/industry/common/data_loader.pyc": "9595b4301f884f913a615de03dba20ba8e16d1600e9aedfd629c077f4df3dcae",
         "frontier/smart_assemblies/client/storage/controller.pyc": "385722fd5c7fde3c7f4414f51919b6d2e6273159275d75c0809f472554d290e9",
+        "frontier/smart_assemblies/client/window/window.pyc": "b4135962f424234213b66e9ef1cc573a4c87b203459366eab43675916c3f857c",
     },
 }
 MUTATED_FILES = frozenset(("code.ccp", "manifest.dat", "bin64/blue.pyd",

@@ -18,6 +18,9 @@ function registerFallbackCreationAbilityHandlers() {
     registered = true;
     const buildOnlineHandler = (online) => ({
         execute(context) {
+            if (context.assemblyHostID) {
+                return require("./smartAssemblyFittingRuntime").setSmartAssemblyModuleOnlineState(context.session, context.assemblyHostID, context.moduleItemID, online);
+            }
             const result = setCreationModuleOnlineState(context.creationItem, context.characterID, context.moduleItemID, online, context.session);
             if (!result.success) {
                 return { success: false, errorMsg: result.errorMsg || "ONLINE_STATE_FAILED" };

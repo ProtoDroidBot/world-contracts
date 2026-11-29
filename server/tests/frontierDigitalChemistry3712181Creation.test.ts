@@ -11,6 +11,7 @@ const { unwrapMarshalValue } = require("../src/services/_shared/serviceHelpers")
 
 test("a fitted Stillness processor advertises, previews, starts and withdraws through creation.activate_ability", t => {
   const owner = 140971801, ship = 299971801, printer = ship + 1, processor = ship + 2, ore = ship + 3;
+  const modifier = ship + 4;
   const station = 64000001, flag = inventory.ITEM_FLAGS.HANGAR;
   const session = { characterID: owner, charid: owner, shipid: ship, stationid: station, locationid: station, sendNotification() {} };
   let now = Date.now();
@@ -27,7 +28,7 @@ test("a fitted Stillness processor advertises, previews, starts and withdraws th
     1: { type_id: 97304, position: [0, 0, -2.881009817], rotation: [0, 0, 0, 1] } };
   write("creationTemplates", "/templates", [{ typeID: 95735, parts: layout }]);
   require("../src/services/frontier/creationStaticData").resetCreationStaticDataForTests();
-  registry._setEntriesForTests([...catalog.types, { typeID: 95735, categoryID: 6, groupID: 0, name: "Test ship" }]);
+  registry._setEntriesForTests([...catalog.types, { typeID: 95735, categoryID: 6, groupID: 0, name: "Test ship", capacity: 100 }]);
   t.after(() => registry._setEntriesForTests(null));
   write("characters", "/" + owner, { characterID: owner, accountId: owner, stationID: station, shipID: ship });
   const modules = [{ itemID: printer, typeID: 95302 }, { itemID: processor, typeID: 95486 }];
@@ -41,6 +42,12 @@ test("a fitted Stillness processor advertises, previews, starts and withdraws th
   for (const module of modules) seed(module.itemID, module.typeID, ship, creation.CREATION_FITTING_FLAG_ID,
     { singleton: 1, moduleState: { online: true } });
   seed(ore, 97937, station, flag, { singleton: 0, quantity: 2 });
+  seed(modifier, 89259, ship, inventory.ITEM_FLAGS.CARGO_HOLD, { quantity: 6 });
+  const repairInputs = Object.fromEntries(catalog.recipes.find(recipe => recipe.recipe_id === 80).inputs.map(input => {
+    const itemID = ship + 5 + input.index;
+    seed(itemID, input.typeID, station, flag, { quantity: input.quantity });
+    return [input.index, [itemID]];
+  }));
   db.flushAllSync();
   inventory.resetInventoryStoreForTests();
 
@@ -48,7 +55,7 @@ test("a fitted Stillness processor advertises, previews, starts and withdraws th
   const snapshot = unwrapMarshalValue(service.Handle_get_creation([ship], session));
   assert.equal(snapshot.layout.parts[0].type_id, 97291);
   assert.equal(snapshot.interior_placements[printer].position.y, 6);
-  const abilities = ["list_recipes", "preview", "start", "list_jobs", "discontinue", "complete", "jettison"];
+  const abilities = ["list_recipes", "list_optional_inputs", "preview", "start", "list_jobs", "discontinue", "complete", "jettison"];
   for (const type of [95302, 95486, 97517, 97518]) {
     assert.deepEqual(creation.getCreationModuleAbilities(type).filter(a => a.startsWith("digital_chemistry_")).sort(),
       abilities.map(a => "digital_chemistry_" + a).sort());
@@ -82,4 +89,21 @@ test("a fitted Stillness processor advertises, previews, starts and withdraws th
   assert.deepEqual([stock.ownerID, stock.locationID, stock.flagID], [owner, station, flag]);
   assert.equal(stock.chemistryVariant.quantity, 1345.9999);
   assert.equal(invoke("list_jobs").job, null);
+
+  const invokePrinter = (name, kwargs) => unwrapMarshalValue(service.Handle_activate_ability(
+    [ship, printer, "digital_chemistry_" + name], session, { type: "dict", entries: Object.entries(kwargs) }));
+  const optional = invokePrinter("list_optional_inputs", { recipe_id: 80 }).optional_inputs;
+  assert.deepEqual(optional.choices.find(choice => choice.type_id === 89259).items, [{ item_id: modifier, quantity: 6 }]);
+  assert.equal(invoke("list_optional_inputs", { recipe_id: 12 }).optional_inputs, null);
+  const repairOrder = { recipe_id: 80, input_item_ids: repairInputs, requested_multiplier: 1,
+    optional_input_item_id: modifier };
+  const modified = invokePrinter("preview", repairOrder).plan;
+  assert.deepEqual(modified.optional_input.stat, { name: "Repair amount", base_value: 300, value: 312 });
+  const paid = invokePrinter("start", { ...repairOrder, ...destination });
+  assert.deepEqual(paid.frozen_plan, modified);
+  assert.equal(inventory.findItemById(modifier).stacksize, 4);
+  assert.equal(inventory.findItemById(modifier).singleton, 0);
+  now += modified.duration * 1000;
+  const repaired = invokePrinter("complete", destination).completed;
+  assert.equal(inventory.findItemById(repaired.minted_item_ids[0]).chemistryVariant.optionalProduction, true);
 });

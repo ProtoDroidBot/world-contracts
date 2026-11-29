@@ -17,6 +17,7 @@ export type SuiAssemblyWorld = {
   locationRegistryId?: string;
   serverAddressRegistryId?: string;
   gateConfigId?: string;
+  relocation?: { packageId: string; typeOrigin: string };
 };
 export type SuiAssemblyCapRef = {
   id: string;
@@ -30,8 +31,15 @@ export type SuiAssemblyChainObject = SuiAssemblyCapRef & {
   digest: string;
   fields: Record<string, any>;
   online: boolean;
+  released?: true;
   networkNodeId: string | null;
   locationHash: number[];
+};
+export type SuiAssemblyRelocationIntent = {
+  action: "unanchor" | "anchor";
+  operationID: string;
+  expectedChainRevision: number;
+  wasOnline?: boolean;
 };
 export type SuiAssemblyChainOptions = {
   client: SuiGrpcClient;
@@ -44,6 +52,10 @@ export type SuiAssemblyChainOptions = {
   fuelAuthority?: boolean;
   /** Reject a stale local fuel snapshot before it can replenish a newer burn. */
   assertFuelSnapshotCurrent?: (assembly: AssemblySnapshot) => void;
+  assertAssemblyAnchored?: (assembly: AssemblySnapshot, allowMissing?: boolean) => void;
+  /** Game-side relocation draw that has no physical reservation on chain. */
+  getRelocationPowerBudget?: (assembly: AssemblySnapshot, observed?: SuiAssemblyEnergyState) =>
+    { reserved: number; required: number };
 };
 export type SuiAssemblyFuelState = {
   typeID: number;
@@ -107,11 +119,10 @@ function kindForType(type: string, world: SuiAssemblyWorld): SuiAssemblyKind | n
   }
   return null;
 }
-function statusOnline(value: any): boolean {
+function statusVariant(value: any): string {
   const status = suiAssemblyFields(suiAssemblyFields(value)?.status ?? value);
   const variant = typeof status === "string" ? status : status?.["@variant"] ?? status?.$kind ?? status?.variant;
-  if (variant === "ONLINE") return true;
-  if (variant === "OFFLINE") return false;
+  if (variant === "ONLINE" || variant === "OFFLINE" || variant === "NULL") return variant;
   throw new Error(`Unsupported chain assembly status: ${JSON.stringify(status)}`);
 }
 function readHash(value: any): number[] {
@@ -126,11 +137,23 @@ function assertIntegerEqual(actual: any, expected: any, label: string): void {
     throw new Error(`${label} differs from local state (chain=${actual}, local=${expected}); existing objects cannot be recreated`);
   }
 }
-export function assemblyLocationHash(assembly: Pick<AssemblySnapshot, "solarSystemId" | "position">): number[] {
+export function assemblyLocationHash(assembly: Pick<AssemblySnapshot, "solarSystemId" | "position" | "chainRelocationRevision">): number[] {
   const position = assembly.position;
   return [...createHash("sha256").update(JSON.stringify([
+    ...(assembly.chainRelocationRevision ? ["evejs:assembly-location:v1", assembly.chainRelocationRevision] : []),
     assembly.solarSystemId, String(position.x), String(position.y), String(position.z),
   ])).digest()];
+}
+
+function transitLocationHash(id: string, revision: number): number[] {
+  const bytes = Buffer.alloc(8);
+  bytes.writeBigUInt64LE(BigInt(revision));
+  return [...createHash("sha256").update("evejs:assembly-transit:v1")
+    .update(Buffer.from(normalizeSuiAddress(id).slice(2), "hex")).update(bytes).digest()];
+}
+
+function sameLocationHash(actual: number[], expected: number[]): boolean {
+  return actual.length === expected.length && actual.every((byte, index) => byte === expected[index]);
 }
 
 /** Borrow Character-owned caps with explicit Receiving references and return every receipt. */
@@ -179,7 +202,7 @@ export function createSuiAssemblyChain(options: SuiAssemblyChainOptions) {
     callback: (caps: TransactionArgument[]) => void) =>
     withOwnerCaps(tx, client, world, deriveId(String(ownerId)), refs, callback);
 
-  async function readObject(id: string): Promise<SuiAssemblyChainObject | null> {
+  async function readObject(id: string, allowReleased = false): Promise<SuiAssemblyChainObject | null> {
     const tombstone = () => Object.assign(new Error(`Assembly ${id} was previously unanchored; its derived item ID cannot be reused`),
       { code: "CHAIN_ASSEMBLY_TOMBSTONE" });
     let object;
@@ -203,26 +226,26 @@ export function createSuiAssemblyChain(options: SuiAssemblyChainOptions) {
     if (!ownerCapId) throw new Error(`Assembly ${id} is missing its OwnerCap`);
     const version = String(object.version ?? "");
     const digest = String(object.digest ?? "");
+    const status = statusVariant(fields.status);
+    if (status === "NULL" && !allowReleased) {
+      throw Object.assign(new Error(`Assembly ${id} is released for relocation`), { code: "CHAIN_ASSEMBLY_RELEASED" });
+    }
     return {
       id: object.objectId, kind, fields, ownerCapId,
       version, digest,
-      online: statusOnline(fields.status),
+      online: status === "ONLINE",
+      ...(status === "NULL" ? { released: true as const } : {}),
       networkNodeId: objectId(suiAssemblyOption(fields.energy_source_id)),
       locationHash: readHash(fields.location),
     };
   }
 
-  async function readAssembly(assembly: AssemblySnapshot): Promise<SuiAssemblyChainObject | null> {
-    const state = await readObject(deriveId(assembly.itemId));
-    if (!state) return null;
+  async function assertAssemblyIdentity(assembly: AssemblySnapshot, state: SuiAssemblyChainObject) {
     if (state.kind !== assembly.kind) throw new Error(`Assembly ${assembly.itemId} chain kind ${state.kind} differs from ${assembly.kind}`);
     const key = suiAssemblyFields(state.fields.key);
     assertIntegerEqual(key?.id ?? key?.item_id, assembly.itemId, `Assembly ${assembly.itemId} item ID`);
     if (key?.tenant !== tenant) throw new Error(`Assembly ${assembly.itemId} tenant differs from ${tenant}`);
     assertIntegerEqual(state.fields.type_id, assembly.typeId, `Assembly ${assembly.itemId} type`);
-    if (JSON.stringify(state.locationHash) !== JSON.stringify(assemblyLocationHash(assembly))) {
-      throw new Error(`Assembly ${assembly.itemId} location differs from its immutable chain location`);
-    }
     if (assembly.kind !== "network_node") {
       const desired = assembly.networkNodeId ? deriveId(assembly.networkNodeId) : null;
       if (!desired || !sameId(state.networkNodeId, desired)) {
@@ -244,7 +267,113 @@ export function createSuiAssemblyChain(options: SuiAssemblyChainOptions) {
       const inventory = await readInventory(state.id, state.ownerCapId);
       assertIntegerEqual(inventory.max_capacity, assembly.storageCapacity, `Storage ${assembly.itemId} capacity`);
     }
+  }
+
+  async function readAssembly(assembly: AssemblySnapshot): Promise<SuiAssemblyChainObject | null> {
+    const state = await readObject(deriveId(assembly.itemId));
+    if (!state) return null;
+    if (!sameLocationHash(state.locationHash, assemblyLocationHash(assembly))) {
+      throw new Error(`Assembly ${assembly.itemId} location differs from its recorded chain location`);
+    }
+    await assertAssemblyIdentity(assembly, state);
     return state;
+  }
+
+  async function relocateAssembly(
+    assembly: AssemblySnapshot,
+    intent: SuiAssemblyRelocationIntent,
+    assertIntentCurrent: () => void,
+    assertCanSubmit: (connectedAssemblyIDs: readonly string[]) => void,
+  ): Promise<number> {
+    const relocation = world.relocation;
+    if (!relocation || !world.locationRegistryId || assembly.kind === "gate") {
+      throw new Error(`Assembly ${assembly.itemId} has no supported relocation deployment`);
+    }
+    const beforeRevision = intent.expectedChainRevision;
+    if (!Number.isSafeInteger(beforeRevision) || beforeRevision < 0 || beforeRevision >= Number.MAX_SAFE_INTEGER) {
+      throw new Error(`Assembly ${assembly.itemId} has an invalid chain relocation revision`);
+    }
+    const revision = beforeRevision + 1;
+    const id = deriveId(assembly.itemId);
+    const releasing = intent.action === "unanchor";
+    const anchorHash = assemblyLocationHash({ ...assembly, chainRelocationRevision: revision });
+    const expectedHash = releasing ? transitLocationHash(id, revision) : anchorHash;
+    async function marker() {
+      const field = await readAssemblyDynamicField(client, id, {
+        type: `${relocation.typeOrigin}::location::RelocationKey`, bcs: Uint8Array.of(0),
+      }, true);
+      if (!field) return { revision: 0, released: false };
+      const value = suiAssemblyFields(field.json.value);
+      const fieldRevision = localFuelInteger(value?.revision, "Chain relocation revision");
+      if (!fieldRevision || typeof value?.released !== "boolean") throw new Error(`Assembly ${id} relocation record is invalid`);
+      return { revision: fieldRevision, released: value.released };
+    }
+    function confirmed(state: SuiAssemblyChainObject, observed: Awaited<ReturnType<typeof marker>>) {
+      return observed.revision === revision && observed.released === releasing &&
+        Boolean(state.released) === releasing && !state.online && sameLocationHash(state.locationHash, expectedHash);
+    }
+
+    const state = await readObject(id, true);
+    if (!state) {
+      // readObject proves the derived ID was never claimed, including after RPC ambiguity.
+      if (beforeRevision !== 0) throw new Error(`Previously relocated assembly ${id} is missing`);
+      assertIntentCurrent();
+      assertCanSubmit([]);
+      return 0;
+    }
+    await assertAssemblyIdentity(assembly, state);
+    const observed = await marker();
+    if (confirmed(state, observed)) {
+      assertIntentCurrent();
+      return revision;
+    }
+    if (observed.revision !== beforeRevision || observed.released === releasing ||
+        Boolean(state.released) !== observed.released || !sameLocationHash(state.locationHash,
+          releasing ? assemblyLocationHash({ ...assembly, chainRelocationRevision: beforeRevision })
+            : transitLocationHash(id, beforeRevision))) {
+      throw new Error(`Assembly ${id} has an unexpected relocation phase, revision, or location`);
+    }
+    if (state.online && (!releasing || !intent.wasOnline)) {
+      throw Object.assign(new Error(`Assembly ${id} must be offline before relocation`), { code: "ASSEMBLY_MUST_BE_OFFLINE" });
+    }
+    if (releasing && state.kind === "storage_unit" &&
+        (!Object.hasOwn(state.fields, "extension") || suiAssemblyOption(state.fields.extension) !== null)) {
+      throw Object.assign(new Error(`Storage ${id} has an active or unknown extension configuration`), {
+        code: "ASSEMBLY_RELOCATION_EXTENSION_ACTIVE",
+      });
+    }
+    const connectedAssemblyIDs: string[] = [];
+    if (assembly.kind === "network_node") {
+      if (!Array.isArray(state.fields.connected_assembly_ids)) throw new Error(`Network Node ${id} has invalid connections`);
+      for (const value of state.fields.connected_assembly_ids) {
+        const dependent = objectId(value);
+        if (!dependent || !/^0x[0-9a-f]{1,64}$/i.test(dependent)) throw new Error(`Network Node ${id} has an invalid connection`);
+        connectedAssemblyIDs.push(normalizeSuiAddress(dependent));
+      }
+    }
+    const tx = new Transaction();
+    if (state.online) {
+      // Release and energy settlement must succeed together. The local
+      // relocation state independently tracks the moving assembly's power.
+      await addStatusCalls(tx, assembly, state, false);
+    }
+    const args: TransactionArgument[] = [tx.object(id), tx.object(world.locationRegistryId), tx.object(world.adminAclId),
+      tx.pure.u64(beforeRevision), tx.pure.u64(revision)];
+    if (!releasing) args.push(tx.pure.vector("u8", anchorHash), tx.pure.u64(assembly.solarSystemId),
+      tx.pure.string(String(assembly.position.x)), tx.pure.string(String(assembly.position.y)), tx.pure.string(String(assembly.position.z)));
+    // Move IDs are a single address field in BCS. The ordered list fences
+    // changes to the Node's connections between observation and settlement.
+    if (assembly.kind === "network_node") args.push(tx.pure.vector("address", connectedAssemblyIDs));
+    tx.moveCall({ target: `${relocation.packageId}::${assembly.kind}::${releasing ? "release_for_relocation" : "anchor_after_relocation"}`, arguments: args });
+    await execute(`assembly:${assembly.itemId}:relocation:${intent.action}:${intent.operationID}`, tx, state.online ? assembly.ownerId : undefined, () => {
+      assertIntentCurrent();
+      assertCanSubmit(connectedAssemblyIDs);
+    });
+    const after = await readObject(id, true);
+    if (!after || !confirmed(after, await marker())) throw new Error(`Assembly ${id} relocation is not visible after confirmation`);
+    await assertAssemblyIdentity(assembly, after);
+    assertIntentCurrent();
+    return revision;
   }
 
   async function readInventory(storageId: string, key: string): Promise<Record<string, any>> {
@@ -253,6 +382,8 @@ export function createSuiAssemblyChain(options: SuiAssemblyChainOptions) {
   }
 
   async function syncMetadata(assembly: AssemblySnapshot, existing?: SuiAssemblyChainObject): Promise<void> {
+    const assertAnchored = () => options.assertAssemblyAnchored?.(assembly);
+    assertAnchored();
     const state = existing ?? await readAssembly(assembly);
     if (!state) throw new Error(`Assembly ${assembly.itemId} must be anchored before metadata sync`);
     const metadata = suiAssemblyOption(state.fields.metadata);
@@ -262,7 +393,7 @@ export function createSuiAssemblyChain(options: SuiAssemblyChainOptions) {
         tx.moveCall({ target: `${world.packageId}::${assembly.kind}::update_metadata_name`,
           arguments: [tx.object(state.id), cap, tx.pure.string(assembly.name)] });
       });
-      await execute(`assembly:${assembly.itemId}:name`, tx, assembly.ownerId);
+      await execute(`assembly:${assembly.itemId}:name`, tx, assembly.ownerId, assertAnchored);
     }
     if (world.locationRegistryId) {
       const registry = await readAssemblyMoveObject(client, world.locationRegistryId);
@@ -281,12 +412,14 @@ export function createSuiAssemblyChain(options: SuiAssemblyChainOptions) {
           tx.pure.u64(assembly.solarSystemId), tx.pure.string(String(p.x)),
           tx.pure.string(String(p.y)), tx.pure.string(String(p.z)),
         ] });
-        await execute(`assembly:${assembly.itemId}:location`, tx, undefined, undefined, assembly.ownerId);
+        await execute(`assembly:${assembly.itemId}:location`, tx, undefined, assertAnchored, assembly.ownerId);
       }
     }
   }
 
   async function ensureAssembly(assembly: AssemblySnapshot): Promise<SuiAssemblyChainObject> {
+    const assertAnchored = () => options.assertAssemblyAnchored?.(assembly);
+    assertAnchored();
     let state = await readAssembly(assembly);
     if (!state) {
       const tx = new Transaction();
@@ -306,7 +439,7 @@ export function createSuiAssemblyChain(options: SuiAssemblyChainOptions) {
       }
       const [anchored] = tx.moveCall({ target: `${world.packageId}::${assembly.kind}::anchor`, arguments: args });
       tx.moveCall({ target: `${world.packageId}::${assembly.kind}::share_${assembly.kind}`, arguments: [anchored, tx.object(world.adminAclId)] });
-      await execute(`assembly:${assembly.itemId}:anchor`, tx, undefined, undefined, assembly.ownerId);
+      await execute(`assembly:${assembly.itemId}:anchor`, tx, undefined, assertAnchored, assembly.ownerId);
       state = await readAssembly(assembly);
       if (!state) throw new Error(`Assembly ${assembly.itemId} anchor was not visible after confirmation`);
     }
@@ -329,20 +462,24 @@ export function createSuiAssemblyChain(options: SuiAssemblyChainOptions) {
     return { typeID, quantity, unitVolume: String(unitVolume), observedAtMs: Date.now() };
   }
 
-  /** Reservations are held by the node; current type costs cannot reconstruct them. */
-  async function readEnergyState(assembly: AssemblySnapshot, existing?: SuiAssemblyChainObject): Promise<SuiAssemblyEnergyState> {
-    if (assembly.kind !== "network_node") throw new Error(`Assembly ${assembly.itemId} is not a Network Node`);
-    const state = existing ?? await readAssembly(assembly);
-    if (!state) throw new Error(`Network node ${assembly.itemId} must be anchored before reading energy`);
-    if (state.kind !== "network_node") throw new Error(`Assembly ${assembly.itemId} chain object is not a Network Node`);
+  function readNodeEnergy(state: SuiAssemblyChainObject): SuiAssemblyEnergyState {
+    if (state.kind !== "network_node") throw new Error(`Assembly ${state.id} chain object is not a Network Node`);
     const energy = suiAssemblyFields(state.fields.energy_source);
     const maxEnergy = localFuelInteger(energy?.max_energy_production, "Chain maximum energy production");
     const currentEnergyProduction = localFuelInteger(energy?.current_energy_production, "Chain current energy production");
     const energyUsed = localFuelInteger(energy?.total_reserved_energy, "Chain reserved energy");
     if (maxEnergy === 0 || currentEnergyProduction > maxEnergy || energyUsed > maxEnergy) {
-      throw new Error(`Network node ${assembly.itemId} has invalid chain energy`);
+      throw new Error(`Network node ${state.id} has invalid chain energy`);
     }
     return { maxEnergy, currentEnergyProduction, energyUsed, observedAtMs: Date.now() };
+  }
+
+  /** Reservations are held by the node; current type costs cannot reconstruct them. */
+  async function readEnergyState(assembly: AssemblySnapshot, existing?: SuiAssemblyChainObject): Promise<SuiAssemblyEnergyState> {
+    if (assembly.kind !== "network_node") throw new Error(`Assembly ${assembly.itemId} is not a Network Node`);
+    const state = existing ?? await readAssembly(assembly);
+    if (!state) throw new Error(`Network node ${assembly.itemId} must be anchored before reading energy`);
+    return readNodeEnergy(state);
   }
 
   /** Settle elapsed chain burn cycles before importing the node's confirmed state. */
@@ -569,14 +706,7 @@ export function createSuiAssemblyChain(options: SuiAssemblyChainOptions) {
       .sort((a, b) => a.typeID - b.typeID);
   }
 
-  /** Construct only the allowlisted status calls; wallet sponsorship reuses this builder. */
-  async function buildStatusTransaction(assembly: AssemblySnapshot) {
-    if (assembly.kind === "network_node") options.assertFuelSnapshotCurrent?.(assembly);
-    const state = await readAssembly(assembly);
-    if (!state) throw new Error(`Assembly ${assembly.itemId} must be anchored before status sync`);
-    const desiredOnline = assembly.status === 2;
-    if (state.online === desiredOnline) return null;
-    const tx = new Transaction();
+  async function addStatusCalls(tx: Transaction, assembly: AssemblySnapshot, state: SuiAssemblyChainObject, desiredOnline: boolean) {
     let connected: SuiAssemblyChainObject[] = [];
     if (assembly.kind === "network_node" && !desiredOnline) {
       for (const rawId of state.fields.connected_assembly_ids ?? []) {
@@ -640,21 +770,55 @@ export function createSuiAssemblyChain(options: SuiAssemblyChainOptions) {
         ] });
       }
     });
+    return connected.map(item => item.id);
+  }
+
+  /** Construct only the allowlisted status calls; wallet sponsorship reuses this builder. */
+  async function buildStatusTransaction(assembly: AssemblySnapshot) {
     if (assembly.kind === "network_node") options.assertFuelSnapshotCurrent?.(assembly);
-    return { transaction: tx, connectedAssemblyIds: connected.map(item => item.id) };
+    const state = await readAssembly(assembly);
+    if (!state) throw new Error(`Assembly ${assembly.itemId} must be anchored before status sync`);
+    const desiredOnline = assembly.status === 2;
+    if (state.online === desiredOnline) return null;
+    const tx = new Transaction();
+    const connectedAssemblyIds = await addStatusCalls(tx, assembly, state, desiredOnline);
+    if (assembly.kind === "network_node") options.assertFuelSnapshotCurrent?.(assembly);
+    return { transaction: tx, connectedAssemblyIds };
   }
 
   async function syncStatus(assembly: AssemblySnapshot, assertStatusCurrent?: () => void): Promise<void> {
-    assertStatusCurrent?.();
+    const assertAnchored = () => {
+      options.assertAssemblyAnchored?.(assembly, true);
+      assertStatusCurrent?.();
+    };
+    assertAnchored();
     const built = await buildStatusTransaction(assembly);
     if (!built) return;
-    assertStatusCurrent?.();
+    let nodeEnergy: SuiAssemblyEnergyState | undefined;
+    const nodeId = assembly.status === 2 ? assembly.networkNodeId : null;
+    const powerBudget = nodeId ? options.getRelocationPowerBudget : undefined;
+    if (nodeId && powerBudget?.(assembly).reserved) {
+      const node = await readObject(deriveId(nodeId));
+      if (node) nodeEnergy = readNodeEnergy(node);
+    }
+    function assertPowerBudget() {
+      const budget = powerBudget?.(assembly, nodeEnergy);
+      if (budget?.reserved && (!nodeEnergy ||
+          nodeEnergy.energyUsed + budget.reserved + budget.required > nodeEnergy.currentEnergyProduction)) {
+        throw Object.assign(new Error(`Network Node has insufficient energy for assembly ${assembly.itemId} and moving assemblies`),
+          { code: "NETWORK_NODE_ENERGY_EXCEEDED" });
+      }
+    }
+    assertAnchored();
+    assertPowerBudget();
     await execute(`assembly:${assembly.itemId}:${assembly.status === 2 ? "online" : "offline"}`, built.transaction, assembly.ownerId,
-      () => { assertStatusCurrent?.(); if (assembly.kind === "network_node") options.assertFuelSnapshotCurrent?.(assembly); });
+      () => { assertAnchored(); assertPowerBudget(); if (assembly.kind === "network_node") options.assertFuelSnapshotCurrent?.(assembly); });
   }
 
   /** Only call for a previously confirmed mirror which has disappeared locally. */
   async function removeAssembly(assembly: AssemblySnapshot): Promise<void> {
+    const assertAnchored = () => options.assertAssemblyAnchored?.(assembly, true);
+    assertAnchored();
     const id = deriveId(assembly.itemId);
     // An already-deleted UID is a successful removal, never a reason to reanchor.
     try { await client.getObject({ objectId: id }); }
@@ -700,10 +864,10 @@ export function createSuiAssemblyChain(options: SuiAssemblyChainOptions) {
         tx.object(state.id), tx.object(state.networkNodeId!), tx.object(world.energyConfigId), tx.object(world.adminAclId),
       ] });
     }
-    await execute(`assembly:${assembly.itemId}:unanchor`, tx, undefined, undefined, assembly.ownerId);
+    await execute(`assembly:${assembly.itemId}:unanchor`, tx, undefined, assertAnchored, assembly.ownerId);
   }
 
-  return { deriveId, readAssembly, readObject, ensureAssembly, syncMetadata, configureFuelEfficiency, readEnergyRequirements,
+  return { deriveId, readAssembly, readObject, relocateAssembly, ensureAssembly, syncMetadata, configureFuelEfficiency, readEnergyRequirements,
     readFuelState, readEnergyState, updateFuel, syncFuel, syncStatus, buildStatusTransaction, removeAssembly, withCaps };
 }
 export type SuiAssemblyChain = ReturnType<typeof createSuiAssemblyChain>;

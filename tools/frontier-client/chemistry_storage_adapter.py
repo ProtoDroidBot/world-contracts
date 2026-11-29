@@ -211,7 +211,9 @@ def _evejs_chemistry_storage_types(namespace):
                 except Exception:
                     _storage_logger.debug("Unable to display a nearby cargo location", exc_info=True)
             try:
-                candidates = get_available_storage_units(cr_datas=cr_datas)
+                fitted_candidates = getattr(controller, "_evejs_fitted_chemistry_storage_candidates", None)
+                candidates = (fitted_candidates(cr_datas) if fitted_candidates is not None
+                              else get_available_storage_units(cr_datas=cr_datas))
             except Exception:
                 _storage_logger.debug("Unable to discover nearby chemistry storage", exc_info=True)
                 return locations
@@ -226,6 +228,9 @@ def _evejs_chemistry_storage_types(namespace):
             return locations
 
         def _read_inventory(self, storage_id):
+            fitted_reader = getattr(self._recipe_controller, "_evejs_fitted_chemistry_storage_reader", None)
+            if fitted_reader is not None:
+                return fitted_reader(storage_id)
             facility = self._recipe_controller._facility
             return facility._remote_service.get_storage_inventory(facility.facility_id, storage_id)
 
@@ -251,7 +256,8 @@ def _evejs_patch_chemistry_storage_panel(namespace):
         controller = self._controller
         try:
             from frontier.digitalchemistry.client.facility import AssemblyClientFacility
-            if not isinstance(controller._facility, AssemblyClientFacility) or self.destroyed:
+            fitted_reader = getattr(controller, "_evejs_fitted_chemistry_storage_reader", None)
+            if self.destroyed or (not isinstance(controller._facility, AssemblyClientFacility) and fitted_reader is None):
                 return original_cargo(self)
             if storage_types is None:
                 storage_types = _evejs_chemistry_storage_types(namespace)

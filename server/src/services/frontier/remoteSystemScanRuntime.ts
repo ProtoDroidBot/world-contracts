@@ -10,6 +10,7 @@
 
 const crypto = require("crypto");
 const path = require("path");
+const { getAssemblyRelocationState, isAssemblyRelocationSuspended } = require("./smartAssemblyRelocationState");
 
 const TABLE = "remoteSystemScans";
 const STATE_VERSION = 1;
@@ -167,11 +168,13 @@ function createRemoteSystemScanRuntime(options: Record<string, any> = {}) {
     return Object.values<any>(itemStore.getAllItems())
       .map((item) => ({ item, state: deployment.readConstructionState(item) }))
       .filter(({ item, state }) => Number(item && item.typeID) === Number(NETWORK_NODE_TYPE_ID) &&
+        !isAssemblyRelocationSuspended(item) &&
         adjacentSystems.has(positiveInt(state && state.solarSystemID || item && item.locationID, 0)) &&
         state && [1, 2].includes(Number(state.assemblyStatus)))
       .map(({ item, state }) => ({
         networkNodeID: positiveInt(item.itemID, 0),
         systemID: positiveInt(state.solarSystemID || item.locationID, 0),
+        relocationRevision: getAssemblyRelocationState(item).revision,
       }))
       .filter((entry) => entry.networkNodeID > 0)
       .sort((left, right) => left.systemID - right.systemID ||
@@ -190,6 +193,7 @@ function createRemoteSystemScanRuntime(options: Record<string, any> = {}) {
         ),
         targetNetworkNodeID: positiveInt(entry.networkNodeID, 0),
         neighboringSystemID: positiveInt(entry.systemID, 0),
+        ...(entry.relocationRevision ? { relocationRevision: entry.relocationRevision } : {}),
       }))
       .filter((entry) => entry.targetNetworkNodeID > 0 && entry.neighboringSystemID > 0);
   }
@@ -197,8 +201,16 @@ function createRemoteSystemScanRuntime(options: Record<string, any> = {}) {
   function queueNeighborAlertActions(job) {
     if (activeAlertWrites.has(job.scanID)) return activeAlertWrites.get(job.scanID);
     const execution = (async () => {
-      const bridge = actionQueue();
       if (!job.neighborAlertActions?.length) return [];
+      const neighbors = new Map<number, any>((listNeighborNetworkNodes(job.targetSystemID) || [])
+        .map((entry) => [positiveInt(entry.networkNodeID, 0), entry]));
+      const alerts = job.neighborAlertActions.filter((alert) => {
+        const current = neighbors.get(alert.targetNetworkNodeID);
+        return current && positiveInt(current.systemID, 0) === alert.neighboringSystemID &&
+          (current.relocationRevision ?? 0) === (alert.relocationRevision ?? 0);
+      });
+      if (!alerts.length) return [];
+      const bridge = actionQueue();
       if (!bridge) throw Object.assign(new Error("Sui assembly action queue is unavailable"), {
         code: "ASSEMBLY_ACTION_CHAIN_UNAVAILABLE",
       });
@@ -206,7 +218,7 @@ function createRemoteSystemScanRuntime(options: Record<string, any> = {}) {
         job.startedAtMs + 7 * 24 * 60 * 60 * 1000,
         job.startedAtMs + Math.max(1, toInt(config.frontierRemoteScanResultTtlMs, 3_600_000)),
       );
-      return Promise.all(job.neighborAlertActions.map((alert) => bridge.queueServerAction({
+      return Promise.all(alerts.map((alert) => bridge.queueServerAction({
         actionID: alert.actionID,
         sourceAssemblyID: job.scannerSourceID,
         targetAssemblyID: alert.targetNetworkNodeID,
@@ -354,6 +366,7 @@ function createRemoteSystemScanRuntime(options: Record<string, any> = {}) {
       success: true as const,
       data: {
         scannerSourceID: context.scannerSourceID,
+        scannerRelocationRevision: getAssemblyRelocationState(item).revision,
         scannerSourceClass: "network_node",
         sourceSystemID,
         energyAvailable: Math.max(0, toFinite(status.data.energyAvailable, 0)),
@@ -396,6 +409,7 @@ function createRemoteSystemScanRuntime(options: Record<string, any> = {}) {
       success: true as const,
       data: {
         scannerSourceID: source.data.scannerSourceID,
+        scannerRelocationRevision: source.data.scannerRelocationRevision ?? 0,
         scannerSourceClass: source.data.scannerSourceClass,
         scannerProfileID: source.data.scannerProfileID,
         sourceSystemID: source.data.sourceSystemID,
@@ -419,6 +433,7 @@ function createRemoteSystemScanRuntime(options: Record<string, any> = {}) {
     const operationKey = String(rawRequest && rawRequest.operationKey || "").trim().toLowerCase();
     const targetSystemID = positiveInt(rawRequest && rawRequest.targetSystemID, 0);
     const mode = String(rawRequest && rawRequest.mode || "survey").trim().toLowerCase();
+    const scannerRelocationRevision = rawRequest?.scannerRelocationRevision;
     const maxRangeJumps = configuredMaxRange();
     const rangeJumps = rawRequest && rawRequest.rangeJumps === undefined
       ? maxRangeJumps : toInt(rawRequest && rawRequest.rangeJumps, -1);
@@ -443,7 +458,12 @@ function createRemoteSystemScanRuntime(options: Record<string, any> = {}) {
     if (layers.length === 0 || layers.some((layer) => !LAYERS.has(layer))) {
       return { success: false as const, errorMsg: "REMOTE_SCAN_LAYERS_INVALID" };
     }
-    return { success: true as const, data: { operationKey, targetSystemID, mode, rangeJumps, layers } };
+    if (scannerRelocationRevision !== undefined &&
+        (!Number.isSafeInteger(scannerRelocationRevision) || scannerRelocationRevision < 0)) {
+      return { success: false as const, errorMsg: "ASSEMBLY_RELOCATED" };
+    }
+    return { success: true as const, data: { operationKey, targetSystemID, mode, rangeJumps, layers,
+      ...(scannerRelocationRevision === undefined ? {} : { scannerRelocationRevision }) } };
   }
 
   function sourceContext(characterID, scannerSourceID, actorSession) {
@@ -784,6 +804,9 @@ function createRemoteSystemScanRuntime(options: Record<string, any> = {}) {
         if (!source || !source.success) throw Object.assign(new Error("source unavailable"), {
           code: source && source.errorMsg || "REMOTE_SCAN_SOURCE_UNAVAILABLE",
         });
+        if ((job.scannerRelocationRevision ?? 0) !== (source.data.scannerRelocationRevision ?? 0)) {
+          throw Object.assign(new Error("scanner source relocated"), { code: "ASSEMBLY_RELOCATED" });
+        }
         const before = scanIndex.getSystemScanSnapshot(job.targetSystemID, {
           actorSession: job.actorSessionSnapshot,
         });
@@ -883,6 +906,11 @@ function createRemoteSystemScanRuntime(options: Record<string, any> = {}) {
     if (!request.success) return request;
     const source = sourceContext(characterID, scannerSourceID, actorSession);
     if (!source || !source.success) return source;
+    const revision = source.data.scannerRelocationRevision ?? 0;
+    if (request.data.scannerRelocationRevision !== undefined &&
+        request.data.scannerRelocationRevision !== revision) {
+      return { success: false as const, errorMsg: "ASSEMBLY_RELOCATED" };
+    }
     const operationScopeKey = `${positiveInt(characterID)}:${source.data.scannerSourceID}:${request.data.operationKey}`;
     let state = readState();
     pruneState(state);
@@ -944,6 +972,7 @@ function createRemoteSystemScanRuntime(options: Record<string, any> = {}) {
         corporationID: positiveInt(actorSession && (actorSession.corporationID || actorSession.corpid), 0) || null,
       },
       scannerSourceID: source.data.scannerSourceID,
+      scannerRelocationRevision: revision,
       scannerSourceClass: source.data.scannerSourceClass,
       scannerProfileID: source.data.scannerProfileID,
       sourceSystemID: source.data.sourceSystemID,
@@ -1086,12 +1115,16 @@ function createRemoteSystemScanRuntime(options: Record<string, any> = {}) {
     }
     const request = normalizeRequest(action.payload);
     if (!request.success) return request;
+    const revision = request.data.scannerRelocationRevision ?? 0;
+    if ((source.data.scannerRelocationRevision ?? 0) !== revision) {
+      return { success: false as const, errorMsg: "ASSEMBLY_RELOCATED" };
+    }
     try {
       await bridge.claimServerAction(action.actionObjectID, 60_000);
       const started = startRemoteSystemScan(
         characterID,
         scannerSourceID,
-        request.data,
+        { ...request.data, scannerRelocationRevision: revision },
         actorSession,
       );
       if (!started || started.success !== true) {
@@ -1131,6 +1164,12 @@ function createRemoteSystemScanRuntime(options: Record<string, any> = {}) {
     }
   }
 
+  function hasActiveNetworkNodeScan(networkNodeID) {
+    return Object.values<any>(readState().jobs).some(job =>
+      job.scannerSourceID === Number(networkNodeID) &&
+      (RUNNABLE_STATES.has(job.state) || activeExecutions.has(job.scanID) || activeAlertWrites.has(job.scanID)));
+  }
+
   return {
     getNetworkNodeScanConfiguration,
     listReachableSystems,
@@ -1140,6 +1179,7 @@ function createRemoteSystemScanRuntime(options: Record<string, any> = {}) {
     cancelRemoteSystemScan,
     executeRemoteSystemScanAction,
     executeScan,
+    hasActiveNetworkNodeScan,
     listSignals,
     _testing: { readState, writeState, buildResult, aggregateHeatMap, normalizeRequest, sourceContext,
       neighborAlertActions, queueNeighborAlertActions },

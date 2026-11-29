@@ -3,6 +3,7 @@
 import type { SuiAssemblyEnergyState } from "./suiAssemblyChain";
 
 const itemStore = require("../inventory/itemStore");
+const { getAssemblyRelocationState, isAssemblyRelocationSuspended } = require("./smartAssemblyRelocationState");
 const { readStaticRows, TABLE } = require("../_shared/referenceData");
 const { NETWORK_NODE_RADIUS_METERS, NETWORK_NODE_TYPE_ID, DEFAULT_NETWORK_NODE_MAX_ENERGY,
   getAssemblyEnergyRequirements, getConfiguredAssemblyEnergyRequirements, isAssemblyEnergyConfigLoaded,
@@ -17,7 +18,8 @@ let reconciling = false;
 const chainEnergy = new Map<number, { identity: string; state: SuiAssemblyEnergyState }>();
 
 function energyIdentity(item) {
-  return JSON.stringify([item.itemID, item.typeID, item.ownerID, item.locationID, item.spaceState?.position]);
+  return JSON.stringify([item.itemID, item.typeID, item.ownerID, item.locationID,
+    item.spaceState?.position, getAssemblyRelocationState(item).revision]);
 }
 function projectSuiNetworkNodeEnergy(itemID, state: SuiAssemblyEnergyState) {
   const item = itemStore.findItemById(Number(itemID));
@@ -29,7 +31,8 @@ function clearSuiNetworkNodeEnergy(itemID?: number) {
   else chainEnergy.delete(Number(itemID));
 }
 function readSuiNetworkNodeEnergy(item) {
-  if (!item || !require("./suiAssemblyState").isSuiAssemblyStateAuthoritative()) return null;
+  if (!item || isAssemblyRelocationSuspended(item) ||
+      !require("./suiAssemblyState").isSuiAssemblyStateAuthoritative()) return null;
   const observation = chainEnergy.get(Number(item.itemID));
   return observation?.identity === energyIdentity(item) ? observation.state : null;
 }
@@ -109,10 +112,22 @@ function completed(item) {
     Number(state.assemblyTypeID) === Number(item.typeID) &&
     Number(state.solarSystemID) === Number(item.locationID);
 }
+function retainedNodeID(item) {
+  const relocation = getAssemblyRelocationState(item);
+  const nodeID = positiveID(relocation.retainedPowerNodeID);
+  if (!nodeID || Number(item.typeID) === NETWORK_NODE_TYPE_ID) return 0;
+  if (relocation.phase !== "anchored") return nodeID;
+  return require("./suiAssemblyState").readSuiAssemblyStatusIntent(item)?.targetStatus === 2 ? nodeID : 0;
+}
 function snapshot() {
   const costs = new Map<number, number>(getAssemblyEnergyRequirements(components()).map(row => [row.typeID, row.energyRequired]));
-  const items = Object.values<any>(itemStore.getAllItems()).filter(item => completed(item) && costs.has(Number(item.typeID)))
+  const deployed = Object.values<any>(itemStore.getAllItems()).filter(completed);
+  const items = deployed.filter(item => !isAssemblyRelocationSuspended(item) && costs.has(Number(item.typeID)))
     .sort((a, b) => Number(a.itemID) - Number(b.itemID));
+  const retained = deployed.flatMap(item => {
+    const nodeID = retainedNodeID(item);
+    return nodeID ? [{ item, nodeID, cost: costs.get(Number(item.typeID)) ?? 0 }] : [];
+  }).sort((a, b) => Number(a.item.itemID) - Number(b.item.itemID));
   const nodes = items.filter(item => Number(item.typeID) === NETWORK_NODE_TYPE_ID);
   const bindings = new Map<number, number>();
   for (const item of items) {
@@ -126,21 +141,123 @@ function snapshot() {
       .sort((a, b) => distance(item, a) - distance(item, b) || Number(a.itemID) - Number(b.itemID))[0]);
     if (selected) bindings.set(Number(item.itemID), Number(selected.itemID));
   }
-  return { items, nodes, bindings, costs };
+  return { items, nodes, bindings, costs, retained };
 }
 function nodeOnline(node) {
+  if (!node || isAssemblyRelocationSuspended(node)) return false;
+  const fuel = require("./networkNodeFuelRuntime");
+  const confirmedFuel = fuel.readSuiNetworkNodeFuel(node)?.quantity;
   if (require("./suiAssemblyState").isSuiAssemblyStateAuthoritative()) {
-    return !deployment().isAssemblyActivationPending(node) && (readSuiNetworkNodeEnergy(node)?.currentEnergyProduction ?? 0) > 0;
+    return confirmedFuel !== 0 && !deployment().isAssemblyActivationPending(node) &&
+      (readSuiNetworkNodeEnergy(node)?.currentEnergyProduction ?? 0) > 0;
   }
   return deployment().readConstructionState(node)?.assemblyStatus === 2 &&
     !deployment().isAssemblyActivationPending(node) &&
-    (require("./networkNodeFuelRuntime").readSuiNetworkNodeFuel(node) ||
-      require("./networkNodeFuelRuntime").calculateNetworkNodeFuelBurn(node).state.quantity > 0);
+    (confirmedFuel ?? fuel.calculateNetworkNodeFuelBurn(node).state.quantity) > 0;
+}
+function waitingForNodeEnergyObservation(node, observed) {
+  return Boolean(node && !observed && require("./suiAssemblyState").isSuiAssemblyStateAuthoritative() &&
+    require("./networkNodeFuelRuntime").readSuiNetworkNodeFuel(node)?.quantity !== 0 &&
+    !deployment().isAssemblyActivationPending(node) && deployment().readConstructionState(node)?.assemblyStatus === 2);
 }
 function energyUsed(view, nodeID, excludedID = 0) {
   return view.items.reduce((total, item) => total + (Number(item.itemID) !== excludedID &&
     view.bindings.get(Number(item.itemID)) === nodeID && deployment().readConstructionState(item).assemblyStatus === 2
+    && !retainedNodeID(item)
     ? view.costs.get(Number(item.typeID)) : 0), 0);
+}
+
+/** A releasing chain object still appears in the Node's observed on-chain total. */
+function observedReleaseIncludesPower(item, nodeID, observed) {
+  return Boolean(observed && getAssemblyRelocationState(item).phase === "unanchoring" &&
+    trackedNodeID(item.itemID) === Number(nodeID));
+}
+
+function relocationEnergyUsed(view, node, excludedID = 0, observed = readSuiNetworkNodeEnergy(node)) {
+  if (!node) return 0;
+  return (view.retained ?? []).reduce((total, { item, nodeID, cost }) => total + (
+    Number(item.itemID) !== excludedID && nodeID === Number(node.itemID) && eligible(item, node) &&
+      !observedReleaseIncludesPower(item, nodeID, observed) ? cost : 0), 0);
+}
+
+function pendingOnlineEnergy(view, nodeID, excludedID = 0) {
+  const state = require("./suiAssemblyState");
+  return view.items.reduce((total, item) => total + (
+    Number(item.itemID) !== excludedID && view.bindings.get(Number(item.itemID)) === nodeID &&
+      !retainedNodeID(item) && state.readSuiAssemblyStatusIntent(item)?.targetStatus === 2
+      ? view.costs.get(Number(item.typeID)) : 0), 0);
+}
+
+function getNetworkNodeRelocationReservedEnergy(nodeID, excludedAssemblyID = 0, observed?: SuiAssemblyEnergyState) {
+  const view = snapshot();
+  const node = view.nodes.find(candidate => Number(candidate.itemID) === Number(nodeID));
+  return relocationEnergyUsed(view, node, Number(excludedAssemblyID), observed);
+}
+
+function getRelocationPowerNodeID(item, position = item?.spaceState?.position): number {
+  if (!completed(item) || Number(item.typeID) === NETWORK_NODE_TYPE_ID || !position ||
+      deployment().readConstructionState(item).assemblyStatus !== 2 ||
+      deployment().isAssemblyActivationPending(item)) return 0;
+
+  const view = snapshot();
+  const itemID = Number(item.itemID), stored = info(item)[ENERGY_INFO_KEY];
+  const relocation = getAssemblyRelocationState(item);
+  const retainedID = retainedNodeID(item), trackedID = trackedNodeID(itemID);
+  if (relocation.phase !== "anchored" && !retainedID) return 0;
+  const boundID = retainedID || trackedID || positiveID(stored?.networkNodeID) ||
+    view.bindings.get(itemID);
+  const candidatePose = { ...item, spaceState: { ...item.spaceState, position } };
+  const nearby = view.nodes.filter(node => eligible(item, node) && eligible(candidatePose, node) &&
+    (nodeOnline(node) || Number(node.itemID) === retainedID &&
+      waitingForNodeEnergyObservation(node, readSuiNetworkNodeEnergy(node))));
+  // Bind to the same source through the whole displacement. Unbound local
+  // assemblies may pick a source at release if automatic connection is allowed.
+  const node = boundID ? nearby.find(node => Number(node.itemID) === boundID)
+    : stored?.autoConnect === false ? null : nearby.sort((a, b) => distance(item, a) - distance(item, b) || a.itemID - b.itemID)[0];
+  if (!node) return 0;
+
+  const observed = readSuiNetworkNodeEnergy(node);
+  const chain = require("./suiAssemblyState");
+  const hasChainEnergyRequirement = view.costs.has(Number(item.typeID));
+  const nodeID = Number(node.itemID);
+  // The worker invalidates its aggregate after releasing the old chain draw.
+  // Keep the existing lease while the replacement observation is in flight.
+  if (chain.isSuiAssemblyStateAuthoritative() && !observed) return retainedID === nodeID ? nodeID : 0;
+  if (hasChainEnergyRequirement && !isAssemblyEnergyConfigLoaded()) return retainedID === nodeID ? nodeID : 0;
+  const cost = view.costs.get(Number(item.typeID)) ?? 0;
+  if (!cost) return nodeID;
+  const alreadyReservedOnChain = Boolean(observed && trackedID === nodeID &&
+    (relocation.phase === "unanchoring" || (relocation.phase === "anchored" && !chain.readSuiAssemblyStatusIntent(item))));
+  const demand = (observed?.energyUsed ?? energyUsed(view, nodeID, itemID)) +
+    temporaryEnergyHeld(nodeID) + relocationEnergyUsed(view, node, itemID, observed) +
+    (observed ? pendingOnlineEnergy(view, nodeID, itemID) : 0) +
+    (alreadyReservedOnChain ? 0 : cost);
+  return demand <= (observed?.currentEnergyProduction ?? getNetworkNodeEnergyCapacity(node.typeID)) ? nodeID : 0;
+}
+
+function reconcileRelocationPower(view = snapshot()) {
+  const remaining = new Map<number, number>();
+  for (const { item, nodeID, cost } of view.retained) {
+    const node = view.nodes.find(node => Number(node.itemID) === nodeID);
+    const observed = readSuiNetworkNodeEnergy(node);
+    // A restart or chain reset may briefly invalidate the cached observation.
+    if (node && eligible(item, node) && waitingForNodeEnergyObservation(node, observed)) continue;
+    if (!remaining.has(nodeID)) {
+      const production = nodeOnline(node) ? observed?.currentEnergyProduction ?? getNetworkNodeEnergyCapacity(node.typeID) : 0;
+      remaining.set(nodeID, production - (observed?.energyUsed ?? energyUsed(view, nodeID)) - temporaryEnergyHeld(nodeID));
+    }
+    const available = remaining.get(nodeID) ?? 0;
+    const alreadyReserved = observedReleaseIncludesPower(item, nodeID, observed);
+    const effectiveCost = alreadyReserved ? 0 : cost;
+    if (!node || !eligible(item, node) || !nodeOnline(node) || (cost > 0 && available < effectiveCost)) {
+      const result = require("./smartAssemblyRelocationRuntime").dropRelocationPower(item.itemID, getAssemblyRelocationState(item).revision);
+      if (result?.success === false && result.errorMsg !== "ASSEMBLY_RELOCATION_STALE") {
+        throw new Error(`Cannot drop relocation power for assembly ${item.itemID}: ${result.errorMsg}`);
+      }
+    } else {
+      remaining.set(nodeID, available - effectiveCost);
+    }
+  }
 }
 
 function temporaryEnergyHeld(nodeID, nowMs = Date.now()) {
@@ -149,6 +266,25 @@ function temporaryEnergyHeld(nodeID, nowMs = Date.now()) {
     Number(require("./networkNodeEnergyHoldRuntime")
       .getNetworkNodeHeldEnergy(nodeID, nowMs)) || 0,
   );
+}
+
+function getNetworkNodeRelocationBlocker(item): string | null {
+  if (Number(item?.typeID) !== NETWORK_NODE_TYPE_ID) return null;
+  const nodeID = Number(item.itemID);
+  if (require("./remoteSystemScanRuntime").hasActiveNetworkNodeScan(nodeID)) return "NETWORK_NODE_HAS_ACTIVE_SCAN";
+  if (require("./networkNodeEnergyHoldRuntime").listNetworkNodeEnergyHolds(nodeID).length > 0) {
+    return "NETWORK_NODE_HAS_ENERGY_HOLDS";
+  }
+  const fuel = require("./networkNodeFuelRuntime");
+  return fuel.hasPendingNetworkNodeFuelTransaction(nodeID) || fuel.readSuiNetworkNodeFuelIntent(item)
+    ? "NETWORK_NODE_FUEL_TRANSACTION_PENDING" : null;
+}
+
+function canRestoreLocalAssemblyPower(item): boolean {
+  if (Number(item.typeID) === NETWORK_NODE_TYPE_ID) {
+    return require("./networkNodeFuelRuntime").calculateNetworkNodeFuelBurn(item).state.quantity > 0;
+  }
+  return !getAssemblyEnergyRequirements(components()).some(row => row.typeID === Number(item.typeID));
 }
 
 function getPowerUsageLevel(online, energyUsed, energyProduction, overLimit = false) {
@@ -174,8 +310,9 @@ function buildNetworkNodeOperationalStatus(node, view, options: Record<string, a
   const online = nodeOnline(node);
   const energyProduction = observed?.currentEnergyProduction ?? (online ? maxEnergy : 0);
   const assemblyEnergyUsed = observed?.energyUsed ?? energyUsed(view, Number(node.itemID));
+  const relocationReservedEnergy = relocationEnergyUsed(view, node, 0, observed);
   const heldEnergy = temporaryEnergyHeld(Number(node.itemID));
-  const actualEnergyUsed = assemblyEnergyUsed + heldEnergy;
+  const actualEnergyUsed = assemblyEnergyUsed + relocationReservedEnergy + heldEnergy;
   const reportedEnergyUsed = Math.max(actualEnergyUsed, Number(options.projectedEnergyUsed) || 0);
   const overLimit = options.errorCode === "NETWORK_NODE_ENERGY_EXCEEDED" ||
     reportedEnergyUsed > energyProduction;
@@ -205,6 +342,7 @@ function buildNetworkNodeOperationalStatus(node, view, options: Record<string, a
       energyUsed: reportedEnergyUsed,
       actualEnergyUsed,
       assemblyEnergyUsed,
+      relocationReservedEnergy,
       temporaryEnergyHeld: heldEnergy,
       energyProduction,
       maxEnergy,
@@ -268,11 +406,14 @@ function reconcileNetworkNodeEnergy() {
   // into an offline request based on a graph that has not been refreshed yet.
   // Explicit connection writes remain available; the worker resolves initial
   // bindings and cascades fuel exhaustion through confirmed chain transitions.
-  if (require("./suiAssemblyState").isSuiAssemblyStateAuthoritative()) return;
   if (reconciling) return;
   reconciling = true;
   try {
     const view = snapshot();
+    if (require("./suiAssemblyState").isSuiAssemblyStateAuthoritative()) {
+      reconcileRelocationPower(view);
+      return;
+    }
     const remaining = new Map<number, number>(view.nodes.map(node => [
       Number(node.itemID),
       nodeOnline(node)
@@ -300,12 +441,14 @@ function reconcileNetworkNodeEnergy() {
         if (!offline.success) throw new Error(`Cannot take unpowered assembly ${item.itemID} offline`);
       } else remaining.set(nodeID, remaining.get(nodeID) - cost);
     }
+    if (view.retained.length) reconcileRelocationPower();
   } finally { reconciling = false; }
 }
 
 /** Called at prepare and commit; pending operations never reserve or double-charge energy. */
 function validateAssemblyOnline(item) {
   if (deployment().isAssemblyActivationPending(item)) return { success: false as const, errorMsg: "ASSEMBLY_ACTIVATING" };
+  if (isAssemblyRelocationSuspended(item)) return { success: false as const, errorMsg: "ASSEMBLY_OFFLINE" };
   const view = snapshot();
   if (Number(item.typeID) === NETWORK_NODE_TYPE_ID || !view.costs.has(Number(item.typeID))) return { success: true as const };
   if (!isAssemblyEnergyConfigLoaded()) return { success: false as const, errorMsg: "NETWORK_NODE_ENERGY_CONFIG_UNAVAILABLE" };
@@ -326,14 +469,12 @@ function validateAssemblyOnline(item) {
   }
   // Native commits can queue online requests before the worker submits them.
   // Hold their cost for admission only; the displayed total stays chain-derived.
-  const pendingEnergy = observed ? view.items.reduce((total, candidate) => total + (
-    Number(candidate.itemID) !== Number(item.itemID) && view.bindings.get(Number(candidate.itemID)) === nodeID &&
-    require("./suiAssemblyState").readSuiAssemblyStatusIntent(candidate)?.targetStatus === 2
-      ? view.costs.get(Number(candidate.typeID)) : 0), 0) : 0;
+  const pendingEnergy = observed ? pendingOnlineEnergy(view, nodeID, Number(item.itemID)) : 0;
+  const relocationReservedEnergy = relocationEnergyUsed(view, node, Number(item.itemID), observed);
   const heldEnergy = temporaryEnergyHeld(nodeID);
   const available = observed ? Math.max(0,
-    observed.currentEnergyProduction - observed.energyUsed - pendingEnergy - heldEnergy)
-    : getNetworkNodeEnergyCapacity(node.typeID) - heldEnergy -
+    observed.currentEnergyProduction - observed.energyUsed - pendingEnergy - relocationReservedEnergy - heldEnergy)
+    : getNetworkNodeEnergyCapacity(node.typeID) - heldEnergy - relocationReservedEnergy -
       energyUsed(view, nodeID, Number(item.itemID));
   if (view.costs.get(Number(item.typeID)) > available) {
     publishNetworkNodeOperationalStatus(nodeID, {
@@ -341,7 +482,7 @@ function validateAssemblyOnline(item) {
       requestedAssemblyID: item.itemID,
       requestedEnergy: view.costs.get(Number(item.typeID)),
       projectedEnergyUsed: (observed?.energyUsed ?? energyUsed(view, nodeID, Number(item.itemID))) +
-        pendingEnergy + heldEnergy + view.costs.get(Number(item.typeID)),
+        pendingEnergy + relocationReservedEnergy + heldEnergy + view.costs.get(Number(item.typeID)),
     });
     return { success: false as const, errorMsg: "NETWORK_NODE_ENERGY_EXCEEDED" };
   }
@@ -350,10 +491,12 @@ function validateAssemblyOnline(item) {
 }
 function getAssemblyEnergyState(itemID) {
   const view = snapshot();
-  const item = view.items.find(item => Number(item.itemID) === Number(itemID));
-  const nodeID = view.bindings.get(Number(itemID)) || 0;
-  const cost = item ? view.costs.get(Number(item.typeID)) : 0;
-  const powered = item && nodeID && nodeOnline(view.nodes.find(node => Number(node.itemID) === nodeID));
+  const retained = view.retained.find(({ item }) => Number(item.itemID) === Number(itemID));
+  const item = retained?.item ?? view.items.find(item => Number(item.itemID) === Number(itemID));
+  const nodeID = retained?.nodeID ?? view.bindings.get(Number(itemID)) ?? 0;
+  const cost = item ? view.costs.get(Number(item.typeID)) ?? 0 : 0;
+  const node = view.nodes.find(node => Number(node.itemID) === nodeID);
+  const powered = item && node && eligible(item, node) && nodeOnline(node);
   return { networkNodeID: nodeID, energyRequired: cost, energyUsed: powered && deployment().readConstructionState(item).assemblyStatus === 2 ? cost : 0 };
 }
 function validateNode(characterID, nodeID) {
@@ -361,6 +504,7 @@ function validateNode(characterID, nodeID) {
   const node = itemStore.findItemById(positiveID(nodeID));
   if (!node || Number(node.typeID) !== NETWORK_NODE_TYPE_ID || !completed(node)) return { success: false as const, errorMsg: "ASSEMBLY_NOT_FOUND" };
   if (Number(node.ownerID) !== Number(characterID)) return { success: false as const, errorMsg: "ASSEMBLY_ACCESS_DENIED" };
+  if (isAssemblyRelocationSuspended(node)) return { success: false as const, errorMsg: "ASSEMBLY_OFFLINE" };
   if (deployment().isAssemblyActivationPending(node)) return { success: false as const, errorMsg: "ASSEMBLY_ACTIVATING" };
   return { success: true as const, node };
 }
@@ -379,20 +523,23 @@ function getNetworkNodeEnergyStatus(characterID, nodeID) {
   const maxEnergy = observed?.maxEnergy ?? getNetworkNodeEnergyCapacity(node.typeID);
   const production = observed?.currentEnergyProduction ?? (nodeOnline(node) ? maxEnergy : 0);
   const assemblyEnergyUsed = observed?.energyUsed ?? energyUsed(view, Number(nodeID));
+  const relocationReservedEnergy = relocationEnergyUsed(view, node, 0, observed);
   const heldEnergy = temporaryEnergyHeld(Number(nodeID));
-  const used = assemblyEnergyUsed + heldEnergy;
+  const used = assemblyEnergyUsed + relocationReservedEnergy + heldEnergy;
   const operational = buildNetworkNodeOperationalStatus(node, view);
   publishNetworkNodeOperationalStatus(nodeID);
   const componentsByType = new Map(components().map(component => [Number(component.typeID ?? component._key), component]));
   const entry = item => ({ itemID: Number(item.itemID), typeID: Number(item.typeID),
     name: item.itemName || itemStore.getItemMetadata(item.typeID)?.name || `Assembly ${item.itemID}`,
     assemblyStatus: deployment().readConstructionState(item).assemblyStatus,
-    networkNodeID: view.bindings.get(Number(item.itemID)) || 0,
-    distanceMeters: distance(item, node), energyRequired: view.costs.get(Number(item.typeID)),
-    canDisconnect: deployment().readConstructionState(item).assemblyStatus === 1 && !trackedNodeID(item.itemID),
-    disconnectReason: trackedNodeID(item.itemID) ? "This assembly is anchored to its Network Node on the blockchain." :
+    networkNodeID: retainedNodeID(item) || view.bindings.get(Number(item.itemID)) || 0,
+    distanceMeters: distance(item, node), energyRequired: view.costs.get(Number(item.typeID)) ?? 0,
+    canDisconnect: !isAssemblyRelocationSuspended(item) && deployment().readConstructionState(item).assemblyStatus === 1 && !trackedNodeID(item.itemID),
+    disconnectReason: isAssemblyRelocationSuspended(item) ? "Anchor this assembly before changing its connection." :
+      trackedNodeID(item.itemID) ? "This assembly is anchored to its Network Node on the blockchain." :
       deployment().readConstructionState(item).assemblyStatus === 2 ? "Take this assembly offline before disconnecting it." : null,
-    energyUsed: deployment().readConstructionState(item).assemblyStatus === 2 ? view.costs.get(Number(item.typeID)) : 0,
+    energyUsed: deployment().readConstructionState(item).assemblyStatus === 2 && nodeOnline(node) && eligible(item, node)
+      ? view.costs.get(Number(item.typeID)) ?? 0 : 0,
   });
   const radarEntry = item => {
     const typeID = Number(item.typeID);
@@ -409,8 +556,14 @@ function getNetworkNodeEnergyStatus(characterID, nodeID) {
       industry: activeIndustry(item),
     };
   };
+  const connected = view.items.filter(item => view.bindings.get(Number(item.itemID)) === Number(nodeID));
+  const connectedIDs = new Set(connected.map(item => Number(item.itemID)));
+  const retaining = view.retained.filter(row => row.nodeID === Number(nodeID) && eligible(row.item, node));
+  for (const { item } of retaining) {
+    if (!connectedIDs.has(Number(item.itemID))) connected.push(item);
+  }
   return { success: true as const, data: { networkNodeID: Number(nodeID), radiusMeters: NETWORK_NODE_RADIUS_METERS,
-    maxEnergy, energyUsed: used, assemblyEnergyUsed, temporaryEnergyHeld: heldEnergy,
+    maxEnergy, energyUsed: used, assemblyEnergyUsed, relocationReservedEnergy, temporaryEnergyHeld: heldEnergy,
     energyAvailable: Math.max(0, production - used),
     fuelLevel: operational.fuel.level, lowFuel: operational.fuel.low,
     fuelFillRatio: operational.fuel.fillRatio,
@@ -419,7 +572,7 @@ function getNetworkNodeEnergyStatus(characterID, nodeID) {
     overPowerLimit: operational.power.overLimit,
     resourceSignals: operational,
     online: nodeOnline(node), energyConfigSource: getAssemblyEnergyConfigSource(),
-    connectedAssemblies: view.items.filter(item => view.bindings.get(Number(item.itemID)) === Number(nodeID)).map(entry),
+    connectedAssemblies: connected.map(entry),
     nearbyAssemblies: view.items.filter(item => Number(item.typeID) !== NETWORK_NODE_TYPE_ID && eligible(item, node) &&
       view.bindings.get(Number(item.itemID)) !== Number(nodeID)).map(entry),
     radarAssemblies: view.items.filter(item => radarEligible(item, node)).map(radarEntry)
@@ -456,6 +609,8 @@ function changeConnection(session, assemblyID, nodeID, connect) {
 }
 
 module.exports = { ENERGY_INFO_KEY, getAssemblyEnergyConfig, getNetworkNodeEnergyCapacity,
+  getNetworkNodeRelocationBlocker, canRestoreLocalAssemblyPower,
+  getRelocationPowerNodeID, getNetworkNodeRelocationReservedEnergy, reconcileRelocationPower,
   projectSuiNetworkNodeEnergy, clearSuiNetworkNodeEnergy,
   getAssemblyEnergyState, getNetworkNodeEnergyStatus, validateAssemblyOnline, reconcileNetworkNodeEnergy,
   buildNetworkNodeOperationalStatus, publishNetworkNodeOperationalStatus,

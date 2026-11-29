@@ -1351,7 +1351,9 @@ class ShipService extends BaseService {
         `[Ship] LaunchFromContainer failed source=${String(sourceLocationID)} item=${String(itemID)}: ${errorMsg}`,
       );
       let notify = "Unable to launch this ship from the maintenance bay.";
-      if (errorMsg === "SHIP_NOT_ASSEMBLED") {
+      if (errorMsg === "ASSEMBLY_RELOCATION_NOT_ANCHORED") {
+        notify = "Anchor this assembly before using its maintenance bay.";
+      } else if (errorMsg === "SHIP_NOT_ASSEMBLED") {
         notify = "Only assembled ships can be launched from a maintenance bay.";
       } else if (errorMsg === "SOURCE_NOT_SHIP_MAINTENANCE_CONTAINER") {
         notify = "That container is not a ship maintenance bay.";
@@ -1770,7 +1772,9 @@ class ShipService extends BaseService {
 
   _throwMaintenanceBayUserError(errorMsg) {
     let notify = "Unable to use this ship maintenance bay.";
-    if (errorMsg === "SHIP_NOT_ASSEMBLED") {
+    if (errorMsg === "ASSEMBLY_RELOCATION_NOT_ANCHORED") {
+      notify = "Anchor this assembly before using its maintenance bay.";
+    } else if (errorMsg === "SHIP_NOT_ASSEMBLED") {
       notify = "Only assembled ships can be stored in a ship maintenance bay.";
     } else if (errorMsg === "SOURCE_NOT_SHIP_MAINTENANCE_CONTAINER") {
       notify = "That container is not a ship maintenance bay.";

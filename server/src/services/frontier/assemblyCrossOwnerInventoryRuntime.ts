@@ -2,6 +2,7 @@
 
 const crypto = require("crypto");
 const path = require("path");
+const { getAssemblyRelocationState, isAssemblyRelocationSuspended } = require("./smartAssemblyRelocationState");
 
 const CARGO_HOLD_FLAG = 5;
 const SMART_STORAGE_FLAG = 66;
@@ -50,6 +51,11 @@ function createAssemblyCrossOwnerInventoryRuntime(options: Record<string, any> =
       if (typeof verifyChainProof !== "function") return false;
       return verifyChainProof(operation, proof);
     };
+  const pendingCustodyByAssembly = new Map<number, number>();
+
+  function hasPendingCrossOwnerAssemblyCustody(itemID) {
+    return pendingCustodyByAssembly.has(Number(itemID));
+  }
 
   function assembly(itemID, actor, capability, solarSystemID) {
     const record = dependencies.deployment.getAssemblyRecord(itemID);
@@ -64,6 +70,9 @@ function createAssemblyCrossOwnerInventoryRuntime(options: Record<string, any> =
       return { success: false as const, errorMsg: "ASSEMBLY_NOT_IN_CURRENT_SYSTEM" };
     }
     const item = dependencies.itemStore.findItemById(record.itemID);
+    if (isAssemblyRelocationSuspended(item)) {
+      return { success: false as const, errorMsg: "ASSEMBLY_OFFLINE" };
+    }
     const component = dependencies.storage.getStorageComponent(item?.typeID);
     if (!item || !component) {
       return { success: false as const, errorMsg: "ASSEMBLY_CUSTODY_STORAGE_ONLY" };
@@ -154,9 +163,22 @@ function createAssemblyCrossOwnerInventoryRuntime(options: Record<string, any> =
       typeID: Number(sourceItem.typeID),
       custodyKind: action === "deposit" ? 1 : action === "withdraw" ? 2 : 3,
     };
+    const participants = [sourceAssemblyID, destinationAssemblyID].filter(Boolean);
+    for (const itemID of participants) {
+      pendingCustodyByAssembly.set(itemID, (pendingCustodyByAssembly.get(itemID) || 0) + 1);
+    }
     let chainConfirmed = false;
-    try { chainConfirmed = await chainVerifier(proofRequest, request.chainProof); }
-    catch { chainConfirmed = false; }
+    try {
+      chainConfirmed = await chainVerifier(proofRequest, request.chainProof);
+    } catch {
+      chainConfirmed = false;
+    } finally {
+      for (const itemID of participants) {
+        const remaining = (pendingCustodyByAssembly.get(itemID) || 1) - 1;
+        if (remaining > 0) pendingCustodyByAssembly.set(itemID, remaining);
+        else pendingCustodyByAssembly.delete(itemID);
+      }
+    }
     if (chainConfirmed !== true) {
       return { success: false as const, errorMsg: "ASSEMBLY_CUSTODY_CHAIN_PROOF_INVALID" };
     }
@@ -177,6 +199,12 @@ function createAssemblyCrossOwnerInventoryRuntime(options: Record<string, any> =
     if ((sourceCurrent && sourceCurrent.data.record.ownerID !== expectedSourceOwner) ||
         (destinationCurrent && destinationCurrent.data.record.ownerID !== destinationOwnerID)) {
       return { success: false as const, errorMsg: "ASSEMBLY_CUSTODY_SOURCE_CHANGED" };
+    }
+    if (getAssemblyRelocationState(sourceCurrent?.data.item).revision !==
+          getAssemblyRelocationState(sourceAssembly?.data.item).revision ||
+        getAssemblyRelocationState(destinationCurrent?.data.item).revision !==
+          getAssemblyRelocationState(destinationAssembly?.data.item).revision) {
+      return { success: false as const, errorMsg: "ASSEMBLY_RELOCATED" };
     }
     if (destinationCurrent) {
       const unitVolume = dependencies.itemStore.getInventoryItemUnitVolume(current);
@@ -214,7 +242,7 @@ function createAssemblyCrossOwnerInventoryRuntime(options: Record<string, any> =
     };
   }
 
-  return { execute };
+  return { execute, hasPendingCrossOwnerAssemblyCustody };
 }
 
 const runtime = createAssemblyCrossOwnerInventoryRuntime();
@@ -234,5 +262,6 @@ module.exports = {
   createAssemblyCrossOwnerInventoryRuntime,
   registerAssemblyCustodyChainVerifier,
   executeCrossOwnerInventoryTransfer: runtime.execute,
+  hasPendingCrossOwnerAssemblyCustody: runtime.hasPendingCrossOwnerAssemblyCustody,
   _testing: { fingerprint },
 };

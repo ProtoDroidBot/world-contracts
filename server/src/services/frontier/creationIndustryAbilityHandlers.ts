@@ -28,6 +28,7 @@ const {
 const industryRuntime = require(path.join(__dirname, "./industryRuntime"));
 const industryBlueprints = require(path.join(__dirname, "./industryBlueprints"));
 const industryNotifications = require(path.join(__dirname, "./industryNotifications"));
+const { getOptionalProductionDefinition } = require("./optionalProductionInputs");
 const {
   settleIndustryProduction,
   trackIndustryProduction,
@@ -38,6 +39,18 @@ const {
 } = require(path.join(__dirname, "../_shared/serviceHelpers"));
 
 const INDUSTRY_BEHAVIOR = "industry";
+const ABILITY_INDUSTRY_GET_OPTIONAL_PILOT_BLUEPRINT = "industry_get_optional_pilot_blueprint";
+const ABILITY_INDUSTRY_GET_OPTIONAL_INPUTS = "industry_get_optional_inputs";
+const ABILITY_INDUSTRY_PREVIEW_WITH_OPTIONAL_INPUTS = "industry_preview_with_optional_inputs";
+const ABILITY_INDUSTRY_GET_OPTIONAL_OUTPUT_ITEMS = "industry_get_optional_output_items";
+const ABILITY_INDUSTRY_WITHDRAW_OPTIONAL_OUTPUT_ITEMS = "industry_withdraw_optional_output_items";
+const OPTIONAL_INDUSTRY_ABILITIES = new Set([
+  ABILITY_INDUSTRY_GET_OPTIONAL_PILOT_BLUEPRINT,
+  ABILITY_INDUSTRY_GET_OPTIONAL_INPUTS,
+  ABILITY_INDUSTRY_PREVIEW_WITH_OPTIONAL_INPUTS,
+  ABILITY_INDUSTRY_GET_OPTIONAL_OUTPUT_ITEMS,
+  ABILITY_INDUSTRY_WITHDRAW_OPTIONAL_OUTPUT_ITEMS,
+]);
 const FILETIME_UNITS_PER_MILLISECOND = 10000n;
 const FILETIME_UNIX_EPOCH = 116444736000000000n;
 
@@ -258,6 +271,25 @@ function registerCreationIndustryAbilityHandlers() {
       );
       return { success: true as const, data: { blueprint: blueprintDict(result.data) } };
     })],
+    [ABILITY_INDUSTRY_GET_OPTIONAL_PILOT_BLUEPRINT, makeHandler(context => {
+      const result = context.industryDependencies.industryRuntime.getOptionalPilotBlueprint(
+        context.session, context.moduleItemID, hostedProductionOptions(context));
+      return result.success ? { success: true as const, data: { blueprint: blueprintDict(result.data) } } : result;
+    })],
+    [ABILITY_INDUSTRY_GET_OPTIONAL_INPUTS, makeHandler(context => {
+      const result = context.industryDependencies.industryRuntime.getOptionalInputs(
+        context.session, context.moduleItemID, context.kwargs.blueprint_id, hostedProductionOptions(context));
+      return result.success ? { success: true as const, data: { optional_inputs: result.data } } : result;
+    })],
+    [ABILITY_INDUSTRY_PREVIEW_WITH_OPTIONAL_INPUTS, makeHandler(context =>
+      context.industryDependencies.industryRuntime.previewProduction(
+        context.session,
+        context.moduleItemID,
+        context.kwargs.blueprint_id,
+        context.kwargs.blueprint_hash,
+        context.kwargs.runs ?? null,
+        { ...hostedProductionOptions(context), optionalInputs: context.kwargs.optional_input_item_id },
+      ))],
     [ABILITY_INDUSTRY_START_PRODUCTION, makeHandler(context => {
       const settled = settle(context);
       if (!settled.success) return settled;
@@ -267,7 +299,7 @@ function registerCreationIndustryAbilityHandlers() {
         context.kwargs.blueprint_id,
         context.kwargs.blueprint_hash,
         null,
-        hostedProductionOptions(context),
+        { ...hostedProductionOptions(context), optionalInputs: context.kwargs.optional_input_item_id },
       ));
     })],
     [ABILITY_INDUSTRY_DISCONTINUE_PRODUCTION, makeHandler(context =>
@@ -312,12 +344,36 @@ function registerCreationIndustryAbilityHandlers() {
         context.industryOptions,
       ), "withdrawn");
     })],
+    [ABILITY_INDUSTRY_GET_OPTIONAL_OUTPUT_ITEMS, makeHandler(context => {
+      const settled = settle(context);
+      if (!settled.success) return settled;
+      const result = context.industryDependencies.industryRuntime.listOptionalOutputItems(
+        context.session, context.moduleItemID, hostedProductionOptions(context));
+      if (!result.success) return result;
+      const { optionalProductionValue } = require("./industryService");
+      return { success: true as const, data: { items: optionalProductionValue(result.data) } };
+    })],
+    [ABILITY_INDUSTRY_WITHDRAW_OPTIONAL_OUTPUT_ITEMS, makeHandler(context => {
+      const settled = settle(context);
+      if (!settled.success) return settled;
+      return finishTransfer(context, context.industryDependencies.industryRuntime.withdrawItems(
+        context.session,
+        context.moduleItemID,
+        context.kwargs.items,
+        context.kwargs.inventory_id,
+        context.kwargs.inventory_flag,
+        "outputs",
+        { ...hostedProductionOptions(context), byOptionalItemID: true },
+      ), "withdrawn");
+    })],
     [ABILITY_INDUSTRY_WITHDRAW_TO_JETTISON_INPUT, makeHandler(context =>
       withdrawToJettison(context, "inputs"))],
     [ABILITY_INDUSTRY_WITHDRAW_TO_JETTISON_OUTPUT, makeHandler(context =>
       withdrawToJettison(context, "outputs"))],
   ]);
+  const optionalEnabled = Boolean(getOptionalProductionDefinition("industry", 1515));
   for (const [ability, handler] of handlers) {
+    if (!optionalEnabled && OPTIONAL_INDUSTRY_ABILITIES.has(ability)) continue;
     if (!resolveCreationAbilityHandler(INDUSTRY_BEHAVIOR, ability)) {
       registerCreationAbilityHandler(INDUSTRY_BEHAVIOR, ability, handler);
     }

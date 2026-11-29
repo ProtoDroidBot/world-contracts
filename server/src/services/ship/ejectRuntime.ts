@@ -1,6 +1,7 @@
 const path = require("path");
 
 const log = require(path.join(__dirname, "../../utils/logger"));
+const { isAssemblyRelocationSuspended } = require("../frontier/smartAssemblyRelocationState");
 const {
   ITEM_FLAGS,
   findItemById,
@@ -308,6 +309,9 @@ function resolveMaintenanceSourceContext(session, sourceLocationID, options: Rec
       success: false as const,
       errorMsg: "SOURCE_MAINTENANCE_CONTAINER_NOT_IN_SPACE",
     };
+  }
+  if (isAssemblyRelocationSuspended(sourceItem)) {
+    return { success: false as const, errorMsg: "ASSEMBLY_RELOCATION_NOT_ANCHORED" };
   }
 
   const sourceIsShipBay = isShipMaintenanceBaySource(sourceItem);

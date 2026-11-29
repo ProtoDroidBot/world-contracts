@@ -2,17 +2,23 @@ const config = require("../../config");
 const { registerCreationTypeAbilityHandler } = require("./creationAbilityRuntime");
 const { getDigitalChemistry3712181Runtime } = require("./digitalChemistry3712181Runtime");
 const { nativeChemistry3712181Value, throwChemistryError } = require("./digitalChemistryService");
+const { runWithSuiAssemblyState } = require("./suiAssemblyState");
 
 // CreationModuleClientFacility reads these result keys. Start reads the job
 // fields directly from the ability result alongside Creation's server_time.
 const actions = {
   list_recipes: facility => ({ recipes: facility.listRecipes() }),
-  preview: (facility, args) => ({ plan: facility.preview(args.recipe_id, args.input_item_ids, args.requested_multiplier) }),
+  list_optional_inputs: (facility, args) => ({ optional_inputs: facility.listOptionalInputs(args.recipe_id) }),
+  preview: (facility, args) => ({ plan: facility.preview(args.recipe_id, args.input_item_ids, args.requested_multiplier,
+    args.optional_input_item_id) }),
   start: (facility, args) => facility.start(args.recipe_id, args.input_item_ids, args.requested_multiplier,
-    args.destination_id, args.destination_flag_id),
+    args.destination_id, args.destination_flag_id, args.optional_input_item_id),
   list_jobs: facility => ({ job: facility.getFacilityJob() }),
   discontinue: facility => ({ job: facility.discontinue() }),
-  complete: (facility, args) => ({ completed: facility.complete(args.destination_id, args.destination_flag_id) }),
+  complete(facility, args) {
+    const result = facility.complete(args.destination_id, args.destination_flag_id);
+    return result instanceof Promise ? result.then(completed => ({ completed })) : { completed: result };
+  },
   jettison: facility => ({ can_id: facility.jettison() }),
 };
 
@@ -23,13 +29,30 @@ function registerCreationDigitalChemistryAbilities() {
     if (type.categoryID !== 7 || !catalog.facilities[type.typeID]) continue;
     for (const [name, action] of Object.entries(actions)) {
       registerCreationTypeAbilityHandler(type.typeID, "digital_chemistry_" + name, {
-        execute({ session, moduleItemID, creationItem, kwargs }) {
+        execute({ session, moduleItemID, creationItem, assemblyHostID, kwargs }) {
+          const fittedHost = assemblyHostID === undefined
+            ? creationItem.itemID
+            : { assemblyID: assemblyHostID };
+          const execute = () => {
+            const facility = getDigitalChemistry3712181Runtime().forFacility(session, moduleItemID, fittedHost);
+            const result = action(facility, kwargs);
+            const toWire = value => {
+              const wire = nativeChemistry3712181Value(value);
+              return { success: true, data: Object.fromEntries(wire.entries) };
+            };
+            return result instanceof Promise ? result.then(toWire) : toWire(result);
+          };
+          const reject = error => throwChemistryError(["ASSEMBLY_STATE_PENDING", "ASSEMBLY_STATE_UNAVAILABLE"].includes(error?.code)
+            ? { code: "DigitalChemistryFacilityError_FacilityOffline" }
+            : error);
           try {
-            const facility = getDigitalChemistry3712181Runtime().forFacility(session, moduleItemID, creationItem.itemID);
-            const wire = nativeChemistry3712181Value(action(facility, kwargs));
-            return { success: true, data: Object.fromEntries(wire.entries) };
+            // Fitted starts and withdrawals can include Smart Storage. Their
+            // runtime acquires the host and every touched storage together.
+            const result = assemblyHostID === undefined || name === "start" || name === "complete"
+              ? execute() : runWithSuiAssemblyState(assemblyHostID, execute);
+            return result instanceof Promise ? result.catch(reject) : result;
           } catch (error) {
-            throwChemistryError(error);
+            return reject(error);
           }
         },
       });

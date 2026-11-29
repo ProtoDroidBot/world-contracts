@@ -16,7 +16,7 @@ const { ROLE_GML, ROLE_LEGIONEER, ROLE_WORLDMOD, normalizeRoleValue, } = require
 const { resolveShipByTypeID } = require(path.join(__dirname, "../chat/shipTypeRegistry"));
 const { getCharacterShips, findCharacterShip, getActiveShipRecord, shouldFlushDeferredDockedShipSessionChange, flushDeferredDockedShipSessionChange, completeDockedFittingBootstrap, syncInventoryItemForSession, syncShipFittingStateForSession, emitStripFittingDogmaMultiEventForSession, emitItemsChangedBatchForSession, emitFittingTransactionForSession, buildInventoryDogmaPrimeEntry, } = require(path.join(__dirname, "../character/characterState"));
 const { getCharacterInventoryCategoryIDForProfile, } = require(path.join(__dirname, "../dogma/dogmaInfoCompatibility"));
-const { ITEM_FLAGS, FIGHTER_TUBE_FLAGS, ensureFreeStationFuelSupply, listContainerItems, findItemById, findShipItemById, getItemMetadata, getInventoryItemUnitVolume, grantItemToCharacterLocation, moveItemToLocation, removeInventoryItem, takeItemTypeFromCharacterLocation, transferItemToOwnerLocation, mergeItemStacks, updateInventoryItem, } = require(path.join(__dirname, "./itemStore"));
+const { ITEM_FLAGS, FIGHTER_TUBE_FLAGS, ensureFreeStationFuelSupply, listContainerItems, findItemById, findShipItemById, getItemMetadata, getInventoryItemUnitVolume, isAssemblyInventoryReserved, grantItemToCharacterLocation, moveItemToLocation, removeInventoryItem, takeItemTypeFromCharacterLocation, transferItemToOwnerLocation, mergeItemStacks, updateInventoryItem, } = require(path.join(__dirname, "./itemStore"));
 const { SHELL_EQUIPMENT_FLAG_ID, SHELL_EQUIPMENT_KIND, getShellEquipmentKind, listActiveShellEquipment, } = require(path.join(__dirname, "../frontier/shellEquipmentRuntime"));
 const { CORP_ROLE_DIRECTOR, toRoleMaskBigInt, getCorporationOfficeByInventoryID, getCorporationOffices, } = require(path.join(__dirname, "../corporation/corporationRuntimeState"));
 const { resolveItemByTypeID, } = require(path.join(__dirname, "./itemTypeRegistry"));
@@ -1890,6 +1890,8 @@ class InvBrokerService extends BaseService {
             : accessResult.errorMsg || "ACCESS_DENIED";
     }
     _getSpaceContainerScopeAccessError(session, containerID) {
+        if (this._isAssemblyRelocationInventorySuspended(containerID))
+            return "ASSEMBLY_RELOCATION_SUSPENDED";
         const dockingAccessError = require("../frontier/dockingPointRuntime")
             .getCargoAccessError(session, containerID);
         if (dockingAccessError)
@@ -1910,6 +1912,19 @@ class InvBrokerService extends BaseService {
         return shipEntity && canEntitiesInteractLocally(shipEntity, targetEntity)
             ? null
             : "CONTAINER_NOT_VISIBLE";
+    }
+    _isAssemblyRelocationInventorySuspended(itemOrID) {
+        const { isAssemblyRelocationSuspended } = require("../frontier/smartAssemblyRelocationState");
+        let item = typeof itemOrID === "object"
+            ? itemOrID : findItemById(this._normalizeInventoryId(itemOrID, 0));
+        const visited = new Set();
+        while (item && !visited.has(item.itemID)) {
+            if (isAssemblyRelocationSuspended(item))
+                return true;
+            visited.add(item.itemID);
+            item = findItemById(item.locationID);
+        }
+        return false;
     }
     _validateSpaceContainerScopeTransferAccess(session, sourceContainerID, destinationContainerID) {
         for (const containerID of [sourceContainerID, destinationContainerID]) {
@@ -2011,6 +2026,11 @@ class InvBrokerService extends BaseService {
         });
     }
     _throwSpaceContainerScopeAccessError(errorMsg = null) {
+        if (errorMsg === "ASSEMBLY_RELOCATION_SUSPENDED") {
+            throwWrappedUserError("CustomNotify", {
+                notify: "Anchor this assembly before accessing its inventory.",
+            });
+        }
         if (errorMsg === "ASSEMBLY_ACTIVATING") {
             throwWrappedUserError("CustomNotify", {
                 notify: "Wait for this structure's anchoring or onlining timer to finish before transferring cargo.",
@@ -3439,7 +3459,8 @@ class InvBrokerService extends BaseService {
         if (itemID === activeShipID) {
             return false;
         }
-        if (isShipFittingFlag(item.flagID)) {
+        if (isShipFittingFlag(item.flagID) || isAssemblyInventoryReserved(item) ||
+            this._isAssemblyRelocationInventorySuspended(item)) {
             return false;
         }
         const normalizedRequestedLocationID = this._normalizeInventoryId(requestedLocationID, 0);
@@ -3485,6 +3506,10 @@ class InvBrokerService extends BaseService {
             };
         }
         const sourceItem = sourceItemDescriptor.item;
+        if (this._isAssemblyRelocationInventorySuspended(sourceItem) ||
+            this._isAssemblyRelocationInventorySuspended(destination.locationID)) {
+            return { success: false, errorMsg: "ASSEMBLY_RELOCATION_SUSPENDED" };
+        }
         if (isDirectSpaceUnanchoredStructureHullInventoryRecord(sourceItem)) {
             return {
                 success: false,
@@ -5396,6 +5421,10 @@ class InvBrokerService extends BaseService {
             const destinationItem = findItemById(op.destinationItemID);
             this._assert369CreationInventoryOwner(session, sourceItem && sourceItem.locationID);
             this._assert369CreationInventoryOwner(session, destinationItem && destinationItem.locationID);
+            if (this._isAssemblyRelocationInventorySuspended(sourceItem) ||
+                this._isAssemblyRelocationInventorySuspended(destinationItem)) {
+                this._throwSpaceContainerScopeAccessError("ASSEMBLY_RELOCATION_SUSPENDED");
+            }
             if (this._getPendingStructureUnanchorContainerAncestor(sourceItem) ||
                 this._getPendingStructureUnanchorContainerAncestor(destinationItem)) {
                 this._throwPendingStructureUnanchorContainerInventoryError();

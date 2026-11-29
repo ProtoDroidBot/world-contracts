@@ -29,6 +29,7 @@ const {
   buildActiveShellDogmaRecord,
 } = require(path.join(__dirname, "../frontier/shellEquipmentRuntime"));
 const { getProgressionDogma } = require("../frontier/progressionDogma");
+const { getOptionalProductionRepairAmount, HULL_REPAIR_AMOUNT_ATTRIBUTE_ID } = require("../frontier/optionalProductionInputs");
 const {
   evaluateChargeCompatibility,
 } = require(path.join(__dirname, "chargeCompatibilityPolicy"));
@@ -1407,6 +1408,8 @@ function buildEffectiveItemAttributeMap(itemOrTypeID, otherItem = null) {
   const attributes = getTypeAttributeMap(sourceTypeID || typeID);
   if (itemOrTypeID && typeof itemOrTypeID === "object") {
     Object.assign(attributes, getDynamicItemAttributeOverrides(itemOrTypeID));
+    const repairAmount = getOptionalProductionRepairAmount(itemOrTypeID);
+    if (repairAmount !== null) attributes[HULL_REPAIR_AMOUNT_ATTRIBUTE_ID] = repairAmount;
   }
   applyOtherItemModifiersToAttributes(attributes, otherItem);
   return attributes;

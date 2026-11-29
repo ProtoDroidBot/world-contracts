@@ -2,6 +2,15 @@
 
 const crypto = require("node:crypto");
 const staticData = require("./industryStaticData.json");
+const {
+  MINI_BERTH_TYPE_ID,
+  RUNNER_BLUEPRINT_ID,
+  RUNNER_BLUEPRINT,
+  LOCAL_MINI_BERTH_BLUEPRINT_IDS,
+  isLocalShipyardPolicyType,
+  localShipyardProductionEnabled,
+  usesLocalShipyardProfile,
+} = require("./localShipyard3712181");
 
 // Extracted with the client's native industry_*Loader modules, build 3502403.
 // Source resource hashes live alongside the authored rows in the JSON file.
@@ -27,16 +36,18 @@ function constructItemSlots(items, maxRuns) {
   }]));
 }
 
-function getBlueprintForFacility(facilityTypeID, blueprintID) {
+function getStoredBlueprintForFacility(facilityTypeID, blueprintID) {
+  const numericFacilityTypeID = Number(facilityTypeID);
   const numericBlueprintID = Number(blueprintID);
   if (!isPositiveInteger(numericBlueprintID)) {
     return null;
   }
-  const facility = staticData.facilities[Number(facilityTypeID)];
-  const configuration = facility?.blueprints.find(
+  const localRecipe = usesLocalShipyardProfile() && numericFacilityTypeID === MINI_BERTH_TYPE_ID &&
+    numericBlueprintID === RUNNER_BLUEPRINT_ID ? RUNNER_BLUEPRINT : null;
+  const configuration = localRecipe?.configuration ?? staticData.facilities[numericFacilityTypeID]?.blueprints.find(
     (entry) => entry.blueprintID === numericBlueprintID,
   );
-  const source = staticData.blueprints[numericBlueprintID];
+  const source = localRecipe?.source ?? staticData.blueprints[numericBlueprintID];
   if (!configuration || !source) {
     return null;
   }
@@ -52,6 +63,35 @@ function getBlueprintForFacility(facilityTypeID, blueprintID) {
     ...blueprint,
     content_hash: getBlueprintContentHash(blueprint),
   };
+}
+
+function getBlueprintForFacility(facilityTypeID, blueprintID) {
+  const numericFacilityTypeID = Number(facilityTypeID);
+  const numericBlueprintID = Number(blueprintID);
+  if (!isLocalShipyardPolicyType(numericFacilityTypeID)) {
+    return getStoredBlueprintForFacility(numericFacilityTypeID, numericBlueprintID);
+  }
+  if (!localShipyardProductionEnabled() || numericFacilityTypeID !== MINI_BERTH_TYPE_ID ||
+      !LOCAL_MINI_BERTH_BLUEPRINT_IDS.includes(numericBlueprintID)) {
+    return null;
+  }
+  return getValidatedLocalMiniBerthBlueprint(numericBlueprintID);
+}
+
+function getLocalMiniBerthBlueprints() {
+  return LOCAL_MINI_BERTH_BLUEPRINT_IDS.map(getValidatedLocalMiniBerthBlueprint).filter(Boolean);
+}
+
+function getValidatedLocalMiniBerthBlueprint(blueprintID) {
+  const blueprint = getStoredBlueprintForFacility(MINI_BERTH_TYPE_ID, blueprintID);
+  const { getItemMetadata } = require("../inventory/itemStore");
+  const facility = getItemMetadata(MINI_BERTH_TYPE_ID);
+  if (!blueprint || facility.categoryID !== 22 || facility.groupID !== 4848 ||
+      Object.keys(blueprint.inputs).some(typeID => getItemMetadata(Number(typeID)).groupID <= 0) ||
+      Object.keys(blueprint.outputs).some(typeID => getItemMetadata(Number(typeID)).categoryID !== 6)) {
+    return null;
+  }
+  return blueprint;
 }
 
 function getBlueprintContentHash(blueprint) {
@@ -81,14 +121,15 @@ function parseCustomInfo(value) {
   return { legacyCustomInfo: text };
 }
 
-function getSelectedBlueprint(item, requestedLaneID = 1) {
+function getSelectedBlueprint(item, requestedLaneID = 1, options: { admitNewWork?: boolean } = {}) {
   const laneID = Number(requestedLaneID);
   if (!Number.isSafeInteger(laneID) || laneID <= 0) return null;
   const state = parseCustomInfo(item?.customInfo)[INDUSTRY_INFO_KEY];
   const laneBlueprintID = state?.lanes?.[String(laneID)]?.blueprintID;
   // The original single-lane field remains the lane-one projection so older
   // clients, dApps and chain snapshots keep their established contract.
-  return getBlueprintForFacility(item?.typeID,
+  const lookupBlueprint = options.admitNewWork ? getBlueprintForFacility : getStoredBlueprintForFacility;
+  return lookupBlueprint(item?.typeID,
     laneBlueprintID ?? (laneID === 1 ? state?.blueprintID : null));
 }
 
@@ -132,6 +173,7 @@ module.exports = {
   isIndustryFacilityType,
   getBlueprintForFacility,
   getBlueprintContentHash,
+  getLocalMiniBerthBlueprints,
   getSelectedBlueprint,
   parseCustomInfo,
   withSelectedBlueprint,

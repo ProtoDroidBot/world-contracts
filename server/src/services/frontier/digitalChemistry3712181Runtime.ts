@@ -1,5 +1,7 @@
 "use strict";
 
+import type { FittedChemistryHost } from "./digitalChemistry3712181Access";
+
 const TABLE = "digitalChemistryState";
 const PREFIX = "3712181:";
 const FILETIME_EPOCH = 116444736000000000n;
@@ -7,7 +9,9 @@ const RUNNING = 1, DISCONTINUING = 2, COMPLETING = 3, STOPPED = 4;
 const MAX_JOB_LANES = 16;
 const {
   preparePlan, recipesAtFacility, getChemistryMaterialFacts, isNeotype, quantityKind, roundDiscrete, floorToRealUnits, chemistryVariantID,
+  optionalInputStackQuantity,
 } = require("./digitalChemistry3712181Plan");
+const { getOptionalProductionDefinition } = require("./optionalProductionInputs");
 const { runWithSuiAssemblyStates } = require("./suiAssemblyState");
 const { SMART_STORAGE_FLAG, checkChainStorageCapacity, storageInventoryRow } = require("./smartStorageUnitRuntime");
 const { isStorageModuleSingleton } = require("./suiStorageSingletonState");
@@ -31,6 +35,10 @@ function parseLaneID(requestedLaneID): number {
 }
 function hasPendingJob(job): boolean {
   return Boolean(job && job.state !== STOPPED);
+}
+function clientJob(job) {
+  const { extraLaneModuleID, optionalProduction, relocationDelayMs, ...visible } = job;
+  return structuredClone(visible);
 }
 function isPlainStorageStack(item): boolean {
   return item.flagID === SMART_STORAGE_FLAG && !item.singleton && !item.chemistryVariant;
@@ -72,16 +80,33 @@ function createDigitalChemistry3712181Runtime(options: Record<string, any> = {})
     catch (err) { require("../../utils/logger").warn("[DigitalChemistry] notification failed: " + err.message); }
   }
   function expired(job) {
-    if (options.onExpired) return options.onExpired(job);
+    if (options.onExpired) return options.onExpired(clientJob(job));
     for (const session of require("../chat/sessionRegistry").getSessions()) {
       if (Number(session.characterID || session.charid) === job.character_id) {
         session.sendNotification("OnRecipeJobTimerExpiredNotice", "clientID", [job.recipe_job_id]);
       }
     }
   }
+  function jobClock(job, at) {
+    const facility = inventory.findItemById?.(Number(job.facility_id));
+    const clock = require("./smartAssemblyRelocationState").getAssemblyWorkClock(facility, at);
+    const shift = Math.max(0, clock.delayMs - (job.relocationDelayMs ?? 0));
+    return {
+      paused: clock.paused || (clock.suspended && !clock.retainedPower),
+      job: shift ? {
+        ...job,
+        relocationDelayMs: clock.delayMs,
+        start_time: timeStamp(wallTime(job.start_time) + shift),
+        end_time: timeStamp(wallTime(job.end_time) + shift),
+      } : job,
+    };
+  }
   function advance(key: string, job) {
-    if (!job || (job.state !== RUNNING && job.state !== DISCONTINUING) || wallTime(job.end_time) > now()) return job;
-    const next = { ...job, state: COMPLETING };
+    if (!job || (job.state !== RUNNING && job.state !== DISCONTINUING)) return job;
+    const at = now();
+    const clock = jobClock(job, at);
+    if (clock.paused || wallTime(clock.job.end_time) > at) return clock.job;
+    const next = { ...clock.job, state: COMPLETING };
     checkCommit(repo.commitAtomicRowWrites([write(key, next)]));
     cancelTimer(key);
     publish(() => expired(next));
@@ -90,7 +115,10 @@ function createDigitalChemistry3712181Runtime(options: Record<string, any> = {})
   function arm(key: string, job, retryDelay = 0) {
     if (options.timers === false || (job.state !== RUNNING && job.state !== DISCONTINUING)) return;
     cancelTimer(key);
-    const delay = Math.min(0x7fffffff, Math.max(retryDelay, 1, wallTime(job.end_time) - now()));
+    const at = now();
+    const clock = jobClock(job, at);
+    const delay = Math.min(0x7fffffff,
+      Math.max(retryDelay, clock.paused ? 1000 : Math.max(1, wallTime(clock.job.end_time) - at)));
     const timer = setTimeout(() => {
       timers.delete(key);
       try {
@@ -129,13 +157,19 @@ function createDigitalChemistry3712181Runtime(options: Record<string, any> = {})
         }));
     }
   }
-  function forFacility(session, facilityID, creationID = null, requestedLaneID = 1) {
+  function forFacility(session, facilityID, fittedHost: FittedChemistryHost = null, requestedLaneID = 1) {
     const laneID = parseLaneID(requestedLaneID);
+    const assemblyHostID = typeof fittedHost === "object" ? fittedHost?.assemblyID : null;
     const resolve = options.resolveAccess || require("./digitalChemistry3712181Access").resolveChemistryAccess;
-    const access = resolve(session, facilityID, creationID);
-    const configuredLaneCount = Number(access.laneCount);
-    const laneCount = creationID === null && Number.isSafeInteger(configuredLaneCount) &&
-      configuredLaneCount >= 1 && configuredLaneCount <= MAX_JOB_LANES ? configuredLaneCount : 1;
+    const access = resolve(session, facilityID, fittedHost);
+    function laneCapacity(currentAccess) {
+      const configured = Number(currentAccess.laneCount);
+      const base = fittedHost === null && Number.isSafeInteger(configured) &&
+        configured >= 1 && configured <= MAX_JOB_LANES ? configured : 1;
+      const moduleID = fittedHost === null && base < MAX_JOB_LANES
+        ? currentAccess.assemblyLaneEffect?.moduleItemID : null;
+      return { count: moduleID ? base + 1 : base, extraLaneModuleID: laneID === base + 1 ? moduleID : null };
+    }
     const key = jobKey(access.facilityID, laneID);
     function currentJob() {
       const job = advance(key, read(key));
@@ -146,16 +180,17 @@ function createDigitalChemistry3712181Runtime(options: Record<string, any> = {})
       return job;
     }
     function getJobLanes() {
+      const { count } = laneCapacity(access);
       const lanes = [];
       for (let id = 1; id <= MAX_JOB_LANES; id += 1) {
         const key = jobKey(access.facilityID, id);
         const job = advance(key, read(key));
         const occupied = hasPendingJob(job);
-        const enabled = id <= laneCount;
+        const enabled = id <= count;
         if (!enabled && !occupied) continue;
         const ownJob = occupied && job.character_id === access.characterID;
         lanes.push({ lane_id: id, enabled, occupied, can_use: enabled && (!occupied || ownJob),
-          job: ownJob ? structuredClone(job) : null });
+          job: ownJob ? clientJob(job) : null });
       }
       return lanes;
     }
@@ -165,14 +200,47 @@ function createDigitalChemistry3712181Runtime(options: Record<string, any> = {})
       if (!currentAccess.canReadItem(item, refreshingStatus)) fail("DigitalChemistryInputError_AccessDenied");
       return { item };
     }
-    function prepare(recipeID, inputs, multiplier, readItem = resolveItem) {
-      return preparePlan(catalog, { recipeID, facilityTypeID: access.facilityTypeID, inputs, multiplier,
-        resolveItem: readItem, wholeUnitStack: isPlainStorageStack });
+    function optionalCargoSource(currentAccess) {
+      return {
+        locationID: currentAccess.onboardCargo?.location_id ?? currentAccess.shipID,
+        flagID: currentAccess.onboardCargo?.flag_id ?? inventory.ITEM_FLAGS.CARGO_HOLD,
+      };
     }
-    function assertLaneAvailable() {
-      if (laneID > laneCount) fail("DigitalChemistryFacilityError_InvalidJobLane");
+    function listOptionalInputs(recipeID) {
+      const definition = getOptionalProductionDefinition("chemistry", Number(recipeID));
+      if (!definition || !recipesAtFacility(catalog, access.facilityTypeID).some(recipe => recipe.recipe_id === Number(recipeID))) {
+        return null;
+      }
+      const { locationID, flagID } = optionalCargoSource(access);
+      const cargo = inventory.listContainerItems(access.characterID, locationID, flagID);
+      return { slot_id: definition.slot_id, stat_name: definition.stat_name,
+        choices: definition.choices.map(choice => ({ ...choice, items: cargo.flatMap(item => {
+          if (item.typeID !== choice.type_id) return [];
+          const quantity = optionalInputStackQuantity(catalog, item);
+          return quantity && access.canReadItem(item) ? [{ item_id: item.itemID, quantity }] : [];
+        }) })) };
+    }
+    function prepare(recipeID, inputs, multiplier, optionalInputItemID, readItem = resolveItem, currentAccess = access) {
+      return preparePlan(catalog, { recipeID, facilityTypeID: access.facilityTypeID, inputs, multiplier,
+        resolveItem: readItem, wholeUnitStack: isPlainStorageStack, optionalInputItemID,
+        resolveOptionalItem(itemID) {
+          const result = readItem(itemID);
+          const { locationID, flagID } = optionalCargoSource(currentAccess);
+          if (result.item.locationID !== locationID || result.item.flagID !== flagID) {
+            fail("DigitalChemistryInputError_AccessDenied");
+          }
+          return result;
+        } });
+    }
+    function preview(recipeID, inputs, multiplier = null, optionalInputItemID = null) {
+      return prepare(recipeID, inputs, multiplier, optionalInputItemID).plan;
+    }
+    function assertLaneAvailable(currentAccess) {
+      const capacity = laneCapacity(currentAccess);
+      if (laneID > capacity.count) fail("DigitalChemistryFacilityError_InvalidJobLane");
       const previous = currentJob();
       if (hasPendingJob(previous)) fail("DigitalChemistryFacilityError_FacilityBusy");
+      return capacity;
     }
     function getStorageInventory(rawStorageID) {
       const storageID = ["number", "bigint"].includes(typeof rawStorageID) ? Number(rawStorageID) : NaN;
@@ -180,8 +248,9 @@ function createDigitalChemistry3712181Runtime(options: Record<string, any> = {})
         fail("DigitalChemistryInputError_AccessDenied");
       }
       access.resolveStorageSource(storageID, true);
-      return runWithSuiAssemblyStates([storageID], () => {
-        const currentAccess = resolve(session, facilityID, creationID);
+      const authorityIDs = assemblyHostID ? [assemblyHostID, storageID] : [storageID];
+      return runWithSuiAssemblyStates(authorityIDs, () => {
+        const currentAccess = resolve(session, facilityID, fittedHost);
         const source = currentAccess.resolveStorageSource(storageID);
         let used = 0;
         const items = inventory.listContainerItems(currentAccess.characterID, storageID, SMART_STORAGE_FLAG).map(item => {
@@ -195,10 +264,10 @@ function createDigitalChemistry3712181Runtime(options: Record<string, any> = {})
         return { capacity: source.capacity, used, items };
       });
     }
-    function start(recipeID, inputs, multiplier = null, destinationID = null, destinationFlagID = null) {
-      assertLaneAvailable();
+    function start(recipeID, inputs, multiplier = null, destinationID = null, destinationFlagID = null, optionalInputItemID = null) {
+      const capacity = assertLaneAvailable(access);
       const selected = new Map<number, { locationID: number; flagID: number }>();
-      const planned = prepare(recipeID, inputs, multiplier, itemID => {
+      const planned = prepare(recipeID, inputs, multiplier, optionalInputItemID, itemID => {
         const resolved = resolveItem(itemID, access, true);
         const { locationID, flagID } = resolved.item;
         selected.set(itemID, { locationID, flagID });
@@ -206,23 +275,36 @@ function createDigitalChemistry3712181Runtime(options: Record<string, any> = {})
       });
       const storageIDs = [...new Set([...selected.values()].filter(source => source.flagID === SMART_STORAGE_FLAG)
         .map(source => source.locationID))];
-      if (!storageIDs.length) return commitStart(access, planned, destinationID, destinationFlagID);
-      return runWithSuiAssemblyStates(storageIDs, () => {
-        const currentAccess = resolve(session, facilityID, creationID);
+      if (assemblyHostID && Number(destinationFlagID) === SMART_STORAGE_FLAG) {
+        const storageID = Number(destinationID);
+        if (!Number.isSafeInteger(storageID) || storageID <= 0) fail("DigitalChemistryJobError_DestinationNotFound");
+        access.resolveStorageDestination(storageID, true);
+        storageIDs.push(storageID);
+      }
+      const authorityID = assemblyHostID ?? (capacity.extraLaneModuleID ? access.assemblyLaneEffect.assemblyID : null);
+      const authorityIDs = authorityID ? [authorityID, ...storageIDs] : storageIDs;
+      if (!authorityIDs.length) return commitStart(access, planned, destinationID, destinationFlagID);
+      return runWithSuiAssemblyStates(authorityIDs, () => {
+        const currentAccess = resolve(session, facilityID, fittedHost);
         if (currentAccess.characterID !== access.characterID) fail("DigitalChemistryInputError_AccessDenied");
-        assertLaneAvailable();
-        const refreshed = prepare(recipeID, inputs, multiplier, itemID => {
+        const currentCapacity = assertLaneAvailable(currentAccess);
+        // Configuration may change while an ordinary storage-backed lane waits.
+        // Retry instead of admitting a new bonus job without its host refresh.
+        if (currentCapacity.extraLaneModuleID && !authorityID) {
+          fail("DigitalChemistryFacilityError_InvalidJobLane");
+        }
+        const refreshed = prepare(recipeID, inputs, multiplier, optionalInputItemID, itemID => {
           const item = inventory.findItemById(itemID);
           const original = selected.get(itemID);
           if (!item || !original || item.locationID !== original.locationID || item.flagID !== original.flagID) {
             fail("DigitalChemistryInputError_MaterialChanged");
           }
           return resolveItem(itemID, currentAccess);
-        });
+        }, currentAccess);
         return commitStart(currentAccess, refreshed, destinationID, destinationFlagID);
       });
     }
-    function commitStart(currentAccess, { plan, consumptions }, destinationID, destinationFlagID) {
+    function commitStart(currentAccess, { plan, consumptions, optionalProduction }, destinationID, destinationFlagID) {
       if (destinationID != null || destinationFlagID != null) {
         currentAccess.validateDestination(destinationID, destinationFlagID, Object.values(plan.outputs));
       }
@@ -231,6 +313,9 @@ function createDigitalChemistry3712181Runtime(options: Record<string, any> = {})
       if (!Number.isSafeInteger(jobID) || jobID <= 0 || !Number.isSafeInteger(jobID + 1)) fail("INVALID_JOB_SEQUENCE");
       const startMs = now(), endMs = startMs + plan.duration * 1000;
       if (!Number.isSafeInteger(Math.round(endMs)) || endMs < startMs) fail("DigitalChemistryJobError_DurationTooLong");
+      const { delayMs: relocationDelayMs } = require("./smartAssemblyRelocationState")
+        .getAssemblyWorkClock(inventory.findItemById?.(Number(currentAccess.facilityID)), startMs);
+      const { extraLaneModuleID } = laneCapacity(currentAccess);
       const job = {
         recipe_job_id: jobID, recipe_id: plan.recipe_id, character_id: access.characterID,
         location_id: access.locationID, facility_id: access.facilityID,
@@ -240,6 +325,9 @@ function createDigitalChemistry3712181Runtime(options: Record<string, any> = {})
         start_time: timeStamp(startMs), end_time: timeStamp(endMs),
         state: RUNNING, frozen_plan: plan, completed_time: null, discontinued_time: null,
         runs_produced: null, minted_item_ids: null, refunded_item_ids: null,
+        ...(relocationDelayMs ? { relocationDelayMs } : {}),
+        ...(extraLaneModuleID ? { extraLaneModuleID } : {}),
+        ...(optionalProduction ? { optionalProduction } : {}),
       };
       const debits = consumptions.map(entry => {
         const item = resolveItem(entry.itemID, currentAccess).item;
@@ -253,7 +341,8 @@ function createDigitalChemistry3712181Runtime(options: Record<string, any> = {})
         }
         return { itemID: item.itemID, typeID: entry.typeID, quantity: entry.quantity,
           expected: { ...entry.expected, ownerID: item.ownerID },
-          ...(facts && !plainStorageStack ? { chemistryDebit: { availableQuantity: facts.quantity, properties: facts.properties } } : {}) };
+          ...(facts && !plainStorageStack && !entry.plainStack
+            ? { chemistryDebit: { availableQuantity: facts.quantity, properties: facts.properties } } : {}) };
       });
       const result = inventory.applyInventoryTransactionWithAtomicRows({ ...currentAccess, consumptions: debits },
         [write(sequenceKey, { nextID: jobID + 1 }), write(key, job)]);
@@ -261,12 +350,12 @@ function createDigitalChemistry3712181Runtime(options: Record<string, any> = {})
       arm(key, job);
       sendInventory(session, result.data.changes);
       sendStorageDebits(currentAccess.characterID, result.data.changes);
-      return structuredClone(job);
+      return clientJob(job);
     }
     function discontinue() {
       const job = currentJob();
       if (!job || job.state === STOPPED) fail("DigitalChemistryJobError_JobNotFound");
-      if (job.state !== RUNNING) return structuredClone(job);
+      if (job.state !== RUNNING) return clientJob(job);
       const at = now();
       // A paid run in progress finishes. The rest of the batch is available
       // for refund together with the produced outputs at withdrawal.
@@ -276,7 +365,7 @@ function createDigitalChemistry3712181Runtime(options: Record<string, any> = {})
         discontinued_time: timeStamp(at), end_time: timeStamp(startMs + runs * runMs) };
       checkCommit(repo.commitAtomicRowWrites([write(key, next)]));
       arm(key, next);
-      return structuredClone(next);
+      return clientJob(next);
     }
     function readyJob() {
       const job = currentJob();
@@ -301,17 +390,23 @@ function createDigitalChemistry3712181Runtime(options: Record<string, any> = {})
         for (const [index, slot] of Object.entries<any>(job.frozen_plan.inputs)) {
           deliverSlot(index, slot.type_id, slot.properties, slot.consumed * (1 - fraction), true);
         }
+        if (job.optionalProduction) {
+          const optional = job.frozen_plan.optional_input;
+          const consumed = Math.ceil(job.optionalProduction.quantityPerRun * job.runs_produced);
+          deliverSlot("optional", optional.type_id, {}, optional.quantity - consumed, true);
+        }
       }
       deliveryAccess.validateDestination(destinationID, flagID, deliveries, storageDelivery);
       // The action bar reads ammunition stacksize directly. Focused Repair
       // Charges have one fixed property (mass 1), recoverable by GetVariantDetails.
       const deliveriesToGrant = deliveries.map(output => {
         const { typeID, quantity, properties } = output;
-        if (typeID === 98325 || !isNeotype(catalog, typeID)) {
+        if (typeID === 98325 || output.index === "optional" || !isNeotype(catalog, typeID)) {
           return { output, grant: { typeID, quantity, singleton: false, forceNewStack: true }, count: 1 };
         }
         const grant = { typeID, quantity: 1, singleton: true, chemistryVariant: {
           quantity: storageDelivery ? 1 : quantity, properties,
+          ...(!output.refund && job.optionalProduction?.outputIndex === Number(output.index) ? { optionalProduction: true } : {}),
         } };
         if (storageDelivery && (quantityKind(catalog, typeID) !== "discrete" ||
             !Number.isSafeInteger(quantity) ||
@@ -352,21 +447,27 @@ function createDigitalChemistry3712181Runtime(options: Record<string, any> = {})
         const { publishStorageDeposit } = require("../../_secondary/express/gatewayServices/assemblyStorageUnitGatewayService");
         for (const item of result.data.grantedItems) publishStorageDeposit(destination.locationID, deliveryAccess.characterID, storageInventoryRow(item));
       });
+      const visibleJob = clientJob(stopped);
       publish(() => {
-        if (options.onCompleted) return options.onCompleted(session, stopped);
+        if (options.onCompleted) return options.onCompleted(session, visibleJob);
         const native = require("./digitalChemistryService").nativeChemistry3712181Value;
-        session.sendNotification("OnRecipeJobCompletedNotice", "clientID", [native(stopped), native(stopped.minted_item_ids)]);
+        session.sendNotification("OnRecipeJobCompletedNotice", "clientID", [native(visibleJob), native(visibleJob.minted_item_ids)]);
       });
-      return structuredClone(stopped);
+      return visibleJob;
     }
     function complete(destinationID, flagID) {
-      if (creationID !== null || Number(flagID) !== SMART_STORAGE_FLAG) return completeLocal(destinationID, flagID, access);
+      const storageDelivery = (fittedHost === null || assemblyHostID) && Number(flagID) === SMART_STORAGE_FLAG;
+      if (!storageDelivery && !assemblyHostID) return completeLocal(destinationID, flagID, access);
+      const authorityIDs = assemblyHostID ? [assemblyHostID] : [];
       readyJob();
-      const storageID = Number(destinationID);
-      if (!Number.isSafeInteger(storageID) || storageID <= 0) fail("DigitalChemistryJobError_DestinationNotFound");
-      access.resolveStorageDestination(storageID, true);
-      return runWithSuiAssemblyStates([storageID], () => completeLocal(storageID, SMART_STORAGE_FLAG,
-        resolve(session, facilityID, creationID), true));
+      if (storageDelivery) {
+        const storageID = Number(destinationID);
+        if (!Number.isSafeInteger(storageID) || storageID <= 0) fail("DigitalChemistryJobError_DestinationNotFound");
+        access.resolveStorageDestination(storageID, true);
+        authorityIDs.push(storageID);
+      }
+      return runWithSuiAssemblyStates(authorityIDs, () => completeLocal(destinationID, flagID,
+        resolve(session, facilityID, fittedHost), storageDelivery));
     }
     function jettison() {
       readyJob();
@@ -376,15 +477,19 @@ function createDigitalChemistry3712181Runtime(options: Record<string, any> = {})
     return {
       listRecipes: () => recipesAtFacility(catalog, access.facilityTypeID)
         .map(recipe => ({ recipe_id: recipe.recipe_id, name: recipe.name })),
-      preview: (recipeID, inputs, multiplier = null) => prepare(recipeID, inputs, multiplier).plan,
-      getFacilityJob: () => { const job = currentJob(); return !job || job.state === STOPPED ? null : structuredClone(job); },
-      getJobLanes, getStorageInventory, start, discontinue, complete, jettison,
+      preview,
+      previewWithOptionalInputs: preview,
+      startWithOptionalInputs: (recipeID, inputs, multiplier, optionalInputItemID) => start(recipeID, inputs, multiplier, null, null, optionalInputItemID),
+      getFacilityJob: () => { const job = currentJob(); return !job || job.state === STOPPED ? null : clientJob(job); },
+      getJobLanes, getStorageInventory, listOptionalInputs, start, discontinue, complete, jettison,
     };
   }
-  function getActiveJob(facilityID: number) {
+  function getActiveJob(facilityID: number, extraLaneModuleID?: number) {
     for (let laneID = 1; laneID <= MAX_JOB_LANES; laneID += 1) {
       const job = read(jobKey(facilityID, laneID));
-      if (hasPendingJob(job)) return { laneID, jobID: job.recipe_job_id, state: job.state };
+      if (hasPendingJob(job) && (extraLaneModuleID === undefined || job.extraLaneModuleID === extraLaneModuleID)) {
+        return { laneID, jobID: job.recipe_job_id, state: job.state };
+      }
     }
     return null;
   }
@@ -395,12 +500,18 @@ let singleton;
 function getDigitalChemistry3712181Runtime() {
   return singleton ??= createDigitalChemistry3712181Runtime();
 }
-function getActiveDigitalChemistryJobForFacility(item) {
+
+function listSmartAssemblyFittedChemistryStorage(session, assemblyID: number, moduleID: number, storageID: number) {
+  return getDigitalChemistry3712181Runtime().forFacility(session, moduleID, { assemblyID })
+    .getStorageInventory(storageID);
+}
+function getActiveDigitalChemistryJobForFacility(item, extraLaneModuleID?: number) {
   const config = require("../../config");
   if (config.clientCompatibilityProfile !== "frontier" || Number(config.clientBuild) !== 3712181) return null;
   const facilityID = Number(item?.itemID);
   if (!Number.isSafeInteger(facilityID) || facilityID <= 0 ||
       !require("./data/chemistry3712181.json").facilities[Number(item.typeID)]) return null;
-  return getDigitalChemistry3712181Runtime().getActiveJob(facilityID);
+  return getDigitalChemistry3712181Runtime().getActiveJob(facilityID, extraLaneModuleID);
 }
-module.exports = { createDigitalChemistry3712181Runtime, getDigitalChemistry3712181Runtime, getActiveDigitalChemistryJobForFacility };
+module.exports = { createDigitalChemistry3712181Runtime, getDigitalChemistry3712181Runtime,
+  getActiveDigitalChemistryJobForFacility, listSmartAssemblyFittedChemistryStorage };

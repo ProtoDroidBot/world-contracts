@@ -1,5 +1,7 @@
 "use strict";
 
+const { isAssemblyRelocationSuspended } = require("./smartAssemblyRelocationState");
+
 const path = require("path");
 
 const {
@@ -371,7 +373,7 @@ function validateBerthingRequest(session, hostAssemblyID, dependencies: Record<s
   if (
     (constructionState &&
       constructionState.assemblyStatus === deploymentRuntime.ASSEMBLY_STATUS_UNDER_CONSTRUCTION) ||
-    deploymentRuntime.isAssemblyActivationPending(hostItem)
+    deploymentRuntime.isAssemblyActivationPending(hostItem) || isAssemblyRelocationSuspended(hostItem)
   ) {
     return { success: false as const, errorMsg: "BERTHING_HOST_NOT_OPERATIONAL" };
   }

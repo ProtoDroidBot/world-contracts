@@ -1,12 +1,14 @@
 "use strict";
 const assert = require("node:assert/strict");
 const test = require("node:test");
+process.env.EVEJS_CLIENT_BUILD_PROFILE = "frontier-3712181";
 const database = require("../src/gameStore");
 const { createTableRepository } = require("../src/gameStore/tableRepository");
 const inventory = require("../src/services/inventory/itemStore");
 const registry = require("../src/services/inventory/itemTypeRegistry");
 const { createDigitalChemistry3712181Runtime } = require("../src/services/frontier/digitalChemistry3712181Runtime");
 const DigitalChemistryService = require("../src/services/frontier/digitalChemistryService");
+const { unwrapMarshalValue } = require("../src/services/_shared/serviceHelpers");
 const catalog = require("../src/services/frontier/data/chemistry3712181.json");
 
 test("3712181 assembly jobs debit variant stocks atomically, survive reopen, and withdraw only once", () => {
@@ -42,7 +44,7 @@ test("3712181 assembly jobs debit variant stocks atomically, survive reopen, and
   const options = { repo, inventory, catalog, now: () => at, timers: false,
     resolveAccess(session, facilityID) {
       assert.equal(facilityID, install);
-      return { characterID: session.characterID, facilityID, facilityTypeID: 87119, locationID: ship, laneCount,
+      return { characterID: session.characterID, facilityID, facilityTypeID: 87119, locationID: ship, shipID: ship, laneCount,
         canReadItem: item => item.ownerID === session.characterID && item.locationID === ship && item.flagID === 5,
         sourceLocationIDs: [ship], sourceFlagIDs: [5], accessibleLocationIDs: [ship], getDestinationCapacity: () => capacity,
         validateDestination(id, flag) { if (id !== ship || flag !== 5) throw new Error("DigitalChemistryJobError_DestinationRefused"); } };
@@ -203,6 +205,68 @@ test("3712181 assembly jobs debit variant stocks atomically, survive reopen, and
   assert.deepEqual(listLanes().map(lane => lane.lane_id), [1]);
   assert.throws(() => service.Handle_start([install, 52, laneInputs, 1, 2], session), /InvalidJobLane/);
   assert.throws(() => service.Handle_complete([install, ship, 5, 2], session), /NothingToComplete/);
+
+  laneCount = 2;
+  const silica = 299971226, nickel = 299971227, elsewhere = 299971228;
+  seed(silica, 89259, 9, ship);
+  seed(nickel, 77801, 5, ship);
+  seed(elsewhere, 77801, 10, ship + 999);
+  const repairInputs = Object.fromEntries(catalog.recipes.find(recipe => recipe.recipe_id === 80).inputs.map(input => {
+    const itemID = 299971230 + input.index;
+    seed(itemID, input.typeID, input.quantity * 4, ship);
+    return [input.index, [itemID]];
+  }));
+  database.flushAllSync();
+  inventory.resetInventoryStoreForTests();
+
+  const call = (method, args) => unwrapMarshalValue(service["Handle_" + method]([install, ...args], session));
+  const listed = call("list_optional_inputs", [80, 2]);
+  assert.deepEqual(listed.choices.map(choice => [choice.type_id, choice.items]), [
+    [89259, [{ item_id: silica, quantity: 9 }]], [77801, [{ item_id: nickel, quantity: 5 }]],
+  ]);
+  assert.equal(call("list_optional_inputs", [52, 2]), null);
+  const base = call("preview", [80, repairInputs, 3]);
+  assert.deepEqual(call("preview_with_optional_inputs", [80, repairInputs, 3, null]), base);
+  const modified = call("preview_with_optional_inputs", [80, repairInputs, 3, silica, 2]);
+  assert.deepEqual(modified.optional_input, { item_id: silica, type_id: 89259, quantity: 6,
+    stat: { name: "Repair amount", base_value: 300, value: 312 } });
+  assert.equal(modified.outputs[0].properties[114], 312);
+  assert.equal(modified.outputs[0].quantity, base.outputs[0].quantity);
+  assert.equal(modified.max_multiplier, base.max_multiplier);
+  assert.equal(modified.duration, base.duration);
+  const alternate = call("preview_with_optional_inputs", [80, repairInputs, 1, nickel]);
+  assert.equal(alternate.optional_input.stat.value, 324);
+  assert.throws(() => call("start_with_optional_inputs", [80, repairInputs, 2, nickel, 2]), /NotEnoughMaterial/);
+  assert.throws(() => call("start_with_optional_inputs", [80, repairInputs, 1, elsewhere, 2]), /AccessDenied/);
+  assert.throws(() => call("start_with_optional_inputs", [80, repairInputs, 1, repairInputs[0][0], 2]), /DuplicateItem/);
+  assert.equal(call("get_facility_job", [2]), null);
+  assert.equal(inventory.findItemById(repairInputs[0][0]).stacksize, 4);
+  assert.equal(inventory.findItemById(nickel).stacksize, 5);
+
+  const standard = call("start", [80, repairInputs, 1]);
+  assert.equal(standard.frozen_plan.optional_input, undefined);
+  assert.equal(inventory.findItemById(silica).stacksize, 9);
+  at += standard.run_seconds * 1000;
+  const standardDelivery = call("complete", [ship, 5]);
+  assert.equal(inventory.findItemById(standardDelivery.minted_item_ids[0]).chemistryVariant.optionalProduction, undefined);
+
+  const enhanced = call("start_with_optional_inputs", [80, repairInputs, 3, silica, 2]);
+  assert.deepEqual(enhanced.frozen_plan.optional_input, modified.optional_input);
+  assert.equal(enhanced.optionalProduction, undefined);
+  assert.equal(inventory.findItemById(silica).stacksize, 3);
+  assert.equal(inventory.findItemById(silica).singleton, 0);
+  const reopenedOptional = createDigitalChemistry3712181Runtime(options).forFacility(session, install, null, 2);
+  assert.equal(reopenedOptional.getFacilityJob().recipe_job_id, enhanced.recipe_job_id);
+  assert.equal(reopenedOptional.discontinue().runs_produced, 1);
+  at += enhanced.run_seconds * 1000;
+  const enhancedDelivery = reopenedOptional.complete(ship, 5);
+  const changedOutput = inventory.findItemById(enhancedDelivery.minted_item_ids[0]).chemistryVariant;
+  assert.equal(changedOutput.quantity, 1);
+  assert.equal(changedOutput.properties[114], 312);
+  assert.equal(changedOutput.optionalProduction, true);
+  const refund = inventory.findItemById(enhancedDelivery.refunded_item_ids.optional);
+  assert.deepEqual([refund.typeID, refund.stacksize, refund.singleton], [89259, 4, 0]);
+  assert.throws(() => reopenedOptional.complete(ship, 5), /NothingToComplete/);
 });
 
 test("3712181 restart re-arms each persisted chemistry lane timer independently", async () => {

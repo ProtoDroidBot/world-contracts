@@ -29,7 +29,9 @@ confirmed energy total.
 
 The embedded monitor's Network topology tab shows the grid, current use, available energy, and nearby assemblies. The `/evejs/energy` API uses a separate signed-wallet authorization scope and the active in-game character. Connection changes are serialized with chain synchronization, require ownership and the current solar system, and require the assembly offline. Manual disconnection persists and disables automatic reconnection.
 
-The deployed Move contract cannot detach an already anchored assembly without removing its Network Node. Such bindings are preserved; the monitor disables Disconnect and explains the restriction. Previously unanchored assemblies can be connected or disconnected locally before synchronization anchors them.
+The deployed Move contract lacks an owner-authorized delink operation that preserves both the anchored assembly and its Network Node. The monitor disables Disconnect for tracked bindings. Previously unanchored assemblies can be connected or disconnected locally before synchronization anchors them.
+
+The [Smart Assembly Network Node delinking and relinking plan](FRONTIER_SMART_ASSEMBLY_NETWORK_NODE_LINKING_PLAN.md) defines the owner permission and OwnerCap grants required for each affected node before a binding change can start.
 
 ## Temporary remote-scanning interface
 

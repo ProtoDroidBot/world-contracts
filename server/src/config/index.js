@@ -1704,6 +1704,14 @@ const CONFIG_ENTRY_DEFINITIONS = [
         validValues: 'Absolute HTTP(S) base URL without a query or fragment, for example "http://localhost:5174". Trailing slashes are removed before advertising it.',
     },
     {
+        key: "frontierLocalShipyardEnabled",
+        defaultValue: false,
+        envVar: "EVEJS_FRONTIER_LOCAL_SHIPYARD_ENABLED",
+        envType: "boolean",
+        description: "On client build 3712181, enables new Mini Berth placements and the local Mini Berth recipe catalog. Paid runs and escrow remain recoverable when disabled.",
+        validValues: "true or false.",
+    },
+    {
         key: "frontierSmartIndustryJobLaneCount",
         defaultValue: 4,
         envVar: "EVEJS_FRONTIER_SMART_INDUSTRY_JOB_LANE_COUNT",

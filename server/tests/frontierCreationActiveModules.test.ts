@@ -399,6 +399,28 @@ test("Hull Repairer delegates to the shared structureRepair cycle", () => {
   assert.equal(effectState.moduleID, 3101);
 });
 
+test("a Hull Repairer made with an optional input uses its frozen amount on the live repair cycle", () => {
+  const { prepareLocalCycleActivation, executeLocalCycle } = require("../src/space/modules/localCycleRuntime");
+  const shipItem = { itemID: 3001, typeID: 97520 };
+  const moduleItem = { itemID: 3101, typeID: 95316 };
+  const entity = { itemID: shipItem.itemID, structureHP: 1000, conditionState: { damage: 0.6 } };
+  const prepare = (item) => prepareLocalCycleActivation({ entity, shipItem, moduleItem: item,
+    effectName: "structureRepair" });
+  const standard = prepare(moduleItem);
+  const oldVariant = prepare({ ...moduleItem, chemistryVariant: { quantity: 1, properties: { 114: 324 } } });
+  assert.equal(oldVariant.cycleState.structureRepairAmount, standard.cycleState.structureRepairAmount);
+
+  const enhancedItem = { ...moduleItem, chemistryVariant: {
+    quantity: 1, properties: { 114: 324 }, optionalProduction: true,
+  } };
+  const activation = prepare(enhancedItem);
+  assert.equal(activation.success, true);
+  assert.equal(activation.cycleState.structureRepairAmount, 324);
+  const cycle = executeLocalCycle({ entity, moduleItem: enhancedItem, effectState: activation.effectStatePatch });
+  assert.equal(cycle.data.applied, true);
+  assert.ok(Math.abs(entity.conditionState.damage - 0.276) < 0.000001);
+});
+
 test("handlers reject ship-wide power-off and remote owned Creation activation", () => {
   const poweredOff = buildHandlerFixture({ poweredOff: true });
   const powerResult = handlers.activatePropulsion(

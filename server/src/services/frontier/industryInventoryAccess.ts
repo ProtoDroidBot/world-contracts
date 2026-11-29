@@ -1,4 +1,5 @@
 const itemStore = require("../inventory/itemStore");
+const { isAssemblyRelocationSuspended } = require("./smartAssemblyRelocationState");
 const spaceRuntime = require("../../space/runtime");
 const { canEntitiesInteractLocally } = require("../../space/destiny/identity/interactionScope");
 const storage = require("./smartStorageUnitRuntime");
@@ -39,7 +40,8 @@ function getShipStorageCapacity(characterID, ship, flagID) {
 }
 
 function resolveIndustryInventory(session, inventoryID, requestedFlagID, options: Record<string, any> = {},
-  cargoTransferRange = containers.MAX_CARGO_CONTAINER_TRANSFER_DISTANCE_METERS) {
+  cargoTransferRange = containers.MAX_CARGO_CONTAINER_TRANSFER_DISTANCE_METERS,
+  assemblyCargoOriginID: number | null = null) {
   const characterID = integer(session?.characterID || session?.charid);
   const systemID = integer(session?._space?.systemID || session?.solarsystemid2 || session?.solarsystemid);
   const shipID = integer(session?._space?.shipID || session?.shipid || session?.shipID);
@@ -57,16 +59,31 @@ function resolveIndustryInventory(session, inventoryID, requestedFlagID, options
   if (!ship || Number(ship.ownerID) !== characterID || Number(ship.locationID) !== expectedLocationID ||
       Number(ship.categoryID) !== 6 || !item) return fail("ACCESS_DENIED");
   if (Number(item.locationID) !== expectedLocationID) return fail("FACILITY_NOT_IN_CURRENT_SYSTEM");
+  if (isAssemblyRelocationSuspended(item)) return fail("ASSEMBLY_OFFLINE");
+
+  function transferDistance() {
+    const origin = spaceRuntime.getEntity(session, assemblyCargoOriginID ?? shipID);
+    const target = spaceRuntime.getEntity(session, itemID);
+    if (!origin || !target || !canEntitiesInteractLocally(origin, target)) return null;
+    return spaceRuntime.getSceneForSession(session)?.getCommandTimeEntitySurfaceDistance?.(origin, target);
+  }
+  function withinTransferRange(endpointRange) {
+    const distance = transferDistance();
+    const maxRange = assemblyCargoOriginID === null ? endpointRange : Math.min(endpointRange, cargoTransferRange);
+    return Number.isFinite(distance) && distance <= maxRange;
+  }
+  if (assemblyCargoOriginID !== null) {
+    const origin = itemStore.findItemById(assemblyCargoOriginID);
+    if (!origin || Number(origin.ownerID) !== characterID || Number(origin.locationID) !== expectedLocationID ||
+        Number(origin.categoryID) !== 22 || Number(origin.flagID) !== 0) return fail("ACCESS_DENIED");
+    if (isAssemblyRelocationSuspended(origin)) return fail("FACILITY_OFFLINE");
+    if (itemID === shipID && !withinTransferRange(cargoTransferRange)) return fail("FACILITY_OUT_OF_RANGE");
+  }
 
   if (itemID !== shipID && flagID === storage.SMART_STORAGE_FLAG) {
-    const shipEntity = spaceRuntime.getEntity(session, shipID);
-    const targetEntity = spaceRuntime.getEntity(session, itemID);
-    const scene = spaceRuntime.getSceneForSession(session);
-    const visible = shipEntity && targetEntity && canEntitiesInteractLocally(shipEntity, targetEntity);
-    const distance = visible ? scene?.getCommandTimeEntitySurfaceDistance?.(shipEntity, targetEntity) : Infinity;
     const validation = storage.validateStorageUnit(characterID, itemID, {
       access: { authorized: true, activeShipID: shipID, solarSystemID: systemID,
-        inRange: Number.isFinite(distance) && distance <= 5000 },
+        inRange: withinTransferRange(5000) },
       refreshingStatus: options.refreshingStatus === true,
       requireOnline: options.refreshingStatus !== true,
     });
@@ -79,14 +96,9 @@ function resolveIndustryInventory(session, inventoryID, requestedFlagID, options
   }
   if (itemID !== shipID && flagID === turret.SMART_TURRET_INVENTORY_FLAG &&
       turret.getTurretComponent(item.typeID)) {
-    const shipEntity = spaceRuntime.getEntity(session, shipID);
-    const targetEntity = spaceRuntime.getEntity(session, itemID);
-    const scene = spaceRuntime.getSceneForSession(session);
-    const visible = shipEntity && targetEntity && canEntitiesInteractLocally(shipEntity, targetEntity);
-    const distance = visible ? scene?.getCommandTimeEntitySurfaceDistance?.(shipEntity, targetEntity) : Infinity;
     const validation = turret.validateTurretInventory(characterID, itemID, {
       access: { authorized: true, activeShipID: shipID, solarSystemID: systemID,
-        inRange: Number.isFinite(distance) && distance <= 5000 },
+        inRange: withinTransferRange(5000) },
       refreshingStatus: options.refreshingStatus === true,
       requireOnline: options.refreshingStatus !== true,
     });
@@ -97,15 +109,10 @@ function resolveIndustryInventory(session, inventoryID, requestedFlagID, options
   }
   if (itemID !== shipID && (flagID === fieldStorage.FIELD_STORAGE_INVENTORY_FLAG || flagID === ITEM_FLAGS.CARGO_HOLD) &&
       fieldStorage.getFieldStorageComponent(item.typeID)) {
-    const shipEntity = spaceRuntime.getEntity(session, shipID);
-    const targetEntity = spaceRuntime.getEntity(session, itemID);
-    const scene = spaceRuntime.getSceneForSession(session);
-    const visible = shipEntity && targetEntity && canEntitiesInteractLocally(shipEntity, targetEntity);
-    const distance = visible ? scene?.getCommandTimeEntitySurfaceDistance?.(shipEntity, targetEntity) : Infinity;
     const component = fieldStorage.getFieldStorageComponent(item.typeID);
     const validation = fieldStorage.validateFieldStorageInventory(characterID, itemID, {
       access: { authorized: true, activeShipID: shipID, solarSystemID: systemID,
-        inRange: Number.isFinite(distance) && distance <= component.accessRange },
+        inRange: withinTransferRange(component.accessRange) },
     });
     if (validation.errorMsg) return fail(validation.errorMsg);
     return { success: true as const, data: { item, capacity: validation.capacity, flagID,
@@ -113,17 +120,12 @@ function resolveIndustryInventory(session, inventoryID, requestedFlagID, options
   }
   if (itemID !== shipID && flagID === networkNodeFuel.NETWORK_NODE_FUEL_BAY_FLAG &&
       Number(item.typeID) === networkNodeFuel.NETWORK_NODE_TYPE_ID) {
-    const shipEntity = spaceRuntime.getEntity(session, shipID);
-    const targetEntity = spaceRuntime.getEntity(session, itemID);
-    const scene = spaceRuntime.getSceneForSession(session);
-    const visible = shipEntity && targetEntity && canEntitiesInteractLocally(shipEntity, targetEntity);
-    const distance = visible ? scene?.getCommandTimeEntitySurfaceDistance?.(shipEntity, targetEntity) : Infinity;
     const validation = networkNodeFuel.validateNetworkNodeFuelInventory(characterID, itemID, {
       access: {
         authorized: true,
         activeShipID: shipID,
         solarSystemID: systemID,
-        inRange: Number.isFinite(distance) && distance <= 5000,
+        inRange: withinTransferRange(5000),
       },
     });
     if (validation.errorMsg) return fail(validation.errorMsg);
@@ -154,11 +156,8 @@ function resolveIndustryInventory(session, inventoryID, requestedFlagID, options
     const isDepot = Number(typedItem.groupID) === mobileDepots.GROUP_MOBILE_DEPOT;
     if (flagID !== 0 || (!isDepot && !containers.isCargoContainerType(typedItem)) ||
         containers.isUnanchoredStructureHullItem(typedItem)) return fail("INVALID_INVENTORY");
-    const shipEntity = spaceRuntime.getEntity(session, shipID);
-    const targetEntity = spaceRuntime.getEntity(session, itemID);
-    const scene = spaceRuntime.getSceneForSession(session);
-    if (!shipEntity || !targetEntity || !canEntitiesInteractLocally(shipEntity, targetEntity)) return fail("ACCESS_DENIED");
-    const distance = scene?.getCommandTimeEntitySurfaceDistance?.(shipEntity, targetEntity);
+    const distance = transferDistance();
+    if (distance === null) return fail("ACCESS_DENIED");
     if (!Number.isFinite(distance) || distance > cargoTransferRange) return fail("FACILITY_OUT_OF_RANGE");
     if (isDepot) {
       const access = mobileDepots.validateMobileDepotCargoAccess(session, item);

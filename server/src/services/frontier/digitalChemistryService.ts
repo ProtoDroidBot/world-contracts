@@ -4,7 +4,10 @@ const { buildDict, buildList } = require("../_shared/serviceHelpers");
 const { MachoWrappedException, buildWrappedObjectPayload } = require("../../common/machoErrors");
 const { getDigitalChemistryRuntime } = require("./digitalChemistryRuntime");
 const { getDigitalChemistry3712181Runtime } = require("./digitalChemistry3712181Runtime");
-const TARGET_LANE_ARITIES = { getFacilityJob: 0, discontinue: 0, jettison: 0, preview: 3, start: 3, complete: 2 };
+const TARGET_LANE_ARITIES = {
+  getFacilityJob: 0, discontinue: 0, jettison: 0, preview: 3, start: 3, complete: 2,
+  listOptionalInputs: 1, previewWithOptionalInputs: 4, startWithOptionalInputs: 4,
+};
 function native(value, key = "", target = false) {
   if (value == null) return null;
   if (["start_time", "end_time", "completed_time", "discontinued_time"].includes(key)) return BigInt(value);
@@ -88,6 +91,9 @@ class DigitalChemistryService extends BaseService {
   Handle_list_recipes(args = [], session = null) { return this.invoke("listRecipes", args, session); }
   Handle_preview(args, session) { return this.invoke("preview", args, session); }
   Handle_start(args, session) { return this.invoke("start", args, session); }
+  Handle_list_optional_inputs(args, session) { return this.invoke("listOptionalInputs", args, session); }
+  Handle_preview_with_optional_inputs(args, session) { return this.invoke("previewWithOptionalInputs", args, session); }
+  Handle_start_with_optional_inputs(args, session) { return this.invoke("startWithOptionalInputs", args, session); }
   Handle_get_jobs(args, session) { return this.invoke("getJobs", [], session); }
   Handle_get_job_lanes(args, session) { return this.invoke("getJobLanes", args, session); }
   Handle_get_storage_inventory(args, session) { return this.invoke("getStorageInventory", args, session); }

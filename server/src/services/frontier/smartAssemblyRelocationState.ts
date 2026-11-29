@@ -1,0 +1,69 @@
+export const ASSEMBLY_RELOCATION_KEY = "evejsFrontierAssemblyRelocation";
+
+export type RelocationState = {
+  phase: "anchored" | "unanchoring" | "unanchored" | "anchoring";
+  revision: number;
+  previousStatus?: number;
+  retainedPowerNodeID?: number;
+  workDelayMs?: number;
+  workPausedAtMs?: number;
+  lastOperation?: string;
+  lastExpectedRevision?: number;
+  chainRevision?: number;
+  chainDeploymentKey?: string;
+  lastChainOperationID?: string;
+  lastChainError?: string;
+  pendingChain?: {
+    operationID: string;
+    action: "unanchor" | "anchor";
+    expectedChainRevision: number;
+    deploymentKey: string;
+    wasOnline?: boolean;
+    previousPublication?: unknown;
+  };
+};
+
+const DEFAULT_STATE: RelocationState = Object.freeze({ phase: "anchored", revision: 0 });
+
+export function getAssemblyRelocationState(item: { customInfo?: string } | null): RelocationState {
+  if (typeof item?.customInfo !== "string" || !item.customInfo.includes(ASSEMBLY_RELOCATION_KEY)) {
+    return DEFAULT_STATE;
+  }
+  try {
+    const value = JSON.parse(item.customInfo)?.[ASSEMBLY_RELOCATION_KEY];
+    if (["anchored", "unanchoring", "unanchored", "anchoring"].includes(value?.phase) &&
+        Number.isSafeInteger(value.revision) && value.revision > 0) {
+      return value;
+    }
+  } catch (_) {
+    // Existing items may contain legacy non-JSON custom info.
+  }
+  return DEFAULT_STATE;
+}
+
+export function isAssemblyRelocationSuspended(item: { customInfo?: string } | null): boolean {
+  return getAssemblyRelocationState(item).phase !== "anchored";
+}
+
+export function getAssemblyWorkClock(facility, nowMs = Date.now()) {
+  const host = facility && facility.flagID === require("./creationRuntime").CREATION_FITTING_FLAG_ID
+    ? require("../inventory/itemStore").findItemById(facility.locationID) : facility;
+  const relocation = getAssemblyRelocationState(host);
+  return {
+    suspended: relocation.phase !== "anchored",
+    retainedPower: Number(relocation.retainedPowerNodeID) > 0,
+    paused: relocation.workPausedAtMs !== undefined,
+    delayMs: (relocation.workDelayMs ?? 0) +
+      (relocation.workPausedAtMs === undefined ? 0 : Math.max(0, nowMs - relocation.workPausedAtMs)),
+  };
+}
+
+export function resumeAnchoredAssemblyWork(info, nowMs = Date.now()): void {
+  const relocation: RelocationState | undefined = info[ASSEMBLY_RELOCATION_KEY];
+  if (relocation?.phase !== "anchored") return;
+  if (relocation.workPausedAtMs !== undefined) {
+    relocation.workDelayMs = (relocation.workDelayMs ?? 0) + Math.max(0, nowMs - relocation.workPausedAtMs);
+    delete relocation.workPausedAtMs;
+  }
+  delete relocation.retainedPowerNodeID;
+}

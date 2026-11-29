@@ -3,6 +3,7 @@
 const { createHash } = require("crypto");
 const catalog = require("./progressionCatalog3640684.json");
 const { buildDict, buildList } = require("../_shared/serviceHelpers");
+const { isAssemblyRelocationSuspended } = require("./smartAssemblyRelocationState");
 const TABLE = "frontierProgressionState";
 const clone = value => value == null ? value : JSON.parse(JSON.stringify(value));
 const positive = value => Number.isSafeInteger(Number(value)) && Number(value) > 0;
@@ -285,12 +286,14 @@ function getRuntime() {
       },
       resolveNest(session, nestID) {
         const id = Number(session?.characterID || session?.charid), nest = inventory.findItemById(nestID);
-        if (!nest || Number(nest.typeID) !== 91871 || Number(nest.ownerID) !== id) return null;
+        if (!nest || Number(nest.typeID) !== 91871 || Number(nest.ownerID) !== id ||
+            isAssemblyRelocationSuspended(nest)) return null;
         const assembly = require("./deploymentRuntime").getAssemblyRecord(nestID);
         const systemID = Number(session?._space?.systemID);
         if (!assembly || assembly.solarSystemID !== systemID || assembly.assemblyStatus !== require("./deploymentRuntime").ASSEMBLY_STATUS_ONLINE || assembly.activationCompleteAtMs > 0) return null;
         const runtime = require("../../space/runtime"), ship = runtime.getEntity(session, Number(session?.shipid || session?.shipID)), host = runtime.getEntity(session, nestID);
-        if (!ship?.position || !host?.position) return null;
+        if (!ship?.position || !host?.position ||
+            !require("../../space/destiny/identity/interactionScope").canEntitiesInteractLocally(ship, host)) return null;
         const range = Number(require("../../config").frontierProgressionPolicy?.nestInteractionRangeMeters);
         if (!Number.isFinite(range) || range <= 0) return null;
         const distance = Math.hypot(ship.position.x - host.position.x, ship.position.y - host.position.y, ship.position.z - host.position.z) - Number(ship.radius || 0) - Number(host.radius || 0);

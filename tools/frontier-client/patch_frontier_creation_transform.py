@@ -53,6 +53,10 @@ PREVIOUS_WRAPPER_SHA256 = {
         "00922dc9bb950e2b5a5cc7ddf6ef04ce8248686451db82b67dd4fbb31df39424",
         "6eb99984924e10d35139bab59970793d574772bc378fa64eb342e865557ad9bd",
     },
+    "smart_assembly_fitting_3712181_adapter.py": {
+        "101c8816c44c3cabeabfe8a0625155f71fec281a19315e73bad138a6f09a9774",
+        "d22941274741bbcfdb73cb0bbaaeee01c4ca9a461c61f88341670a6033bd263b",
+    },
 }
 
 

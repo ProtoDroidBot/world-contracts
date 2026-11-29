@@ -44,6 +44,7 @@ const crypto = require("crypto");
 const path = require("path");
 
 const itemStore = require(path.join(__dirname, "../inventory/itemStore"));
+const { isAssemblyRelocationSuspended } = require("./smartAssemblyRelocationState");
 const { resolveItemByTypeID } = require(path.join(
   __dirname,
   "../inventory/itemTypeRegistry",
@@ -303,6 +304,9 @@ function applyFuelDeltaToNodeItem(currentItem, fuelTypeID, quantityDelta, nowMs 
   if (!currentItem || toInt(currentItem.typeID, 0) !== NETWORK_NODE_TYPE_ID) {
     throw Object.assign(new Error("ASSEMBLY_NOT_FOUND"), { code: "ASSEMBLY_NOT_FOUND" });
   }
+  if (isAssemblyRelocationSuspended(currentItem)) {
+    throw Object.assign(new Error("ASSEMBLY_OFFLINE"), { code: "ASSEMBLY_OFFLINE" });
+  }
   const numericTypeID = toInt(fuelTypeID, 0);
   if (!isAcceptedNetworkNodeFuelType(numericTypeID)) {
     throw Object.assign(new Error("UNSUPPORTED_FUEL_TYPE"), { code: "UNSUPPORTED_FUEL_TYPE" });
@@ -432,7 +436,9 @@ function settleNetworkNodeFuel(itemID, nowMs = Date.now()) {
   if (!item || toInt(item.typeID) !== NETWORK_NODE_TYPE_ID) {
     return { success: false as const, errorMsg: "ASSEMBLY_NOT_FOUND" };
   }
-  if (readSuiNetworkNodeFuel(item)) return { success: true as const, data: item, consumedQuantity: 0 };
+  if (isAssemblyRelocationSuspended(item) || readSuiNetworkNodeFuel(item)) {
+    return { success: true as const, data: item, consumedQuantity: 0 };
+  }
   const calculated = calculateNetworkNodeFuelBurn(item, nowMs);
   const online = readConstructionState(item)?.assemblyStatus === ASSEMBLY_STATUS_ONLINE;
   if (!calculated.state.quantity && !calculated.consumedQuantity && !online) {
@@ -536,6 +542,7 @@ function validateFuelNetworkNode(
   if (toInt(item.ownerID, 0) !== ownerID) {
     return { errorMsg: "ASSEMBLY_NOT_OWNED" };
   }
+  if (isAssemblyRelocationSuspended(item)) return { errorMsg: "ASSEMBLY_OFFLINE" };
   if (isAssemblyActivationPending(item)) {
     return { errorMsg: "ASSEMBLY_ACTIVATING" };
   }
@@ -767,6 +774,12 @@ function getPendingNetworkNodeFuelTransactionNodeID({ action, characterID, trans
   const transaction = pendingFuelTransactions.get(String(transactionUUID || "").trim().toLowerCase());
   return transaction?.action === action && transaction.characterID === toInt(characterID)
     ? transaction.networkNodeID : 0;
+}
+
+function hasPendingNetworkNodeFuelTransaction(networkNodeID) {
+  prunePendingFuelTransactions();
+  const nodeID = toInt(networkNodeID, 0);
+  return [...pendingFuelTransactions.values()].some(transaction => transaction.networkNodeID === nodeID);
 }
 
 function createPendingFuelTransaction(action, characterID, networkNodeID, request) {
@@ -1017,6 +1030,7 @@ function depositNpcNetworkNodeFuel(actor, networkNodeID, rawItems, options: Reco
   if (toInt(node.typeID, 0) !== NETWORK_NODE_TYPE_ID) {
     return { success: false as const, errorMsg: "ASSEMBLY_NOT_NETWORK_NODE" };
   }
+  if (isAssemblyRelocationSuspended(node)) return { success: false as const, errorMsg: "ASSEMBLY_OFFLINE" };
   const existingInfo = parseCustomInfo(node.customInfo);
   const receipts = Array.isArray(existingInfo.evejsNpcNetworkNodeFuelReceipts)
     ? existingInfo.evejsNpcNetworkNodeFuelReceipts
@@ -1144,6 +1158,7 @@ module.exports = {
   initializeSuiNetworkNodeFuel,
   acknowledgeSuiNetworkNodeFuel,
   getPendingNetworkNodeFuelTransactionNodeID,
+  hasPendingNetworkNodeFuelTransaction,
   NETWORK_NODE_TYPE_ID,
   NETWORK_NODE_FUEL_BAY_FLAG,
   NETWORK_NODE_FUEL_CONFIG,

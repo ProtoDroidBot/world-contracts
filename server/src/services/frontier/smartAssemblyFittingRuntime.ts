@@ -1,0 +1,301 @@
+import { getAuthoredSmartAssemblyLayout, validateAuthoredSmartAssemblyLayout } from "./smartAssemblyLayouts";
+import { isAssemblyRelocationSuspended } from "./smartAssemblyRelocationState";
+import { isSuiAssemblyStateAuthoritative, readSuiAssemblyStatusIntent, runWithSuiAssemblyState } from "./suiAssemblyState";
+
+const inventory = require("../inventory/itemStore");
+const deployment = require("./deploymentRuntime");
+const log = require("../../utils/logger");
+const { resolveSessionCharacterID } = require("./creationCompatibility");
+const { getRegisteredTypeAbilities } = require("./creationAbilityRuntime");
+const { currentFileTime } = require("../_shared/serviceHelpers");
+const { buildGodmaShipEffectEvent, buildModuleAttributeChangeEvent, sendOnMultiEvent } = require("../_shared/godmaMultiEvent");
+const { CREATION_FITTING_FLAG_ID, CREATION_ONLINE_EFFECT_ID, stageCreationChanges,
+  remapCreationStateItemIDs } = require("./creationRuntime");
+
+const FITTING_KEY = "evejsFrontierAssemblyFitting";
+const FITTING_VERSION = 1;
+const CARGO_HOLD = inventory.ITEM_FLAGS.CARGO_HOLD;
+const ATTRIBUTE_IS_ONLINE = 2;
+const DRAFT_LIMIT = 64;
+const MINI_PRINTER_TYPE_ID = 87119;
+const EMERGENCY_PRINTER_TYPE_ID = 95302;
+
+function failure(errorMsg: string) {
+  return { success: false as const, errorMsg };
+}
+
+function customInfo(item) {
+  try {
+    const value = typeof item?.customInfo === "string" ? JSON.parse(item.customInfo) : item?.customInfo;
+    return value && typeof value === "object" && !Array.isArray(value) ? value : {};
+  } catch {
+    return {};
+  }
+}
+
+function assemblyLayout(item) {
+  return Number(item?.categoryID) === 22
+    ? getAuthoredSmartAssemblyLayout(deployment.readConstructionState(item)?.assemblyTypeID)
+    : null;
+}
+
+export function isSmartAssemblyFittingTarget(itemID: number) {
+  return Boolean(assemblyLayout(inventory.findItemById(itemID)));
+}
+
+function persistsAnchoredAssembly(item, construction) {
+  const position = item?.spaceState?.position;
+  return construction && [deployment.ASSEMBLY_STATUS_OFFLINE, deployment.ASSEMBLY_STATUS_ONLINE]
+    .includes(construction.assemblyStatus) && item.typeID === construction.assemblyTypeID &&
+    item.flagID === 0 && item.locationID === construction.solarSystemID && construction.ownerID === item.ownerID &&
+    Number.isSafeInteger(construction.solarSystemID) && construction.solarSystemID > 0 &&
+    item.spaceState?.mode === "STOP" && position && [position.x, position.y, position.z].every(Number.isFinite);
+}
+
+function moduleAbilities(layout, typeID: number) {
+  const definition = layout.modules[typeID];
+  if (!definition) return [];
+  const power = definition.online_effect_id === CREATION_ONLINE_EFFECT_ID ? ["online", "offline"] : [];
+  return [...power, ...getRegisteredTypeAbilities(typeID).filter(ability => ability.startsWith("digital_chemistry_"))];
+}
+
+export function readSmartAssemblyFittingState(item, layout = assemblyLayout(item)) {
+  const construction = deployment.readConstructionState(item);
+  if (!layout || !persistsAnchoredAssembly(item, construction)) return null;
+  const stored = customInfo(item)[FITTING_KEY];
+  if (stored === undefined) {
+    return { version: FITTING_VERSION, templateTypeID: item.typeID, revision: 0, modules: [],
+      interiorPlacements: [], hardpoints: [] };
+  }
+  if (!stored || stored.version !== FITTING_VERSION || stored.templateTypeID !== item.typeID ||
+      !Number.isSafeInteger(stored.revision) || stored.revision <= 0 ||
+      ![stored.modules, stored.interiorPlacements, stored.hardpoints].every(Array.isArray) ||
+      stored.modules.some(module => !Number.isSafeInteger(module?.itemID) || module.itemID <= 0 ||
+        !Object.hasOwn(layout.modules, module?.typeID))) return null;
+  return { ...stored, modules: stored.modules.map(module => ({
+    itemID: module.itemID, typeID: module.typeID, abilities: moduleAbilities(layout, module.typeID),
+  })) };
+}
+
+function fittedChildMatches(child, assembly, typeID) {
+  return child?.typeID === typeID && child.ownerID === assembly.ownerID && child.locationID === assembly.itemID &&
+    child.flagID === CREATION_FITTING_FLAG_ID && child.categoryID === 7 && child.singleton === 1 && child.stacksize === 1 &&
+    (child.chemistryVariant == null || child.chemistryVariant.quantity === 1);
+}
+
+export function findSmartAssemblyFittedModule(assembly, itemID: number) {
+  const stored = readSmartAssemblyFittingState(assembly)?.modules.find(module => module.itemID === itemID);
+  const child = stored && inventory.findItemById(itemID);
+  return child && fittedChildMatches(child, assembly, stored.typeID) ? child : null;
+}
+
+export function readSmartAssemblyChemistryLaneEffect(assembly) {
+  if (assembly?.typeID !== MINI_PRINTER_TYPE_ID || !assemblyLayout(assembly)) return null;
+
+  const state = readSmartAssemblyFittingState(assembly);
+  const fitted = state?.modules.find(module => module.typeID === EMERGENCY_PRINTER_TYPE_ID);
+  const child = fitted && inventory.findItemById(fitted.itemID);
+  const powered = fittedChildMatches(child, assembly, EMERGENCY_PRINTER_TYPE_ID) &&
+    child.moduleState?.online === true && validateAuthoredSmartAssemblyLayout(state).length === 0;
+  return { assemblyID: assembly.itemID, moduleItemID: powered ? child.itemID : null };
+}
+
+export function resolveSmartAssemblyFittingHost(session, assemblyID: number, { requireOffline = false } = {}) {
+  const characterID = resolveSessionCharacterID(session);
+  const item = inventory.findItemById(assemblyID);
+  const layout = assemblyLayout(item);
+  if (!layout) return failure("ASSEMBLY_NOT_FOUND");
+  if (!characterID || item.ownerID !== characterID) return failure("ASSEMBLY_ACCESS_DENIED");
+  const construction = deployment.readConstructionState(item);
+  if (construction.assemblyStatus === deployment.ASSEMBLY_STATUS_UNDER_CONSTRUCTION) {
+    return failure("ASSEMBLY_UNDER_CONSTRUCTION");
+  }
+  if (isAssemblyRelocationSuspended(item) || !persistsAnchoredAssembly(item, construction)) {
+    return failure("ASSEMBLY_NOT_ANCHORED");
+  }
+  if (deployment.isAssemblyActivationPending(item) || deployment.hasPendingAssemblyStateTransition(assemblyID) ||
+      (requireOffline && isSuiAssemblyStateAuthoritative() &&
+        readSuiAssemblyStatusIntent(item)?.targetStatus === deployment.ASSEMBLY_STATUS_ONLINE)) {
+    return failure("ASSEMBLY_ACTIVATING");
+  }
+  if (requireOffline && construction.assemblyStatus !== deployment.ASSEMBLY_STATUS_OFFLINE) {
+    return failure("ASSEMBLY_NOT_OFFLINE");
+  }
+  if (!session?._space?.shipID) return failure("INVALID_SHIP");
+  // Use the same scene, owner, active ship and surface-distance checks as assembly Industry.
+  const access = require("./industryRuntime").validateFacility(session, assemblyID, {}, typeID => typeID === item.typeID);
+  if (!access.success) return failure(access.errorMsg.replace(/^FACILITY_/, "ASSEMBLY_"));
+  if (access.data.ship.categoryID !== 6) return failure("INVALID_SHIP");
+  const state = readSmartAssemblyFittingState(item, layout);
+  if (!state || validateAuthoredSmartAssemblyLayout(state).length > 0) return failure("ASSEMBLY_LAYOUT_INVALID");
+  const children = inventory.listContainerItems(null, assemblyID, CREATION_FITTING_FLAG_ID);
+  if (children.length !== state.modules.length || state.modules.some(module =>
+    !children.some(child => child.itemID === module.itemID && fittedChildMatches(child, item, module.typeID)))) {
+    return failure("ASSEMBLY_LAYOUT_INVALID");
+  }
+  return { success: true as const, data: { item, ship: access.data.ship, state, layout, characterID, construction } };
+}
+
+function rejected(reason: string, change = null, code = "invalid_post_commit_state") {
+  return { success: false as const, diagnostics: [{ code, severity: "blocker", moduleItemID: change?.itemID,
+    changeOp: change?.op, params: { reason } }] };
+}
+
+function cargoVolume(item, quantity = item.singleton === 1 ? 1 : item.stacksize) {
+  return inventory.getInventoryItemUnitVolume(item) * quantity;
+}
+
+function hasRoomForRemovals(ship, characterID: number, actions) {
+  const netVolume = actions.reduce((total, { item, fitToCreation }) => {
+    if (!fitToCreation) return total + cargoVolume(item);
+    const unitVolume = cargoVolume(item, 1) / (item.chemistryVariant?.quantity ?? 1);
+    return total - unitVolume;
+  }, 0);
+  if (netVolume <= 0) return true;
+  const used = inventory.listContainerItems(null, ship.itemID, CARGO_HOLD)
+    .reduce((total, item) => total + cargoVolume(item), 0);
+  const capacity = require("./smartStorageUnitRuntime").getShipCargoCapacity(characterID, ship);
+  return Number.isFinite(used + netVolume) && used + netVolume <= capacity + 1e-6;
+}
+
+type FittingHost = Extract<ReturnType<typeof resolveSmartAssemblyFittingHost>, { success: true }>["data"];
+type ValidateFittingCommit = (host: FittingHost) => ReturnType<typeof rejected> | null;
+
+export function planSmartAssemblyFittingDraft(host: FittingHost, changes, expectedRevision) {
+  const { item, ship, state, layout, characterID } = host;
+  const assemblyID = item.itemID;
+  if (!Number.isSafeInteger(expectedRevision) || expectedRevision !== state.revision ||
+    state.revision >= Number.MAX_SAFE_INTEGER) return rejected("ASSEMBLY_LAYOUT_STALE");
+  if (!Array.isArray(changes) || changes.length > DRAFT_LIMIT) return rejected("INVALID_ASSEMBLY_DRAFT");
+
+  const draft = [];
+  const transferred = new Set<number>();
+  for (const change of changes) {
+    if (!Number.isSafeInteger(change?.itemID) || change.itemID <= 0 || !["add", "move", "remove"].includes(change.op)) {
+      return rejected("INVALID_ASSEMBLY_DRAFT");
+    }
+    if (change.op !== "remove" && (!Number.isSafeInteger(change.partID) || !change.position || !change.rotation)) {
+      return rejected("INVALID_3D_PLACEMENT", change, "invalid_placement");
+    }
+    if (change.op === "move") {
+      draft.push(change);
+      continue;
+    }
+    if (transferred.has(change.itemID)) return rejected("DUPLICATE_MODULE_TRANSFER", change, "duplicate_change");
+    transferred.add(change.itemID);
+    if (change.op === "add") {
+      const source = inventory.findItemById(change.itemID);
+      const variant = source?.chemistryVariant;
+      if (!Number.isSafeInteger(change.typeID) || !Object.hasOwn(layout.modules, change.typeID) ||
+          source?.categoryID !== 7 || source.ownerID !== characterID || source.typeID !== change.typeID ||
+          source.locationID !== ship.itemID || source.flagID !== CARGO_HOLD ||
+          (variant != null && (!Number.isSafeInteger(variant.quantity) || variant.quantity <= 0))) {
+        return rejected("ASSEMBLY_MODULE_SOURCE_INVALID", change, "item_unavailable");
+      }
+      draft.push({ ...change, sourceLocationID: ship.itemID, sourceFlagID: CARGO_HOLD });
+    } else {
+      if (!findSmartAssemblyFittedModule(item, change.itemID)) {
+        return rejected("ASSEMBLY_MODULE_NOT_FITTED", change, "item_unavailable");
+      }
+      if (require("./digitalChemistry3712181Runtime").getActiveDigitalChemistryJobForFacility(item, change.itemID)) {
+        return rejected("ASSEMBLY_CHEMISTRY_LANE_JOB_ACTIVE", change);
+      }
+      draft.push({ ...change, destLocationID: ship.itemID, destFlagID: CARGO_HOLD });
+    }
+  }
+  const options = {
+    getModule: (typeID: number) => layout.modules[typeID],
+    getModuleAbilities: (typeID: number) => moduleAbilities(layout, typeID),
+  };
+  const staged = stageCreationChanges(state, layout.template, assemblyID, characterID, draft, options);
+  if (staged.diagnostic) return { success: false as const, diagnostics: [staged.diagnostic] };
+  const diagnostics = validateAuthoredSmartAssemblyLayout(staged.state);
+  if (diagnostics.length) return { success: false as const, diagnostics };
+  if (!hasRoomForRemovals(ship, characterID, staged.inventoryActions)) return rejected("CARGO_FULL");
+  return { success: true as const, diagnostics: [], data: { staged, options } };
+}
+
+function commitFitting(session, assemblyID: number, changes, expectedRevision, validateBeforeCommit?: ValidateFittingCommit) {
+  const target = resolveSmartAssemblyFittingHost(session, assemblyID, { requireOffline: true });
+  if (target.success === false) return rejected(target.errorMsg);
+  const blocked = validateBeforeCommit?.(target.data);
+  if (blocked) return blocked;
+  const plan = planSmartAssemblyFittingDraft(target.data, changes, expectedRevision);
+  if (plan.success === false) return plan;
+  if (!changes.length) return { success: true as const, diagnostics: [], data: { ...target.data, changes: [] } };
+  const { layout, characterID } = target.data;
+  const { staged, options } = plan.data;
+
+  const requests = staged.inventoryActions.map(action => ({
+    itemID: action.item.itemID,
+    destinationLocationID: action.locationID,
+    destinationFlagID: action.flagID,
+    ...(action.fitToCreation ? { quantity: 1 } : {}),
+    options: {
+      allowAssemblyFittingMutation: true,
+      affectsFitting: true,
+      ...(action.fitToCreation ? { treatDestinationAsFitting: true, preserveMovedItemID: true,
+        updateMovedItem: module => layout.modules[module.typeID].online_effect_id === CREATION_ONLINE_EFFECT_ID
+          ? { ...module, moduleState: { ...module.moduleState, online: false } } : module } : {}),
+    },
+  }));
+  let committedState;
+  const result = inventory.moveItemsToLocationsAndUpdateItem(requests, assemblyID, (current, transaction) => {
+    const latest = readSmartAssemblyFittingState(current, layout);
+    if (latest?.revision !== expectedRevision || current.ownerID !== characterID || isAssemblyRelocationSuspended(current) ||
+        deployment.readConstructionState(current)?.assemblyStatus !== deployment.ASSEMBLY_STATUS_OFFLINE) return null;
+    const movedIDs = new Map<number, number>(transaction.moves.map((move, index) =>
+      [requests[index].itemID, move.movedItemID]));
+    committedState = { ...remapCreationStateItemIDs(staged.state, movedIDs, options), revision: expectedRevision + 1 };
+    return { ...current, customInfo: JSON.stringify({ ...customInfo(current), [FITTING_KEY]: committedState }) };
+  }, { expectedCategoryID: 22, flush: true });
+  if (!result.success) return rejected(result.errorMsg || "ASSEMBLY_FITTING_WRITE_FAILED");
+  try {
+    const { emitItemsChangedForSession } = require("../character/characterState");
+    for (const change of result.data.changes) emitItemsChangedForSession(session, change.item, change.previousData || {});
+    deployment.refreshAssemblyStatePresentation(session, result.data.item, target.data.construction);
+  } catch (error) {
+    log.warn(`[assembly fitting] revision ${committedState.revision} saved for ${assemblyID}, refresh failed: ${error.message}`);
+  }
+  return { success: true as const, diagnostics: [], data: { ...target.data, item: result.data.item,
+    state: committedState, changes: result.data.changes } };
+}
+
+export function commitSmartAssemblyFittingDraft(session, assemblyID: number, changes, expectedRevision, validateBeforeCommit?: ValidateFittingCommit) {
+  const ownerID = resolveSessionCharacterID(session);
+  if (!ownerID || inventory.findItemById(assemblyID)?.ownerID !== ownerID) return rejected("ASSEMBLY_ACCESS_DENIED");
+  const result = runWithSuiAssemblyState(assemblyID, () => commitFitting(session, assemblyID, changes, expectedRevision, validateBeforeCommit));
+  return result instanceof Promise ? result.catch(error => rejected(error.code || "ASSEMBLY_STATE_UNAVAILABLE")) : result;
+}
+
+export function setSmartAssemblyModuleOnlineState(session, assemblyID: number, moduleItemID: number, online: boolean) {
+  const result = runWithSuiAssemblyState(assemblyID, () => {
+    const target = resolveSmartAssemblyFittingHost(session, assemblyID);
+    if (target.success === false) return target;
+    const module = findSmartAssemblyFittedModule(target.data.item, moduleItemID);
+    if (!module || target.data.layout.modules[module.typeID]?.online_effect_id !== CREATION_ONLINE_EFFECT_ID) {
+      return failure("MODULE_NOT_IN_CREATION");
+    }
+    const serverTime = typeof session?._space?.simFileTime === "bigint" ? session._space.simFileTime : currentFileTime();
+    if (module.moduleState?.online === online) return { success: true as const, data: { serverTime } };
+    const saved = inventory.moveItemsToLocationsAndUpdateItem([], moduleItemID, current => ({
+      ...current, moduleState: { ...current.moduleState, online },
+    }), { expectedCategoryID: 7, flush: true });
+    if (!saved.success) return failure(saved.errorMsg || "ONLINE_STATE_FAILED");
+    if (target.data.construction.assemblyStatus === deployment.ASSEMBLY_STATUS_ONLINE) {
+      const characterID = target.data.characterID;
+      try {
+        sendOnMultiEvent(session, [
+          buildModuleAttributeChangeEvent(characterID, moduleItemID, ATTRIBUTE_IS_ONLINE,
+            Number(online), Number(module.moduleState?.online === true), serverTime),
+          buildGodmaShipEffectEvent(moduleItemID, characterID, assemblyID, CREATION_ONLINE_EFFECT_ID, serverTime,
+            { isStart: online, shouldStart: online }),
+        ], serverTime);
+      } catch (error) {
+        log.warn(`[assembly fitting] online state saved for ${moduleItemID}, notification failed: ${error.message}`);
+      }
+    }
+    return { success: true as const, data: { serverTime } };
+  });
+  return result instanceof Promise ? result.catch(error => failure(error.code || "ASSEMBLY_STATE_UNAVAILABLE")) : result;
+}

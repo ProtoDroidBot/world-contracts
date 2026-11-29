@@ -126,6 +126,10 @@ class StageUpgradeTest(unittest.TestCase):
                     "chemistryStorage": "source",
                     "storageTransfer": "patched" if storage_patched else "source",
                     "storageSingletons": "source",
+                    "assemblyFitting": "source",
+                    "optionalProduction": "source",
+                    "assemblyRelocation": "source",
+                    "localShipyard": "source",
                 }
                 expected_writers = {
                     key: script for key, script in [
@@ -136,6 +140,10 @@ class StageUpgradeTest(unittest.TestCase):
                         ("chemistryStorage", windows.CHEMISTRY_STORAGE_PATCHER),
                         ("storageTransfer", windows.STORAGE_TRANSFER_PATCHER),
                         ("storageSingletons", windows.STORAGE_SINGLETONS_PATCHER),
+                        ("assemblyFitting", windows.ASSEMBLY_FITTING_PATCHER),
+                        ("optionalProduction", windows.OPTIONAL_PRODUCTION_PATCHER),
+                        ("assemblyRelocation", windows.ASSEMBLY_RELOCATION_PATCHER),
+                        ("localShipyard", windows.LOCAL_SHIPYARD_PATCHER),
                     ] if initial_states[key] != "patched"
                 }
                 writes = []

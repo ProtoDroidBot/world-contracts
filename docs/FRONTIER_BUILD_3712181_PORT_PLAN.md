@@ -6,6 +6,12 @@ Assessed 2026-11-21 on branch `3712181` at `4b72bcd`. Run commands from `G:\Code
 
 The [client-side patch port](#client-side-patch-port) tracks the optional adapters inherited from earlier builds.
 
+The [Smart Assembly relocation guide](FRONTIER_SMART_ASSEMBLY_RELOCATION.md) covers the implemented Field Storage and Refuge flow and the rollout for the full assembly catalog.
+
+The [unpublished ships and Berths plan](FRONTIER_UNPUBLISHED_SHIPS_AND_BERTHS_PLAN.md) covers shipyard identity, hull eligibility, deployment and player production for this build.
+
+The [legacy ship conversion plan](FRONTIER_LEGACY_SHIP_CREATION_CONVERSION_PLAN.md) covers the 14 published slot-fitting hulls, their Creation layouts and the migration of existing ships.
+
 ## Starting point
 
 The 3693609 port is the immediate implementation baseline. Its recorded Windows run reached human login, the imported space scene, Reiver construction, restoration and boarding, ordinary acceleration and stop, 216 m³ cargo display and Weapon Receiver power toggling. Warp, structural INSTALL and native partial-stack moves remained open. Custom strafe was disabled following a movement jump. In the server registry, 3693609 enables the shared public gateway. Economy, voxel mining and progression still select 3640684 only. These give the new port specific regressions to reproduce and a separate backlog of unfinished features. [Native validation](FRONTIER_3693609_NATIVE_VALIDATION.md) · [Flight, inventory and fitting](FRONTIER_3693609_FLIGHT_INVENTORY_FITTING.md) · [Capability registry](../server/src/config/clientBuildProfiles.ts)
@@ -50,6 +56,7 @@ Selected SHA-256 values are relative to `clientbuilds/EF-3712181/EVE Frontier`.
 | Gateway and geography | The target is registered for the shared public gateway and its own donor world profile. Active scan discovery still checks the 3693609 donor profile explicitly. | Exercise authenticated map pages and reconnect. Track scan reveals and sites separately from map window behavior. [Gateway selection](../server/src/_secondary/express/gatewayServices/frontierContractProfile.ts) · [World loader](../server/src/services/frontier/explorationWorld.ts) · [Scan discovery](../server/src/services/frontier/explorationDiscovery.ts) |
 | Digital Chemistry | The server loads 207 authored recipes and 254 default neotypes for 3712181. Nine facilities have 629 recipe assignments. | Implemented and tested offline. Verify the recipe window, material picker, timer and withdrawal in a staged Windows session. [Catalog exporter](../tools/frontier-static/export_chemistry_3712181.py) · [Job runtime](../server/src/services/frontier/digitalChemistry3712181Runtime.ts) |
 | Remote hull repair | The Remote Hull Repairer uses held-beam effect `13067`. It repairs the hull of damaged ships and completed Smart Assemblies when they are the first collision. | Tests exercise the native service entry points, persisted ship and Heavy Refinery repair, and the serialized beam lifecycle. A live Windows audio and visual check remains open. [Beam runtime](../server/src/services/frontier/skillShotRuntime.ts) · [Integration tests](../server/tests/frontierRemoteRepair3712181.test.ts) |
+| Smart Assembly fitting | The Mini Printer has an authored layout and an assembly-targeted fitting editor and presets. | Extend Creation layouts and fitting to all 39 buildable types while preserving their published availability and native services. [Smart Assembly fitting plan](FRONTIER_SMART_ASSEMBLY_FITTING_PLAN.md) |
 
 ## Implementation sequence
 
@@ -180,9 +187,11 @@ same deployment. Native gameplay requires a Windows session with the staged clie
 
 ## Digital Chemistry
 
-Build 3712181 uses the `digitalChemistry` Macho service for five deployed assemblies and seven `digital_chemistry_*` Creation abilities for four fitted module types. Selecting `frontier-3712181` loads the checked-in catalog. Of the 207 authored recipes, 205 have a facility assignment. Recipes 2 and 11 have none. The client and server planners agreed on all 205 assigned recipes using the same default ingredients, including the variable yields from reprocessing Inkstone and the remote hull repairer from recipe 248. [Catalog](../server/src/services/frontier/data/chemistry3712181.json) · [Planner](../server/src/services/frontier/digitalChemistry3712181Plan.ts)
+Build 3712181 uses the `digitalChemistry` Macho service for five deployed assemblies and `digital_chemistry_*` Creation abilities for four fitted module types. Selecting `frontier-3712181` loads the checked-in catalog. Of the 207 authored recipes, 205 have a facility assignment. Recipes 2 and 11 have none. The client and server planners agreed on all 205 assigned recipes using the same default ingredients, including the variable yields from reprocessing Inkstone and the remote hull repairer from recipe 248. [Catalog](../server/src/services/frontier/data/chemistry3712181.json) · [Planner](../server/src/services/frontier/digitalChemistry3712181Plan.ts)
 
 Jobs debit inputs and record their frozen plan in one SQLite transaction. Discontinuation finishes the run in progress. Withdrawal delivers the produced items and unused material together, and a full destination leaves the job available for retry. Variant inventory rows retain their actual quantity and properties across moves and server restarts. The client reads these via `invbroker.GetVariantDetails`. Inputs and destinations use the pilot's authorized local inventory. Chain-custodied and virtual bays require separate transfer support.
+
+The Hull Repairer pilot adds an optional material picker and stat preview to Digital Chemistry and Smart Industry. Standard production starts with the required materials alone. [Optional production plan and validation](FRONTIER_OPTIONAL_PRODUCTION_INPUTS.md)
 
 Run the chemistry suite from the repository root. It exercises the Macho assembly calls, fitted Creation abilities, inventory detail requests and the timer and withdrawal paths against an isolated store.
 

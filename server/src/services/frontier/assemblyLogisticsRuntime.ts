@@ -8,6 +8,7 @@ const UINT32_MAX = 0xffffffff;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u;
 const RETRYABLE = new Set([
   "ASSEMBLY_OFFLINE", "ASSEMBLY_ACTIVATING", "INSUFFICIENT_ITEMS",
+  "ASSEMBLY_RELOCATION_NOT_ANCHORED",
   "INSUFFICIENT_SOURCE_ITEMS", "STORAGE_CAPACITY_EXCEEDED", "LOGISTICS_CAPACITY_EXCEEDED",
   "ASSEMBLY_STATE_PENDING", "ASSEMBLY_STATE_UNAVAILABLE", "LOGISTICS_CHAIN_PENDING",
   "WRITE_ERROR", "FLUSH_ERROR", "PERSISTENCE_FLUSH_ERROR", "LOGISTICS_PERSIST_FAILED",
@@ -135,8 +136,11 @@ function createAssemblyLogisticsRuntime(overrides: Record<string, any> = {}) {
       return fail("LOGISTICS_OWNER_MISMATCH");
     }
     if (record.assemblyStatus === 5) return fail("ASSEMBLY_UNDER_CONSTRUCTION");
+    if (record.relocationPhase && record.relocationPhase !== "anchored") {
+      return fail("ASSEMBLY_RELOCATION_NOT_ANCHORED");
+    }
+    if (Number(record.activationCompleteAtMs) > 0) return fail("ASSEMBLY_ACTIVATING");
     if (requireOnline && record.assemblyStatus !== 2) return fail("ASSEMBLY_OFFLINE");
-    if (requireOnline && Number(record.activationCompleteAtMs) > deps.now()) return fail("ASSEMBLY_ACTIVATING");
     const capabilities = receiving ? ["operate", "inventory.deposit"] : ["inventory.withdraw"];
     const access = deps.access.resolveAccess(command.actor, id, capabilities);
     if (!access?.success) return fail(access?.errorMsg || "ASSEMBLY_ACCESS_DENIED");

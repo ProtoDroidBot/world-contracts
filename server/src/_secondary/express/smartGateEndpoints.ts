@@ -16,6 +16,7 @@ const ERROR_MESSAGES: Record<string, string> = {
   ASSEMBLY_NOT_IN_CURRENT_SYSTEM: "You must be in the source gate's solar system.",
   ASSEMBLY_UNDER_CONSTRUCTION: "Finish constructing both gates before linking them.",
   ASSEMBLY_ACTIVATING: "Wait for the gates' activation timers to finish.",
+  ASSEMBLY_RELOCATION_NOT_ANCHORED: "Both gates must be anchored before changing their link.",
   ASSEMBLY_STATE_CHANGED: "The gate link changed. Refresh before trying again.",
   INVALID_ASSEMBLY_ID: "Select a valid in-game gate.",
   INVALID_REQUEST: "The gate request is invalid.",
@@ -94,14 +95,21 @@ export function createSmartGateApi(overrides: Record<string, any> = {}) {
     try {
       const initial = runtime().getSmartGateLinkStatus(context.data.characterID, context.data.gateID);
       if (!initial?.success) return failed(initial?.errorMsg);
-      const initialGate = JSON.stringify(initial.data.gate);
-      const chain = await chainState(context.data, flush);
+      const initialGates = JSON.stringify([initial.data.gate, initial.data.destination]);
+      const paused = { status: "pending", message: "The link is unavailable while a gate is relocating." };
+      const chain = initial.data.gate.routeUnavailableReason === "ASSEMBLY_RELOCATION_NOT_ANCHORED"
+        ? paused : await chainState(context.data, flush);
       const current = resolve(authorization, rawID);
       if (!current.success) return current;
       if (current.data.characterID !== context.data.characterID || current.data.walletAddress !== context.data.walletAddress) return failed("ACCESS_DENIED");
       const latest = runtime().getSmartGateLinkStatus(current.data.characterID, current.data.gateID);
       if (!latest?.success) return failed(latest?.errorMsg);
-      if (chain.status === "synced" && initialGate !== JSON.stringify(latest.data.gate)) chain.status = "pending";
+      if (latest.data.gate.routeUnavailableReason === "ASSEMBLY_RELOCATION_NOT_ANCHORED") {
+        return { success: true as const, data: { ...latest.data, chain: paused } };
+      }
+      if (chain.status === "synced" && initialGates !== JSON.stringify([latest.data.gate, latest.data.destination])) {
+        chain.status = "pending";
+      }
       return { success: true as const, data: { ...latest.data, chain } };
     } catch { return failed("GATE_REQUEST_FAILED"); }
   }
@@ -115,7 +123,7 @@ export function createSmartGateApi(overrides: Record<string, any> = {}) {
       const initial = runtime().getSmartGateLinkStatus(context.data.characterID, context.data.gateID);
       if (!initial?.success) return failed(initial?.errorMsg);
       const initialGate = JSON.stringify(initial.data.gate);
-      let initialDestination = "";
+      let initialDestination = JSON.stringify(initial.data.destination);
       if (action === "link") {
         const candidate = initial.data.candidates.find((entry: any) => entry.itemID === destinationGateID);
         if (!candidate?.eligible) return failed(candidate?.reason || (destinationGateID === context.data.gateID ? "SMART_GATE_SELF_LINK" : "SMART_GATE_TYPE_MISMATCH"));
@@ -133,7 +141,10 @@ export function createSmartGateApi(overrides: Record<string, any> = {}) {
         const latest = runtime().getSmartGateLinkStatus(current.data.characterID, current.data.gateID);
         if (!latest?.success) return failed(latest?.errorMsg);
         if (action === "unlink") {
-          if (latest.data.gate.destinationGateID !== destinationGateID) return failed("ASSEMBLY_STATE_CHANGED");
+          if (latest.data.gate.destinationGateID !== destinationGateID ||
+              initialGate !== JSON.stringify(latest.data.gate) || initialDestination !== JSON.stringify(latest.data.destination)) {
+            return failed("ASSEMBLY_STATE_CHANGED");
+          }
           return runtime().unlinkSmartGate(current.data.session, current.data.gateID);
         }
         const destination = runtime().getSmartGateLinkStatus(current.data.characterID, destinationGateID);

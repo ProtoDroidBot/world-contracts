@@ -163,6 +163,7 @@ function dispatchCreationAbility({ ability, kwargs, session, creationContext, mo
         creationItem: creationContext.item,
         creationState: creationContext.state,
         creationTemplate: creationContext.template || null,
+        assemblyHostID: creationContext.assemblyHostID,
         characterID: creationContext.characterID,
         moduleEntry,
         moduleItemID: toInt(moduleItemID, 0),

@@ -1,5 +1,7 @@
 import { createHash } from "node:crypto";
 
+const { applyOptionalProductionChoice, getOptionalProductionDefinition, readOptionalProductionSelection } = require("./optionalProductionInputs");
+
 type Properties = Record<string, number>;
 type Material = { type_id: number; quantity_kind: string; quantity: number; properties: Properties };
 type Member = Material & { item: any };
@@ -45,6 +47,12 @@ function getChemistryMaterialFacts(catalog, item): Material | null {
     quantity: variant?.quantity ?? (item.singleton ? 1 : item.stacksize ?? item.quantity),
     properties: variant?.properties ? { ...variant.properties } : defaultProperties(catalog, item.typeID),
   };
+}
+
+function optionalInputStackQuantity(catalog, item): number {
+  const quantity = item.stacksize ?? item.quantity;
+  return !item.singleton && !item.chemistryVariant && quantityKind(catalog, item.typeID) === "discrete" &&
+    Number.isSafeInteger(quantity) && quantity > 0 ? quantity : 0;
 }
 
 function chemistryVariantID(material: Material): bigint {
@@ -125,31 +133,33 @@ function parseSlots(value): Map<number, any> {
   return slots;
 }
 
-function resolveSlots(catalog, recipe, inputs, resolveItem): Map<number, Slot> {
+function resolveMember(catalog, rawID, resolveItem, used: Set<number>): Member {
+  const id = Number(rawID);
+  if (!Number.isSafeInteger(id) || id <= 0 || !["number", "bigint"].includes(typeof rawID)) inputError("ItemNotFound");
+  if (used.has(id)) inputError("DuplicateItem");
+  used.add(id);
+  const resolved = resolveItem(id);
+  const item = resolved?.item;
+  if (!item || item.itemID !== id) inputError("ItemNotFound");
+  const material = getChemistryMaterialFacts(catalog, item);
+  if (item.singleton && !item.chemistryVariant) inputError("Singleton");
+  const quantity = resolved.quantity ?? material?.quantity ?? item.stacksize ?? item.quantity;
+  const kind = quantityKind(catalog, item.typeID);
+  const steps = quantity * (kind === "continuous" ? UNIT_SCALE : 1);
+  if (quantity <= 0 || !Number.isSafeInteger(Math.round(steps)) || Math.abs(steps - Math.round(steps)) > 1e-5) inputError("NotEnoughMaterial");
+  return { item, quantity, type_id: item.typeID, quantity_kind: kind, properties: resolved.properties ?? material?.properties ?? {} };
+}
+
+function resolveSlots(catalog, recipe, inputs, resolveItem, used: Set<number>): Map<number, Slot> {
   const entries = parseSlots(inputs);
   if (entries.size !== recipe.inputs.length) inputError("SlotMismatch");
-  const slots = new Map<number, Slot>(), used = new Set<number>();
+  const slots = new Map<number, Slot>();
   for (const input of recipe.inputs) {
     const value = entries.get(input.index);
     const ids = value?.type === "list" ? value.items : value;
     if (!Array.isArray(ids) || ids.length === 0) inputError("SlotEmpty");
     if (ids.length > 64) inputError("TooManyStacks");
-    const members: Member[] = ids.map(rawID => {
-      const id = Number(rawID);
-      if (!Number.isSafeInteger(id) || id <= 0 || !["number", "bigint"].includes(typeof rawID)) inputError("ItemNotFound");
-      if (used.has(id)) inputError("DuplicateItem");
-      used.add(id);
-      const resolved = resolveItem(id);
-      const item = resolved?.item;
-      if (!item || item.itemID !== id) inputError("ItemNotFound");
-      const material = getChemistryMaterialFacts(catalog, item);
-      if (item.singleton && !item.chemistryVariant) inputError("Singleton");
-      const quantity = resolved.quantity ?? material?.quantity ?? item.stacksize ?? item.quantity;
-      const kind = quantityKind(catalog, item.typeID);
-      const steps = quantity * (kind === "continuous" ? UNIT_SCALE : 1);
-      if (quantity <= 0 || !Number.isSafeInteger(Math.round(steps)) || Math.abs(steps - Math.round(steps)) > 1e-5) inputError("NotEnoughMaterial");
-      return { item, quantity, type_id: item.typeID, quantity_kind: kind, properties: resolved.properties ?? material?.properties ?? {} };
-    });
+    const members: Member[] = ids.map(rawID => resolveMember(catalog, rawID, resolveItem, used));
     const first = members[0];
     if (members.some(m => m.type_id !== first.type_id)) inputError("MixedTypes");
     if (input.typeID == null ? first.quantity_kind === "discrete" : input.typeID !== first.type_id) inputError("SlotMismatch");
@@ -237,14 +247,48 @@ function addVirtualInputs(recipe, consumed) {
   }
 }
 
-function preparePlan(catalog, { recipeID, facilityTypeID, inputs, multiplier: requested, resolveItem, wholeUnitStack = null }) {
+function applyOptionalInput(catalog, recipe, rawItemID, resolveItem, used: Set<number>, multiplier: number, outputs) {
+  let itemID: number | null;
+  try {
+    itemID = readOptionalProductionSelection(rawItemID);
+  } catch {
+    inputError("ItemNotFound");
+  }
+  if (itemID === null) return null;
+  const definition = getOptionalProductionDefinition("chemistry", recipe.recipe_id);
+  if (!definition) inputError("SlotMismatch");
+  const member = resolveMember(catalog, itemID, resolveItem, used);
+  const choice = definition.choices.find(row => row.type_id === member.type_id);
+  const stock = optionalInputStackQuantity(catalog, member.item);
+  if (!choice || !stock) inputError("SlotMismatch");
+  const quantity = Math.ceil(choice.quantity_per_run * multiplier);
+  if (!Number.isSafeInteger(quantity) || quantity <= 0 || quantity > stock) inputError("NotEnoughMaterial");
+
+  const outputIndex = recipe.outputs.find(row => row.typeID === definition.output_type_id)?.index;
+  const output = outputs[outputIndex];
+  if (!output) planError("NothingProduced");
+  const { properties, stat } = applyOptionalProductionChoice(definition, choice, output.properties);
+  const bounds = catalog.propertyRanges[output.type_id]?.[definition.property_id];
+  if (!bounds || !inside(properties[definition.property_id], bounds.min, bounds.max)) planError("OutputOutOfRange");
+  output.properties = properties;
+  return {
+    consumption: { itemID, typeID: member.type_id, quantity, plainStack: true,
+      expected: { locationID: member.item.locationID, flagID: member.item.flagID } },
+    frozen: { outputIndex, quantityPerRun: choice.quantity_per_run },
+    preview: { item_id: itemID, type_id: member.type_id, quantity, stat },
+  };
+}
+
+function preparePlan(catalog, { recipeID, facilityTypeID, inputs, multiplier: requested, resolveItem, wholeUnitStack = null,
+  optionalInputItemID = null, resolveOptionalItem = resolveItem }) {
   const recipe = catalog.recipes.find(r => r.recipe_id === Number(recipeID));
   if (!recipe) reject("DigitalChemistryError_RecipeNotFound");
   const facility = catalog.facilities[facilityTypeID];
   if (!facility) reject("DigitalChemistryFacilityError_NotAFacility");
   const cap = facility[recipe.recipe_id];
   if (!Object.hasOwn(facility, recipe.recipe_id)) reject("DigitalChemistryFacilityError_RecipeNotAtFacility");
-  const slots = resolveSlots(catalog, recipe, inputs, resolveItem);
+  const used = new Set<number>();
+  const slots = resolveSlots(catalog, recipe, inputs, resolveItem, used);
   const discrete = [...slots.values()].some(slot => slot.kind === "discrete") ||
     recipe.outputs.some(output => quantityKind(catalog, output.typeID) === "discrete");
   const ratios = recipe.inputs.map(input => {
@@ -301,9 +345,13 @@ function preparePlan(catalog, { recipeID, facilityTypeID, inputs, multiplier: re
     outputs[output.index] = { type_id: output.typeID, properties, quantity, yield: yieldValue };
   }
   if (!Object.keys(outputs).length) planError("NothingProduced");
+  const optional = applyOptionalInput(catalog, recipe, optionalInputItemID, resolveOptionalItem, used, multiplier, outputs);
+  if (optional) consumptions.push(optional.consumption);
   return { consumptions, plan: { recipe_id: recipe.recipe_id, multiplier, max_multiplier: maximum,
-    duration: recipe.duration * multiplier, inputs: inputPlan, outputs, skipped_outputs } };
+    duration: recipe.duration * multiplier, inputs: inputPlan, outputs, skipped_outputs,
+    ...(optional ? { optional_input: optional.preview } : {}) },
+    ...(optional ? { optionalProduction: optional.frozen } : {}) };
 }
 
 module.exports = { preparePlan, defaultProperties, matchingTraits, isNeotype, getChemistryMaterialFacts, quantityKind,
-  recipesAtFacility, roundDiscrete, floorToRealUnits, chemistryVariantID };
+  recipesAtFacility, roundDiscrete, floorToRealUnits, chemistryVariantID, optionalInputStackQuantity };

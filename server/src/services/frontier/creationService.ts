@@ -58,6 +58,8 @@ const {
   registerCreationActiveModuleAbilityHandlers,
 } = require(path.join(__dirname, "./creationActiveModuleAbilityHandlers"));
 const scanningRuntime = require(path.join(__dirname, "./scanningRuntime"));
+const assemblyFitting = require("./smartAssemblyFittingRuntime");
+const assemblyPresets = require("./smartAssemblyPresetRuntime");
 
 // Behavior handlers must be registered before any get_creation snapshot is
 // built: module ability advertisement reads the handler registry.
@@ -353,6 +355,33 @@ function presentCreationCommit(result, owned, session) {
   }
 }
 
+function buildAssemblyFittingSnapshot({ item, state, layout, characterID, construction }) {
+  const snapshot = buildCreationSnapshot(item, characterID, state, layout.template);
+  const { readSmartAssemblyChemistryCargoBay } = require("./digitalChemistry3712181Access");
+  const moduleOnline = state.modules.map(({ itemID }) => [itemID,
+    assemblyFitting.findSmartAssemblyFittedModule(item, itemID)?.moduleState?.online === true]);
+  return buildDict([...snapshot.entries,
+    ["revision", state.revision],
+    ["layout_fingerprint", layout.fingerprint],
+    ["part_definitions", marshalPresetValue(layout.parts)],
+    ["module_definitions", marshalPresetValue(layout.modules)],
+    ["assembly_status", construction.assemblyStatus],
+    ["onboard_cargo", marshalPresetValue(readSmartAssemblyChemistryCargoBay(item))],
+    ["module_online", buildDict(moduleOnline)],
+  ]);
+}
+
+function notifyAssemblyFittingChanged(itemID, data, session) {
+  if (typeof session?.sendNotification !== "function") return;
+  try {
+    session.sendNotification("OnSmartAssemblyFittingChanged", "clientID", [
+      itemID, buildAssemblyFittingSnapshot(data),
+    ]);
+  } catch (error) {
+    log.warn(`[assembly fitting] snapshot notification failed item=${itemID}: ${error.message}`);
+  }
+}
+
 class CreationService extends BaseService {
   constructor() {
     super("creation");
@@ -360,11 +389,58 @@ class CreationService extends BaseService {
 
   Handle_get_creation(args, session) {
     const [requestedItemID] = unpackArgs(args);
+    const itemID = normalizePositiveInteger(requestedItemID);
+    if (assemblyFitting.isSmartAssemblyFittingTarget(itemID)) {
+      const target = assemblyFitting.resolveSmartAssemblyFittingHost(session, itemID);
+      if (!target.success) throwCreationError(CREATION_ERROR_UNKNOWN);
+      return buildAssemblyFittingSnapshot(target.data);
+    }
     return resolveOwnedCreation(requestedItemID, session);
   }
 
+  Handle_preview_reflex_conversion(args, session) {
+    const {
+      previewReflexCreationLayout,
+      supportsReflexCreationPreview,
+    } = require("./reflexCreationCandidate");
+    if (!supportsReflexCreationPreview()) {
+      return marshalPresetValue({ success: false, errorMsg: "REFLEX_PREVIEW_BUILD_UNSUPPORTED" });
+    }
+
+    const { previewReflexCreationMigration } = require("./reflexCreationMigration");
+    const [requestedItemID] = unpackArgs(args);
+    const preview = previewReflexCreationMigration(
+      resolveSessionCharacterID(session),
+      normalizePositiveInteger(requestedItemID),
+    );
+    if (!preview.success) {
+      return marshalPresetValue(preview);
+    }
+
+    const { shipItemID, typeID, fittedItems, reusableModuleItemIDs, blockers } = preview.data;
+    return marshalPresetValue({
+      success: true,
+      data: {
+        shipItemID,
+        typeID,
+        fittedItems,
+        blockers,
+        layout: previewReflexCreationLayout(reusableModuleItemIDs[0]),
+      },
+    });
+  }
+
   Handle_commit_management_draft(args, session) {
-    const [requestedItemID, changes] = unpackArgs(args);
+    const [requestedItemID, changes, expectedRevision] = unpackArgs(args);
+    const itemID = normalizePositiveInteger(requestedItemID);
+    if (assemblyFitting.isSmartAssemblyFittingTarget(itemID)) {
+      const finish = result => {
+        if (result.success && changes.length) notifyAssemblyFittingChanged(itemID, result.data, session);
+        return diagnosticList(result.diagnostics);
+      };
+      const result = assemblyFitting.commitSmartAssemblyFittingDraft(session, itemID, changes, expectedRevision);
+      return result instanceof Promise ? result.then(finish) : finish(result);
+    }
     const owned = resolveOwnedCreationItem(requestedItemID, session);
     if (!owned) {
       return diagnosticList([{
@@ -504,6 +580,64 @@ class CreationService extends BaseService {
     return buildPresetResult(result);
   }
 
+  Handle_list_assembly_presets(args, session) {
+    const [assemblyID] = unpackArgs(args);
+    return buildPresetResult(assemblyPresets.listSmartAssemblyPresets(session, normalizePositiveInteger(assemblyID)));
+  }
+
+  Handle_save_assembly_preset(args, session) {
+    const [assemblyID, name, description] = unpackArgs(args);
+    return buildPresetResult(assemblyPresets.saveSmartAssemblyPreset(
+      session, normalizePositiveInteger(assemblyID), String(name ?? ""), String(description ?? ""),
+    ));
+  }
+
+  Handle_rename_assembly_preset(args, session) {
+    const [assemblyID, presetID, name, description] = unpackArgs(args);
+    return buildPresetResult(assemblyPresets.renameSmartAssemblyPreset(
+      session, normalizePositiveInteger(assemblyID), String(presetID ?? ""), String(name ?? ""),
+      description === undefined ? undefined : String(description ?? ""),
+    ));
+  }
+
+  Handle_delete_assembly_preset(args, session) {
+    const [assemblyID, presetID] = unpackArgs(args);
+    return buildPresetResult(assemblyPresets.deleteSmartAssemblyPreset(
+      session, normalizePositiveInteger(assemblyID), String(presetID ?? ""),
+    ));
+  }
+
+  async Handle_preview_assembly_preset(args, session) {
+    const [assemblyID, presetID] = unpackArgs(args);
+    return buildPresetResult(await assemblyPresets.previewSmartAssemblyPreset(
+      session, normalizePositiveInteger(assemblyID), String(presetID ?? ""),
+    ));
+  }
+
+  async Handle_apply_assembly_preset(args, session) {
+    const [assemblyID, presetID, token] = unpackArgs(args);
+    const itemID = normalizePositiveInteger(assemblyID);
+    const result = await assemblyPresets.applySmartAssemblyPreset(session, itemID, String(presetID ?? ""), String(token ?? ""));
+    if (!result.success) return buildPresetResult(result);
+    if (result.data.changed) notifyAssemblyFittingChanged(itemID, result.data, session);
+    return buildPresetResult({ ...result, data: {
+      assemblyID: itemID, revision: result.data.state.revision, preset: result.data.preset,
+    } });
+  }
+
+  async Handle_get_assembly_fitted_chemistry_storage_inventory(args, session) {
+    const [assemblyID, moduleID, storageID] = unpackArgs(args).map(normalizePositiveInteger);
+    const { nativeChemistry3712181Value, throwChemistryError } = require("./digitalChemistryService");
+    try {
+      const { listSmartAssemblyFittedChemistryStorage } = require("./digitalChemistry3712181Runtime");
+      return nativeChemistry3712181Value(await listSmartAssemblyFittedChemistryStorage(
+        session, assemblyID, moduleID, storageID,
+      ));
+    } catch (error) {
+      return throwChemistryError(error);
+    }
+  }
+
   Handle_take_command(args, session) {
     const [requestedItemID] = unpackArgs(args);
     const owned = resolveOwnedCreationItem(requestedItemID, session);
@@ -592,7 +726,9 @@ class CreationService extends BaseService {
     const requestedItemID = normalizePositiveInteger(values[0]);
     const moduleItemID = normalizePositiveInteger(values[1]);
     const ability = normalizeAbilityId(values[2]);
-    const owned = resolveOwnedCreationItem(requestedItemID, session);
+    const assembly = assemblyFitting.isSmartAssemblyFittingTarget(requestedItemID)
+      ? assemblyFitting.resolveSmartAssemblyFittingHost(session, requestedItemID) : null;
+    const owned = assembly ? assembly.data : resolveOwnedCreationItem(requestedItemID, session);
     if (!owned) {
       log.warn(
         `[creation] activate_ability rejected ship=${requestedItemID} ` +
@@ -601,7 +737,7 @@ class CreationService extends BaseService {
       throwCreationError(CREATION_ERROR_UNKNOWN);
     }
 
-    const ensured = ensureCreationState(owned.item, owned.characterID);
+    const ensured = assembly ?? ensureCreationState(owned.item, owned.characterID);
     if (!ensured.success) {
       log.warn(
         `[creation] activate_ability rejected ship=${requestedItemID} ` +
@@ -619,6 +755,9 @@ class CreationService extends BaseService {
       );
     }
 
+    if (assembly && !assemblyFitting.findSmartAssemblyFittedModule(owned.item, moduleItemID)) {
+      throwCreationError("CreationError_UnknownModule");
+    }
     const dispatched: any = dispatchCreationAbility({
       ability,
       kwargs: normalizeAbilityKwargs(kwargs),
@@ -626,7 +765,8 @@ class CreationService extends BaseService {
       creationContext: {
         item: ensured.data.item,
         state: ensured.data.state,
-        template: ensured.data.template,
+        template: assembly ? assembly.data.layout.template : ensured.data.template,
+        assemblyHostID: assembly ? requestedItemID : undefined,
         characterID: owned.characterID,
       },
       moduleItemID,
@@ -644,7 +784,7 @@ class CreationService extends BaseService {
         // after the RPC unless a CreationError is raised.
         throwCreationError(mapAbilityFailureToCreationError(result.errorMsg));
       }
-      recordCreationModuleEmission(session, requestedItemID);
+      if (!assembly) recordCreationModuleEmission(session, requestedItemID);
       return buildCreationAbilityResponse(result.data || {}, session);
     };
     return dispatched && typeof dispatched.then === "function"

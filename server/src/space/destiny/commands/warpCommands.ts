@@ -363,7 +363,7 @@ function createMovementWarpCommands(deps: Record<string, any> = {}) {
       const landingPending = Boolean(
         entity && hasPendingPilotWarpLanding(session, entity),
       );
-      if (!entity || !target || landingPending) {
+      if (!entity || !target || target.assemblyRelocationSuspended || landingPending) {
         return {
           success: false,
           errorMsg: landingPending ? "WARP_LANDING_PENDING" : "TARGET_NOT_FOUND",

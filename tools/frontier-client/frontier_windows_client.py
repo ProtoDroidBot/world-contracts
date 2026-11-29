@@ -39,8 +39,12 @@ FEATURE_PATCHER = SCRIPT_DIR / "patch_frontier_features.py"
 STATION_CACHE_PATCHER = SCRIPT_DIR / "patch_3712181_station_cache.py"
 DAPP_CONFIG_PATCHER = SCRIPT_DIR / "patch_3712181_dapp_config.py"
 CREATION_PRESETS_PATCHER = SCRIPT_DIR / "patch_3712181_creation_presets.py"
+ASSEMBLY_FITTING_PATCHER = SCRIPT_DIR / "patch_3712181_smart_assembly_fitting.py"
+ASSEMBLY_RELOCATION_PATCHER = SCRIPT_DIR / "patch_3712181_smart_assembly_relocation.py"
 CHEMISTRY_LANES_PATCHER = SCRIPT_DIR / "patch_3712181_chemistry_lanes.py"
 CHEMISTRY_STORAGE_PATCHER = SCRIPT_DIR / "patch_3712181_chemistry_storage.py"
+OPTIONAL_PRODUCTION_PATCHER = SCRIPT_DIR / "patch_3712181_optional_production.py"
+LOCAL_SHIPYARD_PATCHER = SCRIPT_DIR / "patch_3712181_local_shipyard.py"
 STORAGE_TRANSFER_PATCHER = SCRIPT_DIR / "patch_3712181_storage_transfer.py"
 STORAGE_SINGLETONS_PATCHER = SCRIPT_DIR / "patch_3712181_storage_singletons.py"
 INDUSTRY_STORAGE_PATCHER = SCRIPT_DIR / "patch_frontier_industry_storage.py"
@@ -761,10 +765,18 @@ CODE_PATCH_ADAPTERS = {
         ("source", "patched", "outdated"), ("source", "outdated")),
     "creationPresets": _code_patch_adapter("creationPresets", CREATION_PRESETS_PATCHER, "Creation Presets",
         ("source", "patched", "outdated"), ("source", "outdated")),
+    "assemblyFitting": _code_patch_adapter("assemblyFitting", ASSEMBLY_FITTING_PATCHER, "Smart Assembly fitting",
+        ("source", "patched", "outdated"), ("source", "outdated")),
+    "assemblyRelocation": _code_patch_adapter("assemblyRelocation", ASSEMBLY_RELOCATION_PATCHER,
+        "Smart Assembly relocation", ("source", "patched", "outdated"), ("source", "outdated")),
     "chemistryLanes": _code_patch_adapter("chemistryLanes", CHEMISTRY_LANES_PATCHER, "Digital Chemistry lanes",
         ("source", "patched")),
     "chemistryStorage": _code_patch_adapter("chemistryStorage", CHEMISTRY_STORAGE_PATCHER, "Digital Chemistry storage",
         ("source", "patched", "outdated"), ("source", "outdated")),
+    "optionalProduction": _code_patch_adapter("optionalProduction", OPTIONAL_PRODUCTION_PATCHER, "Optional production",
+        ("source", "patched")),
+    "localShipyard": _code_patch_adapter("localShipyard", LOCAL_SHIPYARD_PATCHER, "Local Mini Berth",
+        ("source", "patched")),
     "storageTransfer": _code_patch_adapter("storageTransfer", STORAGE_TRANSFER_PATCHER, "Smart Storage transfer",
         ("source", "patched", "outdated"), ("source", "outdated")),
     "storageSingletons": _code_patch_adapter("storageSingletons", STORAGE_SINGLETONS_PATCHER, "Smart Storage singletons",
@@ -794,7 +806,8 @@ CODE_PATCH_ADAPTERS = {
 
 _BASE_CODE_PATCHES = ("docking", "features")
 _3712181_UPGRADE_PATCHES = ("stationCache", "dappConfig", "creationPresets", "chemistryLanes",
-                          "chemistryStorage", "storageTransfer", "storageSingletons")
+                          "chemistryStorage", "storageTransfer", "storageSingletons", "assemblyFitting",
+                          "optionalProduction", "assemblyRelocation", "localShipyard")
 _3712181_CODE_PATCHES = (*_BASE_CODE_PATCHES, *_3712181_UPGRADE_PATCHES)
 _3502403_CHECK_PATCHES = (*_BASE_CODE_PATCHES, "industryStorage", "mapViewLifecycle", "fittingCompatibility",
     "inventoryView", "collisionVfx", "asteroidVisualScale", "creationTransform", "dungeonPropHologram", "physicsGun", "turretTracking")

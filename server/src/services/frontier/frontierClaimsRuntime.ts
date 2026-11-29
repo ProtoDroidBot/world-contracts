@@ -7,6 +7,7 @@ const positive = value => Number.isSafeInteger(Number(value)) && Number(value) >
 const fail = errorMsg => ({ success: false as const, errorMsg });
 const PREFIX = "frontier.lagrange_occupancy.common.data_classes.";
 const { canEntitiesInteractLocally } = require("../../space/destiny/identity/interactionScope");
+const { isAssemblyRelocationSuspended } = require("./smartAssemblyRelocationState");
 
 function isClaimableAssembly(item, deployment, policy = {}) {
   const state = deployment.readConstructionState(item);
@@ -78,6 +79,7 @@ function createFrontierClaimsRuntime(options: Record<string, any>) {
     if (input.group !== "Player" || input.type !== "Base" || Number(input.owner_id) !== id || !positive(input.item_id)) return fail("INVALID_OCCUPANT_TYPE");
     const item = options.findItem(Number(input.item_id));
     if (!item || Number(item.ownerID) !== id || Number(item.locationID) !== Number(point.solar_system_id) || !options.isClaimableAssembly(item)) return fail("CLAIM_ITEM_NOT_OWNED");
+    if (isAssemblyRelocationSuspended(item)) return fail("ASSEMBLY_RELOCATION_NOT_ANCHORED");
     if (!options.canClaimAtPoint(session, item, point)) return fail("CLAIM_OUT_OF_RANGE");
     const previous = getOccupant(point);
     if (previous) return previous.item_id === Number(input.item_id) && previous.owner_id === id
