@@ -1,0 +1,28 @@
+[
+  {
+    "typeID": 190000002,
+    "sourceTypeID": 97517,
+    "assemblyTypeID": 87120,
+    "name": "Heavy Printer",
+    "description": "A heavy-duty onboard fabricator. It fits in the same space as a Printer and draws more power from the ship's grid.",
+    "graphicID": 35855,
+    "iconID": 27565,
+    "mass": 223629.75,
+    "volume": 60,
+    "occupancy": { "length": 6, "width": 4, "height": 3 },
+    "powerGrid": 0.5
+  },
+  {
+    "typeID": 190000003,
+    "sourceTypeID": 97518,
+    "assemblyTypeID": 88064,
+    "name": "Heavy Processor",
+    "description": "A heavy-duty onboard processor for reprocessing materials. It fits in the same space as a Refinery and draws more power from the ship's grid.",
+    "graphicID": 35857,
+    "iconID": 27573,
+    "mass": 142050.08,
+    "volume": 60,
+    "occupancy": { "length": 5, "width": 2, "height": 4 },
+    "powerGrid": 0.5
+  }
+]

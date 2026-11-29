@@ -8,7 +8,8 @@ import {
   REFLEX_CREATION_TYPE_ID,
   supportsLegacyShipCreationFitting,
 } from "./reflexCreationCandidate";
-import { isLegacyCreationBoxType, LEGACY_CREATION_BOX_REVISION } from "./legacyCreationBoxes3712181";
+import { isLegacyCreationBoxType, isLegacyCreationTurretType, LEGACY_CREATION_BOX_REVISION } from "./legacyCreationBoxes3712181";
+import { planLegacyCreationTurretUpgrade } from "./legacyCreationTurretUpgrade3712181";
 
 const gameStore = require("../../gameStore");
 const worldData = require("../../space/worldData");
@@ -32,12 +33,15 @@ const {
 } = require("../fitting/liveFittingState");
 const { getFuelBayCapacity } = require("../inventory/fuelBayInventory");
 const { ATTRIBUTE_FUEL_CAPACITY, getShipFuelCharge } = require("./fuelTankRuntime");
+const { validateCreationLayout } = require("./creationLayoutValidation");
 const {
   buildCreationSeedGrants,
   buildCreationSeedPlan,
   buildCreationShipAttributeModifierEntries,
   buildSeededCreationState,
   customInfoWithCreationState,
+  getCreationCpuBudgetFailure,
+  getCreationCpuState,
   readCreationState,
 } = require("./creationRuntime");
 
@@ -66,6 +70,43 @@ type MigrationBlocker = {
   typeID?: number;
   flagID?: number;
 };
+
+function resolveLegacyMigrationSeed(layout) {
+  const plan = buildCreationSeedPlan(layout.template);
+  const reusedByInterior = new Map(layout.reusedModules.map(({ interiorIndex, itemID }) => [interiorIndex, itemID]));
+  const reusedByHardpoint = new Map(layout.reusedTurrets.map(({ interiorIndex, hardpointIndex, itemID }) => (
+    [`${interiorIndex}:${hardpointIndex}`, itemID]
+  )));
+  const reusedBySeedIndex = new Map<number, number>();
+  plan.forEach((entry, index) => {
+    const itemID = entry.kind === "interior" ? reusedByInterior.get(entry.interiorIndex)
+      : reusedByHardpoint.get(`${entry.interiorIndex}:${entry.hardpointIndex}`);
+    if (typeof itemID === "number") reusedBySeedIndex.set(index, itemID);
+  });
+  return { plan, reusedBySeedIndex };
+}
+
+function getPlannedMigrationCpuState(ship: InventoryItem, fittedItems: InventoryItem[], layout) {
+  const { plan, reusedBySeedIndex } = resolveLegacyMigrationSeed(layout);
+  const fittedByID = new Map(fittedItems.map(item => [item.itemID, item]));
+  const seedGrants = buildCreationSeedGrants(layout.template);
+  const modules = plan.map((entry, index) => {
+    const fitted = fittedByID.get(reusedBySeedIndex.get(index));
+    return {
+      ...fitted,
+      itemID: fitted?.itemID ?? Number.MAX_SAFE_INTEGER - index,
+      typeID: entry.typeID,
+      ownerID: ship.ownerID,
+      locationID: ship.itemID,
+      flagID: ITEM_FLAGS.CREATION_FITTING,
+      moduleState: fitted ? fitted.moduleState : seedGrants[index]?.options?.moduleState,
+    };
+  });
+  const projectedState = buildSeededCreationState(layout.template, ship.itemID, plan, modules);
+  return getCreationCpuState(ship, ship.ownerID, projectedState, {
+    moduleItemsByID: new Map(modules.map(module => [module.itemID, module])),
+  });
+}
 
 function previewLegacyMigration(ownerID: number, shipItemID: number, expectedTypeID?: number) {
   if (!Number.isSafeInteger(ownerID) || ownerID <= 0 ||
@@ -111,6 +152,7 @@ function previewLegacyMigration(ownerID: number, shipItemID: number, expectedTyp
   const moduleFlags = new Set<number>();
   let repairerItemID: number | undefined;
   const boxItems: InventoryItem[] = [];
+  const turretItems: InventoryItem[] = [];
   for (const item of fittedItems) {
     const details = { itemID: item.itemID, typeID: item.typeID, flagID: item.flagID };
     const isCharge = isChargeItem(item);
@@ -126,10 +168,12 @@ function previewLegacyMigration(ownerID: number, shipItemID: number, expectedTyp
     } else if (item.typeID === REFLEX_CREATION_REPAIRER_TYPE_ID && SLOT_FAMILY_FLAGS.med.includes(item.flagID)) {
       if (candidate.legacyLayout.repairerPlacement && repairerItemID === undefined) repairerItemID = item.itemID;
       else blockers.push({ code: "REPAIRER_PLACEMENT_UNAVAILABLE", ...details });
-    } else if (!isLegacyCreationBoxType(item.typeID)) {
+    } else if (!isLegacyCreationBoxType(item.typeID) && !isLegacyCreationTurretType(item.typeID)) {
       blockers.push({ code: "UNMAPPED_LEGACY_MODULE", ...details });
     } else if (!SLOT_FAMILY_FLAGS[slotFamily]?.includes(item.flagID)) {
       blockers.push({ code: "LEGACY_MODULE_WRONG_SLOT", ...details });
+    } else if (isLegacyCreationTurretType(item.typeID)) {
+      turretItems.push(item);
     } else {
       boxItems.push(item);
     }
@@ -142,10 +186,14 @@ function previewLegacyMigration(ownerID: number, shipItemID: number, expectedTyp
     blockers.push({ code: "UNSUPPORTED_INVENTORY_FLAG", itemID: item.itemID, flagID: item.flagID });
   }
 
-  const layout = previewLegacyShipCreationLayout(ship.typeID, repairerItemID, boxItems);
+  const layout = previewLegacyShipCreationLayout(ship.typeID, repairerItemID, boxItems, turretItems);
   if (!layout) {
     return { success: false as const, errorMsg: "LEGACY_SHIP_MIGRATION_LAYOUT_INVALID" };
   }
+  const existingState = readCreationState(ship);
+  const cpuState = existingState ? getCreationCpuState(ship, ownerID, existingState)
+    : getPlannedMigrationCpuState(ship, fittedItems, layout);
+  const cpuFailure = existingState ? null : getCreationCpuBudgetFailure(null, cpuState);
   return {
     success: true as const,
     data: {
@@ -158,8 +206,11 @@ function previewLegacyMigration(ownerID: number, shipItemID: number, expectedTyp
       contents,
       fittedItems,
       legacyBoxItemCount: boxItems.length,
+      legacyTurretItemCount: turretItems.length,
       layout,
-      blockers: [...blockers, ...layout.placementBlockers],
+      cpuState,
+      blockers: [...blockers, ...layout.placementBlockers,
+        ...(cpuFailure ? [{ code: cpuFailure.errorMsg, ...cpuFailure.data }] : [])],
     },
   };
 }
@@ -234,6 +285,60 @@ function migratedConditionState(
   };
 }
 
+function upgradeInteriorTurrets(
+  preview: Extract<ReturnType<typeof previewLegacyMigration>, { success: true }>["data"],
+  existingState,
+  expectedItemMutationVersion: number,
+) {
+  const { ship, contents, candidateRevision, layout } = preview;
+  const modules = new Map<number, { itemID: number; typeID: number }>(existingState.modules
+    .map(module => [module.itemID, module]));
+  const turretItemIDs: number[] = existingState.interiorPlacements.map(({ itemID }) => itemID)
+    .filter(itemID => isLegacyCreationTurretType(modules.get(itemID)?.typeID));
+  if (turretItemIDs.length === 0) {
+    return { success: true as const, data: { item: ship, state: existingState, changes: [], candidateRevision, alreadyActive: true } };
+  }
+  const locationBlockers = preview.blockers.filter(({ code }) => code.startsWith("HULL_") || code === "FOREIGN_CONTENTS");
+  if (locationBlockers.length > 0) {
+    return { success: false as const, errorMsg: "LEGACY_SHIP_MIGRATION_BLOCKED", blockers: locationBlockers };
+  }
+  const planned = planLegacyCreationTurretUpgrade(existingState, turretItemIDs);
+  if (planned.blockers.length > 0) {
+    return { success: false as const, errorMsg: "LEGACY_SHIP_MIGRATION_BLOCKED", blockers: planned.blockers };
+  }
+
+  const changedTurrets = new Set(turretItemIDs);
+  const receiverIDs = planned.state.hardpoints.filter(point => changedTurrets.has(point.attachedItemID))
+    .map(point => point.interiorItemID);
+  const fitted = new Map(contents.filter(item => item.flagID === ITEM_FLAGS.CREATION_FITTING && item.singleton === 1)
+    .map(item => [item.itemID, item]));
+  if ([...turretItemIDs, ...receiverIDs].some(itemID => !fitted.has(itemID) || fitted.get(itemID).typeID !== modules.get(itemID)?.typeID)) {
+    return { success: false as const, errorMsg: "LEGACY_SHIP_MIGRATION_FITTED_ITEM_MISSING" };
+  }
+  const diagnostics = validateCreationLayout(planned.state, layout.template);
+  if (diagnostics.length > 0) {
+    return { success: false as const, errorMsg: "LEGACY_SHIP_MIGRATION_LAYOUT_INVALID", blockers: diagnostics };
+  }
+  const cpuFailure = getCreationCpuBudgetFailure(
+    getCreationCpuState(ship, ship.ownerID, existingState),
+    getCreationCpuState(ship, ship.ownerID, planned.state),
+  );
+  if (cpuFailure) {
+    return { success: false as const, errorMsg: "LEGACY_SHIP_MIGRATION_BLOCKED",
+      blockers: [{ code: cpuFailure.errorMsg, ...cpuFailure.data }] };
+  }
+
+  const result = applyInventoryTransactionWithAtomicRows({
+    characterID: ship.ownerID,
+    expectedItemMutationVersion,
+    itemUpdates: [{ itemID: ship.itemID, expectedOwnerID: ship.ownerID,
+      changes: { customInfo: customInfoWithCreationState(ship, planned.state) } }],
+  });
+  if (!result.success) return { success: false as const, errorMsg: result.errorMsg };
+  const { changes } = result.data;
+  return { success: true as const, data: { item: changes[0].item, state: planned.state, changes, candidateRevision, alreadyActive: false } };
+}
+
 function activateLegacyMigration(
   ownerID: number,
   shipItemID: number,
@@ -247,19 +352,18 @@ function activateLegacyMigration(
   const expectedItemMutationVersion = getItemMutationVersion();
   const preview = previewLegacyMigration(ownerID, shipItemID, expectedTypeID);
   if (preview.success === false) return preview;
-  const { ship, contents, fittedItems, layout, legacyBoxItemCount, candidateRevision, blockers } = preview.data;
+  const { ship, contents, fittedItems, layout, legacyBoxItemCount, legacyTurretItemCount, candidateRevision, blockers } = preview.data;
   const existingState = readCreationState(ship);
   const hasBoxes = legacyBoxItemCount > 0 || existingState?.modules.some(module => isLegacyCreationBoxType(module.typeID));
-  if (legacyBoxRevision !== LEGACY_CREATION_BOX_REVISION && (legacyBoxRevision !== 0 || hasBoxes)) {
+  const hasTurrets = legacyTurretItemCount > 0 || existingState?.modules.some(module => isLegacyCreationTurretType(module.typeID));
+  if (legacyBoxRevision !== LEGACY_CREATION_BOX_REVISION &&
+      !(!hasTurrets && (legacyBoxRevision === 1 || (legacyBoxRevision === 0 && !hasBoxes)))) {
     return { success: false as const, errorMsg: "LEGACY_SHIP_BOX_REVISION_MISMATCH" };
   }
   const revision = getLegacyShipCreationRevision(ship);
   if (revision === candidateRevision &&
       existingState?.templateTypeID === ship.typeID && ship.singleton === 1) {
-    return {
-      success: true as const,
-      data: { item: ship, state: existingState, changes: [], candidateRevision, alreadyActive: true },
-    };
+    return upgradeInteriorTurrets(preview.data, existingState, expectedItemMutationVersion);
   }
   if (hasLegacyRevisionMarker(ship)) {
     return { success: false as const, errorMsg: "LEGACY_SHIP_MIGRATION_INVALID_EXISTING_REVISION" };
@@ -272,15 +376,9 @@ function activateLegacyMigration(
     return { success: false as const, errorMsg: "LEGACY_SHIP_MIGRATION_LAYOUT_INVALID", blockers: layout.diagnostics };
   }
   const { template } = layout;
-  const plan = buildCreationSeedPlan(template);
-  const reusedByInterior = new Map(layout.reusedModules.map(({ interiorIndex, itemID }) => [interiorIndex, itemID]));
-  const reusedItemIDs = new Set(reusedByInterior.values());
-  const reusedBySeedIndex = new Map<number, number>();
-  plan.forEach((entry, index) => {
-    const itemID = reusedByInterior.get(entry.interiorIndex);
-    if (entry.kind === "interior" && itemID !== undefined) reusedBySeedIndex.set(index, itemID);
-  });
-  if (template._key !== ship.typeID || !plan.length || reusedBySeedIndex.size !== layout.reusedModules.length ||
+  const { plan, reusedBySeedIndex } = resolveLegacyMigrationSeed(layout);
+  const reusedItemIDs = new Set(reusedBySeedIndex.values());
+  if (template._key !== ship.typeID || !plan.length || reusedBySeedIndex.size !== fittedItems.length ||
       reusedItemIDs.size !== fittedItems.length || fittedItems.some((item) => !reusedItemIDs.has(item.itemID))) {
     return { success: false as const, errorMsg: "LEGACY_SHIP_MIGRATION_LAYOUT_INVALID" };
   }

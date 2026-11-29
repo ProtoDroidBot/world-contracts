@@ -237,3 +237,47 @@ test("temperature persists through ship condition normalization", () => {
   assert.equal(Object.hasOwn(legacy, "temperature"), false);
   assert.equal(Object.hasOwn(legacy, "externalTemperature"), false);
 });
+
+test("assembly temperature follows the last heat input before switching targets", () => {
+  const attributes = Object.freeze({});
+  const assembly = buildThermalShip({
+    kind: "deployable",
+    conditionState: { damage: 3 },
+    passiveDerivedState: { attributes },
+  });
+  const scene = buildScene(assembly);
+  let continuousHeat = 6250;
+  const inputs = () => ({ massKg: 1_000_000, continuousHeat });
+  const options = {
+    resolveAssemblyInputs: inputs,
+    onAdvanced() {
+      assert.fail("an assembly should not send ship temperature notifications");
+    },
+  };
+
+  const [{ result: started }] = temperatureRuntime.tickScene(scene, 1_000, options);
+  assert.equal(started.temperature, 150);
+  assert.equal(started.targetTemperature, 250);
+  assert.ok(Math.abs(started.timeScaleSeconds - 40) < 1e-9);
+  assert.equal(started.notification, null);
+  assert.equal(started.heatChanged, true);
+
+  continuousHeat = 0;
+  const [{ result: stopped }] = temperatureRuntime.tickScene(scene, 41_000, options);
+  assert.equal(stopped.targetTemperature, 150);
+  assert.ok(Math.abs(stopped.temperature - (250 - 100 / Math.E)) < 1e-6);
+  assert.equal(stopped.heatChanged, true);
+  assert.equal(
+    temperatureRuntime.resolveSmartAssemblyThermalSignatureMultiplier(assembly, 41_000, 0),
+    0,
+  );
+
+  const [{ result: cooled }] = temperatureRuntime.tickScene(scene, 81_000, options);
+  assert.ok(cooled.temperature < stopped.temperature);
+  assert.ok(cooled.temperature > cooled.externalTemperature);
+  assert.equal(cooled.heatChanged, false);
+  assert.equal(assembly.passiveDerivedState.attributes, attributes);
+  const saved = normalizeShipConditionState(assembly.conditionState);
+  assert.equal(saved.damage, 3);
+  assert.equal(saved.temperature, cooled.temperature);
+});

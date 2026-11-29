@@ -1,0 +1,13 @@
+{
+  "typeID": 190000004,
+  "sourceTypeID": 95764,
+  "name": "Exotronic Processor",
+  "description": "Provides 20 tf of CPU output to the ship while fitted.",
+  "graphicID": 35860,
+  "iconID": 25435,
+  "mass": 25000,
+  "volume": 20,
+  "occupancy": { "length": 1, "width": 1, "height": 3 },
+  "attributes": { "30": 0, "50": 0, "6135": 20 },
+  "effectEntries": [{ "effectID": 12859, "isDefault": 0 }]
+}

@@ -1,0 +1,24 @@
+{
+  "build": 3712181,
+  "revision": 1,
+  "allowedModuleTypeIDs": [95679, 95767],
+  "template": {
+    "_key": 670,
+    "parts": {
+      "0": { "type_id": 670, "position": [0, 0, 0], "rotation": [0, 0, 0, 1] }
+    },
+    "connections": [],
+    "interior_modules": [],
+    "restrictions": { "by_type": {}, "by_capability": {} }
+  },
+  "parts": {
+    "670": {
+      "_key": 670,
+      "variant": "root",
+      "cell_origin": [-1, -2, -1],
+      "cells": [{ "x": 0, "y": 0, "z": 0 }, { "x": 0, "y": 1, "z": 0 }],
+      "hardpoints": {},
+      "connectors": {}
+    }
+  }
+}

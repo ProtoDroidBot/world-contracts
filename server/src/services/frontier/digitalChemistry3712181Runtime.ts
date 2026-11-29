@@ -1,5 +1,6 @@
 "use strict";
 
+import { createHmac, randomBytes } from "node:crypto";
 import type { FittedChemistryHost } from "./digitalChemistry3712181Access";
 import { chemistry3712181Catalog } from "./digitalChemistry3712181Catalog";
 import { isLocalShipyardPolicyType, localShipyardProductionEnabled } from "./localShipyard3712181";
@@ -9,6 +10,7 @@ const PREFIX = "3712181:";
 const FILETIME_EPOCH = 116444736000000000n;
 const RUNNING = 1, DISCONTINUING = 2, COMPLETING = 3, STOPPED = 4;
 const MAX_JOB_LANES = 16;
+const HARDPOINT_QUOTE_LIFETIME_MS = 5 * 60 * 1000;
 const {
   preparePlan, recipesAtFacility, getChemistryMaterialFacts, isNeotype, quantityKind, roundDiscrete, floorToRealUnits, chemistryVariantID,
   optionalInputStackQuantity,
@@ -39,7 +41,7 @@ function hasPendingJob(job): boolean {
   return Boolean(job && job.state !== STOPPED);
 }
 function clientJob(job) {
-  const { extraLaneModuleID, optionalProduction, relocationDelayMs, ...visible } = job;
+  const { extraLaneModuleID, optionalProduction, relocationDelayMs, chemistryHardpoint, ...visible } = job;
   return structuredClone(visible);
 }
 function isPlainStorageStack(item): boolean {
@@ -52,6 +54,7 @@ function createDigitalChemistry3712181Runtime(options: Record<string, any> = {})
     .createTableRepository("service:frontier-economy", { strict: true });
   const inventory = options.inventory || require("../inventory/itemStore");
   const now = options.now || Date.now;
+  const quoteKey = randomBytes(32);
   const timers = new Map<string, ReturnType<typeof setTimeout>>();
   // The original facility row stays authoritative for lane 1, including paid
   // jobs saved before the server exposed additional lanes.
@@ -238,7 +241,7 @@ function createDigitalChemistry3712181Runtime(options: Record<string, any> = {})
         }) })) };
     }
     function prepare(recipeID, inputs, multiplier, optionalInputItemID, readItem = resolveItem, currentAccess = access) {
-      return preparePlan(catalog, { recipeID, facilityTypeID: access.facilityTypeID, inputs, multiplier,
+      const prepared = preparePlan(catalog, { recipeID, facilityTypeID: currentAccess.facilityTypeID, inputs, multiplier,
         resolveItem: readItem, wholeUnitStack: isPlainStorageStack, optionalInputItemID,
         resolveOptionalItem(itemID) {
           const result = readItem(itemID);
@@ -248,10 +251,38 @@ function createDigitalChemistry3712181Runtime(options: Record<string, any> = {})
           }
           return result;
         } });
+      if (typeof fittedHost !== "number" || Number(currentAccess.facilityTypeID) !== 95302) return prepared;
+      const { readChemistryHardpointForJob } = require("./digitalChemistry3712181Hardpoints");
+      const controller = readChemistryHardpointForJob(currentAccess.facilityID, fittedHost,
+        currentAccess.characterID, prepared.plan.recipe_id);
+      if (!controller) return prepared;
+      const baseRunSeconds = prepared.plan.duration / prepared.plan.multiplier;
+      const runSeconds = Math.max(1, Math.ceil(baseRunSeconds * controller.durationFactorBps / 10000));
+      return { ...prepared, plan: { ...prepared.plan, duration: runSeconds * prepared.plan.multiplier },
+        chemistryHardpoint: { ...controller, baseRunSeconds, runSeconds } };
+    }
+    function signHardpointQuote(expiresAt, currentAccess, prepared, inputs) {
+      const signature = createHmac("sha256", quoteKey)
+        .update(JSON.stringify([expiresAt, currentAccess.characterID, fittedHost, currentAccess.facilityID,
+          prepared.chemistryHardpoint, prepared.plan, prepared.consumptions, inputs],
+        (_key, value) => typeof value === "bigint" ? value.toString() : value))
+        .digest("base64url");
+      return `${expiresAt}.${signature}`;
     }
     function preview(recipeID, inputs, multiplier = null, optionalInputItemID = null) {
       assertCanBeginWork();
       return prepare(recipeID, inputs, multiplier, optionalInputItemID).plan;
+    }
+    function previewFitted(recipeID, inputs, multiplier = null, optionalInputItemID = null) {
+      assertCanBeginWork();
+      const prepared = prepare(recipeID, inputs, multiplier, optionalInputItemID);
+      const { plan, chemistryHardpoint } = prepared;
+      if (!chemistryHardpoint) return { plan };
+      return { plan, hardpoint: {
+        quote: signHardpointQuote(now() + HARDPOINT_QUOTE_LIFETIME_MS, access, prepared, inputs),
+        base_run_seconds: chemistryHardpoint.baseRunSeconds,
+        run_seconds: chemistryHardpoint.runSeconds,
+      } };
     }
     function assertLaneAvailable(currentAccess) {
       const capacity = laneCapacity(currentAccess);
@@ -282,9 +313,21 @@ function createDigitalChemistry3712181Runtime(options: Record<string, any> = {})
         return { capacity: source.capacity, used, items };
       });
     }
-    function start(recipeID, inputs, multiplier = null, destinationID = null, destinationFlagID = null, optionalInputItemID = null) {
+    function start(recipeID, inputs, multiplier = null, destinationID = null, destinationFlagID = null,
+      optionalInputItemID = null, hardpointQuote = null) {
       assertCanBeginWork();
       const capacity = assertLaneAvailable(access);
+      function commitQuotedStart(currentAccess, prepared) {
+        if (hardpointQuote !== null || prepared.chemistryHardpoint) {
+          const match = typeof hardpointQuote === "string" && /^(\d{1,16})\.[\w-]{43}$/.exec(hardpointQuote);
+          const expiresAt = match ? Number(match[1]) : 0;
+          if (!prepared.chemistryHardpoint || expiresAt <= now() ||
+              hardpointQuote !== signHardpointQuote(expiresAt, currentAccess, prepared, inputs)) {
+            fail("DigitalChemistryPlanError_HardpointPreviewRequired");
+          }
+        }
+        return commitStart(currentAccess, prepared, destinationID, destinationFlagID);
+      }
       const selected = new Map<number, { locationID: number; flagID: number }>();
       const planned = prepare(recipeID, inputs, multiplier, optionalInputItemID, itemID => {
         const resolved = resolveItem(itemID, access, true);
@@ -302,7 +345,7 @@ function createDigitalChemistry3712181Runtime(options: Record<string, any> = {})
       }
       const authorityID = suiAssemblyHostID ?? (capacity.extraLaneModuleID ? access.assemblyLaneEffect.assemblyID : null);
       const authorityIDs = authorityID ? [authorityID, ...storageIDs] : storageIDs;
-      if (!authorityIDs.length) return commitStart(access, planned, destinationID, destinationFlagID);
+      if (!authorityIDs.length) return commitQuotedStart(access, planned);
       return runWithSuiAssemblyStates(authorityIDs, () => {
         const currentAccess = resolve(session, facilityID, fittedHost);
         if (currentAccess.characterID !== access.characterID) fail("DigitalChemistryInputError_AccessDenied");
@@ -320,10 +363,10 @@ function createDigitalChemistry3712181Runtime(options: Record<string, any> = {})
           }
           return resolveItem(itemID, currentAccess);
         }, currentAccess);
-        return commitStart(currentAccess, refreshed, destinationID, destinationFlagID);
+        return commitQuotedStart(currentAccess, refreshed);
       });
     }
-    function commitStart(currentAccess, { plan, consumptions, optionalProduction }, destinationID, destinationFlagID) {
+    function commitStart(currentAccess, { plan, consumptions, optionalProduction, chemistryHardpoint }, destinationID, destinationFlagID) {
       assertCanBeginWork();
       if (destinationID != null || destinationFlagID != null) {
         currentAccess.validateDestination(destinationID, destinationFlagID, Object.values(plan.outputs));
@@ -341,13 +384,14 @@ function createDigitalChemistry3712181Runtime(options: Record<string, any> = {})
         location_id: access.locationID, facility_id: access.facilityID,
         destination_id: destinationID == null ? null : Number(destinationID),
         destination_flag_id: destinationFlagID == null ? null : Number(destinationFlagID),
-        multiplier: plan.multiplier, run_seconds: plan.duration / plan.multiplier,
+        multiplier: plan.multiplier, run_seconds: chemistryHardpoint?.runSeconds ?? plan.duration / plan.multiplier,
         start_time: timeStamp(startMs), end_time: timeStamp(endMs),
         state: RUNNING, frozen_plan: plan, completed_time: null, discontinued_time: null,
         runs_produced: null, minted_item_ids: null, refunded_item_ids: null,
         ...(relocationDelayMs ? { relocationDelayMs } : {}),
         ...(extraLaneModuleID ? { extraLaneModuleID } : {}),
         ...(optionalProduction ? { optionalProduction } : {}),
+        ...(chemistryHardpoint ? { chemistryHardpoint } : {}),
       };
       const debits = consumptions.map(entry => {
         const item = resolveItem(entry.itemID, currentAccess).item;
@@ -496,7 +540,7 @@ function createDigitalChemistry3712181Runtime(options: Record<string, any> = {})
     }
     return {
       listRecipes,
-      preview,
+      preview, previewFitted,
       previewWithOptionalInputs: preview,
       startWithOptionalInputs: (recipeID, inputs, multiplier, optionalInputItemID) => start(recipeID, inputs, multiplier, null, null, optionalInputItemID),
       getFacilityJob: () => { const job = currentJob(); return !job || job.state === STOPPED ? null : clientJob(job); },
@@ -512,12 +556,38 @@ function createDigitalChemistry3712181Runtime(options: Record<string, any> = {})
     }
     return null;
   }
-  return { forFacility, getActiveJob };
+  // Scans observe committed work without advancing jobs or publishing completion.
+  function getExecutingWork(facilityID: number, laneID: number, at: number) {
+    const saved = read(jobKey(facilityID, laneID));
+    if (!saved || (saved.state !== RUNNING && saved.state !== DISCONTINUING)) return null;
+    const { paused, job } = jobClock(saved, at);
+    const startMs = wallTime(job.start_time);
+    return !paused && startMs <= at && at < wallTime(job.end_time) ? { saved, startMs } : null;
+  }
+  function getActiveFittedWorkStart(facilityID: number, at = now()) {
+    return getExecutingWork(facilityID, 1, at)?.startMs ?? null;
+  }
+  function getExecutingWorkLanes(facilityID: number, fitted: boolean, at: number) {
+    const lanes: Array<{ extraLaneModuleID?: number }> = [];
+    const laneLimit = fitted ? 1 : MAX_JOB_LANES;
+    for (let laneID = 1; laneID <= laneLimit; laneID += 1) {
+      const executing = getExecutingWork(facilityID, laneID, at);
+      if (Number(executing?.saved.facility_id) === facilityID) {
+        lanes.push({ extraLaneModuleID: executing.saved.extraLaneModuleID });
+      }
+    }
+    return lanes;
+  }
+  return { forFacility, getActiveJob, getActiveFittedWorkStart, getExecutingWorkLanes };
 }
 
 let singleton;
 function getDigitalChemistry3712181Runtime() {
   return singleton ??= createDigitalChemistry3712181Runtime();
+}
+
+function getActiveFittedChemistryWorkStart(facilityID: number, at: number) {
+  return getDigitalChemistry3712181Runtime().getActiveFittedWorkStart(facilityID, at);
 }
 
 function listSmartAssemblyFittedChemistryStorage(session, assemblyID: number, moduleID: number, storageID: number) {
@@ -532,5 +602,14 @@ function getActiveDigitalChemistryJobForFacility(item, extraLaneModuleID?: numbe
       !chemistry3712181Catalog.facilities[Number(item.typeID)]) return null;
   return getDigitalChemistry3712181Runtime().getActiveJob(facilityID, extraLaneModuleID);
 }
+function getExecutingDigitalChemistryLanes(item, at: number) {
+  const config = require("../../config");
+  const facilityID = Number(item?.itemID);
+  if (config.clientCompatibilityProfile !== "frontier" || Number(config.clientBuild) !== 3712181 ||
+      !Number.isSafeInteger(facilityID) || facilityID <= 0 ||
+      !chemistry3712181Catalog.facilities[Number(item.typeID)]) return [];
+  return getDigitalChemistry3712181Runtime().getExecutingWorkLanes(facilityID, Number(item.categoryID) === 7, at);
+}
 module.exports = { createDigitalChemistry3712181Runtime, getDigitalChemistry3712181Runtime,
-  getActiveDigitalChemistryJobForFacility, listSmartAssemblyFittedChemistryStorage };
+  getActiveDigitalChemistryJobForFacility, getActiveFittedChemistryWorkStart, getExecutingDigitalChemistryLanes,
+  listSmartAssemblyFittedChemistryStorage };

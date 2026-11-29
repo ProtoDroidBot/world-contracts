@@ -329,10 +329,11 @@ function validateLegacyShipFittingLimits(
   hardpoints: any[],
   diagnostics: CreationLayoutDiagnostic[],
 ) {
-  const { isLegacyShipCreationType, REFLEX_CREATION_REPAIRER_TYPE_ID } = require("./reflexCreationCandidate");
+  const { isLegacyShipCreationType, REFLEX_CREATION_REPAIRER_TYPE_ID, CREATION_WEAPON_RECEIVER_TYPE_ID } =
+    require("./reflexCreationCandidate");
   if (!isLegacyShipCreationType(templateTypeID)) return;
 
-  const { isLegacyCreationBoxType } = require("./legacyCreationBoxes3712181");
+  const { isLegacyCreationBoxType, isLegacyCreationTurretType } = require("./legacyCreationBoxes3712181");
   const modules = [...modulesByID.values()];
 
   const { getRequiredSlotFamily, getShipSlotCounts, getShipHardpointCounts, typeHasEffectName } =
@@ -359,6 +360,10 @@ function validateLegacyShipFittingLimits(
   for (const hardpoint of hardpoints) {
     const provider = definitionsByID.get(toPositiveInteger(hardpoint?.interiorItemID));
     const attached = modulesByID.get(toPositiveInteger(hardpoint?.attachedItemID));
+    if (attached && isLegacyCreationTurretType(attached.typeID) &&
+        modulesByID.get(toPositiveInteger(hardpoint?.interiorItemID))?.typeID !== CREATION_WEAPON_RECEIVER_TYPE_ID) {
+      diagnostics.push(blocker("invalid_placement", attached.itemID, { reason: "LEGACY_TURRET_WEAPON_RECEIVER_REQUIRED" }));
+    }
     if (attached && provider?.placement?.hardpoints?.[hardpoint.hardpointIndex] === "weapon") {
       count(attached, "high", slots.high);
       if (typeHasEffectName(attached.typeID, "turretFitted")) count(attached, "turret", mounts.turret);
@@ -739,6 +744,18 @@ function validateCreationLayout(
   }
 
   validateRestrictions(modulesByID, definitionsByID, template, diagnostics);
+  const processorTypeID = require("./exotronicProcessor3712181").getExotronicProcessor3712181()?.typeID;
+  if (processorTypeID) {
+    const processors = [...modulesByID.values()].filter(module => module.typeID === processorTypeID);
+    if (processors.length > 1) {
+      diagnostics.push(blocker("invalid_post_commit_state", processors[1].itemID, {
+        reason: "CREATION_CPU_CORE_LIMIT",
+        type_id: processorTypeID,
+        count: processors.length,
+        maximum: 1,
+      }));
+    }
+  }
   if (structuredLayout) validateLegacyShipFittingLimits(templateTypeID, modulesByID, definitionsByID,
     Array.isArray(state.hardpoints) ? state.hardpoints : [], diagnostics);
   return diagnostics;

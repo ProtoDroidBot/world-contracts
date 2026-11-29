@@ -1852,7 +1852,7 @@ const CONFIG_ENTRY_DEFINITIONS: any[] = [
     defaultValue: false,
     envVar: "EVEJS_FRONTIER_LOCAL_SHIPYARD_ENABLED",
     envType: "boolean",
-    description: "On client build 3712181, enables new Berth shipyard placements and their local recipe catalogs. Paid runs and escrow remain recoverable when disabled.",
+    description: "On client build 3712181, enables the local Berth shipyard recipe catalogs. Paid runs and escrow remain recoverable when disabled.",
     validValues: "true or false.",
   },
   {

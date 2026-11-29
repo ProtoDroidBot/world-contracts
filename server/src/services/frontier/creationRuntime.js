@@ -5,13 +5,15 @@ const config = require("../../config");
 const { usesFrontier3693609WireProfile } = require("../../space/destiny/stream/frontier3693609WireProfile");
 const { NATIVE_CREATION_VELOCITY_PER_THRUST, usesNativeCreationPowerModel, usesStructuredCreationLayout, } = require("./creationCompatibility");
 const { getRemoteRepair3712181Data } = require("./remoteRepair3712181Static");
-const { isLegacyShipCreationFitting } = require("./reflexCreationCandidate");
+const { isLegacyShipCreationFitting, supportsLegacyShipCreationFitting, CREATION_WEAPON_RECEIVER_TYPE_ID } = require("./reflexCreationCandidate");
+const { isLegacyCreationTurretType } = require("./legacyCreationBoxes3712181");
+const { getExotronicProcessor3712181 } = require("./exotronicProcessor3712181");
 const log = require(path.join(__dirname, "../../utils/logger"));
 const { ITEM_FLAGS, SHIP_CATEGORY_ID, findItemById, grantItemsToCharacterLocation, isPackagedCreationShipyardHull, listContainerItems, moveItemToLocation, moveItemsToLocationsAndUpdateItem, removeInventoryItem, updateInventoryItem, updateShipItem, } = require(path.join(__dirname, "../inventory/itemStore"));
 const { buildInventoryDogmaPrimeEntry, syncInventoryItemForSession, } = require(path.join(__dirname, "../character/characterState"));
-const { getCreationModule, getCreationModuleForTemplate, getCreationTemplateForItem, } = require(path.join(__dirname, "./creationStaticData"));
+const { getCapsuleCreation3712181, getCreationModule, getCreationModuleForTemplate, getCreationTemplateForItem, } = require(path.join(__dirname, "./creationStaticData"));
 const { isInteriorCreationModule, validateCreationLayout, } = require(path.join(__dirname, "./creationLayoutValidation"));
-const { applyModifierGroups, appendDirectModifierEntries, buildEffectiveItemAttributeMap, buildShipResourceState, getAttributeIDByNames, getPassiveModifierEffectRecords, getModuleChargeGroupIDs, getTypeDogmaEffects, } = require(path.join(__dirname, "../fitting/liveFittingState"));
+const { applyModifierGroups, appendDirectModifierEntries, buildEffectiveItemAttributeMap, buildShipResourceState, getAttributeIDByNames, getEffectiveModuleResourceLoad, getPassiveModifierEffectRecords, getModuleChargeGroupIDs, getTypeDogmaEffects, } = require(path.join(__dirname, "../fitting/liveFittingState"));
 const { buildGodmaShipEffectEvent, buildModuleAttributeChangeEvent, sendOnMultiEvent, } = require(path.join(__dirname, "../_shared/godmaMultiEvent"));
 const { currentFileTime, } = require(path.join(__dirname, "../_shared/serviceHelpers"));
 const { ABILITY_RELOAD, ABILITY_UNLOAD, getModuleBehaviorName, getRegisteredBehaviorAbilities, getRegisteredTypeAbilities, resolveCreationAbilityHandler, } = require(path.join(__dirname, "./creationAbilityRuntime"));
@@ -22,6 +24,10 @@ const CREATION_FITTING_FLAG_ID = ITEM_FLAGS.CREATION_FITTING;
 const HIDDEN_CREATION_MODULE_FLAG_ID = CREATION_FITTING_FLAG_ID;
 const CREATION_ONLINE_EFFECT_ID = 16;
 const ATTRIBUTE_IS_ONLINE = getAttributeIDByNames("isOnline") || 2;
+const ATTRIBUTE_CPU_OUTPUT = getAttributeIDByNames("cpuOutput") || 48;
+const ATTRIBUTE_CPU_LOAD = getAttributeIDByNames("cpuLoad") || 49;
+const CPU_BUDGET_TOLERANCE = 1e-6;
+const CREATION_CPU_BUDGET_EXCEEDED = "CREATION_CPU_BUDGET_EXCEEDED";
 const CREATION_FRICTION_CONSTANT = 1.0e-6;
 const ATTRIBUTE_MAX_VELOCITY = getAttributeIDByNames("maxVelocity") || 37;
 const ATTRIBUTE_AGILITY = getAttributeIDByNames("agility") || 70;
@@ -222,6 +228,9 @@ function buildCreationIntrinsicShipAttributeModifierEntries(shipItem, moduleItem
             });
         }
     }
+    // Escape propulsion comes from the capsule hull, independent of its small fitting compartment.
+    if (getCapsuleCreation3712181(shipItem?.typeID))
+        return intrinsicEntries;
     const baseMaxVelocity = toFiniteNumber(attributes && attributes[ATTRIBUTE_MAX_VELOCITY], 0);
     const usesNativeThrustCap = usesNativeCreationPowerModel();
     if (usesNativeThrustCap && !Object.prototype.hasOwnProperty.call(attributes, ATTRIBUTE_THRUST)) {
@@ -356,7 +365,11 @@ function filterCreationModuleInventoryItems(item, inventoryItems = []) {
 }
 function customInfoWithCreationState(item, state) {
     const info = parseCustomInfo(item && item.customInfo);
-    info[CREATION_STATE_KEY] = normalizeCreationState(state);
+    const normalized = normalizeCreationState(state);
+    if (info[CREATION_STATE_KEY]?.poweredOff === true && normalized && !normalized.poweredOff) {
+        require("./digitalChemistry3712181EmSignature").recordCycleControllerHostPowerOn(info);
+    }
+    info[CREATION_STATE_KEY] = normalized;
     return JSON.stringify(info);
 }
 function vector(values, dimensions, fallbackLast = 0) {
@@ -585,10 +598,10 @@ function ensureCreationState(item, characterID) {
 function is3712181RemoteRepairer(typeID) {
     return toInt(typeID, 0) === getRemoteRepair3712181Data()?.typeID;
 }
-function isExteriorCreationModule(typeID) {
-    return Array.isArray(getCreationModule(typeID)?.placement?.compatible_hardpoints);
+function isExteriorCreationModule(typeID, templateTypeID) {
+    return Array.isArray(getCreationModuleForTemplate(typeID, templateTypeID)?.placement?.compatible_hardpoints);
 }
-function getAttachedExteriorParents(item, characterID, state) {
+function getAttachedExteriorParents(item, characterID, state, getItem = findItemById) {
     const parents = new Map();
     if (!usesNativeCreationPowerModel())
         return parents;
@@ -598,17 +611,17 @@ function getAttachedExteriorParents(item, characterID, state) {
     const providerSlots = new Map();
     const interiorIDs = new Set((state?.interiorPlacements || []).map(row => row.itemID));
     for (const point of state?.hardpoints || []) {
+        const slotKey = `${point.interiorItemID}:${point.hardpointIndex}`;
+        providerSlots.set(slotKey, (providerSlots.get(slotKey) || 0) + 1);
         const childID = toInt(point.attachedItemID, 0);
         if (childID <= 0)
             continue;
         const rows = candidates.get(childID) || [];
         rows.push(point);
         candidates.set(childID, rows);
-        const slotKey = `${point.interiorItemID}:${point.hardpointIndex}`;
-        providerSlots.set(slotKey, (providerSlots.get(slotKey) || 0) + 1);
     }
     const ownedFitted = (id, declaration) => {
-        const row = declaration && findItemById(id);
+        const row = declaration && getItem(id);
         return row && toInt(row.ownerID, 0) === ownerID && toInt(row.locationID, 0) === shipID &&
             toInt(row.flagID, 0) === CREATION_FITTING_FLAG_ID &&
             toInt(row.typeID, 0) === toInt(declaration.typeID, 0) ? row : null;
@@ -626,7 +639,7 @@ function getAttachedExteriorParents(item, characterID, state) {
         const parent = ownedFitted(parentID, modules.get(parentID));
         if (!child || !parent)
             continue;
-        const childPlacement = getCreationModule(child.typeID)?.placement;
+        const childPlacement = getCreationModuleForTemplate(child.typeID, state.templateTypeID)?.placement;
         const parentDefinition = getCreationModule(parent.typeID);
         const parentPlacement = parentDefinition?.placement;
         const slot = Number.isSafeInteger(point.hardpointIndex) && point.hardpointIndex >= 0
@@ -638,6 +651,18 @@ function getAttachedExteriorParents(item, characterID, state) {
         parents.set(childID, parent);
     }
     return parents;
+}
+function resolveMountedLegacyCreationTurret(item, characterID, state, moduleItemID) {
+    if (!supportsLegacyShipCreationFitting() || !isLegacyShipCreationFitting(item) ||
+        item.ownerID !== characterID || state?.templateTypeID !== item.typeID)
+        return null;
+    const turret = findItemById(moduleItemID);
+    if (!turret || turret.singleton !== 1 || !isLegacyCreationTurretType(turret.typeID))
+        return null;
+    const receiver = getAttachedExteriorParents(item, characterID, state).get(moduleItemID);
+    return receiver?.typeID === CREATION_WEAPON_RECEIVER_TYPE_ID && receiver.singleton === 1
+        ? { turret, receiver }
+        : null;
 }
 function restoreAttachedExteriorOnlineState(item, characterID, state) {
     const previous = [];
@@ -694,6 +719,11 @@ function validatePart(template, partID) {
     return Boolean(template && template.parts && template.parts[String(partID)]);
 }
 function validateCreationModuleRemoval(item, change) {
+    if (require("./digitalChemistry3712181Hardpoints").hasChemistryHardpointAttachment(item)) {
+        return buildDiagnostic("invalid_post_commit_state", change, {
+            reason: "CHEMISTRY_HARDPOINT_OCCUPIED",
+        });
+    }
     const chemistryJob = require("./digitalChemistry3712181Runtime").getActiveDigitalChemistryJobForFacility(item);
     if (chemistryJob) {
         return buildDiagnostic("invalid_post_commit_state", change, {
@@ -1197,8 +1227,8 @@ function syncInventoryChangesForSession(session, changes) {
         const hasOnlineEffect = getTypeDogmaEffects(toInt(change.item.typeID, 0))
             .has(CREATION_ONLINE_EFFECT_ID);
         let onlineOnInstall = installedCreationModule && hasOnlineEffect && isCreationModuleOnline(change.item);
-        if (onlineOnInstall && usesNativeCreationPowerModel() && isExteriorCreationModule(change.item.typeID)) {
-            const hull = findItemById(change.item.locationID);
+        const hull = onlineOnInstall && usesNativeCreationPowerModel() ? findItemById(change.item.locationID) : null;
+        if (hull && isExteriorCreationModule(change.item.typeID, hull.typeID)) {
             const state = readCreationState(hull);
             const receiver = getAttachedExteriorParents(hull, change.item.ownerID, state).get(change.item.itemID);
             onlineOnInstall = state?.poweredOff === false && isCreationModuleOnline(receiver) &&
@@ -1260,7 +1290,54 @@ function remapCreationStateItemIDs(state, itemIDMap, options = {}) {
         })),
     }, options);
 }
+function creationModuleOnlineOnInstall(source, state, itemID) {
+    return ((usesNativeCreationPowerModel() && isExteriorCreationModule(source.typeID, state.templateTypeID) &&
+        state.hardpoints.some(point => point.attachedItemID === itemID)) ||
+        (toInt(source.flagID, 0) === CREATION_FITTING_FLAG_ID && isCreationModuleOnline(source)));
+}
+function projectCreationModuleItems(item, state, sources) {
+    const shipID = toInt(item && item.itemID, 0);
+    const projected = new Map();
+    for (const [itemID, source] of sources) {
+        const alreadyFitted = Number(source.locationID) === shipID &&
+            Number(source.flagID) === CREATION_FITTING_FLAG_ID &&
+            Number(source.singleton) === 1 && toInt(source.stacksize, 1) === 1;
+        projected.set(itemID, {
+            ...source,
+            itemID,
+            locationID: shipID,
+            flagID: CREATION_FITTING_FLAG_ID,
+            moduleState: {
+                ...source.moduleState,
+                online: alreadyFitted
+                    ? isCreationModuleOnline(source)
+                    : creationModuleOnlineOnInstall(source, state, itemID),
+            },
+        });
+    }
+    return projected;
+}
 function commitCreationStateTransition(item, characterID, ensured, nextState, inventoryActions, session, event = {}) {
+    const beforeCpu = getCreationCpuState(ensured.data.item, characterID, ensured.data.state);
+    if (supportsCreationCpuBudget(ensured.data.item)) {
+        const sources = new Map();
+        for (const action of inventoryActions) {
+            if (action.fitToCreation !== true)
+                continue;
+            const source = findItemById(action.item.itemID) || action.item;
+            sources.set(toInt(action.stateItemID, toInt(source.itemID, 0)), source);
+        }
+        const cpuFailure = getCreationCpuBudgetFailure(beforeCpu, getCreationCpuState(ensured.data.item, characterID, nextState, { projectedSources: sources }));
+        if (cpuFailure) {
+            return {
+                success: false,
+                diagnostics: [buildDiagnostic("invalid_post_commit_state", null, {
+                        reason: cpuFailure.errorMsg,
+                        ...cpuFailure.data,
+                    })],
+            };
+        }
+    }
     // A move between receivers changes effective power even if the same item
     // stays fitted throughout the transaction.
     const inheritsExteriorPower = usesNativeCreationPowerModel();
@@ -1310,8 +1387,6 @@ function commitCreationStateTransition(item, characterID, ensured, nextState, in
         }
         if (action.fitToCreation === true) {
             const repairingLegacyFittedStack = toInt(currentSource.flagID, 0) === CREATION_FITTING_FLAG_ID;
-            const enabledByAttachment = inheritsExteriorPower && isExteriorCreationModule(currentSource.typeID) &&
-                nextState.hardpoints.some(point => point.attachedItemID === stateItemID);
             moveRequests.push({
                 itemID: currentSource.itemID,
                 destinationLocationID: action.locationID,
@@ -1330,7 +1405,7 @@ function commitCreationStateTransition(item, characterID, ensured, nextState, in
                             ...movedItem,
                             moduleState: {
                                 ...(movedItem.moduleState || {}),
-                                online: enabledByAttachment || (repairingLegacyFittedStack && isCreationModuleOnline(currentSource)),
+                                online: creationModuleOnlineOnInstall(currentSource, nextState, stateItemID),
                             },
                         };
                     },
@@ -1408,6 +1483,7 @@ function commitCreationStateTransition(item, characterID, ensured, nextState, in
         const serverTime = typeof session?._space?.simFileTime === "bigint"
             ? session._space.simFileTime : currentFileTime();
         const events = buildCreationEffectiveOnlineEvents(characterID, item.itemID, beforeOnline, snapshotCreationEffectiveOnline(commitResult.data.item, characterID, committedState), serverTime);
+        events.push(...buildCreationCpuAttributeEvents(characterID, item.itemID, beforeCpu, getCreationCpuState(commitResult.data.item, characterID, committedState), serverTime));
         if (events.length > 0)
             sendOnMultiEvent(session, events, serverTime);
     }
@@ -1558,7 +1634,8 @@ function commitCreationDraft(item, characterID, rawChanges, session) {
     if (staged.diagnostic) {
         return { success: false, diagnostics: [staged.diagnostic] };
     }
-    if (isLegacyShipCreationFitting(ensured.data.item)) {
+    const capsuleFitting = Boolean(getCapsuleCreation3712181(ensured.data.item.typeID));
+    if (capsuleFitting || isLegacyShipCreationFitting(ensured.data.item)) {
         const shipID = Number(item.itemID);
         const dockID = require("../structure/structureLocation").getDockedLocationID(session);
         const available = (locationID, flagID) => ((locationID === shipID && flagID === ITEM_FLAGS.CARGO_HOLD) ||
@@ -1572,7 +1649,7 @@ function commitCreationDraft(item, characterID, rawChanges, session) {
         if (inaccessible) {
             return { success: false, diagnostics: [buildDiagnostic("item_unavailable", {
                         itemID: inaccessible.item.itemID,
-                    }, { reason: "LEGACY_SHIP_FITTING_INVENTORY_NOT_ACCESSIBLE" })] };
+                    }, { reason: capsuleFitting ? "CAPSULE_FITTING_INVENTORY_NOT_ACCESSIBLE" : "LEGACY_SHIP_FITTING_INVENTORY_NOT_ACCESSIBLE" })] };
         }
     }
     const layoutDiagnostics = validateCreationLayout(staged.state, ensured.data.template);
@@ -1589,6 +1666,14 @@ function setCreationPowerState(item, characterID, poweredOff, session = null) {
     const beforeOnline = usesNativeCreationPowerModel()
         ? snapshotCreationEffectiveOnline(ensured.data.item, characterID, ensured.data.state) : null;
     const state = { ...ensured.data.state, poweredOff: poweredOff === true };
+    const changedPower = ensured.data.state.poweredOff !== state.poweredOff;
+    const beforeCpu = changedPower ? getCreationCpuState(ensured.data.item, characterID, ensured.data.state) : null;
+    const afterCpu = changedPower ? getCreationCpuState(ensured.data.item, characterID, state) : null;
+    if (changedPower && !state.poweredOff) {
+        const cpuFailure = getCreationCpuBudgetFailure(null, afterCpu);
+        if (cpuFailure)
+            return cpuFailure;
+    }
     const updateResult = updateShipItem(item.itemID, (currentItem) => ({
         ...currentItem,
         customInfo: customInfoWithCreationState(currentItem, state),
@@ -1596,11 +1681,12 @@ function setCreationPowerState(item, characterID, poweredOff, session = null) {
     if (!updateResult.success) {
         return updateResult;
     }
-    if (ensured.data.state.poweredOff !== state.poweredOff) {
+    if (changedPower) {
         if (beforeOnline) {
             const serverTime = session && session._space && typeof session._space.simFileTime === "bigint"
                 ? session._space.simFileTime : currentFileTime();
             const events = buildCreationEffectiveOnlineEvents(characterID, item.itemID, beforeOnline, snapshotCreationEffectiveOnline(updateResult.data, characterID, state), serverTime);
+            events.push(...buildCreationCpuAttributeEvents(characterID, item.itemID, beforeCpu, afterCpu, serverTime));
             if (events.length > 0)
                 sendOnMultiEvent(session, events, serverTime);
         }
@@ -1708,22 +1794,30 @@ function stageFuelBlisterTransition(shipItem, creationState, characterID, module
         },
     };
 }
-function buildCreationEffectiveModuleItems(item, characterID, state) {
+function buildCreationEffectiveModuleItems(item, characterID, state, options = {}) {
     const shipID = toInt(item && item.itemID, 0);
     const ownerID = toInt(characterID, 0);
     const poweredOff = state.poweredOff === true;
-    const exteriorParents = getAttachedExteriorParents(item, characterID, state);
+    const getItem = (itemID) => {
+        const source = options.moduleItemsByID?.get(itemID) ?? findItemById(itemID);
+        return source && options.onlineOverrides?.has(itemID) ? {
+            ...source,
+            moduleState: { ...source.moduleState, online: options.onlineOverrides.get(itemID) },
+        } : source;
+    };
+    const exteriorParents = getAttachedExteriorParents(item, characterID, state, getItem);
     const inheritsExteriorPower = usesNativeCreationPowerModel();
     return state.modules
         .map((module) => {
-        const source = findItemById(module.itemID);
+        const source = getItem(module.itemID);
         if (!source ||
             toInt(source.ownerID, 0) !== ownerID ||
             toInt(source.locationID, 0) !== shipID ||
+            toInt(source.flagID, 0) !== CREATION_FITTING_FLAG_ID ||
             toInt(source.typeID, 0) !== module.typeID) {
             return null;
         }
-        const needsParent = inheritsExteriorPower && isExteriorCreationModule(source.typeID);
+        const needsParent = inheritsExteriorPower && isExteriorCreationModule(source.typeID, state.templateTypeID);
         return {
             ...source,
             moduleState: {
@@ -1736,6 +1830,62 @@ function buildCreationEffectiveModuleItems(item, characterID, state) {
         };
     })
         .filter(Boolean);
+}
+function supportsCreationCpuBudget(item) {
+    return Boolean(getExotronicProcessor3712181() &&
+        Number(item?.categoryID) === SHIP_CATEGORY_ID && !getCapsuleCreation3712181(item.typeID));
+}
+/** Calculates CPU from effective module power without seeding or repairing inventory. */
+function getCreationCpuState(item, characterID, state, options = {}) {
+    if (!state || !supportsCreationCpuBudget(item))
+        return null;
+    const moduleItemsByID = options.projectedSources
+        ? projectCreationModuleItems(item, state, options.projectedSources)
+        : options.moduleItemsByID;
+    const moduleItems = options.moduleItems || buildCreationEffectiveModuleItems(item, characterID, state, {
+        ...options,
+        moduleItemsByID,
+    });
+    const modifierEntries = options.moduleModifierEntries || buildCreationShipAttributeModifierEntries(moduleItems);
+    const shipResources = buildShipResourceState(characterID, item, {
+        fittedItems: [],
+        hiddenModifierItems: [],
+        additionalAttributeModifierEntries: modifierEntries.filter(entry => entry.modifiedAttributeID === ATTRIBUTE_CPU_OUTPUT),
+    });
+    const sources = moduleItems.filter(module => module.moduleState.online === true ||
+        !getTypeDogmaEffects(module.typeID).has(CREATION_ONLINE_EFFECT_ID));
+    // Creation flag 183 is separate from ordinary Dogma fitting. Expose only
+    // effective Creation modifier sources through the hidden-modifier path.
+    const hiddenModifierItems = sources.map(module => ({ ...module, flagID: ITEM_FLAGS.HIDDEN_MODIFIERS }));
+    let cpuLoad = 0;
+    for (const moduleItem of sources) {
+        if (moduleItem.moduleState.online !== true)
+            continue;
+        const resourceLoad = getEffectiveModuleResourceLoad(item, moduleItem, shipResources.skillMap, [], {
+            hiddenModifierItems,
+        });
+        cpuLoad += Math.max(0, resourceLoad.cpuLoad);
+    }
+    const cpuOutput = Math.max(0, shipResources.cpuOutput);
+    const round = (value) => Math.round(value * 1e6) / 1e6;
+    return { cpuOutput, cpuLoad: round(cpuLoad), cpuShortfall: round(Math.max(0, cpuLoad - cpuOutput)) };
+}
+function getCreationCpuBudgetFailure(before, after) {
+    return after && after.cpuShortfall > (before?.cpuShortfall ?? 0) + CPU_BUDGET_TOLERANCE
+        ? { success: false, errorMsg: CREATION_CPU_BUDGET_EXCEEDED, data: after }
+        : null;
+}
+function buildCreationCpuAttributeEvents(characterID, creationID, before, after, serverTime) {
+    if (!before || !after)
+        return [];
+    const events = [];
+    if (before.cpuOutput !== after.cpuOutput) {
+        events.push(buildModuleAttributeChangeEvent(characterID, creationID, ATTRIBUTE_CPU_OUTPUT, after.cpuOutput, before.cpuOutput, serverTime));
+    }
+    if (before.cpuLoad !== after.cpuLoad) {
+        events.push(buildModuleAttributeChangeEvent(characterID, creationID, ATTRIBUTE_CPU_LOAD, after.cpuLoad, before.cpuLoad, serverTime));
+    }
+    return events;
 }
 function snapshotCreationEffectiveOnline(item, characterID, state) {
     return new Map(buildCreationEffectiveModuleItems(item, characterID, state)
@@ -1765,6 +1915,10 @@ function getCreationDogmaContext(item, characterID) {
         data: {
             ...ensured.data,
             moduleItems,
+            cpuState: getCreationCpuState(ensured.data.item, characterID, ensured.data.state, {
+                moduleItems,
+                moduleModifierEntries,
+            }),
             shipAttributeModifierEntries: [
                 ...moduleModifierEntries,
                 ...buildCreationIntrinsicShipAttributeModifierEntries(ensured.data.item, moduleItems, { moduleModifierEntries }),
@@ -1835,13 +1989,29 @@ function setCreationModuleOnlineState(item, characterID, moduleItemID, online, s
         return { success: false, errorMsg: "CREATION_MODULE_ABILITY_NOT_FOUND" };
     }
     const previousOnline = isCreationModuleOnline(moduleItem);
-    if (usesNativeCreationPowerModel() && isExteriorCreationModule(moduleItem.typeID)) {
+    const nextOnline = online === true;
+    if (usesNativeCreationPowerModel() && isExteriorCreationModule(moduleItem.typeID, ensured.data.state.templateTypeID)) {
         // The native management UI toggles exterior power through the receiver.
         return { success: false, errorMsg: "CREATION_MODULE_ABILITY_NOT_FOUND" };
     }
+    if (previousOnline && !nextOnline &&
+        require("./digitalChemistry3712181Hardpoints").cycleControllerHasExecutingJob(moduleItem)) {
+        return { success: false, errorMsg: "CHEMISTRY_HARDPOINT_JOB_ACTIVE" };
+    }
     const beforeEffectiveOnline = usesNativeCreationPowerModel()
         ? snapshotCreationEffectiveOnline(ensured.data.item, characterID, ensured.data.state) : null;
-    const nextOnline = online === true;
+    let beforeCpu = null;
+    let afterCpu = null;
+    if (previousOnline !== nextOnline && supportsCreationCpuBudget(ensured.data.item)) {
+        const state = ensured.data.state;
+        beforeCpu = getCreationCpuState(ensured.data.item, characterID, state);
+        afterCpu = getCreationCpuState(ensured.data.item, characterID, state, {
+            onlineOverrides: new Map([[numericModuleItemID, nextOnline]]),
+        });
+        const cpuFailure = getCreationCpuBudgetFailure(beforeCpu, afterCpu);
+        if (cpuFailure)
+            return cpuFailure;
+    }
     const previousCapacitorCapacity = resolveCreationCapacitorCapacity(ensured.data.state, characterID, { onlineOverrides: new Map([[numericModuleItemID, previousOnline]]) });
     const nextCapacitorCapacity = resolveCreationCapacitorCapacity(ensured.data.state, characterID, { onlineOverrides: new Map([[numericModuleItemID, nextOnline]]) });
     const fuelTransition = previousOnline !== nextOnline
@@ -1864,6 +2034,8 @@ function setCreationModuleOnlineState(item, characterID, moduleItemID, online, s
         moduleState: {
             ...(currentItem.moduleState || {}),
             ...(fuelTransition.moduleStatePatch || {}),
+            ...(!previousOnline && nextOnline
+                ? require("./digitalChemistry3712181EmSignature").cycleControllerModulePowerOnPatch(currentItem) : {}),
             online: nextOnline,
         },
     }));
@@ -1886,6 +2058,7 @@ function setCreationModuleOnlineState(item, characterID, moduleItemID, online, s
                     isStart: nextOnline ? 1 : 0,
                     shouldStart: nextOnline ? 1 : 0,
                 })];
+        subEvents.push(...buildCreationCpuAttributeEvents(characterID, item.itemID, beforeCpu, afterCpu, serverTime));
         if (toInt(moduleItem.typeID, 0) === TYPE_FUEL_BLISTER) {
             subEvents.push(buildModuleAttributeChangeEvent(characterID, numericModuleItemID, ATTRIBUTE_RESERVE_FUEL_CHARGE, toFiniteNumber(fuelTransition.moduleStatePatch &&
                 fuelTransition.moduleStatePatch.reserveFuelCharge, toFiniteNumber(moduleItem.moduleState && moduleItem.moduleState.reserveFuelCharge, 0)), toFiniteNumber(moduleItem.moduleState && moduleItem.moduleState.reserveFuelCharge, 0), serverTime));
@@ -1922,6 +2095,7 @@ module.exports = {
     CREATION_STATE_KEY,
     CREATION_STATE_VERSION,
     HIDDEN_CREATION_MODULE_FLAG_ID,
+    buildCreationCpuAttributeEvents,
     buildCreationSeedPlan,
     buildCreationSeedGrants,
     buildSeededCreationState,
@@ -1932,7 +2106,11 @@ module.exports = {
     commitResolvedCreationState,
     ensureCreationState,
     filterCreationModuleInventoryItems,
+    getCreationCpuBudgetFailure,
+    getCreationCpuState,
     getCreationDogmaContext,
+    getAttachedExteriorParents,
+    resolveMountedLegacyCreationTurret,
     getCreationStateCapacities,
     getCreationModuleAbilities,
     isCreationModuleOnline,

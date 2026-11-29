@@ -134,9 +134,10 @@ function resolveSnapshotNode(snapshot, seed, options: Record<string, any> = {}) 
 }
 
 function buildKillmailNodePayload(resolution) {
+  const flag = toInt(resolution && resolution.flag, 0);
   return {
     typeID: toPositiveInt(resolution && resolution.typeID, null),
-    flag: toInt(resolution && resolution.flag, 0),
+    flag: flag === ITEM_FLAGS.CHEMISTRY_HARDPOINT ? ITEM_FLAGS.CARGO_HOLD : flag,
     singleton: toInt(resolution && resolution.singleton, 0),
     qtyDropped: Math.max(0, toInt(resolution && resolution.qtyDropped, 0)),
     qtyDestroyed: Math.max(0, toInt(resolution && resolution.qtyDestroyed, 0)),
@@ -154,6 +155,7 @@ function moveResolvedQuantity(itemID, destinationLocationID, quantity) {
     destinationLocationID,
     ROOT_LOOT_FLAG_ID,
     quantity,
+    { chemistryHardpointDeathDisposition: true },
   );
   if (!moveResult.success || !moveResult.data || !Array.isArray(moveResult.data.changes)) {
     return [];
@@ -164,6 +166,7 @@ function moveResolvedQuantity(itemID, destinationLocationID, quantity) {
 function removeResolvedItem(itemID) {
   const removeResult = removeInventoryItem(itemID, {
     removeContents: false,
+    chemistryHardpointDeathDisposition: true,
   });
   if (!removeResult.success || !removeResult.data || !Array.isArray(removeResult.data.changes)) {
     return [];
@@ -214,7 +217,7 @@ function applyResolvedNode(resolution, rootLootLocationID, parentDropped = false
     const childResult = applyResolvedNode(
       childResolution,
       rootLootLocationID,
-      itemDropped,
+      itemDropped && childResolution.flag !== ITEM_FLAGS.CHEMISTRY_HARDPOINT,
     );
     movedChanges.push(...childResult.movedChanges);
     destroyChanges.push(...childResult.destroyChanges);

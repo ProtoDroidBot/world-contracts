@@ -121,7 +121,7 @@ function createDestinyWarpUpdateBuilders(deps: Record<string, any> = {}) {
     return [
       {
         stamp,
-        payload: destiny.buildAddBalls2Payload(stamp, egoEntities, simFileTime),
+        payload: destiny.buildAddBalls2Payload(stamp, egoEntities, simFileTime, entity.session),
       },
       {
         stamp,
@@ -131,6 +131,9 @@ function createDestinyWarpUpdateBuilders(deps: Record<string, any> = {}) {
           entity.itemID,
           egoEntities,
           simFileTime,
+          [],
+          [],
+          entity.session,
         ),
       },
     ];

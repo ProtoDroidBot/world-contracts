@@ -4,10 +4,11 @@ const path = require("path");
 const BaseService = require(path.join(__dirname, "../baseService"));
 const log = require(path.join(__dirname, "../../utils/logger"));
 const { usesFrontierNativeDestinyWireProfile } = require("../../space/destiny/stream/frontier3693609WireProfile");
-const { throwWrappedObject, } = require(path.join(__dirname, "../../common/machoErrors"));
+const { throwWrappedObject, throwWrappedUserError, } = require(path.join(__dirname, "../../common/machoErrors"));
 const { buildCreationDiagnostic, buildCreationSnapshot, normalizePositiveInteger, resolveSessionCharacterID, } = require(path.join(__dirname, "./creationCompatibility"));
 const { buildDict, buildList, currentFileTime, unwrapMarshalValue, } = require(path.join(__dirname, "../_shared/serviceHelpers"));
-const { commitCreationDraft, ensureCreationState, setCreationPowerState, } = require(path.join(__dirname, "./creationRuntime"));
+const { commitCreationDraft, ensureCreationState, getCreationCpuState, setCreationPowerState, } = require(path.join(__dirname, "./creationRuntime"));
+const { buildModuleAttributeChangeEvent, sendOnMultiEvent } = require("../_shared/godmaMultiEvent");
 const { applyCreationPreset, deleteCreationPreset, listCreationPresets, previewCreationPreset, saveCreationPreset, updateCreationPresetMetadata, } = require(path.join(__dirname, "./creationPresetRuntime"));
 const { dispatchCreationAbility, normalizeAbilityId, } = require(path.join(__dirname, "./creationAbilityRuntime"));
 const { registerFallbackCreationAbilityHandlers, } = require(path.join(__dirname, "./creationAbilityHandlers"));
@@ -20,6 +21,8 @@ const { registerCreationActiveModuleAbilityHandlers, } = require(path.join(__dir
 const scanningRuntime = require(path.join(__dirname, "./scanningRuntime"));
 const assemblyFitting = require("./smartAssemblyFittingRuntime");
 const assemblyPresets = require("./smartAssemblyPresetRuntime");
+const { getCapsuleCreation3712181 } = require("./creationStaticData");
+const { formatCreationCpuBudgetError } = require("./exotronicProcessor3712181");
 // Behavior handlers must be registered before any get_creation snapshot is
 // built: module ability advertisement reads the handler registry.
 registerFallbackCreationAbilityHandlers();
@@ -72,6 +75,7 @@ function mapAbilityFailureToCreationError(errorMsg) {
         case "FACILITY_NOT_IN_CURRENT_SYSTEM":
             return "CreationError_AccessDenied";
         case "MODULE_ALREADY_ACTIVE":
+        case "CHEMISTRY_HARDPOINT_JOB_ACTIVE":
         case "MODULE_REACTIVATING":
         case "CREATION_MODULE_RELOADING":
         case "PRODUCTION_ALREADY_RUNNING":
@@ -108,6 +112,11 @@ function throwCreationError(reason = CREATION_ERROR_GENERIC) {
     const normalized = String(reason || CREATION_ERROR_GENERIC);
     throwWrappedObject(CREATION_ERROR_CLASS, [normalized], { msg: normalized });
 }
+function throwCreationCpuBudgetError(result) {
+    if (result?.errorMsg !== "CREATION_CPU_BUDGET_EXCEEDED")
+        return;
+    throwWrappedUserError("CustomNotify", { notify: formatCreationCpuBudgetError(result.data) });
+}
 /**
  * Marshalled kwargs arrive as a dict wrapper; ability handlers expect a
  * plain object keyed by the client's parameter names.
@@ -119,7 +128,7 @@ function normalizeAbilityKwargs(kwargs) {
     }
     return unwrapped;
 }
-const { findShipItemById, } = require(path.join(__dirname, "../inventory/itemStore"));
+const { findItemById, findShipItemById, } = require(path.join(__dirname, "../inventory/itemStore"));
 function resolveOwnedCreationItem(requestedItemID, session) {
     const itemID = normalizePositiveInteger(requestedItemID);
     const characterID = resolveSessionCharacterID(session);
@@ -197,6 +206,30 @@ function marshalPresetValue(value) {
             .map(([key, entry]) => [key, marshalPresetValue(entry)]));
     }
     return value;
+}
+function withChemistryHardpoint(rawHostID, moduleID, session, operation) {
+    const hostID = normalizePositiveInteger(rawHostID);
+    const itemID = normalizePositiveInteger(moduleID);
+    const assembly = hostID && assemblyFitting.isSmartAssemblyFittingTarget(hostID);
+    const host = assembly ? findItemById(hostID) : resolveActiveOwnedCreationItem(hostID, session)?.item;
+    if (!host || !itemID || (assembly && host.ownerID !== resolveSessionCharacterID(session))) {
+        return marshalPresetValue({ success: false, data: null, error: "HARDPOINT_UNAVAILABLE" });
+    }
+    const finish = data => marshalPresetValue({ success: true, data, error: null });
+    const reject = error => {
+        if (!error?.code)
+            log.warn(`[creation] chemistry hardpoint failed: ${error?.message}`);
+        return marshalPresetValue({ success: false, data: null, error: error?.code || "HARDPOINT_WRITE_FAILED" });
+    };
+    try {
+        const data = assembly
+            ? assemblyFitting.runWithSmartAssemblyFittingState(hostID, () => operation(host, itemID))
+            : operation(host, itemID);
+        return data instanceof Promise ? data.then(finish, reject) : finish(data);
+    }
+    catch (error) {
+        return reject(error);
+    }
 }
 const MARSHAL_VALUE_TYPES = new Set([
     "dict", "wstring", "frontier-string", "long", "real", "tuple", "list",
@@ -309,6 +342,14 @@ class CreationService extends BaseService {
     Handle_preview_legacy_ship_conversion(args, session) {
         return this.previewLegacyShipConversion(args, session);
     }
+    Handle_enable_legacy_turret_rendering(args, session) {
+        const [version] = unpackArgs(args);
+        const { supportsLegacyShipCreationFitting } = require("./reflexCreationCandidate");
+        if (normalizePositiveInteger(version) !== 1 || !resolveSessionCharacterID(session) ||
+            !supportsLegacyShipCreationFitting())
+            return false;
+        return require("../../space/runtime").enableLegacyCreationTurretRendering(session);
+    }
     previewLegacyShipConversion(args, session, reflexOnly = false) {
         const { supportsLegacyShipCreationFitting } = require("./reflexCreationCandidate");
         if (!supportsLegacyShipCreationFitting()) {
@@ -322,7 +363,7 @@ class CreationService extends BaseService {
         if (!preview.success) {
             return marshalPresetValue(preview);
         }
-        const { shipItemID, typeID, fittedItems, layout, blockers } = preview.data;
+        const { shipItemID, typeID, fittedItems, layout, blockers, cpuState } = preview.data;
         return marshalPresetValue({
             success: true,
             data: {
@@ -331,6 +372,7 @@ class CreationService extends BaseService {
                 fittedItems,
                 blockers,
                 layout,
+                cpuState,
             },
         });
     }
@@ -375,6 +417,19 @@ class CreationService extends BaseService {
             catch (error) {
                 log.warn(`[creation] Legacy ship inventory refresh failed ship=${item.itemID}: ${error.message}`);
             }
+            try {
+                const cpu = getCreationCpuState(item, owned.characterID, state);
+                if (cpu) {
+                    const when = getSessionFileTime(session);
+                    sendOnMultiEvent(session, [
+                        buildModuleAttributeChangeEvent(owned.characterID, item.itemID, 48, cpu.cpuOutput, cpu.cpuOutput, when),
+                        buildModuleAttributeChangeEvent(owned.characterID, item.itemID, 49, cpu.cpuLoad, cpu.cpuLoad, when),
+                    ], when);
+                }
+            }
+            catch (error) {
+                log.warn(`[creation] Legacy ship CPU refresh failed ship=${item.itemID}: ${error.message}`);
+            }
         }
         return buildDict([
             ["success", true],
@@ -404,12 +459,13 @@ class CreationService extends BaseService {
                     params: { reason: "CREATION_NOT_FOUND" },
                 }]);
         }
-        if (require("./reflexCreationCandidate").isLegacyShipCreationFitting(owned.item) &&
+        const capsuleFitting = Boolean(getCapsuleCreation3712181(owned.item.typeID));
+        if ((capsuleFitting || require("./reflexCreationCandidate").isLegacyShipCreationFitting(owned.item)) &&
             !resolveActiveOwnedCreationItem(requestedItemID, session)) {
             return diagnosticList([{
                     code: "item_unavailable",
                     severity: "blocker",
-                    params: { reason: "LEGACY_SHIP_ACTIVE_REQUIRED" },
+                    params: { reason: capsuleFitting ? "CAPSULE_ACTIVE_REQUIRED" : "LEGACY_SHIP_ACTIVE_REQUIRED" },
                 }]);
         }
         const result = commitCreationDraft(owned.item, owned.characterID, changes, session);
@@ -551,6 +607,16 @@ class CreationService extends BaseService {
             return throwChemistryError(error);
         }
     }
+    Handle_get_chemistry_hardpoint(args, session) {
+        const [hostID, moduleID] = unpackArgs(args);
+        return withChemistryHardpoint(hostID, moduleID, session, (host, itemID) => require("./digitalChemistry3712181Hardpoints").getChemistryHardpointSnapshot(session, host, itemID));
+    }
+    Handle_edit_chemistry_hardpoint(args, session) {
+        const [hostID, moduleID, slot_id, operation, expected_revision, source_item_id] = unpackArgs(args);
+        return withChemistryHardpoint(hostID, moduleID, session, (host, itemID) => require("./digitalChemistry3712181Hardpoints").editChemistryHardpoint(session, host, itemID, {
+            slot_id, operation, expected_revision, source_item_id,
+        }));
+    }
     async _setLocalAssemblyFittingPower(args, session, expectedTypeID) {
         const [assemblyID, online] = unpackArgs(args);
         let result;
@@ -623,6 +689,7 @@ class CreationService extends BaseService {
             throwCreationError(CREATION_ERROR_UNKNOWN);
         }
         const result = setCreationPowerState(owned.item, owned.characterID, poweredOff === true, session);
+        throwCreationCpuBudgetError(result);
         log.info(`[creation] set_power_state ship=${owned.item.itemID} ` +
             `poweredOff=${poweredOff === true} accepted=${result.success === true}`);
         if (result.success === true && session && session._space) {
@@ -693,6 +760,7 @@ class CreationService extends BaseService {
                 // module-specific UI error. Returning false is not sufficient: the
                 // modular Industry controller optimistically changes RUNNING state
                 // after the RPC unless a CreationError is raised.
+                throwCreationCpuBudgetError(result);
                 throwCreationError(mapAbilityFailureToCreationError(result.errorMsg));
             }
             if (!assembly)

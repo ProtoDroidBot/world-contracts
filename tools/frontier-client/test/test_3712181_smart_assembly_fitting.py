@@ -67,6 +67,8 @@ class Remote:
         self.preview_result = {"success": True, "data": {"previewToken": "bound-token"}}
         self.presets_hook = None
         self.presets = [{"presetID": "saved", "name": "Emergency fitting"}]
+        self.hardpoint = None
+        self.hardpoint_error = None
 
     def get_creation(self, assembly_id):
         self.calls.append(("get", assembly_id))
@@ -119,6 +121,18 @@ class Remote:
     def get_assembly_fitted_chemistry_storage_inventory(self, assembly_id, module_id, storage_id):
         self.calls.append(("storage", assembly_id, module_id, storage_id))
         return {"items": []}
+
+    def get_chemistry_hardpoint(self, assembly_id, module_id):
+        self.calls.append(("hardpoint", assembly_id, module_id))
+        return {"success": self.hardpoint is not None, "data": deepcopy(self.hardpoint)}
+
+    def edit_chemistry_hardpoint(self, assembly_id, module_id, slot, operation, revision, source_item_id):
+        self.calls.append(("edit hardpoint", assembly_id, module_id, slot, operation, revision, source_item_id))
+        if self.hardpoint_error:
+            return {"success": False, "error": self.hardpoint_error}
+        self.hardpoint["revision"] += 1
+        self.hardpoint["installed"] = None if operation == "remove" else {"name": "Cycle Controller I", "active": True}
+        return {"success": True, "data": deepcopy(self.hardpoint)}
 
 
 class SmartAssemblyFittingModelTests(unittest.TestCase):
@@ -404,6 +418,44 @@ class SmartAssemblyFittingWindowTests(unittest.TestCase):
         self.assertTrue(panel._content.display)
         self.window.Close()
         self.assertFalse(self.registrations)
+
+    def test_selected_printer_controller_uses_assembly_and_module_revision(self):
+        self.remote.snapshot = snapshot(fitted=True)
+        self.remote.hardpoint = {
+            "host_id": ASSEMBLY_ID, "module_item_id": FITTED_ID, "slot_id": "controller", "revision": 0,
+            "installed": None, "can_install": True, "can_edit": True, "blocker": None,
+            "eligible_items": [{"item_id": CARGO_ID + 10, "quantity": 2}],
+        }
+        panel = self.open()
+        self.assertFalse(panel._controller_panel.display)
+        panel._choose_item(FITTED_ID)
+        self.assertTrue(panel._controller_panel.display)
+        self.assertTrue(panel._controller_mount.enabled)
+        self.assertFalse(panel._controller_remove.enabled)
+        panel._controller_mount.func()
+        self.assertIn(("edit hardpoint", ASSEMBLY_ID, FITTED_ID, "controller", "install", 0, CARGO_ID + 10), self.remote.calls)
+        self.assertEqual(panel._controller_mount.label, "Replace")
+        self.assertIn("Raises host EM", panel._controller_status.text)
+
+        self.remote.hardpoint_error = "CHEMISTRY_HARDPOINT_REVISION_CHANGED"
+        panel._controller_mount.func()
+        self.assertIn(("edit hardpoint", ASSEMBLY_ID, FITTED_ID, "controller", "replace", 1, CARGO_ID + 10), self.remote.calls)
+        self.assertIn("controller changed", panel._model.status)
+        self.remote.hardpoint_error = None
+        panel._controller_remove.func()
+        self.assertIn(("edit hardpoint", ASSEMBLY_ID, FITTED_ID, "controller", "remove", 1, None), self.remote.calls)
+        self.assertFalse(panel._controller_remove.enabled)
+        panel._choose_item(CARGO_ID)
+        self.assertFalse(panel._controller_panel.display)
+
+    def test_failed_controller_snapshot_leaves_the_recipe_action_available(self):
+        panel = self.open()
+        with patch.object(self.remote, "get_chemistry_hardpoint", side_effect=AttributeError):
+            panel._choose_item(FITTED_ID)
+        self.assertFalse(panel._controller_panel.display)
+        self.assertTrue(panel._recipe_button.enabled)
+        panel._recipe_button.func()
+        self.assertEqual(len(self.recipes), 1)
 
     def test_stock_headers_use_the_selected_assembly_id_and_type(self):
         for type_id in (87120, 87566, 88063, 88064, 88067, 90184, 77917, 88082, 88083, 91871, 88092):

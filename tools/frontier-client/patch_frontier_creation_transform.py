@@ -38,6 +38,12 @@ MODULES = {
     ),
 }
 PREVIOUS_WRAPPER_SHA256 = {
+    "heavy_creation_modules_3712181_adapter.py": {
+        "9b3de9a47191965d9bebdbf1949e91829d295db21044934f36f4d08decb2a634",
+        "d9470aa51ab5e989db1318fb2a80ad4f6c050302fb37a8eb2cd02d1a8b79b0da",
+        "7d2ab65d433f6748036688d4c2b8b7c18557a0178010ca00fd91a7127b7fed9d",
+        "7b8c789608e1884422a98b7a219e4ca2a33ab14a282c73648c4117c9ca39a4a6",
+    },
     "creation_transform_adapter.py": {
         "21f0847e98fec8942dc02726a570fcb501bfbb3288bd80874d232b9cbf17d496",
         "d150d80d35ea1f083c42f91100cf19b1b8a9f1163620f0e8f67477f5e2c8e74a",
@@ -49,11 +55,15 @@ PREVIOUS_WRAPPER_SHA256 = {
         "c12b64acca01686d1b85f5b8bc9e00addee14db3239938f84d03f8fb503609da",
     },
     "creation_preset_view_3712181_adapter.py": {
+        "3cdefa351d87e036d05ecf447659942d419b849990d4f459a8c8603281495985",
+        "92388c4fc30172f260cc8f34b40ce3de52d02cbdc187c5aa2ad5d3cf7e2b94b5",
         "53d3e8015145fed5d5150fe0c0e3d5a3d0c2a2f73ed0b0633ab7d4391524522b",
         "00922dc9bb950e2b5a5cc7ddf6ef04ce8248686451db82b67dd4fbb31df39424",
         "6eb99984924e10d35139bab59970793d574772bc378fa64eb342e865557ad9bd",
+        "96ebcb0a93e1b8e1b595b5c7a1e36515ee91a1c8e7e10978bb02b7dbe334016d",
     },
     "smart_assembly_fitting_3712181_adapter.py": {
+        "9e2c85cf51f266e3ba73584c68083ef363784b5b7536b4fb84f1dfee9f755204",
         "101c8816c44c3cabeabfe8a0625155f71fec281a19315e73bad138a6f09a9774",
         "d22941274741bbcfdb73cb0bbaaeee01c4ca9a461c61f88341670a6033bd263b",
         "b4135962f424234213b66e9ef1cc573a4c87b203459366eab43675916c3f857c",
@@ -75,7 +85,8 @@ class CreationTransformPatchError(RuntimeError):
     pass
 
 
-def patched_member(member, adapter_path, installer, source_sentinel, adapter_sentinel, *, support_sources=()):
+def patched_member(member, adapter_path, installer, source_sentinel, adapter_sentinel,
+                   *, support_sources=(), adapter_data=None):
     original = marshal.loads(member[16:])
     adapter = compile(
         "\n".join(path.read_text(encoding="utf-8") for path in (*support_sources, adapter_path)),
@@ -83,11 +94,15 @@ def patched_member(member, adapter_path, installer, source_sentinel, adapter_sen
         "exec",
         dont_inherit=True,
     )
+    data_sentinel = b"EVEJS_CREATION_TRANSFORM_ADAPTER_DATA_V1"
+    arguments = "globals()"
+    if adapter_data is not None:
+        arguments += f", _evejs_creation_transform_marshal.loads({data_sentinel!r})"
     wrapper = compile(
         "import marshal as _evejs_creation_transform_marshal\n"
         f"exec(_evejs_creation_transform_marshal.loads({source_sentinel!r}[16:]))\n"
         f"exec(_evejs_creation_transform_marshal.loads({adapter_sentinel!r}))\n"
-        f"{installer}(globals())\n",
+        f"{installer}({arguments})\n",
         original.co_filename,
         "exec",
         dont_inherit=True,
@@ -95,13 +110,14 @@ def patched_member(member, adapter_path, installer, source_sentinel, adapter_sen
     constants = tuple(
         member if value == source_sentinel
         else marshal.dumps(adapter) if value == adapter_sentinel
+        else marshal.dumps(adapter_data) if adapter_data is not None and value == data_sentinel
         else value
         for value in wrapper.co_consts
     )
     return member[:16] + marshal.dumps(wrapper.replace(co_consts=constants))
 
 
-def inspect_member(member, module_config, *, support_sources=()):
+def inspect_member(member, module_config, *, support_sources=(), adapter_data=None):
     expected, adapter_path, installer, source_sentinel, adapter_sentinel = module_config
     if len(member) < 16 or member[:4] != importlib.util.MAGIC_NUMBER:
         raise CreationTransformPatchError("Unexpected Python bytecode header")
@@ -121,7 +137,7 @@ def inspect_member(member, module_config, *, support_sources=()):
             if patched_member(
                 originals[0], adapter_path, installer,
                 source_sentinel, adapter_sentinel,
-                support_sources=support_sources,
+                support_sources=support_sources, adapter_data=adapter_data,
             ) == member:
                 return "patched", originals[0]
             if digest in PREVIOUS_WRAPPER_SHA256.get(adapter_path.name, ()):

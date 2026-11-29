@@ -139,7 +139,7 @@ function createMovementSceneRefresh(deps = {}) {
                     stamp,
                     payload: destiny.buildSetStatePayload(stamp, runtime.system, egoEntity.itemID, stateRefreshVisibleEntities, simFileTime, typeof buildDbuffStateEntriesForSession === "function"
                         ? buildDbuffStateEntriesForSession(session, egoEntity, rawSimTimeMs)
-                        : []),
+                        : [], [], session),
                 },
             ], false, {
                 destinyAuthorityContract: DESTINY_CONTRACTS.STATE_RESET,
@@ -157,7 +157,7 @@ function createMovementSceneRefresh(deps = {}) {
                 runtime.sendDestinyUpdates(session, [
                     {
                         stamp: addStamp,
-                        payload: destiny.buildAddBalls2Payload(addStamp, deferredStaticEntities, simFileTime),
+                        payload: destiny.buildAddBalls2Payload(addStamp, deferredStaticEntities, simFileTime, session),
                     },
                 ], false, {
                     destinyAuthorityContract: DESTINY_CONTRACTS.BOOTSTRAP_ACQUIRE,

@@ -110,9 +110,10 @@ function resolveSnapshotNode(snapshot, seed, options = {}) {
     };
 }
 function buildKillmailNodePayload(resolution) {
+    const flag = toInt(resolution && resolution.flag, 0);
     return {
         typeID: toPositiveInt(resolution && resolution.typeID, null),
-        flag: toInt(resolution && resolution.flag, 0),
+        flag: flag === ITEM_FLAGS.CHEMISTRY_HARDPOINT ? ITEM_FLAGS.CARGO_HOLD : flag,
         singleton: toInt(resolution && resolution.singleton, 0),
         qtyDropped: Math.max(0, toInt(resolution && resolution.qtyDropped, 0)),
         qtyDestroyed: Math.max(0, toInt(resolution && resolution.qtyDestroyed, 0)),
@@ -124,7 +125,7 @@ function moveResolvedQuantity(itemID, destinationLocationID, quantity) {
     if (!(Number(quantity) > 0) || !(Number(destinationLocationID) > 0)) {
         return [];
     }
-    const moveResult = moveItemToLocation(itemID, destinationLocationID, ROOT_LOOT_FLAG_ID, quantity);
+    const moveResult = moveItemToLocation(itemID, destinationLocationID, ROOT_LOOT_FLAG_ID, quantity, { chemistryHardpointDeathDisposition: true });
     if (!moveResult.success || !moveResult.data || !Array.isArray(moveResult.data.changes)) {
         return [];
     }
@@ -133,6 +134,7 @@ function moveResolvedQuantity(itemID, destinationLocationID, quantity) {
 function removeResolvedItem(itemID) {
     const removeResult = removeInventoryItem(itemID, {
         removeContents: false,
+        chemistryHardpointDeathDisposition: true,
     });
     if (!removeResult.success || !removeResult.data || !Array.isArray(removeResult.data.changes)) {
         return [];
@@ -169,7 +171,7 @@ function applyResolvedNode(resolution, rootLootLocationID, parentDropped = false
         movedChanges.push(...moveResolvedQuantity(currentItem.itemID, rootLootLocationID, 1));
     }
     for (const childResolution of Array.isArray(resolution && resolution.children) ? resolution.children : []) {
-        const childResult = applyResolvedNode(childResolution, rootLootLocationID, itemDropped);
+        const childResult = applyResolvedNode(childResolution, rootLootLocationID, itemDropped && childResolution.flag !== ITEM_FLAGS.CHEMISTRY_HARDPOINT);
         movedChanges.push(...childResult.movedChanges);
         destroyChanges.push(...childResult.destroyChanges);
     }

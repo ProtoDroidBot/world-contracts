@@ -8,6 +8,8 @@ const {
   commitResolvedCreationState,
   CREATION_FITTING_FLAG_ID,
   ensureCreationState,
+  getCreationCpuBudgetFailure,
+  getCreationCpuState,
   getCreationStateCapacities,
   validateCreationModuleRemoval,
 } = require(path.join(__dirname, "./creationRuntime"));
@@ -18,10 +20,21 @@ const {
 } = require(path.join(__dirname, "./creationLayoutValidation"));
 const {
   getCreationHardpointType,
+  getCreationModule,
   getCreationModuleForTemplate,
   getCreationPart,
   getCreationTemplateForComposition,
 } = require(path.join(__dirname, "./creationStaticData"));
+const {
+  getRevisionOneTurretBoxModule,
+  isLegacyCreationTurretType,
+  LEGACY_CREATION_BOX_MESH_TYPE_ID,
+} = require("./legacyCreationBoxes3712181");
+const {
+  CREATION_WEAPON_RECEIVER_TYPE_ID,
+  isLegacyShipCreationType,
+  supportsLegacyShipCreationFitting,
+} = require("./reflexCreationCandidate");
 const {
   CREATION_PRESET_SCHEMA_VERSION,
   createCreationPreset,
@@ -238,7 +251,7 @@ function collectCompositionTypeIDs(composition) {
   ].filter((typeID) => typeID > 0))].sort((left, right) => left - right);
 }
 
-function buildSdeFingerprint(creationTypeID, composition) {
+function buildSdeFingerprint(creationTypeID, composition, getModule = getCreationModuleForTemplate) {
   const template = getCreationTemplateForComposition(creationTypeID);
   if (!template) {
     return "";
@@ -249,7 +262,7 @@ function buildSdeFingerprint(creationTypeID, composition) {
     .sort((left, right) => left - right);
   const hardpointTypes = new Set<string>();
   const modules = collectCompositionTypeIDs(composition).map((typeID) => {
-    const definition = getCreationModuleForTemplate(typeID, creationTypeID);
+    const definition = getModule(typeID, creationTypeID);
     const declared = definition && definition.placement &&
       Array.isArray(definition.placement.hardpoints)
       ? definition.placement.hardpoints
@@ -266,8 +279,69 @@ function buildSdeFingerprint(creationTypeID, composition) {
   });
 }
 
+function placePresetLegacyTurrets(composition, turrets) {
+  const weapon = getCreationHardpointType("weapon");
+  const locatorSet = weapon?.locator_set ?? weapon?.locatorSet;
+  const receiverIDs = new Set(composition.interiorModules
+    .filter(node => node?.typeID === CREATION_WEAPON_RECEIVER_TYPE_ID)
+    .map(node => node.nodeID));
+  const receiverPoints = composition.hardpoints
+    .filter(point => point?.providerIndex === 0 && receiverIDs.has(point.providerNodeID));
+  if (!locatorSet || new Set(receiverPoints.map(point => point.providerNodeID)).size !== receiverPoints.length) {
+    return null;
+  }
+  const available = receiverPoints
+    .filter(point => point.attachedExteriorTypeID === null && point.locatorSet === locatorSet)
+    .sort((left, right) => String(left.providerNodeID).localeCompare(String(right.providerNodeID), undefined, { numeric: true }));
+  if (available.length < turrets.length) return null;
+
+  const ordered = [...turrets].sort((left, right) =>
+    String(left.nodeID).localeCompare(String(right.nodeID), undefined, { numeric: true }));
+  const attachments = new Map(ordered.map((turret, index) => [available[index], turret.typeID]));
+  const removed = new Set(turrets);
+  return {
+    ...composition,
+    interiorModules: composition.interiorModules.filter(node => !removed.has(node)),
+    hardpoints: composition.hardpoints.map(point => attachments.has(point)
+      ? { ...point, attachedExteriorTypeID: attachments.get(point) }
+      : point),
+  };
+}
+
+function resolvePresetComposition(preset) {
+  const composition = preset?.composition;
+  if (!Array.isArray(composition?.interiorModules) || !Array.isArray(composition.hardpoints) ||
+      hashValue(composition) !== String(preset.compositionHash || "")) {
+    return { composition: null, reason: "PRESET_COMPOSITION_CORRUPT" };
+  }
+
+  const creationTypeID = toInt(preset.creationTypeID, 0);
+  const currentFingerprint = buildSdeFingerprint(creationTypeID, composition);
+  if (currentFingerprint && currentFingerprint === preset.sdeFingerprint) return { composition };
+
+  if (preset.sdeBuild === "3712181" && supportsLegacyShipCreationFitting() &&
+      isLegacyShipCreationType(creationTypeID)) {
+    const turrets = composition.interiorModules.filter(node => isLegacyCreationTurretType(node?.typeID));
+    if (turrets.length > 0) {
+      const capacitor = getCreationModule(LEGACY_CREATION_BOX_MESH_TYPE_ID);
+      const oldFingerprint = buildSdeFingerprint(creationTypeID, composition, (typeID, templateTypeID) =>
+        getCreationModule(typeID) || getRevisionOneTurretBoxModule(typeID, capacitor) ||
+        getCreationModuleForTemplate(typeID, templateTypeID));
+      if (oldFingerprint && oldFingerprint === preset.sdeFingerprint) {
+        // Preview and apply share this derived composition. The stored hash and preset stay intact.
+        const upgraded = placePresetLegacyTurrets(composition, turrets);
+        return upgraded
+          ? { composition: upgraded, upgraded: true }
+          : { composition: null, reason: "PRESET_LEGACY_TURRET_HARDPOINT_UNAVAILABLE" };
+      }
+    }
+  }
+  return { composition: null, reason: "PRESET_SDE_STALE", currentFingerprint };
+}
+
 function summarizeCreationPreset(preset) {
-  const composition = preset && preset.composition || {};
+  const compatible = resolvePresetComposition(preset);
+  const composition = compatible.composition ?? preset?.composition ?? {};
   const creationTypeID = toInt(preset && preset.creationTypeID, 0);
   const interiorModules = Array.isArray(composition.interiorModules)
     ? composition.interiorModules
@@ -290,10 +364,6 @@ function summarizeCreationPreset(preset) {
       : [];
     return total + cells.length;
   }, 0);
-  const currentSdeFingerprint = buildSdeFingerprint(
-    creationTypeID,
-    composition,
-  );
   return {
     interiorModuleCount: interiorModules.length,
     exteriorModuleCount,
@@ -301,8 +371,7 @@ function summarizeCreationPreset(preset) {
     cellCount,
     schemaCompatible: toInt(preset && preset.schemaVersion, 0) <=
       CREATION_PRESET_SCHEMA_VERSION,
-    sdeCompatible: Boolean(currentSdeFingerprint) &&
-      currentSdeFingerprint === String(preset && preset.sdeFingerprint || ""),
+    sdeCompatible: Boolean(compatible.composition),
   };
 }
 
@@ -618,23 +687,15 @@ function buildPresetPlan(item, characterID, preset) {
       actual_type_id: creationTypeID,
     })] };
   }
-  const composition = preset.composition;
-  if (
-    !composition ||
-    !Array.isArray(composition.interiorModules) ||
-    !Array.isArray(composition.hardpoints) ||
-    hashValue(composition) !== String(preset.compositionHash || "")
-  ) {
+  const resolved = resolvePresetComposition(preset);
+  const { composition } = resolved;
+  if (!composition) {
     return { success: false as const, diagnostics: [diagnostic("invalid_post_commit_state", {
-      reason: "PRESET_COMPOSITION_CORRUPT",
-    })] };
-  }
-  const currentSdeFingerprint = buildSdeFingerprint(creationTypeID, composition);
-  if (!currentSdeFingerprint || currentSdeFingerprint !== preset.sdeFingerprint) {
-    return { success: false as const, diagnostics: [diagnostic("invalid_post_commit_state", {
-      reason: "PRESET_SDE_STALE",
-      saved_fingerprint: preset.sdeFingerprint,
-      current_fingerprint: currentSdeFingerprint,
+      reason: resolved.reason,
+      ...(resolved.reason === "PRESET_SDE_STALE" ? {
+        saved_fingerprint: preset.sdeFingerprint,
+        current_fingerprint: resolved.currentFingerprint,
+      } : {}),
     })] };
   }
 
@@ -786,7 +847,10 @@ function buildPresetPlan(item, characterID, preset) {
     const fromFitted = reservedExteriors.get(slot) ?? takeCandidate(
       fittedItems,
       usedItemIDs,
-      (candidate) => toInt(candidate.typeID, 0) === typeID && currentAttachedByID.has(toInt(candidate.itemID, 0)),
+      (candidate) => toInt(candidate.typeID, 0) === typeID && (
+        currentAttachedByID.has(toInt(candidate.itemID, 0)) ||
+        (resolved.upgraded && isLegacyCreationTurretType(typeID) && currentPlacementsByID.has(toInt(candidate.itemID, 0)))
+      ),
     );
     const selected = fromFitted || takeCargoUnit(cargoItems, cargoRemainingByItemID, usedItemIDs, typeID, virtualSequence);
     if (!selected) {
@@ -819,6 +883,19 @@ function buildPresetPlan(item, characterID, preset) {
   };
   if (missingTypeIDs.length === 0) {
     diagnostics.push(...validateCreationLayout(desiredState, ensured.data.template));
+  }
+  const currentCpu = getCreationCpuState(ensured.data.item, characterID, currentState);
+  const nextCpu = missingTypeIDs.length === 0
+    ? getCreationCpuState(ensured.data.item, characterID, desiredState, {
+        projectedSources: new Map(selectedUnits.map((source) => [source.itemID, source])),
+      })
+    : currentCpu;
+  const cpuFailure = getCreationCpuBudgetFailure(currentCpu, nextCpu);
+  if (cpuFailure) {
+    diagnostics.push(diagnostic("invalid_post_commit_state", {
+      reason: cpuFailure.errorMsg,
+      ...cpuFailure.data,
+    }));
   }
 
   const removedItems = fittedItems.filter((candidate) =>
@@ -871,6 +948,7 @@ function buildPresetPlan(item, characterID, preset) {
     presetRevision: preset.revision,
     shipStateHash,
     desiredState,
+    ...(nextCpu ? { currentCpu, nextCpu } : {}),
     selectedItemIDs: [...usedItemIDs].sort((left, right) => left - right),
     moduleSources: desiredModules
       .map((module) => [module.itemID, module.sourceItemID])
@@ -910,6 +988,7 @@ function buildPresetPlan(item, characterID, preset) {
           before: currentCapacities.capacitorCapacity,
           after: nextCapacities.capacitorCapacity,
         },
+        ...(currentCpu && nextCpu ? { cpu: { before: currentCpu, after: nextCpu } } : {}),
       },
     },
   };

@@ -2108,10 +2108,11 @@ function Sync-DappConfiguration {
 
     Push-Location $DappRoot
     try {
-        & $node.Source $configureScript `
-            --world-dir $WorldContractsRoot `
-            --network localnet `
-            --force
+        $configureArguments = @('--world-dir', $WorldContractsRoot, '--network', 'localnet', '--force')
+        if ($env:EVEJS_SUI_RPC_URL) {
+            $configureArguments += @('--rpc-url', $env:EVEJS_SUI_RPC_URL)
+        }
+        & $node.Source $configureScript @configureArguments
         if ($LASTEXITCODE -ne 0) {
             throw "Smart Assembly dApp configuration sync failed with exit code $LASTEXITCODE."
         }

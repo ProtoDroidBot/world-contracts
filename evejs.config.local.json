@@ -1210,7 +1210,7 @@
 
   "smartAssemblyBaseDappUrl": "https://dev.dapps.evefrontier.com",
 
-  // On client build 3712181, enables new Berth shipyard placements and their local recipe catalogs. Paid runs and escrow remain recoverable when disabled.
+  // On client build 3712181, enables the local Berth shipyard recipe catalogs. Paid runs and escrow remain recoverable when disabled.
   // Valid values: true or false.
   // Default: false.
 

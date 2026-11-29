@@ -57,6 +57,11 @@ const config = require(path.join(__dirname, "../config"));
 const { isCustomStrafingDisabled } = require("../services/ship/strafeCompatibility");
 const { getShipFuelPropertyAttributeEntries } = require("../services/frontier/fuelPropertyCompatibility");
 const { usesFrontier3693609WireProfile } = require("./destiny/stream/frontier3693609WireProfile");
+const {
+  getLegacyShipCreationComposition,
+  refreshLegacyShipCreationComposition,
+  usesLegacyShipCreationComposition,
+} = require("./destiny/presentation/legacyShipCreationComposition");
 const { usesNativeCreationPowerModel } = require("../services/frontier/creationCompatibility");
 const log = require(path.join(__dirname, "../utils/logger"));
 const {
@@ -67,6 +72,7 @@ const {
   resolveDefaultStartupSystemIDs,
 } = require(path.join(__dirname, "./startupPreloadCompatibility"));
 const {
+  ITEM_FLAGS,
   updateShipItem,
   updateInventoryItem,
   consumeInventoryItemsAndUpdateItem,
@@ -1268,6 +1274,7 @@ const WARP_COMPLETION_DISTANCE_MIN_METERS = 1;
 const WARP_COMPLETION_DISTANCE_MAX_METERS = 1;
 const SESSIONLESS_WARP_INGRESS_DURATION_MS = 1500;
 const SHIP_SPACE_STATE_PERSIST_INTERVAL_MS = 2000;
+const ASSEMBLY_TEMPERATURE_SAMPLE_INTERVAL_MS = 250;
 // Keep the prepare-phase pilot seed only slightly above subwarp max. The
 // activation AddBalls2 refresh still resets the ego ball's raw maxVelocity back
 // to its subwarp ceiling, so the only activation nudge that matches the client
@@ -3866,6 +3873,8 @@ function getCreationDogmaShipAttributeModifierEntries(creationDogmaContext) {
 const CREATION_ATTRIBUTE_POWER_OUTPUT = 11;
 const CREATION_ATTRIBUTE_POWER_LOAD = 15;
 const CREATION_ATTRIBUTE_POWER = 30;
+const CREATION_ATTRIBUTE_CPU_OUTPUT = 48;
+const CREATION_ATTRIBUTE_CPU_LOAD = 49;
 const CREATION_ATTRIBUTE_RECHARGE_RATE = 55;
 const CREATION_ATTRIBUTE_CAPACITOR_CAPACITY = 482;
 const CREATION_ATTRIBUTE_SOLAR_CHARGE_RATE = 6355;
@@ -3894,6 +3903,10 @@ function calculateCreationPowerState(
   ) {
     return null;
   }
+  // The capsule has no fitted propulsion, fuel or capacitor components.
+  // Retain its stock resource state when a Creation snapshot is available.
+  if (lazyRequire("../services/frontier/creationStaticData")
+    .getCapsuleCreation3712181(creationDogmaContext.item?.typeID)) return null;
 
   let powerOutput = 0;
   let powerLoad = 0;
@@ -4003,6 +4016,15 @@ function applyCreationPowerStateToResourceState(
   creationDogmaContext,
 ) {
   const creationPowerState = calculateCreationPowerState(creationDogmaContext);
+  const cpuState = creationDogmaContext?.cpuState;
+  if (resourceState && cpuState) {
+    resourceState.cpuOutput = cpuState.cpuOutput;
+    resourceState.cpuLoad = cpuState.cpuLoad;
+    if (resourceState.attributes) {
+      resourceState.attributes[CREATION_ATTRIBUTE_CPU_OUTPUT] = cpuState.cpuOutput;
+      resourceState.attributes[CREATION_ATTRIBUTE_CPU_LOAD] = cpuState.cpuLoad;
+    }
+  }
   if (!resourceState || !creationPowerState) {
     return creationPowerState;
   }
@@ -4423,11 +4445,14 @@ function isEntityRuntimeModuleOnline(moduleItem) {
 function getEntityRuntimeModuleItem(entity, moduleID = 0, moduleFlagID = 0) {
   const normalizedModuleID = toInt(moduleID, 0);
   const normalizedModuleFlagID = toInt(moduleFlagID, 0);
+  // All modules on a Creation share a fitting flag. A stale active effect
+  // must never fall through to a different physical module at that flag.
+  const matchByFlag = normalizedModuleFlagID > 0 && normalizedModuleFlagID !== ITEM_FLAGS.CREATION_FITTING;
   for (const moduleItem of getEntityRuntimeModuleOwnerItems(entity)) {
     const candidateModuleID = toInt(moduleItem && moduleItem.itemID, 0);
     if (
       (normalizedModuleID > 0 && candidateModuleID === normalizedModuleID) ||
-      (normalizedModuleFlagID > 0 && toInt(moduleItem && moduleItem.flagID, 0) === normalizedModuleFlagID)
+      (matchByFlag && toInt(moduleItem && moduleItem.flagID, 0) === normalizedModuleFlagID)
     ) {
       return moduleItem;
     }
@@ -4534,17 +4559,9 @@ function getEntityRuntimeLoadedCharge(entity, moduleItem = null, moduleFlagID = 
   // Creation modules are hidden fittings (flag 183), while their charge is a
   // real inventory row beneath the module itself on flag 184. Looking up a
   // conventional ship/slot charge cannot find that row.
-  const creationRuntime = lazyRequire("../services/frontier/creationRuntime");
-  const creationChargeRuntime = lazyRequire(
-    "../services/frontier/creationChargeRuntime",
-  );
-  if (
-    resolvedModuleItem &&
-    toInt(resolvedModuleItem.flagID, 0) ===
-      toInt(creationRuntime && creationRuntime.CREATION_FITTING_FLAG_ID, 183) &&
-    creationChargeRuntime &&
-    typeof creationChargeRuntime.getCreationModuleChargeState === "function"
-  ) {
+  if (resolvedFlagID === ITEM_FLAGS.CREATION_FITTING) {
+    if (!resolvedModuleItem) return null;
+    const creationChargeRuntime = lazyRequire("../services/frontier/creationChargeRuntime");
     const loaded = creationChargeRuntime.getCreationModuleChargeState(
       characterID,
       toInt(resolvedModuleItem.itemID, 0),
@@ -4554,6 +4571,7 @@ function getEntityRuntimeLoadedCharge(entity, moduleItem = null, moduleFlagID = 
         ...loaded.data.item,
       };
     }
+    return null;
   }
   return getLoadedChargeByFlag(characterID, toInt(entity.itemID, 0), resolvedFlagID);
 }
@@ -6459,12 +6477,11 @@ function resolveShipSlimModules(entity) {
   return normalizeSlimShipModules(entity.modules);
 }
 
-function refreshShipConditionFields(entity) {
+function refreshShipConditionFields(entity, shipItem) {
   if (!entity || entity.kind !== "ship") {
     return entity;
   }
 
-  const shipItem = findShipItemById(entity.itemID) || null;
   const conditionState = shipItem
     ? getShipConditionState(shipItem)
     : normalizeShipConditionState(entity.conditionState);
@@ -6487,7 +6504,11 @@ function refreshShipPresentationFields(entity) {
 
   const characterData = getCharacterBackedShipPresentation(entity);
   const resolvedSkinMaterialSetID = getAppliedSkinMaterialSetID(entity.itemID);
-  refreshShipConditionFields(entity);
+  const shipItem = findShipItemById(entity.itemID);
+  refreshShipConditionFields(entity, shipItem);
+  refreshLegacyShipCreationComposition(
+    entity, shipItem, config.clientCompatibilityProfile, config.clientBuild,
+  );
   entity.skinMaterialSetID =
     resolvedSkinMaterialSetID !== null &&
     resolvedSkinMaterialSetID !== undefined
@@ -22311,6 +22332,26 @@ function persistInventoryBackedEntity(entity) {
   }
 
   entity.lastPersistAt = Date.now();
+  return true;
+}
+
+function persistSmartAssemblyTemperature(entity, result, wallNowMs) {
+  const previous = entity.assemblyTemperatureCheckpoint;
+  const epsilon = temperatureRuntime.TEMPERATURE_NOTIFICATION_EPSILON_K;
+  if (!result.heatChanged) {
+    if (previous && (
+      wallNowMs - previous.atMs < SHIP_SPACE_STATE_PERSIST_INTERVAL_MS ||
+      (previous.saved &&
+        Math.abs(result.temperature - previous.temperature) < epsilon &&
+        Math.abs(result.externalTemperature - previous.externalTemperature) < epsilon)
+    )) return;
+  }
+  entity.assemblyTemperatureCheckpoint = {
+    atMs: wallNowMs,
+    saved: persistInventoryBackedEntity(entity) === true,
+    temperature: result.temperature,
+    externalTemperature: result.externalTemperature,
+  };
 }
 
 function persistDynamicEntity(entity) {
@@ -30217,6 +30258,12 @@ class SolarSystemScene {
       notifyFittedGenericModuleRangeAttributesToSession(session, entity);
     }
 
+    if (shouldBroadcast && refreshLegacyShipCreationComposition(
+      entity, shipRecord, config.clientCompatibilityProfile, config.clientBuild,
+    )) {
+      this.broadcastSlimItemChanges([entity], null, { compositionOnly: true });
+    }
+
     return {
       success: true,
       data: {
@@ -33586,7 +33633,7 @@ class SolarSystemScene {
     return deliveredCount;
   }
 
-  sendSlimItemChangesToSession(session, entities) {
+  sendSlimItemChangesToSession(session, entities, { compositionOnly = false } = {}) {
     if (
       !session ||
       !isReadyForDestiny(session) ||
@@ -33613,17 +33660,21 @@ class SolarSystemScene {
     }
     const stamp = this.getNextDestinyStamp();
     const updates = visibleEntities
-      .flatMap((entity) => buildSlimItemPresentationUpdates({
-        stamp,
-        entityID: entity.itemID,
-        crData: (entity.kind === "ship" &&
-            Object.prototype.hasOwnProperty.call(entity, "selfDestructAtMs")) ||
-            (entity.kind === "deployable" &&
-            Object.prototype.hasOwnProperty.call(entity, "assembly_status"))
-          ? destiny.buildCrDataUpdate(entity)
-          : null,
-        slimItem: destiny.buildSlimItemObject(entity),
-      }));
+      .flatMap((entity) => {
+        const hasComposition = session._legacyCreationTurretRendering === true &&
+          getLegacyShipCreationComposition(entity) !== undefined;
+        if (compositionOnly && !hasComposition) return [];
+        const useCrData = hasComposition || (entity.kind === "ship" &&
+          Object.prototype.hasOwnProperty.call(entity, "selfDestructAtMs")) ||
+          (entity.kind === "deployable" &&
+            Object.prototype.hasOwnProperty.call(entity, "assembly_status"));
+        return buildSlimItemPresentationUpdates({
+          stamp,
+          entityID: entity.itemID,
+          crData: useCrData ? destiny.buildCrDataUpdate(entity, config.clientCompatibilityProfile, session) : null,
+          slimItem: destiny.buildSlimItemObject(entity),
+        });
+      });
     if (updates.length === 0) {
       return;
     }
@@ -34525,7 +34576,7 @@ class SolarSystemScene {
     };
   }
 
-  broadcastSlimItemChanges(entities, excludedSession = null) {
+  broadcastSlimItemChanges(entities, excludedSession = null, { compositionOnly = false } = {}) {
     if (!Array.isArray(entities) || entities.length === 0) {
       return;
     }
@@ -34533,11 +34584,12 @@ class SolarSystemScene {
     for (const session of this.sessions.values()) {
       if (
         sessionMatchesIdentity(session, excludedSession) ||
+        (compositionOnly && session._legacyCreationTurretRendering !== true) ||
         !isReadyForDestiny(session)
       ) {
         continue;
       }
-      this.sendSlimItemChangesToSession(session, entities);
+      this.sendSlimItemChangesToSession(session, entities, { compositionOnly });
     }
   }
 
@@ -40344,6 +40396,7 @@ class SolarSystemScene {
             stamp: addBallsStamp,
             entities: bootstrapEntities,
             simFileTime: bootstrapFileTime,
+            session,
           })],
           waitForBubble: true,
           options: buildBootstrapAcquireSendOptions({
@@ -40445,6 +40498,7 @@ class SolarSystemScene {
         rawCurrentSimTimeMs,
       ),
       effectStateEntries: setStateEffectStateEntries,
+      session,
     });
 
     const rawPrimeUpdates = buildShipPrimeUpdatesForEntities(
@@ -40911,6 +40965,7 @@ class SolarSystemScene {
           stamp: addBallsStamp,
           entities: bootstrapEntities,
           simFileTime: bootstrapFileTime,
+          session,
         })],
         waitForBubble: true,
         options: buildBootstrapAcquireSendOptions({ translateStamps: false }),
@@ -45211,11 +45266,25 @@ class SolarSystemScene {
     }
 
     try {
+      const thermalWallNowMs = Date.now();
       tickProfiler.section("temperature", () => temperatureRuntime.tickScene(
         this,
         now,
         {
           findLineOccluder: findWeaponLineOccluder,
+          resolveAssemblyInputs: (entity, simNowMs) => {
+            if (entity.kind !== "deployable" || entity.assembly_status === undefined) return null;
+            const sinceLastSample = thermalWallNowMs - (entity.lastAssemblyTemperatureSampleAtMs ?? -Infinity);
+            if (sinceLastSample >= 0 && sinceLastSample < ASSEMBLY_TEMPERATURE_SAMPLE_INTERVAL_MS) return null;
+            entity.lastAssemblyTemperatureSampleAtMs = thermalWallNowMs;
+            const { resolveSmartAssemblySignatureInputs } = lazyRequire("../services/frontier/smartAssemblySignatureRuntime");
+            const inputs = resolveSmartAssemblySignatureInputs(entity, thermalWallNowMs, simNowMs);
+            return inputs?.continuousHeat > 0 || entity.temperatureState ||
+              Number.isFinite(entity.conditionState?.temperature) ? inputs : null;
+          },
+          onAssemblyAdvanced: (entity, result) => {
+            persistSmartAssemblyTemperature(entity, result, thermalWallNowMs);
+          },
           onAdvanced: (entity, result) => {
             const ownerSession = getOwningSessionForEntity(this, entity);
             if (ownerSession && isReadyForDestiny(ownerSession)) {
@@ -48408,6 +48477,22 @@ class SpaceRuntime {
           success: false,
           errorMsg: "SCENE_NOT_FOUND",
         };
+  }
+
+  enableLegacyCreationTurretRendering(session) {
+    if (!session || !usesLegacyShipCreationComposition(config.clientCompatibilityProfile, config.clientBuild)) {
+      return false;
+    }
+    if (session._legacyCreationTurretRendering === true) return true;
+    session._legacyCreationTurretRendering = true;
+    const scene = this.getSceneForSession(session);
+    if (scene && isReadyForDestiny(session)) {
+      const ids = new Set(session._space.visibleDynamicEntityIDs || []);
+      ids.add(session._space.shipID);
+      const ships = [...ids].map(id => scene.getEntityByID(id)).filter(entity => entity?.kind === "ship");
+      scene.sendSlimItemChangesToSession(session, ships, { compositionOnly: true });
+    }
+    return true;
   }
 
   getShipCapacitorState(session) {

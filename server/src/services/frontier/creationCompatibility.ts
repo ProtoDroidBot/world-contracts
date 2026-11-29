@@ -5,6 +5,41 @@ const {
 } = require("../_shared/serviceHelpers");
 
 const NATIVE_CREATION_VELOCITY_PER_THRUST = 2.0e-7;
+// Stillness 3712181 converts every snapshot ability to its native AbilityId
+// enum. Adapter-only RPCs remain registered on the server for direct calls.
+const NATIVE_3712181_CREATION_ABILITY_IDS = new Set([
+  "activate_effect",
+  "deactivate_effect",
+  "online",
+  "offline",
+  "power",
+  "manage",
+  "reload",
+  "unload",
+  "inventory_open",
+  "inventory_deposit",
+  "inventory_withdraw",
+  "inventory_transfer",
+  "inventory_jettison",
+  "industry_load_blueprint",
+  "industry_start_production",
+  "industry_discontinue_production",
+  "industry_deposit_input",
+  "industry_withdraw_input",
+  "industry_withdraw_output",
+  "industry_withdraw_to_jettison_input",
+  "industry_withdraw_to_jettison_output",
+  "digital_chemistry_list_recipes",
+  "digital_chemistry_preview",
+  "digital_chemistry_start",
+  "digital_chemistry_list_jobs",
+  "digital_chemistry_discontinue",
+  "digital_chemistry_complete",
+  "digital_chemistry_jettison",
+  "directional_scan",
+  "iff_reconfigure",
+  "deploy",
+]);
 
 function normalizePositiveInteger(value) {
   const numeric = Number(unwrapMarshalValue(value));
@@ -110,6 +145,9 @@ function buildCreationLayout(template, options: Record<string, any> = {}) {
 }
 
 function buildCreationModules(state, options: Record<string, any> = {}) {
+  const config = require("../../config");
+  const usesNative3712181Abilities = Number(options?.clientBuild ?? config.clientBuild) === 3712181 &&
+    String(options?.compatibilityProfile ?? config.clientCompatibilityProfile).trim().toLowerCase() === "frontier";
   const resolveLoadedCharge =
     options && typeof options.getLoadedCharge === "function"
       ? options.getLoadedCharge
@@ -125,15 +163,16 @@ function buildCreationModules(state, options: Record<string, any> = {}) {
         const loadedCount = normalizePositiveInteger(
           loaded && (loaded.quantity ?? loaded.count ?? loaded.loaded_count),
         );
+        const abilities = (Array.isArray(module && module.abilities) ? module.abilities : [])
+          .map(String);
         return [
           moduleItemID,
           buildDict([
             ["item_id", normalizePositiveInteger(module && module.itemID)],
             ["type_id", normalizePositiveInteger(module && module.typeID)],
-            ["abilities", buildList(
-              (Array.isArray(module && module.abilities) ? module.abilities : [])
-                .map((ability) => String(ability)),
-            )],
+            ["abilities", buildList(usesNative3712181Abilities
+              ? abilities.filter(ability => NATIVE_3712181_CREATION_ABILITY_IDS.has(ability))
+              : abilities)],
             ["loaded_type_id", loadedTypeID],
             ["loaded_count", loadedCount],
           ]),

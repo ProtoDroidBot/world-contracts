@@ -1,5 +1,6 @@
 """Verify the scoped shipyard UI and the native 3712181 recipe model."""
 
+import functools
 from hashlib import file_digest, sha256
 import json
 import marshal
@@ -24,6 +25,7 @@ DONOR = Path(__file__).resolve().parents[3] / "server/src/services/frontier/indu
 MINI_BERTH = 88069
 BERTH = 88070
 HEAVY_BERTH = 88071
+NETWORK_NODE = 88092
 SHELTER = 88093
 HEAVY_SHELTER = 88094
 REFLEX = 87847
@@ -105,6 +107,11 @@ def runtime(result):
     remote.get_local_shipyard_profile.return_value = result
     session = SimpleNamespace(charid=42, sid="test")
     return {"sm": SimpleNamespace(RemoteSvc=Mock(return_value=remote)), "session": session}, remote
+
+
+def build_definition(type_id, site_id, cost, *, enabled=True):
+    return {"type_id": type_id, "construction_site_type_id": site_id,
+            "construction_cost": cost, "build_enabled": enabled}
 
 
 def industry_namespace(result):
@@ -231,29 +238,40 @@ class NativeShipyardAdapterTests(unittest.TestCase):
 
     def test_native_build_menu_creates_only_server_enabled_site_cards(self):
         with ZipFile(RETAIL) as archive:
-            initialize = native_module(archive, "frontier/base_building/client/build/browse_mode/view_mode.pyc")[
-                "_initialize_build_entries"]
+            native = native_module(archive, "frontier/base_building/client/build/browse_mode/view_mode.pyc")
+            threaded = native_module(archive, "threadutils/__init__.pyc")["threaded"]
+        threadutils = SimpleNamespace(threaded=FunctionType(
+            threaded, {"functools": functools, "uthread": SimpleNamespace(start_tasklet=lambda task, *args: task(*args))},
+        ))
         expanded = creation_profile()
         expanded["facilities"][1]["build_enabled"] = False
         expanded["shelters"] = [{"facility_type_id": type_id, "build_enabled": True}
                                 for type_id in (SHELTER, HEAVY_SHELTER, 87097)]
-        scope, _ = runtime(expanded)
+        scope, remote = runtime(expanded)
         retail_depots = {type_id: depot for type_id, _, depot, *_ in CREATION_BERTH_RECIPES.values() if depot is not None}
         shelter_depots = {SHELTER: 91709, HEAVY_SHELTER: 91710}
+        field_printer = 87162
         site_types = {MINI_BERTH: 91705, BERTH: 91706, HEAVY_BERTH: 91707, 87160: 91751,
-                      **retail_depots, **shelter_depots, 87097: 99999}
+                      **retail_depots, **shelter_depots, 87097: 99999, field_printer: 91753}
         published = {87160, *retail_depots}
-        costs = {91705: {84180: 5, 84182: 20, 84210: 10}, 91709: {89089: 20}, 91710: {89089: 130}}
+        pack_requirements = {MINI_BERTH: 9, 87568: 10, 97520: 11}
+        costs = {91705: {84180: 5, 84182: 20, 84210: 10}, 91709: {89089: 20}, 91710: {89089: 130},
+                 **{depot: {77811: 5} for depot in retail_depots.values()}}
         scope.update(
             evetypes=SimpleNamespace(IsPublished=lambda type_id: type_id in published),
             BuildEntryController=SimpleNamespace,
-            inv_const=SimpleNamespace(typeNetworkNode=88063),
-            get_portable_assembly_types=lambda: (),
+            inv_const=SimpleNamespace(typeNetworkNode=NETWORK_NODE),
+            get_portable_assembly_types=lambda: (field_printer,),
             get_construction_site_type_ids=lambda: tuple(site_types.values()),
             get_assembly_site_type_ids_dict=lambda _: site_types,
             get_construction_cost=lambda type_id: costs.get(type_id, {}),
+            get_building_pack_for_type_id=pack_requirements.get,
+            threadutils=threadutils,
         )
-        browse = type("BrowseViewMode", (), {"_initialize_build_entries": FunctionType(initialize, scope)})
+        browse = type("BrowseViewMode", (), {
+            "_initialize_build_entries": FunctionType(native["_initialize_build_entries"], scope),
+            "_update_claimed_packs": threadutils.threaded(FunctionType(native["_update_claimed_packs"], scope)),
+        })
         scope["BrowseViewMode"] = browse
         adapter._evejs_install_local_shipyard(scope, "build")
         view = browse()
@@ -262,14 +280,16 @@ class NativeShipyardAdapterTests(unittest.TestCase):
         view._build_entries = []
         view._build_mode_controller = SimpleNamespace(is_zone_owner=True)
         view._smart_assembly_service = SimpleNamespace(get_energy_usage=Mock())
-        for name in ("_on_entry_clicked", "_update_placement_rule", "_update_available_materials", "_update_claimed_packs"):
+        view._building_service = SimpleNamespace(get_claimed_packs=lambda: ())
+        for name in ("_on_entry_clicked", "_update_placement_rule", "_update_available_materials"):
             setattr(view, name, Mock())
         view._initialize_build_entries()
         self.assertEqual([entry.type_id for entry in view._build_entries],
-                         [88063, MINI_BERTH, HEAVY_BERTH, 87160, *retail_depots, *shelter_depots])
+                         [NETWORK_NODE, MINI_BERTH, HEAVY_BERTH, 87160, *retail_depots, *shelter_depots])
         card = view._build_entries[1]
         self.assertEqual(card.site_type_id, 91705)
         self.assertEqual(card.required_materials, {84180: 5, 84182: 20, 84210: 10})
+        self.assertFalse(card.has_totem_access)
         self.assertIs(card.on_click, view._on_entry_clicked)
         self.assertEqual(view._build_entries[2].site_type_id, 91707)
         for entry in view._build_entries[4:]:
@@ -282,6 +302,78 @@ class NativeShipyardAdapterTests(unittest.TestCase):
         view._initialize_build_entries()
         self.assertNotIn(SHELTER, [entry.type_id for entry in view._build_entries])
         self.assertIn(HEAVY_SHELTER, [entry.type_id for entry in view._build_entries])
+
+        remote.get_local_shipyard_profile.reset_mock()
+        catalog = [
+            build_definition(NETWORK_NODE, 0, {77811: 100}),
+            build_definition(MINI_BERTH, 91705, {84182: 20, 84210: 10}),
+            build_definition(field_printer, 0, {77811: 50}),
+            build_definition(87568, 0, {89794: 1}),
+            build_definition(88102, 0, {89794: 1}),
+            build_definition(88103, 0, {89794: 1}, enabled=False),
+            build_definition(88104, 0, {89794: True}),
+            build_definition(87160, 91751, {77811: 8}, enabled=False),
+        ]
+        remote.get_local_smart_assembly_build_catalog.return_value = catalog
+
+        def rebuild():
+            view._build_entries = []
+            view._initialize_build_entries()
+            self.assertEqual(len(view._build_entries), len({entry.type_id for entry in view._build_entries}))
+            return {entry.type_id: (entry.site_type_id, entry.required_materials) for entry in view._build_entries}
+
+        expected = {NETWORK_NODE: (None, {77811: 100}), MINI_BERTH: (91705, {84182: 20, 84210: 10}),
+                    field_printer: (None, {77811: 50}), 87568: (None, {89794: 1}), 88102: (None, {89794: 1}),
+                    **{type_id: (depot, costs[depot]) for type_id, depot in retail_depots.items()}}
+        self.assertEqual(rebuild(), expected)
+        access = {entry.type_id: entry.has_totem_access for entry in view._build_entries}
+        self.assertTrue(access[MINI_BERTH])
+        self.assertTrue(access[87568])
+        self.assertFalse(access[97520])
+        self.assertEqual(scope["get_building_pack_for_type_id"](MINI_BERTH), 9)
+        view._build_mode_controller.is_zone_owner = False
+        self.assertEqual(rebuild(), expected)
+        self.assertTrue(scope["evetypes"].IsPublished(87160))
+        self.assertFalse(scope["evetypes"].IsPublished(87568))
+
+        catalog[0]["build_enabled"] = False
+        expected.pop(NETWORK_NODE)
+        self.assertEqual(rebuild(), expected)
+        remote.get_local_smart_assembly_build_catalog.return_value = []
+        self.assertEqual(set(rebuild()), {NETWORK_NODE, 87160, *retail_depots})
+        remote.get_local_shipyard_profile.assert_not_called()
+
+    def test_native_build_tabs_show_only_populated_assembly_groups(self):
+        with ZipFile(RETAIL) as archive:
+            native = native_module(archive, "frontier/base_building/client/build/browse_mode/selection_container.pyc")
+        native_groups = (4885, 4848, 4849, 4854, 4851, 4850, 4855, 5021, 5128)
+        tabs = Mock()
+        scope = {
+            "BUILD_GROUPS": native_groups,
+            "BUILD_GROUP_TAB_LABELS": {4849: "Storage"},
+            "evetypes": SimpleNamespace(GetGroupNameByGroup={4852: "Base Management", 4856: "Mining"}.__getitem__),
+            "TabGroup": Mock(return_value=tabs),
+            "CategoryTab": object(),
+            "uiconst": SimpleNamespace(TOTOP=0, FRAME_BORDER1_CORNER0=0),
+            "BuildModeColor": SimpleNamespace(CRUDE_60=0, NEUTRAL_20=0),
+            "ScrollContainer": Mock(return_value=SimpleNamespace(scrollbar_horizontal=SimpleNamespace())),
+            "Frame": Mock(),
+            "Align": SimpleNamespace(TOALL=0),
+        }
+        scope["_category_tab_label"] = FunctionType(native["_category_tab_label"], scope)
+        container = type("BuildModeSelectionContainer", (), {"_layout": FunctionType(native["_layout"], scope)})
+        adapter._evejs_add_assembly_build_tabs(container)
+        view = container()
+        view._on_selected_tab_changed = Mock()
+        view._entries_by_group = {4849: [88093], 4852: [87568], 4856: [88102]}
+        view._layout()
+        self.assertEqual([(call.args[0], call.kwargs["tabID"]) for call in tabs.AddTab.call_args_list],
+                         [("Storage", 4849), ("Base Management", 4852), ("Mining", 4856)])
+        tabs.AddTab.reset_mock()
+        view._entries_by_group = {4849: [88093], 4852: []}
+        view._layout()
+        tabs.AddTab.assert_called_once_with("Storage", view._cards_container, tabID=4849)
+        self.assertIs(scope["BUILD_GROUPS"], native_groups)
 
     def test_native_industry_reconstructs_the_projected_content_hash(self):
         with ZipFile(RETAIL) as archive:

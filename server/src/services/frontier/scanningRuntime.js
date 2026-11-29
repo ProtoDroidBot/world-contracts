@@ -59,6 +59,7 @@ Object.defineProperty(exports, "__esModule", { value: true });
  */
 const path = require("path");
 const { getTypeAttributeValue, } = require(path.join(__dirname, "../fitting/liveFittingState"));
+const temperatureRuntime = require(path.join(__dirname, "./temperatureRuntime"));
 const { getEntityMapKey, } = require(path.join(__dirname, "../../space/destiny/identity/entityID"));
 const config = require(path.join(__dirname, "../../config"));
 const { readStaticRows, TABLE } = require(path.join(__dirname, "../_shared/referenceData"));
@@ -384,7 +385,12 @@ function resolveDecayingActivityBonus(nowMs, activityAtMs, durationMs, bonus) {
  * continuously; after the last action, the residual module/weapon emission
  * decays linearly back to the authored base signature.
  */
-function resolveEntityEmSignatureMultiplier(entity, nowMs = Date.now()) {
+function resolveAssemblyTargetSignatureInputs(entity, wallNowMs, simNowMs) {
+    if (entity?.kind !== "deployable" || entity.assembly_status === undefined)
+        return null;
+    return require("./smartAssemblySignatureRuntime").resolveSmartAssemblySignatureInputs(entity, wallNowMs, simNowMs);
+}
+function resolveEntityEmSignatureMultiplier(entity, nowMs = Date.now(), wallNowMs = Date.now(), assembly = resolveAssemblyTargetSignatureInputs(entity, wallNowMs, nowMs)) {
     const currentTimeMs = toFiniteNumber(nowMs, Date.now());
     const activeModuleCount = entity && entity.activeModuleEffects instanceof Map
         ? entity.activeModuleEffects.size
@@ -395,15 +401,31 @@ function resolveEntityEmSignatureMultiplier(entity, nowMs = Date.now()) {
         : {};
     const modulePulse = resolveDecayingActivityBonus(currentTimeMs, toFiniteNumber(state.lastModuleActivityAtMs, 0), MODULE_ACTIVITY_EM_DECAY_MS, MODULE_ACTIVITY_EM_BONUS);
     const weaponPulse = resolveDecayingActivityBonus(currentTimeMs, toFiniteNumber(state.lastWeaponActivityAtMs, 0), WEAPON_ACTIVITY_EM_DECAY_MS, WEAPON_ACTIVITY_EM_BONUS);
-    const signatureEm = readEffectiveEntityAttribute(entity, ATTRIBUTE_SIGNATURE_EM, "signatureEm", null);
+    const signatureEm = assembly?.signatureEm ?? readEffectiveEntityAttribute(entity, ATTRIBUTE_SIGNATURE_EM, "signatureEm", null);
     const dogmaSignatureMultiplier = signatureEm !== null &&
         signatureEm !== undefined &&
         Number.isFinite(Number(signatureEm))
         ? Math.max(0, Number(signatureEm)) / EM_SIGNATURE_REFERENCE
         : 1;
+    // Chemistry job progression uses wall time. The generic activity pulses
+    // above retain their scene clock so time dilation affects them as before.
+    const { readCycleControllerEmBonus } = require("./digitalChemistry3712181EmSignature");
+    const chemistrySignatureMultiplier = toFiniteNumber(readCycleControllerEmBonus(entity, wallNowMs), 0) /
+        EM_SIGNATURE_REFERENCE;
     return dogmaSignatureMultiplier +
+        chemistrySignatureMultiplier +
         (Math.max(0, activeModuleCount) * ACTIVE_MODULE_EM_BONUS) +
         Math.max(modulePulse, weaponPulse);
+}
+function resolveTargetSignatureInputs(entity, nowMs, wallNowMs = Date.now()) {
+    const assembly = resolveAssemblyTargetSignatureInputs(entity, wallNowMs, nowMs);
+    return {
+        mass: assembly ? assembly.massKg : Number(entity.mass),
+        emSignatureMultiplier: resolveEntityEmSignatureMultiplier(entity, nowMs, wallNowMs, assembly),
+        thermalSignatureMultiplier: assembly
+            ? temperatureRuntime.resolveSmartAssemblyThermalSignatureMultiplier(entity, nowMs, assembly.continuousHeat)
+            : temperatureRuntime.resolveEntityThermalSignatureMultiplier(entity, nowMs),
+    };
 }
 /**
  * Convert live target mass into its gravimetric signature multiplier.
@@ -1029,6 +1051,7 @@ module.exports = {
     resolveScanningConfig,
     resolveSignatureMultipliers,
     resolveEntityEmSignatureMultiplier,
+    resolveTargetSignatureInputs,
     resetScanningStaticDataForTests,
 };
 //# sourceMappingURL=scanningRuntime.js.map

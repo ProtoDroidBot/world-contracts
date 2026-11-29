@@ -58,8 +58,9 @@ function isOptionalProductionProfile(): boolean {
 }
 
 function getOptionalProductionDefinition(kind: "chemistry" | "industry", id: number) {
-  const key = kind === "chemistry" ? "chemistry_recipe_id" : "industry_blueprint_id";
-  const definition = definitions.find(entry => entry[key] === id);
+  // Converted Chemistry recipes keep their original Industry blueprint IDs.
+  const definition = definitions.find(entry => entry.industry_blueprint_id === id ||
+    (kind === "chemistry" && entry.chemistry_recipe_id === id));
   return definition && isOptionalProductionProfile() ? definition : null;
 }
 

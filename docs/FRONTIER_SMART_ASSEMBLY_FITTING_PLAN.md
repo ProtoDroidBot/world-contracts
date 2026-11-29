@@ -2,6 +2,25 @@
 
 Give every buildable Smart Assembly its own Creation layout and **Fit Modules** editor. Each layout belongs to the exact completed assembly type. It describes the structure's parts, fitting cells, module limits, and any supported exterior mounts. A fitted module uses the same behavior as on a ship Creation, with the assembly as its host. Existing assemblies keep their type, item identity, ownership, world position, stock services, and Sui identity. The Mini Printer is the reference implementation. [Mini Printer fitting workflow](FRONTIER_CREATION_PRESETS.md#mini-printer-fittings)
 
+## In-game deployment catalog
+
+The 3712181 build menu offers 49 completed Smart Assembly types. The 39 assemblies with usable stock costs keep their authored costs, placement modes and activation times. The table below lists the ten test assemblies with a flat cost of **1 Defiled Crude Matter** (`89794`) each. They place directly as completed local assemblies and use their authored activation times. The catalog has 15 direct placements and 34 construction-site placements. [Deployment runtime](../server/src/services/frontier/deploymentRuntime.ts) · [Deployment service](../server/src/services/frontier/deploymentMgrService.ts)
+
+| Assembly | Exact type ID | Activation |
+| --- | ---: | ---: |
+| Hedgehog | `87033` | 5 s |
+| Refuge, alternate hull | `87097` | 10 s |
+| Sepulchre | `87568` | 5 s |
+| Large Storage Unit | `88084` | 1,800 s |
+| Small Crude Silo | `88095` | 240 s |
+| Crude Silo | `88096` | 1,800 s |
+| Large Crude Silo | `88097` | 3,600 s |
+| Small Crude Lift | `88102` | 5 s |
+| Crude Lift | `88103` | 5 s |
+| Large Crude Lift | `88104` | 5 s |
+
+The Windows stage reads the server’s Build Menu costs, placement modes and building pack eligibility. The ordinary range and clearance rules apply when placing an assembly. Berth deployment is available with either setting of the ship-production opt-in. The exact-store test checked all 49 catalog rows and placed all ten fallback assemblies with one material debited each. The test provisions Defiled Crude Matter, and its ordinary fresh-world source remains unverified. [Deployment integration](../server/tests/frontier3712181SmartAssemblyDeploymentCatalog.test.ts) · [Windows staging](../PatchFrontierClientTrust.ps1) · [Shipyard production](FRONTIER_3712181_SHIPYARD_PRODUCTION_PLAN.md#digital-chemistry-implementation)
+
 ## Buildable assembly roster
 
 The Stillness 3712181 export and composed server data each contain 39 completed types with a nonempty, positive `smartDeployable.constructionCost`. All 39 are in Deployable category 22. Of these, 30 are published and nine are unpublished. Five follow the direct placement path and 34 use construction sites. The 11 stock `creationTemplates` belong to ship types. Waves 1 through 5 add fitting layouts and mesh previews for all 30 published assembly types. Reproduce the roster with `npm run frontier:catalogs-3712181`. Join `spaceComponentsByType._key` to `types._key`, retain the rows the deployment runtime uses to build its definition map, then read the exact graphic, publication flag, and site ID. Compare the result against the composed server seed. The audited export manifest SHA-256 is `e87df188c2127ce7a4668afb072ade1796c8625de5aaf5456920602e24e23de6`. [Deployment definitions](../server/src/services/frontier/deploymentRuntime.ts) · [3712181 static seed workflow](FRONTIER_BUILD_3712181_PORT_PLAN.md#implementation-sequence) · [Current assembly layout lookup](../server/src/services/frontier/smartAssemblyLayouts.ts)
@@ -75,13 +94,15 @@ The same two-metre grid sampler verifies six fitting bays against the indexed st
 | Assembly | Fitting cells | Compatible module |
 | --- | ---: | --- |
 | Printer | 392 | Printer (`97517`) |
-| Heavy Printer | 392 | Printer (`97517`) |
+| Heavy Printer | 392 | Printer (`97517`) or Heavy Printer (`190000002`) |
 | Refinery | 252 | Refinery (`97518`) |
-| Heavy Refinery | 252 | Refinery (`97518`) |
+| Heavy Refinery | 252 | Refinery (`97518`) or Heavy Processor (`190000003`) |
 | Field Storage | 64 | Emergency Printer (`95302`) |
 | Relay | 18 | Emergency Printer (`95302`), initially rotated 90° about Z |
 
 Each fitted facility runs the corresponding ship module's recipes with its own job state. Printer and Refinery base facilities keep their regular lanes. Field Storage uses its existing owner hold at flag `0` for fitted recipes, with a local power action for offline fitting. The Relay's hidden transaction hold stays reserved for its stock services. Its fitted recipes use eligible nearby cargo measured from the Relay.
+
+The Heavy Printer and Heavy Processor are local Creation module types for 3712181. They use their standard counterparts' fitting footprints and each draws 0.5 MW while online on a ship, compared with 0.1 MW for the standard module. Their Digital Chemistry lists contain the 21 historical Heavy Printer and 23 historical Heavy Refinery recipes, respectively. [Module definitions](../server/src/services/frontier/data/heavyCreationModules3712181.json) · [Fitting workflow](FRONTIER_CREATION_PRESETS.md#printer-refinery-field-storage-and-relay-fittings)
 
 ```powershell
 npm run build:tools
@@ -176,7 +197,7 @@ node tools/frontier-static/derive-wave5-assembly-layouts.mjs $meshFile
 1. **Start with one useful fit per type.** Keep existing frames empty on arrival. Prove Emergency Printer (`95302`) on the Mini Printer, then qualify stock Printer (`97517`), Refinery (`97518`), and Emergency Processor (`95486`) on appropriate industry types against the 3712181 ship handlers. For utility and barrier frames, try the existing Structural Brace variants (`95759`, `95764`, `95765`) against real cells and the shared hull effects. Confirm acquisition, effect, power requirements, and removal for every selected module. Check all allowed orientations against the mapped layout and record an example legal placement per module family. If a type has no compatible existing module, settle its layout or module design before enabling the editor. Add exterior locators, extra production capacity, more than one physical module, or new host capabilities only after their own tests pass. [Creation module registry](../server/src/services/frontier/creationAbilityRuntime.ts) · [Ability handlers](../server/src/services/frontier/creationDigitalChemistryAbilities.ts)
 2. **Share the behavior and adapt the host.** Resolve the assembly and fitted singleton explicitly for activation, power, effect publication, and persistence. Use the same module IDs, formulas, recipe catalogs and result handling as ship Creations. Keep stock service power, native inventories, base jobs, and defensive policies under their existing authorities. Verify the host has the attributes and runtime needed for each effect before advertising it. The Mini Printer bonus lane is a host-specific rule with a paid-job dependency on the lending module. Adding a printer to another type requires an explicit decision about any bonus to the base facility. [Assembly fitting runtime](../server/src/services/frontier/smartAssemblyFittingRuntime.ts) · [Digital Chemistry runtime](../server/src/services/frontier/digitalChemistry3712181Runtime.ts)
 
-The built-in 3712181 Digital Chemistry facilities are Mini Printer, Printer, Heavy Printer, Refinery and Heavy Refinery. Fitted chemistry uses the four existing module recipe catalogs. Treat any restoration of native Field Printer, Field Refinery, Assembler, Berth or Nursery production as separate work that uses its own recipe evidence. [3712181 recipe catalog](../server/src/services/frontier/data/chemistry3712181.json)
+The retail 3712181 built-in Digital Chemistry facilities are Mini Printer, Printer, Heavy Printer, Refinery, and Heavy Refinery. Retail fitted Chemistry uses four module recipe catalogs. The local catalog also supports Heavy Printer and Heavy Processor fittings. The local Field Printer and Field Refinery expose their historical and Emergency module recipes as built-in production, separate from the assembly fitting layout. [Retail recipe catalog](../server/src/services/frontier/data/chemistry3712181.json) · [Local production audit](FRONTIER_3712181_SMART_ASSEMBLY_PRODUCTION_AUDIT.md)
 
 ## Runtime, inventory, and presets
 

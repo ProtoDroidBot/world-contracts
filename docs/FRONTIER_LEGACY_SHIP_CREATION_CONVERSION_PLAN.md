@@ -1,14 +1,20 @@
 # Convert legacy ships to Creation fitting in 3712181
 
-The 14 published Stillness 3712181 legacy-fitting hulls have individual 3D Creation templates. Each retains its type ID, so existing inventory, stored ships and recipe outputs still identify the same hull. Initial conversion runs per assembled ship when its pilot opens Fitting at an NPC station. [3712181 port plan](FRONTIER_BUILD_3712181_PORT_PLAN.md) · [Target source manifest](client-builds/E6C7mc-Stillness-3712181/source-manifest.json)
+The 14 legacy-fitting hulls published in retail Stillness 3712181 and another 58 from the unpublished roster have individual 3D Creation templates. Each retains its type ID, so existing inventory, stored ships and recipe outputs still identify the same hull. Initial conversion runs per assembled ship when its pilot opens Fitting at an NPC station. [3712181 port plan](FRONTIER_BUILD_3712181_PORT_PLAN.md) · [Target source manifest](client-builds/E6C7mc-Stillness-3712181/source-manifest.json)
 
 Legacy shipyard recipes can release with conventional fitting before conversion. A converted hull keeps its exact type ID, recipe and eligible legacy shipyards. For cruisers such as MAUL, this includes both Berth and Heavy Berth. The Berth’s Creation pool is keyed to its native retail template roster. Packaged hulls use ordinary assembly before their first Fitting activation. [Shipyard production plan](FRONTIER_3712181_SHIPYARD_PRODUCTION_PLAN.md)
 
 ## Legacy module boxes
 
-The first conversion pass gives 636 legacy ship module types an interior Creation representation. Every box uses the native Capacitor `95325` mesh (graphic `35839`) and its `1 × 2 × 3` cell footprint. A fitted item keeps its own type ID, item ID, name and condition. The box supplies geometry only. The original item supplies its Dogma data, and native Creation modules retain their authored definitions. Charges and cargo remain inventory. [Box catalog](../server/src/services/frontier/data/legacyCreationBoxes3712181.json) · [Catalog exporter](../tools/frontier-static/export_legacy_creation_boxes_3712181.py)
+The conversion catalog covers 636 legacy ship module types. The 476 interior types reuse the native Capacitor `95325` mesh (graphic `35839`) and its `1 × 2 × 3` cell footprint. The 160 high-slot turret types use their original graphics and mount in the exterior `weapon` socket of a Creation Weapon Receiver `95303`. A fitted item keeps its type ID, item ID, name, damage, and Dogma data. Native Creation modules retain their authored definitions. [Conversion catalog](../server/src/services/frontier/data/legacyCreationBoxes3712181.json) · [Catalog exporter](../tools/frontier-static/export_legacy_creation_boxes_3712181.py)
 
-The preview packs boxes into the hull’s existing cell grid around the stock Creation modules and any reserved native repairer. Preview and activation use the same placement plan. If an item cannot fit, the server reports the blocker and leaves the legacy fit in place. Updated stages advertise the box catalog revision when opening the native fitting editor. A stage without that revision cannot activate or reopen a fit containing boxes. Weapon fire, charge transfer and other active behavior still require their own mappings and acceptance checks. [Placement planner](../server/src/services/frontier/legacyCreationPlacement3712181.ts) · [Migration](../server/src/services/frontier/reflexCreationMigration.ts) · [Native catalog adapter](../tools/frontier-client/reflex_creation_3712181_catalog_adapter.py)
+The preview packs boxes around the stock interior modules and uses vacant, authored Weapon Receiver sockets in legacy slot order for turrets. The server checks the hull’s high-slot and turret limits. On an already converted ship, opening Fitting at an NPC station moves former turret boxes to vacant receivers in one layout update. A missing socket or invalid layout leaves the existing fit intact. The client stage advertises catalog revision 2 to open a fit containing a converted turret. [Placement planner](../server/src/services/frontier/legacyCreationPlacement3712181.ts) · [Migration](../server/src/services/frontier/reflexCreationMigration.ts) · [Native catalog adapter](../tools/frontier-client/reflex_creation_3712181_catalog_adapter.py)
+
+The Weapon Receiver supplies power control for its attached turret. The native action bar runs the turret’s authored Dogma effect through the shared firing cycle. It checks the active pilot, receiver power, target lock, capacitor and compatible ammunition. Reload and unload move physical rounds between cargo and the turret’s flag-184 charge inventory. The cooldown is saved with the turret, and ammunition changes wait until firing stops. Loaded legacy charges still block the initial conversion from slot fitting. [Ability handlers](../server/src/services/frontier/creationActiveModuleAbilityHandlers.ts) · [Charge runtime](../server/src/services/frontier/creationChargeRuntime.ts)
+
+For in-space views, converted hulls publish their fitted weapon sockets and transforms to staged clients that opt in. Players who opt in after entering space receive an update for the ships already in view. The Windows stage adapter uses the native hardpoint turret renderer on the original ship model. Initial scene state and fitting updates carry the same item IDs used by weapon effects. [Server composition](../server/src/space/destiny/presentation/legacyShipCreationComposition.ts) · [Stage patch](../tools/frontier-client/patch_3712181_reflex_creation.py)
+
+Preview and apply also accept a preset with the prior capacitor-box layout when its original catalog fingerprint matches and its Weapon Receivers have enough vacant sockets. The stored preset stays intact. A preset without enough sockets reports the missing mount before applying anything. [Preset runtime](../server/src/services/frontier/creationPresetRuntime.ts)
 
 ## Creation fitting for legacy hulls
 
@@ -37,7 +43,7 @@ For native acceptance, use a disposable save with a bare hull, a hull with compa
 
 ## Published hull roster
 
-The 3712181 export contains 88 types in ship category `6`. Of the 23 published types, these 14 lack a retail `creationTemplates` row and nine already have one. [Unpublished hull roster](#unpublished-hull-roster)
+The 3712181 export contains 88 types in ship category `6`. Of the 23 retail-published types, these 14 lack a retail `creationTemplates` row and nine already have one. [Unpublished hull roster](#unpublished-hull-roster)
 
 | Wave | Hull | Type ID | Graphic ID | High / mid / low | Turret / launcher | First hull-specific acceptance check |
 | --- | --- | ---: | ---: | --- | --- | --- |
@@ -62,15 +68,29 @@ Slot counts are raw target Dogma attributes `14`, `13`, and `12`. Turret and lau
 
 Of the 65 unpublished ship types in 3712181, Racetrack Runner `97233` and RASP `98323` already have retail Creation templates. The unpublished conversion catalog accounts for the other 63 by exact type ID. It covers 58 hulls using their original graphics and cells derived from the corresponding 3712181 render meshes. Older SOF hulls can use authored booster transforms. Where the model lacks enough exterior locators, the generator records the exact mesh triangles used to derive mount transforms. [Unpublished catalog](../server/src/services/frontier/data/unpublishedLegacyShipCreations3712181.json) · [Ship mesh extractor](../tools/frontier-static/extract-legacy-ship-render-meshes-3712181.py) · [Layout generator](../tools/frontier-static/derive-legacy-ship-creation-layouts.mts)
 
-The same NPC station Fitting action applies to unpublished candidates. The unpublished flag, recipes, and eligible shipyards remain as in the source data and existing local shipyard policy. Diagnostics and test hulls retain their existing acquisition paths. Crawler `84213` uses a compact stock fit with one native weapon receiver. Its original hull supplies the cargo, fuel tank and power output, leaving room for a compatible fitted Embark engine. [Existing shipyard availability](FRONTIER_UNPUBLISHED_SHIPS_AND_BERTHS_PLAN.md#hulls-and-production-data)
+The 3712181 Frontier runtime publishes the 58 exact `ships` entries from the conversion catalog in its item and ship reference tables. The staged client uses the same IDs for native type publication. This yields 81 published and seven unpublished ship rows. The five excluded records and the two already-native unpublished Creations keep their source flags. The exported catalog and generated seed remain the retail baseline. Market groups, orders, and shipyard recipes are maintained through their existing catalogs. [Runtime reference data](../server/src/services/_shared/referenceData.ts) · [Existing shipyard availability](FRONTIER_UNPUBLISHED_SHIPS_AND_BERTHS_PLAN.md#hulls-and-production-data)
+
+Apply native publication to a stopped stage using the 3712181 Creation Presets adapter transaction. HyperNet restock keeps the retail-source ship pool and order. [Stage command](../tools/frontier-client/frontier_windows_client.py) · [HyperNet restock](../server/src/services/raffles/raffleSeed.ts)
+
+```powershell
+& '.\_local\frontier-contract-python312\Scripts\python.exe' -B `
+  tools/frontier-client/frontier_windows_client.py legacy-ship-publication `
+  --staged-root 'clientbuilds/EF-Staging-3712181'
+```
+
+The same NPC station Fitting action activates these layouts. Crawler `84213` uses a compact stock fit with one native weapon receiver. Its original hull supplies the cargo, fuel tank and power output, leaving room for a compatible fitted Embark engine.
 
 | Excluded hull | Source constraint |
 | --- | --- |
-| Capsule `670` | Uses the escape pod lifecycle. |
+| Capsule `670` | Uses the escape pod lifecycle and has a dedicated 3712181 Creation fitting layout. |
 | Rifter Test `72512` | Has no authored hull graphic or indexed SOF model. |
 | Dataist Light Cruiser `82429` | Has zero type mass and no Dogma mass. |
 | Testerspheres `86368` | Its exact mesh contains no usable two-metre interior cells. |
 | Modular placeholder `95748` | Has an invisible model and no hull Dogma data. |
+
+### Capsule fitting
+
+Stillness 3712181 displays the stock Capsule graphic `27515` and `gen_cap_01` model in Creation. Its one fitting compartment consists of two adjacent cells on the native 2 m lattice, centered on the model. The mesh is narrower than a full cell along its shortest axis, so the grid is authored independently of the unscaled render mesh. One Autohelm (`95767`) or Repeater (`95679`) can occupy the compartment. The pod has zero cargo and uses the current station Item Hangar for fitting and removal while docked. The layout has no stock modules or exterior hardpoints. Normal capsule spawn, ejection, flight, and stock capacitor apply. [Capsule layout](../server/src/services/frontier/data/capsuleCreation3712181.json)
 
 ## Author the hulls and fittings
 
@@ -93,7 +113,7 @@ For each hull, record a deterministic map from the supported legacy slot and mod
 | Unsupported modules and nonstandard slots | Prefer a compatibility definition that preserves the module ID and effect. For a replacement or an unload to a safe hangar, require an explicit migration rule and owner review. Report missing locators, incompatible charges, rigs or unexpected legacy flags as blockers until resolved. |
 | Saved character, corporation and alliance fittings | Preserve the stored legacy loadout and its ownership and sharing. Offer a conversion preview against the hull’s spatial rules. Create a Creation preset for the same hull after the owner applies and validates the proposed layout. Preserve the ability to inspect any legacy loadout whose modules lack mappings. |
 
-Hull Repairer `95316` retains its native Creation definition and proves item reuse. Legacy Autocannon `92402`, Plasma `92403` and Howitzer `92511` use the capacitor box in the initial pass. Qualify their exterior placement, streamed effects, activation and charges before claiming gameplay parity. Build those mappings from legal legacy fits and the actual modules found in owned ships, stored fittings and NPC profiles. [Legacy fitting resolution](../server/src/services/fitting/liveFittingState.ts) · [Active Creation modules](../server/src/services/frontier/creationActiveModuleRuntime.ts)
+Hull Repairer `95316` retains its native Creation definition. Legacy Autocannon `92402`, Plasma `92403` and Howitzer `92511` use the stock Weapon Receiver’s exterior socket. Record streamed effects, activation and charge handling separately for each weapon family. [Legacy fitting resolution](../server/src/services/fitting/liveFittingState.ts) · [Active Creation modules](../server/src/services/frontier/creationActiveModuleRuntime.ts)
 
 ## Migrate existing ships
 
@@ -134,6 +154,7 @@ $env:EVEJS_CLIENT_BUILD = '3712181'
 $env:EVEJS_CLIENT_BUILD_PROFILE = 'frontier-3712181'
 $env:EVEJS_TEST_STORE_BASELINE_ROOT = '_local/frontier-gameStore/3712181'
 $env:EVEJS_TEST_3712181_LOCAL_SHIPYARD = '1'
-npm run test:isolated -- --test-concurrency=1 server/tests/frontierLegacyCreationMigration3712181.test.js server/tests/frontierLegacyCreationPlacement3712181.test.js server/tests/frontierLegacyShipCreations3712181.test.js
+npm run test:isolated -- --test-concurrency=1 server/tests/frontierLegacyCreationTurretCombat3712181.test.js server/tests/frontierLegacyCreationTurretCharges3712181.test.js server/tests/frontierLegacyCreationComposition3712181.test.js
+npm run test:isolated -- --test-concurrency=1 server/tests/frontierLegacyCreationMigration3712181.test.js server/tests/frontierLegacyCreationPlacement3712181.test.js server/tests/frontierLegacyCreationTurretPresets3712181.test.js server/tests/frontierLegacyShipCreations3712181.test.js
 npm run test:isolated -- --test-concurrency=1 server/tests/frontier3712181Flight.test.js server/tests/frontierCreationPresets3712181.test.js server/tests/frontier3712181LocalShipyard.test.js
 ```

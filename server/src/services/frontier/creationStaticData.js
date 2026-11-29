@@ -44,6 +44,29 @@ function getIndexes() {
             for (const [name, row] of Object.entries(repair.hardpointTypes))
                 indexes.hardpointTypes.set(name, row);
         }
+        for (const { typeID, occupancy } of require("./heavyCreationModules3712181").getHeavyCreationModules3712181()) {
+            indexes.modules.set(typeID, {
+                _key: typeID,
+                typeID,
+                behavior: "industry",
+                capability: "industry",
+                occupancy,
+                placement: { must_be_in_root: 0 },
+                system: "stowage_crafting",
+            });
+        }
+        const processor = require("./exotronicProcessor3712181").getExotronicProcessor3712181();
+        if (processor) {
+            const { typeID, occupancy } = processor;
+            indexes.modules.set(typeID, {
+                _key: typeID,
+                typeID,
+                behavior: "generic",
+                occupancy,
+                placement: { must_be_in_root: 0 },
+                system: "engineering",
+            });
+        }
     }
     return indexes;
 }
@@ -53,7 +76,18 @@ function getCreationHardpointType(typeID) {
 function getCreationModule(typeID) {
     return cloneValue(getIndexes().modules.get(toInt(typeID, 0)) || null);
 }
+function getCapsuleCreation3712181(typeID) {
+    if (toInt(typeID, 0) !== 670)
+        return null;
+    const config = require("../../config");
+    if (Number(config.clientBuild) !== 3712181 || config.clientCompatibilityProfile !== "frontier")
+        return null;
+    return require("./data/capsuleCreation3712181.json");
+}
 function getCreationModuleForTemplate(typeID, templateTypeID) {
+    const capsule = getCapsuleCreation3712181(templateTypeID);
+    if (capsule && !capsule.allowedModuleTypeIDs.includes(toInt(typeID, 0)))
+        return null;
     const nativeModule = getCreationModule(typeID);
     if (nativeModule)
         return nativeModule;
@@ -62,13 +96,17 @@ function getCreationModuleForTemplate(typeID, templateTypeID) {
         !legacyShips.isLegacyShipCreationType(templateTypeID))
         return null;
     const boxes = require("./legacyCreationBoxes3712181");
-    return boxes.getLegacyCreationBoxModule(typeID, getCreationModule(boxes.LEGACY_CREATION_BOX_MESH_TYPE_ID));
+    return boxes.getLegacyCreationTurretModule(typeID) ||
+        boxes.getLegacyCreationBoxModule(typeID, getCreationModule(boxes.LEGACY_CREATION_BOX_MESH_TYPE_ID));
 }
 function getCreationPart(typeID) {
     const id = toInt(typeID, 0);
     const row = getIndexes().parts.get(id);
     if (row)
         return cloneValue(row);
+    const capsule = getCapsuleCreation3712181(id);
+    if (capsule)
+        return cloneValue(capsule.parts[id]);
     const legacyShips = require("./reflexCreationCandidate");
     if (!legacyShips.supportsLegacyShipCreationFitting())
         return null;
@@ -81,6 +119,9 @@ function getCreationTemplateForComposition(typeID) {
     const template = getCreationTemplate(typeID);
     if (template)
         return template;
+    const capsule = getCapsuleCreation3712181(typeID);
+    if (capsule)
+        return cloneValue(capsule.template);
     const legacyShips = require("./reflexCreationCandidate");
     if (!legacyShips.supportsLegacyShipCreationFitting())
         return null;
@@ -90,6 +131,11 @@ function getCreationTemplateForItem(item) {
     const retailTemplate = getCreationTemplate(item?.typeID);
     if (retailTemplate)
         return retailTemplate;
+    // Capsule fittings use the standard editor on assembled escape pods. Keep
+    // the template out of the shipyard and generic ship-grant catalog.
+    const capsule = getCapsuleCreation3712181(item?.typeID);
+    if (capsule)
+        return Number(item.singleton) === 0 ? null : cloneValue(capsule.template);
     const legacyShips = require("./reflexCreationCandidate");
     if (!legacyShips.supportsLegacyShipCreationFitting() || !legacyShips.isLegacyShipCreationType(item?.typeID)) {
         return null;
@@ -114,6 +160,7 @@ function resetCreationStaticDataForTests() {
 }
 module.exports = {
     CREATION_TABLES,
+    getCapsuleCreation3712181,
     getCreationHardpointType,
     getCreationModule,
     getCreationModuleForTemplate,

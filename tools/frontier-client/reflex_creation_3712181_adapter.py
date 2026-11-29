@@ -4,6 +4,7 @@ import builtins
 from functools import partial, wraps
 from html import escape
 import logging
+from types import SimpleNamespace
 
 
 _REFLEX_CLIENT_BUILD = 3712181
@@ -40,6 +41,31 @@ _REFLEX_PREVIEW_BLOCKERS = {
     "REPAIRER_PLACEMENT_UNAVAILABLE": "The layout has space for one reused Hull Repairer.",
     "UNSUPPORTED_INVENTORY_FLAG": "The item is in an unsupported inventory location.",
 }
+
+
+def _evejs_fit_preview_turrets(scene, hull_type_id, reused_turrets):
+    import evetypes
+    from frontier.creation.client.turrets import fit_hardpoint_turrets
+    from frontier.creation.common.model import Quaternion, Vector3
+    from fsdBuiltData.common.graphicIDs import GetSofFactionName
+
+    hardpoints = []
+    for turret in reused_turrets:
+        try:
+            hardpoints.append(SimpleNamespace(
+                hardpoint_type="weapon",
+                attached_item_id=turret["itemID"],
+                attached_type_id=turret["type_id"],
+                position=Vector3(*turret["position"]),
+                rotation=Quaternion(*turret["rotation"]),
+            ))
+        except (KeyError, TypeError, ValueError):
+            _REFLEX_PREVIEW_LOG.exception("Could not read a legacy turret placement for the layout preview")
+    # The retail grid scene assigns this name to its single untransformed hull part.
+    model = next((node for node in scene.objects if node.name == "creation_grid_part"), None)
+    faction = GetSofFactionName(evetypes.GetGraphicID(hull_type_id))
+    fitted = fit_hardpoint_turrets(model, hardpoints, faction)
+    return len(fitted)
 
 
 def _evejs_reflex_runtime(namespace, name):
@@ -261,10 +287,11 @@ def _evejs_reflex_preview_window(namespace):
                 reused = layout.get("reusedModule")
                 reused_modules = (reused,) if reused else ()
             self._reused = frozenset((module["type_id"], tuple(module["position"])) for module in reused_modules)
+            reused_turrets = layout.get("reusedTurrets", ())
             levels = sorted({cell[2] for cell in self._cells})
             default_level = min(levels, key=abs) if levels else 0
             self._summary.text = "Read-only preview · Revision {} · {} interior cells · {} proposed modules".format(
-                layout["revision"], len(self._cells), len(self._modules)
+                layout["revision"], len(self._cells), len(self._modules) + len(reused_turrets)
             )
             lines = []
             if self._reused:
@@ -279,11 +306,22 @@ def _evejs_reflex_preview_window(namespace):
             for diagnostic in layout.get("diagnostics", ()):
                 lines.append("Layout issue · {}".format(escape(str(diagnostic["code"]))))
             module_labels = [module_name(module["type_id"]) for module in self._modules]
-            self._details.text = "<br>".join(lines + ["Interior modules · " + ", ".join(module_labels)])
+            lines.append("Interior modules · " + ", ".join(module_labels))
+            if reused_turrets:
+                lines.append("Exterior turrets · " + ", ".join(module_name(turret["type_id"]) for turret in reused_turrets))
+            self._details.text = "<br>".join(lines)
             self._level_toolbar.Flush()
             if not self._scene.set_part(type_id):
                 self._details.text += "<br>The hull model could not be loaded."
                 return
+            if reused_turrets:
+                try:
+                    shown = _evejs_fit_preview_turrets(self._scene._scene_container.scene, type_id, reused_turrets)
+                    if shown < len(reused_turrets):
+                        self._details.text += "<br>Some exterior turret models could not be loaded."
+                except Exception:
+                    _REFLEX_PREVIEW_LOG.exception("Could not render legacy turrets on the layout preview")
+                    self._details.text += "<br>The exterior turret models could not be loaded."
             if levels:
                 eveui.Combo(
                     parent=self._level_toolbar,
@@ -403,13 +441,15 @@ def _evejs_install_reflex_fitting_commands(namespace):
             setattr(command_type, name, route(original))
 
 
-def _evejs_install_reflex_fitting_sandbox(namespace):
+def _evejs_install_reflex_fitting_sandbox(namespace, capsule_type_id=None):
     location_type = namespace["SandboxCreationDogmaLocation"]
     ship_type = namespace["SandboxCreationDogmaItem"]
     module_type = namespace["SandboxModuleDogmaItem"]
     original_class_for_item = location_type.GetClassForItem
     original_valid_location = module_type.IsValidFittingLocation
-    layout_revisions = namespace["_evejs_legacy_ship_layout_revisions"]
+    fitting_type_ids = set(namespace["_evejs_legacy_ship_layout_revisions"])
+    if capsule_type_id is not None:
+        fitting_type_ids.add(capsule_type_id)
     if getattr(original_class_for_item, "_evejs_reflex_creation_fitting", False):
         return
 
@@ -417,13 +457,13 @@ def _evejs_install_reflex_fitting_sandbox(namespace):
     def get_class_for_item(location, item):
         # load_creation sets creation_id before creating the synthetic root.
         # Live items still follow normal type-based client classification.
-        if item.itemID == location.creation_id and item.typeID in layout_revisions:
+        if item.itemID == location.creation_id and item.typeID in fitting_type_ids:
             return ship_type
         return original_class_for_item(location, item)
 
     @wraps(original_valid_location)
     def is_valid_fitting_location(module, location):
-        if isinstance(location, ship_type) and location.typeID in layout_revisions:
+        if isinstance(location, ship_type) and location.typeID in fitting_type_ids:
             return True
         return original_valid_location(module, location)
 
@@ -440,6 +480,6 @@ def _evejs_install_reflex_creation_preview(namespace, catalog):
     if "EveCommandService" in namespace:
         _evejs_install_reflex_fitting_commands(namespace)
     elif "SandboxCreationDogmaLocation" in namespace:
-        _evejs_install_reflex_fitting_sandbox(namespace)
+        _evejs_install_reflex_fitting_sandbox(namespace, catalog.get("capsule_type_id"))
     else:
         _evejs_install_reflex_inventory_menu(namespace)

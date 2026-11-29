@@ -4,7 +4,7 @@ import {
 } from "@mysten/sui/grpc";
 
 const SUI_GRPC_NETWORK = "localnet" as const;
-const SUI_GRPC_BASE_URL = "http://localhost:9000";
+const SUI_GRPC_BASE_URL = process.env.EVEJS_SUI_RPC_URL?.trim() || "http://localhost:9000";
 const SUI_GRPC_CLIENT_OPTIONS = Object.freeze({
   network: SUI_GRPC_NETWORK,
   baseUrl: SUI_GRPC_BASE_URL,

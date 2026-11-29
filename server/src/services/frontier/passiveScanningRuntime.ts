@@ -13,7 +13,6 @@
 const path = require("path");
 
 const scanningRuntime = require(path.join(__dirname, "./scanningRuntime"));
-const temperatureRuntime = require(path.join(__dirname, "./temperatureRuntime"));
 const {
   buildDict,
   buildList,
@@ -142,6 +141,7 @@ function collectPassiveScanCandidates(scene, session, shipID, nowMs) {
   if (!scene || typeof scene.getDynamicEntities !== "function") {
     return [];
   }
+  const wallNowMs = Date.now();
   const candidates: any[] = [];
   for (const entity of scene.getDynamicEntities()) {
     const itemID = toInt(entity && entity.itemID, 0);
@@ -161,15 +161,11 @@ function collectPassiveScanCandidates(scene, session, shipID, nowMs) {
       itemID,
       typeID: toInt(entity.typeID, 0),
       position: entity.position,
-      mass: Number(entity.mass),
+      ...scanningRuntime.resolveTargetSignatureInputs(entity, nowMs, wallNowMs),
       hasLineOfSight:
         typeof scene.hasLineOfSightForSession === "function"
           ? scene.hasLineOfSightForSession(session, entity)
           : true,
-      emSignatureMultiplier:
-        scanningRuntime.resolveEntityEmSignatureMultiplier(entity, nowMs),
-      thermalSignatureMultiplier:
-        temperatureRuntime.resolveEntityThermalSignatureMultiplier(entity, nowMs),
     });
   }
   return candidates;

@@ -51,10 +51,6 @@ export function getLocalShipyardRecipeDefinition(facilityTypeID: number, bluepri
   return source && configuration ? { source, configuration } : null;
 }
 
-export function allowsNewShipyardPlacement(typeID: number): boolean {
-  return !isLocalShipyardPolicyType(typeID) || localShipyardProductionEnabled();
-}
-
 export function getLocalShipyardFootprintRadius(typeID: number): number {
   return usesLocalShipyardProfile() ? FACILITIES[typeID]?.footprintRadius || 0 : 0;
 }

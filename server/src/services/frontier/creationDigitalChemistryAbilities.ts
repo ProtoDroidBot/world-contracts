@@ -2,16 +2,17 @@ const config = require("../../config");
 const { registerCreationTypeAbilityHandler } = require("./creationAbilityRuntime");
 const { getDigitalChemistry3712181Runtime } = require("./digitalChemistry3712181Runtime");
 const { nativeChemistry3712181Value, throwChemistryError } = require("./digitalChemistryService");
+const { HEAVY_CREATION_MODULES_3712181 } = require("./heavyCreationModules3712181");
 
 // CreationModuleClientFacility reads these result keys. Start reads the job
 // fields directly from the ability result alongside Creation's server_time.
 const actions = {
   list_recipes: facility => ({ recipes: facility.listRecipes() }),
   list_optional_inputs: (facility, args) => ({ optional_inputs: facility.listOptionalInputs(args.recipe_id) }),
-  preview: (facility, args) => ({ plan: facility.preview(args.recipe_id, args.input_item_ids, args.requested_multiplier,
-    args.optional_input_item_id) }),
+  preview: (facility, args) => facility.previewFitted(args.recipe_id, args.input_item_ids, args.requested_multiplier,
+    args.optional_input_item_id),
   start: (facility, args) => facility.start(args.recipe_id, args.input_item_ids, args.requested_multiplier,
-    args.destination_id, args.destination_flag_id, args.optional_input_item_id),
+    args.destination_id, args.destination_flag_id, args.optional_input_item_id, args.hardpoint_quote),
   list_jobs: facility => ({ job: facility.getFacilityJob() }),
   discontinue: facility => ({ job: facility.discontinue() }),
   complete(facility, args) {
@@ -24,10 +25,10 @@ const actions = {
 function registerCreationDigitalChemistryAbilities() {
   if (config.clientCompatibilityProfile !== "frontier" || Number(config.clientBuild) !== 3712181) return;
   const catalog = require("./data/chemistry3712181.json");
-  for (const type of catalog.types) {
-    if (type.categoryID !== 7 || !catalog.facilities[type.typeID]) continue;
+  const moduleTypes = catalog.types.filter(type => type.categoryID === 7 && catalog.facilities[type.typeID]);
+  for (const { typeID } of [...moduleTypes, ...HEAVY_CREATION_MODULES_3712181]) {
     for (const [name, action] of Object.entries(actions)) {
-      registerCreationTypeAbilityHandler(type.typeID, "digital_chemistry_" + name, {
+      registerCreationTypeAbilityHandler(typeID, "digital_chemistry_" + name, {
         execute({ session, moduleItemID, creationItem, assemblyHostID, kwargs }) {
           const fittedHost = assemblyHostID === undefined
             ? creationItem.itemID

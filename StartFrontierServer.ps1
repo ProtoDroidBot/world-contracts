@@ -23,6 +23,8 @@ param(
     [ValidatePattern('^[A-Za-z0-9._@-]+$')]
     [string]$ProjectVersion = 'V20.04@ccp',
 
+    [ValidateRange(1, 65535)] [int]$DappPort = 443,
+    [ValidateRange(1, 65535)] [int]$XmppPort = 5222,
     [switch]$ResetRuntime,
     [switch]$Quiet,
     [switch]$Background,
@@ -902,7 +904,7 @@ function Assert-ServerDependencies {
 }
 
 function Get-RequiredFrontierListeners {
-    $requiredPorts = @(443, 26000, 26101, 26102, 26103, 5222, 26401)
+    $requiredPorts = @($DappPort, 26000, 26101, 26102, 26103, $XmppPort, 26401)
     if ($Build -eq '2455427') { $requiredPorts += 32811 }
     if (Get-Command Get-NetTCPConnection -ErrorAction SilentlyContinue) {
         return @(
@@ -1039,7 +1041,7 @@ function Get-ServerEnvironment {
         EVEJS_REDSHIFT_MONITOR_HOST = '127.0.0.1'
         EVEJS_REDSHIFT_MONITOR_PORT = '26401'
         EVEJS_XMPP_SERVER_BIND_HOST = '127.0.0.1'
-        EVEJS_XMPP_SERVER_PORT = '5222'
+        EVEJS_XMPP_SERVER_PORT = [string]$XmppPort
         EVEJS_XMPP_CONNECT_HOST = '127.0.0.1'
         EVEJS_XMPP_DOMAIN = 'frontier.localhost'
         EVEJS_XMPP_CONFERENCE_DOMAIN = 'conference.frontier.localhost'
@@ -1058,6 +1060,8 @@ function Get-ServerEnvironment {
         $environment.EVEJS_FRONTIER_CONTRACT_INDEX = $ComposedContractIndexPath
         $environment.EVEJS_SMART_ASSEMBLY_BASE_DAPP_URL = if ($env:EVEJS_SMART_ASSEMBLY_BASE_DAPP_URL) {
             $env:EVEJS_SMART_ASSEMBLY_BASE_DAPP_URL
+        } elseif ($DappPort -ne 443) {
+            "https://localhost:$DappPort"
         } else {
             'https://localhost'
         }
@@ -1216,7 +1220,7 @@ if ($DryRun) {
         [void](Get-PnpmPath)
         Assert-ServerDependencies
         Assert-DappDependencies
-        Write-Output '[evejs-frontier] Dry run: would build and start the Smart Assembly dApp on 127.0.0.1:443'
+        Write-Output "[evejs-frontier] Dry run: would build and start the Smart Assembly dApp on 127.0.0.1:$DappPort"
         if ($LegacyEvmClientBuild) { Write-Output '[evejs-frontier] Dry run: would prepare/synchronize the selected EVM-to-Sui backend.' }
         Write-Output "[evejs-frontier] Dry run: would start build $Build $(if ($Background) { 'in the background' } else { 'in the foreground' })"
     }
@@ -1268,10 +1272,10 @@ Write-Host '[evejs-frontier] Game TCP: 127.0.0.1:26000'
 Write-Host '[evejs-frontier] Image HTTP: 127.0.0.1:26101'
 Write-Host '[evejs-frontier] HTTP/bridge: 127.0.0.1:26102'
 Write-Host '[evejs-frontier] Secure public gateway: 127.0.0.1:26103'
-Write-Host '[evejs-frontier] XMPP: 127.0.0.1:5222'
+Write-Host "[evejs-frontier] XMPP: 127.0.0.1:$XmppPort"
 Write-Host '[evejs-frontier] Monitor: 127.0.0.1:26401'
 $dappUrl = $ServerEnvironment['EVEJS_SMART_ASSEMBLY_BASE_DAPP_URL'] ?? 'https://dev.dapps.evefrontier.com'
-Write-Host "[evejs-frontier] Smart Assembly dApp: $dappUrl (local listener 127.0.0.1:443)"
+Write-Host "[evejs-frontier] Smart Assembly dApp: $dappUrl (local listener 127.0.0.1:$DappPort)"
 Write-Host "[evejs-frontier] Sui world config: $SuiWorldConfigPath"
 Write-Host (
     "[evejs-frontier] Profile: Frontier $ClientVersion build $Build, " +
@@ -1292,7 +1296,7 @@ if ($Background) {
     $startupComplete = $false
     try {
         $dappProcess = Start-Process -FilePath $NodePath `
-            -ArgumentList @($quotedDappEntry) `
+            -ArgumentList @($quotedDappEntry, '--port', [string]$DappPort) `
             -WorkingDirectory $DappRoot `
             -WindowStyle Hidden `
             -RedirectStandardOutput $dappStdoutLog `
@@ -1414,7 +1418,7 @@ $serverStartTicks = [int64]0
 $exitCode = 1
 try {
     $dappProcess = Start-Process -FilePath $NodePath `
-        -ArgumentList @($quotedDappEntry) `
+        -ArgumentList @($quotedDappEntry, '--port', [string]$DappPort) `
         -WorkingDirectory $DappRoot `
         -WindowStyle Hidden `
         -RedirectStandardOutput $dappStdoutLog `

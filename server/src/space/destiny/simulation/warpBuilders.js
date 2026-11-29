@@ -55,11 +55,11 @@ function createDestinyWarpUpdateBuilders(deps = {}) {
         return [
             {
                 stamp,
-                payload: destiny.buildAddBalls2Payload(stamp, egoEntities, simFileTime),
+                payload: destiny.buildAddBalls2Payload(stamp, egoEntities, simFileTime, entity.session),
             },
             {
                 stamp,
-                payload: destiny.buildSetStatePayload(stamp, system, entity.itemID, egoEntities, simFileTime),
+                payload: destiny.buildSetStatePayload(stamp, system, entity.itemID, egoEntities, simFileTime, [], [], entity.session),
             },
         ];
     }

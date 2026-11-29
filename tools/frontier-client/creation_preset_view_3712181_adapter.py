@@ -10,6 +10,103 @@ _EVEJS_MODULE_CHANGE_STYLES = {
 }
 
 
+_EVEJS_HARDPOINT_ERRORS = {
+    "CHEMISTRY_HARDPOINT_MODULE_ONLINE": "Switch the Emergency Printer off before changing its controller.",
+    "CHEMISTRY_HARDPOINT_JOB_PENDING": "Withdraw the paid Chemistry job before changing the controller.",
+    "CHEMISTRY_HARDPOINT_REVISION_CHANGED": "The controller changed. Refresh and try again.",
+    "CHEMISTRY_HARDPOINT_DISABLED": "The Cycle Controller pilot is disabled.",
+    "CHEMISTRY_HARDPOINT_INVALID": "The installed controller needs repair.",
+    "CHEMISTRY_HARDPOINT_SOURCE_UNAVAILABLE": "The selected controller is no longer available in ship cargo.",
+    "CHEMISTRY_HARDPOINT_CARGO_FULL": "Free cargo space for the returned controller.",
+    "NOT_ENOUGH_CARGO_SPACE": "Free cargo space for the returned controller.",
+}
+
+
+def _evejs_hardpoint_error(code):
+    return _EVEJS_HARDPOINT_ERRORS.get(code, str(code or "Cycle Controller service is unavailable."))
+
+
+def _evejs_3712181_cpu_blocker(diagnostics):
+    for diagnostic in diagnostics:
+        params = _evejs_value(diagnostic, "params", {})
+        reason = _evejs_value(params, "reason")
+        if reason == "CREATION_CPU_CORE_LIMIT":
+            return "A ship can fit one Exotronic Processor."
+        if reason == "CREATION_CPU_BUDGET_EXCEEDED":
+            try:
+                shortfall = float(_evejs_value(params, "cpuShortfall"))
+            except (TypeError, ValueError):
+                return "This fit exceeds the ship's CPU output."
+            if shortfall > 0:
+                return "This fit needs {:.3g} tf more CPU. Switch off a module or fit an Exotronic Processor.".format(
+                    shortfall
+                )
+            return "This fit exceeds the ship's CPU output."
+    return None
+
+
+def _evejs_install_3712181_cpu_stats(namespace, logger):
+    try:
+        from frontier.creation.client.management.stats import controller as stats
+
+        controller = stats.CreationStatsController
+        stock_sections = controller.sections
+        if getattr(stock_sections.fget, "_evejs_cpu_stats", False):
+            return
+    except Exception:
+        logger.debug("Could not attach the Creation CPU readout", exc_info=True)
+        return
+
+    @wraps(stock_sections.fget)
+    def sections(self):
+        sections = stock_sections.fget(self)
+        try:
+            session = _evejs_runtime_global(namespace, "session")
+            if not sections or self.item_id != getattr(session, "shipid", None):
+                return sections
+            item_id = self.item_id
+            refresh = (stats.PeriodicTrigger(frequency=4.0),)
+            cpu = stats.ProportionStat(
+                label="CPU",
+                main=stats.DogmaStat(item_id=item_id, dogma_attribute_id=49, update_triggers=refresh),
+                divider=stats.DogmaStat(item_id=item_id, dogma_attribute_id=48, update_triggers=refresh),
+            )
+            return [*sections, stats.StatsSectionData(title="Fitting", stats=(cpu,))]
+        except Exception:
+            logger.debug("Could not read Creation CPU stats", exc_info=True)
+            return sections
+
+    sections._evejs_cpu_stats = True
+    controller.sections = property(sections)
+
+
+def _evejs_install_3712181_cpu_diagnostics(logger):
+    try:
+        from frontier.creation.client.management import integration
+
+        view = integration.ManagementViewIntegration
+        stock_present_errors = view._present_errors
+        if getattr(stock_present_errors, "_evejs_cpu_diagnostics", False):
+            return
+    except Exception:
+        logger.debug("Could not attach Creation CPU diagnostics", exc_info=True)
+        return
+
+    @wraps(stock_present_errors)
+    def present_errors(self, errors):
+        try:
+            blocker = _evejs_3712181_cpu_blocker(errors)
+            if blocker:
+                self._show_message(title="FITTING CPU", body=blocker)
+                return
+        except Exception:
+            logger.debug("Could not display the Creation CPU blocker", exc_info=True)
+        return stock_present_errors(self, errors)
+
+    present_errors._evejs_cpu_diagnostics = True
+    view._present_errors = present_errors
+
+
 def _evejs_preset_module_name(type_id, lookup_type_name):
     if type_id is None:
         return "Unknown module"
@@ -130,8 +227,261 @@ def _evejs_install_3712181_creation_preset_view(namespace):
     def current_ship_id():
         return getattr(_evejs_runtime_global(namespace, "session"), "shipid", None)
 
+    def hardpoint_context():
+        ship_id = current_ship_id()
+        service = _evejs_runtime_global(namespace, "sm").GetService("creation")
+        creation = service.get_active_creation()
+        if ship_id is None or getattr(creation, "item_id", None) != ship_id:
+            return service, None, ()
+        modules = getattr(creation, "modules", {})
+        printers = []
+        for module in modules.values():
+            try:
+                if module.type_id == 95302:
+                    printers.append(module.item_id)
+            except AttributeError:
+                logger.debug("Skipped an unavailable module while checking for hardpoints", exc_info=True)
+        return service, ship_id, tuple(sorted(printers))
+
+    def hardpoint_rows(service, ship_id, printers):
+        rows = {}
+        for module_id in printers:
+            try:
+                response = service._remote.get_chemistry_hardpoint(ship_id, module_id)
+                if _evejs_value(response, "success"):
+                    data = _evejs_value(response, "data")
+                    if (_evejs_value(data, "host_id") == ship_id and
+                            _evejs_value(data, "module_item_id") == module_id):
+                        rows[module_id] = data
+            except Exception:
+                logger.debug("Could not read an Emergency Printer hardpoint", exc_info=True)
+        return rows
+
     class PresetButton(Button):
         pass
+
+    class IndustryRecoveryButton(Button):
+        def __init__(self, **kwargs):
+            super().__init__(func=self._open_recovery, **kwargs)
+            self.display = False
+            self._signal = None
+            try:
+                creation_service = _evejs_runtime_global(namespace, "sm").GetService("creation")
+                creation_service.on_active_creation_changed.connect(self.refresh)
+                self._signal = creation_service.on_active_creation_changed
+            except Exception:
+                logger.debug("Could not subscribe to Creation changes for Industry recovery", exc_info=True)
+            self.refresh()
+
+        def _target(self):
+            ship_id = current_ship_id()
+            if ship_id is None:
+                return None
+            service = _evejs_runtime_global(namespace, "sm").GetService("creation")
+            creation = service.get_active_creation()
+            if getattr(creation, "item_id", None) != ship_id or current_ship_id() != ship_id:
+                return None
+            for module in creation.modules.values():
+                if getattr(module, "type_id", None) in (95302, 95486) and getattr(module, "item_id", None):
+                    return ship_id, module.item_id
+            return None
+
+        def refresh(self, *_args):
+            try:
+                self.display = self._target() is not None
+            except Exception:
+                self.display = False
+                logger.debug("Could not check the active Creation for Industry recovery", exc_info=True)
+
+        def _open_recovery(self, *_args):
+            try:
+                target = self._target()
+                if target is None:
+                    self.display = False
+                    return
+                industry = _evejs_runtime_global(namespace, "sm").GetService("industry")
+                if current_ship_id() == target[0]:
+                    industry.open_industry_view(*target)
+            except Exception:
+                self.hint = "Industry recovery is unavailable. Try again."
+                logger.debug("Could not open Creation Industry recovery", exc_info=True)
+
+        def Close(self, *args, **kwargs):
+            if self._signal is not None:
+                try:
+                    self._signal.disconnect(self.refresh)
+                except Exception:
+                    logger.debug("Could not unsubscribe from Creation changes for Industry recovery", exc_info=True)
+            return super().Close(*args, **kwargs)
+
+    class HardpointButton(Button):
+        def __init__(self, **kwargs):
+            super().__init__(**kwargs)
+            self.display = False
+            self._scope = None
+            self._signal = None
+            try:
+                manager = _evejs_runtime_global(namespace, "sm")
+                service = manager.GetService("creation")
+                signal = service.on_active_creation_changed
+                signal.connect(self.refresh)
+                self._signal = signal
+            except Exception:
+                logger.debug("Could not subscribe to Creation changes for hardpoints", exc_info=True)
+            self.refresh()
+
+        def refresh(self, *_args):
+            try:
+                service, ship_id, printers = hardpoint_context()
+                scope = (ship_id, printers)
+                if scope != self._scope:
+                    self._scope = scope
+                    rows = hardpoint_rows(service, ship_id, printers)
+                    if not self.destroyed and self._scope == scope and current_ship_id() == ship_id:
+                        self.display = bool(rows)
+            except Exception:
+                logger.debug("Could not update the Chemistry hardpoint button", exc_info=True)
+
+        def Close(self, *args, **kwargs):
+            if self._signal is not None:
+                try:
+                    self._signal.disconnect(self.refresh)
+                except Exception:
+                    logger.debug("Could not unsubscribe from Creation changes for hardpoints", exc_info=True)
+            return super().Close(*args, **kwargs)
+
+    class HardpointPanel(Container):
+        def __init__(self, view):
+            super().__init__(parent=view._panel_layer, align=Align.TOPRIGHT, idx=0,
+                             width=350, height=370, left=24, top=58, state=normal)
+            self._view = view
+            self._selected = None
+            self._ship_id = None
+            self._rows = {}
+            self._busy = False
+            Fill(bgParent=self, color=(0.06, 0.06, 0.06, 0.96))
+            controls = ContainerAutoSize(parent=self, align=Align.TOTOP, padding=(12, 12, 12, 0))
+            header = Container(parent=controls, align=Align.TOTOP, height=30)
+            Text(parent=header, align=Align.CENTERLEFT, text="Chemistry hardpoints")
+            Button(parent=header, align=Align.TORIGHT, label="Close", func=self._hide)
+            Button(parent=header, align=Align.TORIGHT, label="Refresh", func=self.refresh)
+            self._modules = ScrollContainer(parent=controls, align=Align.TOTOP, height=84, top=6)
+            self._details = Text(parent=controls, align=Align.TOTOP, top=6, text="")
+            self._status = Text(parent=controls, align=Align.TOTOP, top=6, text="")
+            self._actions = ScrollContainer(parent=self, align=Align.TOALL, padding=(12, 8, 12, 12))
+
+        def _hide(self, *_args):
+            self.display = False
+            self._rows = {}
+            self._selected = None
+            try:
+                registry = namespace["uicore"].registry
+                focus = registry.GetFocus()
+                if focus is not None and focus.IsUnder(self):
+                    registry.SetFocus(self._view)
+            except Exception:
+                logger.debug("Could not restore Creation fitting focus", exc_info=True)
+
+        def refresh(self, *_args, status=""):
+            if self._busy or self.destroyed:
+                return
+            self._busy = True
+            try:
+                service, ship_id, printers = hardpoint_context()
+                rows = hardpoint_rows(service, ship_id, printers)
+                if not self.display or self.destroyed or current_ship_id() != ship_id:
+                    return
+                if ship_id != self._ship_id or self._selected not in rows:
+                    self._selected = next(iter(rows), None)
+                self._ship_id, self._rows = ship_id, rows
+                self._render(status)
+            except Exception:
+                if not self.destroyed:
+                    self._status.text = "Could not refresh Chemistry hardpoints."
+                logger.debug("Failed to refresh Chemistry hardpoints", exc_info=True)
+            finally:
+                self._busy = False
+
+        def _render(self, status=""):
+            self._modules.Flush()
+            self._actions.Flush()
+            self._details.text = ""
+            self._status.text = status
+            for module_id in self._rows:
+                try:
+                    Button(parent=self._modules, align=Align.TOTOP, height=24,
+                           label="Emergency Printer #{}".format(module_id),
+                           func=lambda *_, module_id=module_id: self._select(module_id))
+                except Exception:
+                    logger.debug("Failed to show an Emergency Printer hardpoint row", exc_info=True)
+            row = self._rows.get(self._selected)
+            if row is None:
+                self._details.text = "No Emergency Printer hardpoints are available."
+                return
+            installed = _evejs_value(row, "installed")
+            self._details.text = "Controller slot is empty."
+            if installed is not None:
+                name = _evejs_value(installed, "name", "Cycle Controller")
+                self._details.text = "Installed: {}".format(name)
+                effect = _evejs_value(installed, "duration_factor_bps")
+                if _evejs_value(installed, "active") and effect is not None:
+                    self._details.text += " · {:g}% run time on eligible recipes".format(effect / 100)
+                elif not _evejs_value(installed, "active"):
+                    self._details.text += " · effect inactive"
+            blocker = _evejs_value(row, "blocker")
+            if blocker and not status:
+                self._status.text = _evejs_hardpoint_error(blocker)
+            if not _evejs_value(row, "can_edit"):
+                return
+            if installed is not None:
+                Button(parent=self._actions, align=Align.TOTOP, height=24,
+                       label="Remove controller", func=lambda *_: self._edit("remove"))
+            if not _evejs_value(row, "can_install"):
+                return
+            operation = "replace" if installed is not None else "install"
+            items = _evejs_list(_evejs_value(row, "eligible_items"))
+            if not items and not status:
+                self._status.text = "There is no compatible Cycle Controller in ship cargo."
+            for item in items:
+                try:
+                    item_id = int(_evejs_value(item, "item_id"))
+                    quantity = _evejs_value(item, "quantity", 1)
+                    Button(parent=self._actions, align=Align.TOTOP, height=24,
+                           label="{} controller #{} ({:g} in cargo)".format(operation.title(), item_id, quantity),
+                           func=lambda *_, item_id=item_id: self._edit(operation, item_id))
+                except Exception:
+                    logger.debug("Failed to show a Cycle Controller cargo row", exc_info=True)
+
+        def _select(self, module_id):
+            if not self._busy:
+                self._selected = module_id
+                self._render()
+
+        def _edit(self, operation, source_item_id=None):
+            row = self._rows.get(self._selected)
+            if self._busy or not self.display or not row:
+                return
+            self._busy = True
+            try:
+                service, ship_id, printers = hardpoint_context()
+                if ship_id != self._ship_id or self._selected not in printers:
+                    status = "The active Emergency Printer changed. Refresh and try again."
+                else:
+                    response = service._remote.edit_chemistry_hardpoint(
+                        ship_id, self._selected, _evejs_value(row, "slot_id"), operation,
+                        _evejs_value(row, "revision"), source_item_id,
+                    )
+                    if _evejs_value(response, "success"):
+                        status = {"install": "Controller installed.", "replace": "Controller replaced.",
+                                  "remove": "Controller returned to cargo."}[operation]
+                    else:
+                        status = _evejs_hardpoint_error(_evejs_value(response, "error"))
+            except Exception:
+                status = "Could not change the controller. Refresh and try again."
+                logger.debug("Cycle Controller change failed", exc_info=True)
+            finally:
+                self._busy = False
+            self.refresh(status=status)
 
     class PresetPanel(Container):
         def __init__(self, view):
@@ -348,7 +698,15 @@ def _evejs_install_3712181_creation_preset_view(namespace):
                     presenter.preview = None
                     presenter.status = "Finish or discard the fitting draft first"
                 else:
-                    callback(presenter)
+                    result = callback(presenter)
+                    if action in ("Preview", "Apply"):
+                        try:
+                            diagnostics = _evejs_list(_evejs_value(result, "diagnostics", []))
+                            blocker = _evejs_3712181_cpu_blocker(diagnostics)
+                            if blocker:
+                                presenter.status = blocker
+                        except Exception:
+                            logger.debug("Could not display preset CPU details", exc_info=True)
                     if current_ship_id() != presenter.creation_id:
                         presenter.preview = None
                         presenter.status = "Active ship changed. Refresh presets."
@@ -391,6 +749,19 @@ def _evejs_install_3712181_creation_preset_view(namespace):
                 self._preview_details.text = presenter.preview_details()
             except Exception:
                 self._preview_details.text = "Preview details unavailable"
+            try:
+                data = _evejs_value(presenter.preview, "data", {})
+                capacities = _evejs_value(data, "capacities", {})
+                cpu = _evejs_value(capacities, "cpu", {})
+                current = _evejs_value(cpu, "before")
+                proposed = _evejs_value(cpu, "after")
+                if current is not None and proposed is not None:
+                    self._preview_details.text += "\nCPU: {:g} / {:g} tf → {:g} / {:g} tf".format(
+                        _evejs_value(current, "cpuLoad"), _evejs_value(current, "cpuOutput"),
+                        _evejs_value(proposed, "cpuLoad"), _evejs_value(proposed, "cpuOutput"),
+                    )
+            except Exception:
+                logger.debug("Could not display preset CPU totals", exc_info=True)
             try:
                 data = _evejs_value(presenter.preview, "data", {})
                 changes = _evejs_value(data, "moduleChanges")
@@ -489,6 +860,8 @@ def _evejs_install_3712181_creation_preset_view(namespace):
 
     @wraps(original_init)
     def __init__(self, *args, **kwargs):
+        _evejs_install_3712181_cpu_stats(namespace, logger)
+        _evejs_install_3712181_cpu_diagnostics(logger)
         original_init(self, *args, **kwargs)
 
         def toggle_presets(*_args):
@@ -500,6 +873,9 @@ def _evejs_install_3712181_creation_preset_view(namespace):
                 if panel is None or panel.destroyed:
                     panel = PresetPanel(self)
                     self._evejs_3712181_preset_panel = panel
+                hardpoints = getattr(self, "_evejs_3712181_hardpoint_panel", None)
+                if hardpoints is not None and hardpoints.display:
+                    hardpoints._hide()
                 panel.display = True
                 panel.refresh()
             except Exception:
@@ -514,19 +890,52 @@ def _evejs_install_3712181_creation_preset_view(namespace):
         except Exception:
             logger.exception("Failed to add the Creation preset button")
 
+        def toggle_hardpoints(*_args):
+            try:
+                panel = getattr(self, "_evejs_3712181_hardpoint_panel", None)
+                if panel is not None and panel.display:
+                    panel._hide()
+                    return
+                if panel is None or panel.destroyed:
+                    panel = HardpointPanel(self)
+                    self._evejs_3712181_hardpoint_panel = panel
+                presets = getattr(self, "_evejs_3712181_preset_panel", None)
+                if presets is not None and presets.display:
+                    presets._hide()
+                panel.display = True
+                panel.refresh()
+            except Exception:
+                logger.debug("Failed to open Chemistry hardpoints", exc_info=True)
+
+        try:
+            HardpointButton(parent=self, align=Align.TOPRIGHT, idx=0, width=105, height=30,
+                            left=174, top=24, label="Hardpoints", func=toggle_hardpoints)
+        except Exception:
+            logger.debug("Failed to add the Chemistry hardpoint button", exc_info=True)
+
+        try:
+            IndustryRecoveryButton(parent=self, align=Align.TOPRIGHT, idx=0, width=140, height=30,
+                                   left=285, top=24, label="Industry recovery",
+                                   hint="Recover work and materials from older Industry jobs.")
+        except Exception:
+            logger.debug("Failed to add the Industry recovery button", exc_info=True)
+
     @wraps(original_global_keys)
     def _handle_global_key_events(self, target, event_id, args):
-        panel = getattr(self, "_evejs_3712181_preset_panel", None)
-        if panel is not None and panel.display:
+        for name in ("_evejs_3712181_preset_panel", "_evejs_3712181_hardpoint_panel"):
+            panel = getattr(self, name, None)
+            if panel is None or not panel.display:
+                continue
             try:
                 focus = namespace["uicore"].registry.GetFocus()
                 if focus is not None and focus.IsUnder(panel):
                     return True
             except Exception:
-                logger.exception("Failed to check Creation preset focus")
+                logger.exception("Failed to check Creation fitting panel focus")
         return original_global_keys(self, target, event_id, args)
 
     __init__._evejs_creation_presets_3712181 = True
-    namespace["_PANEL_CHROME"] = (*panel_chrome, PresetButton, PresetPanel)
+    namespace["_PANEL_CHROME"] = (*panel_chrome, PresetButton, PresetPanel, HardpointButton, HardpointPanel,
+                                  IndustryRecoveryButton)
     view_type.__init__ = __init__
     view_type._handle_global_key_events = _handle_global_key_events

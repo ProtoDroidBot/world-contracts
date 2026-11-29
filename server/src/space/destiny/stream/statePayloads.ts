@@ -155,6 +155,8 @@ function buildAddBallsExtraBallData(ballEntities, simFileTime, deps: Record<stri
         deps.buildSlimItemDict(entity),
         entity,
         deps.compatibilityProfile,
+        deps.clientBuild,
+        deps.legacyCreationTurretRendering,
       );
       const damageState = buildDamageState && shouldBuildDamageState(entity, deps)
         ? buildDamageState(entity, simFileTime)
@@ -288,6 +290,8 @@ function buildSetStatePayload(
           stateDeps.buildSlimItemDict(entity),
           entity,
           stateDeps.compatibilityProfile,
+          stateDeps.clientBuild,
+          stateDeps.legacyCreationTurretRendering,
         ),
       ])),
     ]

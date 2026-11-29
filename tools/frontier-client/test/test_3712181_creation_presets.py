@@ -6,7 +6,7 @@ from pathlib import Path
 import sys
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 
 ADAPTER_ROOT = Path(__file__).resolve().parents[1]
@@ -166,6 +166,7 @@ class CreationPresets3712181Tests(unittest.TestCase):
     def setUp(self):
         self.session = SimpleNamespace(shipid=50)
         self.remote = Remote()
+        self.active_modules = {}
         self.modules = SimpleNamespace(
             has_pending_changes=False, committing=False, placing=False, on_changed=Signal(),
         )
@@ -196,11 +197,13 @@ class CreationPresets3712181Tests(unittest.TestCase):
 
         service = SimpleNamespace(
             _remote=self.remote,
-            get_active_creation=lambda: SimpleNamespace(item_id=self.session.shipid, type_id=701),
+            get_active_creation=lambda: SimpleNamespace(item_id=self.session.shipid, type_id=701,
+                                                       modules=self.active_modules),
             on_active_creation_changed=self.creation_changed,
         )
+        self.open_industry_view = Mock()
         manager = SimpleNamespace(
-            GetService=lambda name: service if name == "creation" else None,
+            GetService={"creation": service, "industry": SimpleNamespace(open_industry_view=self.open_industry_view)}.get,
             RegisterForNotifyEvent=lambda listener, event: self.session_notifiers.add((listener, event)),
             UnregisterForNotifyEvent=lambda listener, event: self.session_notifiers.remove((listener, event)),
         )
@@ -246,6 +249,77 @@ class CreationPresets3712181Tests(unittest.TestCase):
     def open_presets(self):
         self.view.Find("Presets").func()
         return self.view._evejs_3712181_preset_panel
+
+    def test_industry_recovery_opens_only_for_a_fitted_emergency_module_on_active_ship(self):
+        recovery = self.view.Find("Industry recovery")
+        self.assertFalse(recovery.display)
+        self.active_modules[201] = SimpleNamespace(type_id=97517, item_id=201)
+        self.creation_changed.emit()
+        self.assertFalse(recovery.display)
+        for type_id in (95302, 95486):
+            self.active_modules[202] = SimpleNamespace(type_id=type_id, item_id=202)
+            self.creation_changed.emit()
+            self.assertTrue(recovery.display)
+            recovery.func()
+            self.open_industry_view.assert_called_with(50, 202)
+        self.assertEqual(self.open_industry_view.call_count, 2)
+        del self.active_modules[202]
+        recovery.func()
+        self.assertFalse(recovery.display)
+        self.assertEqual(self.open_industry_view.call_count, 2)
+
+    def test_hardpoint_panel_binds_the_selected_printer_and_revision(self):
+        first_module, second_module = 720, 721
+        self.active_modules.update({
+            item_id: SimpleNamespace(type_id=95302, item_id=item_id)
+            for item_id in (first_module, second_module)
+        })
+        second = {"host_id": 50, "module_item_id": second_module, "slot_id": "controller",
+                  "revision": 4, "can_edit": True, "can_install": True, "installed": None,
+                  "eligible_items": [{"item_id": 900, "quantity": 2}]}
+
+        def get_hardpoint(ship_id, module_id):
+            # A failed optional row must leave the other printer and presets usable.
+            if module_id == first_module:
+                raise ValueError("missing hardpoint")
+            return {"success": True, "data": second}
+
+        def edit_hardpoint(*args):
+            self.remote.calls.append(args)
+            if args[3] == "install":
+                second.update(revision=5, installed={"name": "Cycle Controller I", "active": True,
+                                                    "duration_factor_bps": 9000})
+                return {"success": True, "data": second}
+            if args[3] == "replace":
+                return {"success": False, "error": "CHEMISTRY_HARDPOINT_REVISION_CHANGED"}
+            second.update(revision=6, installed=None)
+            return {"success": True, "data": second}
+
+        self.remote.get_chemistry_hardpoint = get_hardpoint
+        self.remote.edit_chemistry_hardpoint = edit_hardpoint
+        self.creation_changed.emit()
+        button = self.view.Find("Hardpoints")
+        self.assertTrue(button.display)
+        button.func()
+        panel = self.view._evejs_3712181_hardpoint_panel
+        self.assertIsNone(panel.Find("Emergency Printer #720"))
+        panel.Find("Install controller #900 (2 in cargo)").func()
+        self.assertEqual(self.remote.calls[-1], (50, 721, "controller", "install", 4, 900))
+        self.assertIn("90% run time", panel._details.text)
+        panel.Find("Replace controller #900 (2 in cargo)").func()
+        self.assertIn("Refresh and try again", panel._status.text)
+        panel.Find("Remove controller").func()
+        self.assertEqual(self.remote.calls[-1], (50, 721, "controller", "remove", 5, None))
+        self.assertIn("empty", panel._details.text)
+        self.open_presets()
+        self.assertFalse(panel.display)
+
+    def test_hardpoint_button_stays_hidden_with_flag_off(self):
+        self.active_modules[720] = SimpleNamespace(type_id=95302, item_id=720)
+        self.remote.get_chemistry_hardpoint = lambda *_: {"success": False, "error": "CHEMISTRY_HARDPOINT_DISABLED"}
+        self.creation_changed.emit()
+        self.assertFalse(self.view.Find("Hardpoints").display)
+        self.assertTrue(self.open_presets().display)
 
     def test_3d_view_keeps_native_tabs_and_consumes_its_own_editor_focus(self):
         self.assertEqual(self.remote.calls, [])
@@ -301,6 +375,26 @@ class CreationPresets3712181Tests(unittest.TestCase):
         self.assertIn(("apply", 50, "p1", "test-token"), self.remote.calls)
         self.assertIn("Stale Preview", panel._status.text)
         self.assertFalse(panel.Find("Apply").enabled)
+
+    def test_cpu_shortfall_blocks_preset_and_keeps_other_actions_available(self):
+        panel = self.open_presets()
+        panel.Find("Explorer").func()
+        self.remote.preview_preset = Mock(return_value={
+            "success": False,
+            "diagnostics": [{"params": {"reason": "CREATION_CPU_BUDGET_EXCEEDED", "cpuShortfall": 6}}],
+            "data": {"capacities": {"cpu": {
+                "before": {"cpuLoad": 38, "cpuOutput": 52},
+                "after": {"cpuLoad": 38, "cpuOutput": 32},
+            }}},
+        })
+        panel.Find("Preview").func()
+        self.assertIn("6 tf more CPU", panel._status.text)
+        self.assertIn("38 / 52 tf → 38 / 32 tf", panel._preview_details.text)
+        self.assertFalse(panel.Find("Apply").enabled)
+
+        self.remote.preview_preset.return_value = {"success": True, "data": {"previewToken": "test-token"}}
+        panel.Find("Preview").func()
+        self.assertTrue(panel.Find("Apply").enabled)
 
     def test_failed_refresh_can_retry_and_ship_change_clears_apply(self):
         self.remote.fail_list = True

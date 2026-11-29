@@ -4,7 +4,7 @@ const path = require("path");
 const berthingRuntime = require(path.join(__dirname, "./berthingRuntime"));
 
 /**
- * Authoritative Frontier ship-temperature simulation.
+ * Authoritative Frontier hull temperature simulation.
  *
  * The formulas and constants below mirror the build-3502403 client heat
  * system.  A hull's external temperature is determined by its distance from
@@ -19,6 +19,10 @@ const ATTRIBUTE_HEAT_CONDUCTANCE = 5763;
 const ATTRIBUTE_EXTERNAL_TEMPERATURE = 5764;
 const ATTRIBUTE_TEMPERATURE = 5765;
 const ATTRIBUTE_CONTINUOUS_HEAT = 5766;
+
+const REIVER_THERMAL_TYPE_ID = 97520;
+const REIVER_HEAT_CAPACITY = 2.5;
+const REIVER_HEAT_CONDUCTANCE = 0.625;
 
 const FROSTLINE_TEMPERATURE_K = 150;
 const SHADOW_TEMPERATURE_K = 2.7;
@@ -475,6 +479,75 @@ function advanceShipTemperature(
   };
 }
 
+function advanceSmartAssemblyTemperature(
+  scene,
+  entity,
+  nowMs,
+  inputs: { massKg: number; continuousHeat: number },
+  options: Record<string, any> = {},
+) {
+  const attributes = getEntityAttributeMap(entity);
+  let heatCapacity = getAttributeValue(attributes, ATTRIBUTE_HEAT_CAPACITY, 0);
+  let heatConductance = getAttributeValue(attributes, ATTRIBUTE_HEAT_CONDUCTANCE, 0);
+  if (heatCapacity <= 0 || heatConductance <= 0) {
+    const { getTypeDogmaAttributes } = require("../fitting/liveFittingState");
+    const reiverAttributes = getTypeDogmaAttributes(REIVER_THERMAL_TYPE_ID);
+    // Retain the authored Reiver values if the active store predates that type.
+    const resolvePositiveValue = (attributeID, fallback) => {
+      const value = getAttributeValue(reiverAttributes, attributeID, fallback);
+      return value > 0 ? value : fallback;
+    };
+    if (heatCapacity <= 0) {
+      heatCapacity = resolvePositiveValue(ATTRIBUTE_HEAT_CAPACITY, REIVER_HEAT_CAPACITY);
+    }
+    if (heatConductance <= 0) {
+      heatConductance = resolvePositiveValue(ATTRIBUTE_HEAT_CONDUCTANCE, REIVER_HEAT_CONDUCTANCE);
+    }
+  }
+
+  const previousState = entity.temperatureState;
+  const conditionState = entity.conditionState || {};
+  const currentTimeMs = Math.max(
+    toFiniteNumber(previousState?.lastUpdatedAtMs, 0),
+    toFiniteNumber(nowMs, Date.now()),
+  );
+  const continuousHeat = Math.max(0, toFiniteNumber(inputs.continuousHeat, 0));
+  const { effectiveHeatConductance, timeScaleSeconds } = resolveEffectiveThermalProperties({
+    heatCapacity,
+    heatConductance,
+    massKg: inputs.massKg,
+  });
+  const environment = resolveExternalTemperature(scene, entity, options);
+  const externalTemperature = roundTemperature(environment.externalTemperature);
+  // Advance to this sample using the previous target and thermal time scale.
+  // The current heat, mass, and environment take effect for the next interval.
+  const temperature = roundTemperature(previousState
+    ? resolveProjectedEntityTemperature(entity, currentTimeMs)
+    : toFiniteNumber(conditionState.temperature, externalTemperature));
+  entity.conditionState = { ...conditionState, temperature, externalTemperature };
+  entity.temperatureState = {
+    distanceFromStar: environment.distanceFromStar,
+    externalTemperature,
+    frostlineRadius: environment.frostlineRadius,
+    lastUpdatedAtMs: currentTimeMs,
+    shadowed: environment.shadowed,
+    continuousHeat,
+    targetTemperature: roundTemperature(calculateTargetTemperature(
+      externalTemperature,
+      continuousHeat,
+      effectiveHeatConductance,
+    )),
+    temperature,
+    timeScaleSeconds,
+  };
+  return {
+    supported: true,
+    notification: null,
+    ...entity.temperatureState,
+    heatChanged: (previousState?.continuousHeat ?? 0) !== continuousHeat,
+  };
+}
+
 function tickScene(scene, nowMs = Date.now(), options: Record<string, any> = {}) {
   const entities = scene && typeof scene.getDynamicEntities === "function"
     ? scene.getDynamicEntities()
@@ -483,14 +556,18 @@ function tickScene(scene, nowMs = Date.now(), options: Record<string, any> = {})
       : [];
   const results: any[] = [];
   for (const entity of entities) {
-    const result = advanceShipTemperature(scene, entity, nowMs, options);
+    const assemblyInputs = options.resolveAssemblyInputs?.(entity, nowMs);
+    const result = assemblyInputs
+      ? advanceSmartAssemblyTemperature(scene, entity, nowMs, assemblyInputs, options)
+      : advanceShipTemperature(scene, entity, nowMs, options);
     if (!result.supported) {
       continue;
     }
     const entry = { entity, result };
     results.push(entry);
-    if (typeof options.onAdvanced === "function") {
-      options.onAdvanced(entity, result);
+    const onAdvanced = assemblyInputs ? options.onAssemblyAdvanced : options.onAdvanced;
+    if (typeof onAdvanced === "function") {
+      onAdvanced(entity, result);
     }
   }
   return results;
@@ -543,6 +620,10 @@ function resolveEntityThermalSignatureMultiplier(entity, nowMs = Date.now()) {
   );
 }
 
+function resolveSmartAssemblyThermalSignatureMultiplier(entity, nowMs, continuousHeat) {
+  return continuousHeat > 0 ? resolveEntityThermalSignatureMultiplier(entity, nowMs) : 0;
+}
+
 module.exports = {
   ATTRIBUTE_CONTINUOUS_HEAT,
   ATTRIBUTE_EXTERNAL_TEMPERATURE,
@@ -560,6 +641,7 @@ module.exports = {
   THERMAL_SIGNATURE_REFERENCE_TEMPERATURE_K,
   WARP_TEMPERATURE_K,
   advanceShipTemperature,
+  advanceSmartAssemblyTemperature,
   approachTemperature,
   calculateTargetTemperature,
   distanceBetween,
@@ -569,6 +651,7 @@ module.exports = {
   resolveExternalTemperature,
   resolveProjectedEntityTemperature,
   resolveSceneStar,
+  resolveSmartAssemblyThermalSignatureMultiplier,
   resolveSolarOccluder,
   resolveStarTemperature,
   resolveSystemFrostlineRadius,

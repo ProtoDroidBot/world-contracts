@@ -42,7 +42,11 @@ function registerFallbackCreationAbilityHandlers() {
         context.session,
       );
       if (!result.success) {
-        return { success: false as const, errorMsg: result.errorMsg || "ONLINE_STATE_FAILED" };
+        return {
+          success: false as const,
+          errorMsg: result.errorMsg || "ONLINE_STATE_FAILED",
+          data: result.data,
+        };
       }
       if (context.session && context.session._space) {
         const spaceRuntime = require(path.join(__dirname, "../../space/runtime"));

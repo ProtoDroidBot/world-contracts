@@ -97,7 +97,7 @@ function buildAddBallsExtraBallData(ballEntities, simFileTime, deps = {}) {
     return normalizeBallEntities(ballEntities)
         .filter((entity) => entity.omitSlimItem !== true)
         .map((entity) => {
-        const slimItem = normalizeCrDataDictionaryForProfile(deps.buildSlimItemDict(entity), entity, deps.compatibilityProfile);
+        const slimItem = normalizeCrDataDictionaryForProfile(deps.buildSlimItemDict(entity), entity, deps.compatibilityProfile, deps.clientBuild, deps.legacyCreationTurretRendering);
         const damageState = buildDamageState && shouldBuildDamageState(entity, deps)
             ? buildDamageState(entity, simFileTime)
             : null;
@@ -202,7 +202,7 @@ function buildSetStatePayload(stateStamp, system, egoEntityID, entities, simFile
             "crdata",
             buildDict(slimEntities.map((entity) => [
                 requireEntityID(entity.itemID, "SetState crdata entityID"),
-                normalizeCrDataDictionaryForProfile(stateDeps.buildSlimItemDict(entity), entity, stateDeps.compatibilityProfile),
+                normalizeCrDataDictionaryForProfile(stateDeps.buildSlimItemDict(entity), entity, stateDeps.compatibilityProfile, stateDeps.clientBuild, stateDeps.legacyCreationTurretRendering),
             ])),
         ]
         : [

@@ -16,7 +16,7 @@ const { ROLE_GML, ROLE_LEGIONEER, ROLE_WORLDMOD, normalizeRoleValue, } = require
 const { resolveShipByTypeID } = require(path.join(__dirname, "../chat/shipTypeRegistry"));
 const { getCharacterShips, findCharacterShip, getActiveShipRecord, shouldFlushDeferredDockedShipSessionChange, flushDeferredDockedShipSessionChange, completeDockedFittingBootstrap, syncInventoryItemForSession, syncShipFittingStateForSession, emitStripFittingDogmaMultiEventForSession, emitItemsChangedBatchForSession, emitFittingTransactionForSession, buildInventoryDogmaPrimeEntry, } = require(path.join(__dirname, "../character/characterState"));
 const { getCharacterInventoryCategoryIDForProfile, } = require(path.join(__dirname, "../dogma/dogmaInfoCompatibility"));
-const { ITEM_FLAGS, FIGHTER_TUBE_FLAGS, ensureFreeStationFuelSupply, listContainerItems, findItemById, findShipItemById, getItemMetadata, getInventoryItemUnitVolume, isAssemblyInventoryReserved, grantItemToCharacterLocation, moveItemToLocation, removeInventoryItem, takeItemTypeFromCharacterLocation, transferItemToOwnerLocation, mergeItemStacks, updateInventoryItem, } = require(path.join(__dirname, "./itemStore"));
+const { ITEM_FLAGS, FIGHTER_TUBE_FLAGS, ensureFreeStationFuelSupply, listContainerItems, findItemById, findShipItemById, getItemMetadata, getInventoryItemUnitVolume, isAssemblyInventoryReserved, isChemistryHardpointInventoryReserved, grantItemToCharacterLocation, moveItemToLocation, removeInventoryItem, takeItemTypeFromCharacterLocation, transferItemToOwnerLocation, mergeItemStacks, updateInventoryItem, } = require(path.join(__dirname, "./itemStore"));
 const { isShelterCargoHull, isShelterInventoryType, validateShelterCargoAccess } = require("../frontier/shelterInventoryRuntime");
 const { SHELL_EQUIPMENT_FLAG_ID, SHELL_EQUIPMENT_KIND, getShellEquipmentKind, listActiveShellEquipment, } = require(path.join(__dirname, "../frontier/shellEquipmentRuntime"));
 const { CORP_ROLE_DIRECTOR, toRoleMaskBigInt, getCorporationOfficeByInventoryID, getCorporationOffices, } = require(path.join(__dirname, "../corporation/corporationRuntimeState"));
@@ -3535,6 +3535,7 @@ class InvBrokerService extends BaseService {
         }
         if (isShipFittingFlag(item.flagID) || getLegacyShipCreationFittingHost(item.locationID, item.flagID) ||
             isAssemblyInventoryReserved(item) ||
+            isChemistryHardpointInventoryReserved(item) ||
             this._isAssemblyRelocationInventorySuspended(item)) {
             return false;
         }
@@ -5039,7 +5040,7 @@ class InvBrokerService extends BaseService {
         if (!characterID || !Array.isArray(ids) || ids.length > 1000)
             return buildDict([]);
         const catalog = require("../frontier/data/chemistry3712181.json");
-        const { plainShipyardInputs } = require("../frontier/digitalChemistry3712181Catalog");
+        const { plainConvertedInputs } = require("../frontier/digitalChemistry3712181Catalog");
         const { getChemistryMaterialFacts, chemistryVariantID } = require("../frontier/digitalChemistry3712181Plan");
         const entries = [];
         const seen = new Set();
@@ -5054,8 +5055,8 @@ class InvBrokerService extends BaseService {
             if (!item || Number(item.ownerID) !== characterID)
                 continue;
             const facts = getChemistryMaterialFacts(catalog, item) ?? (
-            // The Berth picker also describes the plain stacks used by Stride and Carom.
-            plainShipyardInputs.has(item.typeID) && !item.singleton && !item.chemistryVariant &&
+            // Some converted recipes take ordinary stacks outside the neotype catalog.
+            plainConvertedInputs.has(item.typeID) && !item.singleton && !item.chemistryVariant &&
                 Number.isSafeInteger(item.stacksize) && item.stacksize > 0
                 ? { type_id: item.typeID, quantity_kind: "discrete", quantity: item.stacksize, properties: {} }
                 : null);

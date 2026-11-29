@@ -120,3 +120,29 @@ test("the assembly allowlist, footprint, overlap and multiplicity constrain plac
   const separated = validate([place(1, -3), place(2, 0)]);
   assert.deepEqual(separated.map(({ code }) => code), ["multiplicity_exceeded"]);
 });
+
+test("Heavy production layouts retain standard presets and accept one module per bay", () => {
+  const families = [
+    { host: 87120, standardHost: 88067, normal: 97517, heavy: 190000002, separate: { z: 3 },
+      fingerprint: "cac37140c63042fbc6bb6c802137efb4bb3e9bcd8042fffe39ae1afcb0854b29" },
+    { host: 88064, standardHost: 88063, normal: 97518, heavy: 190000003, separate: { y: 2 },
+      fingerprint: "0024d9c3bd1a5f75da9edb2e7a710aead39a7baab2307d85ed868739d2cc0b71" },
+  ];
+  for (const { host, standardHost, normal, heavy, separate, fingerprint } of families) {
+    const layout = getAuthoredSmartAssemblyLayout(host, PROFILE);
+    assert.equal(layout.fingerprint, fingerprint);
+    assert.deepEqual(Object.keys(layout.modules), [String(normal), String(heavy)]);
+    assert.deepEqual(layout.modules[heavy].occupancy, layout.modules[normal].occupancy);
+    const validateBay = (templateTypeID: number, typeIDs: number[], interiorPlacements: ReturnType<typeof place>[]) =>
+      validateAuthoredSmartAssemblyLayout({ templateTypeID,
+        modules: typeIDs.map((typeID, index) => ({ itemID: index + 1, typeID })), interiorPlacements,
+      }, PROFILE);
+
+    assert.deepEqual(validateBay(host, [normal], [place(1, 0)]), []);
+    assert.deepEqual(validateBay(host, [heavy], [place(1, 0)]), []);
+    assert.deepEqual(validateBay(host, [normal, heavy], [place(1, 0), { ...place(2, 0), ...separate }])
+      .map(({ code, params }) => [code, params.capability]), [["capability_exceeded", "industry"]]);
+    assert.ok(validateBay(standardHost, [heavy], [place(1, 0)])
+      .some(({ params }) => params.reason === "CREATION_MODULE_NOT_FOUND"));
+  }
+});

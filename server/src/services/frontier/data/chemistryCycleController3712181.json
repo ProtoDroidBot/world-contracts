@@ -1,0 +1,15 @@
+{
+  "typeID": 190000001,
+  "groupID": 332,
+  "categoryID": 17,
+  "groupName": "Tool",
+  "name": "Cycle Controller I",
+  "description": "A development controller for fitted Emergency Printers. It shortens eligible Digital Chemistry runs.",
+  "published": false,
+  "iconID": 2225,
+  "mass": 1,
+  "volume": 0.1,
+  "capacity": 0,
+  "radius": 1,
+  "portionSize": 1
+}

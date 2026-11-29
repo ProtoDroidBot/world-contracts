@@ -62,6 +62,10 @@ type SmartTurretRuntimeState = {
   selectedTargetID: number | null;
   lockStartedAtMs: number;
   nextCycleAtMs: number;
+  signatureActivity?: {
+    firedAtMs: number;
+    firingUntilMs: number;
+  };
   priorityFingerprint: string | null;
   priorityEntries: SuiTurretPriorityEntry[];
   priorityResolvedAtMs: number;
@@ -568,10 +572,17 @@ function clearTarget(scene: any, turretEntity: any, state: SmartTurretRuntimeSta
   state.lockStartedAtMs = 0;
 }
 
+function clearSmartTurretSignatureActivity(entity: any): void {
+  if (entity?.smartTurretRuntimeState) {
+    entity.smartTurretRuntimeState.signatureActivity = undefined;
+  }
+}
+
 function quiesceSmartTurretForRelocation(scene: any, entity: any): void {
   if (!getComponentsByTypeID().get(toInt(entity?.typeID, 0))?.smartTurret ||
       !entity.smartTurretRuntimeState) return;
   const state = getState(entity);
+  clearSmartTurretSignatureActivity(entity);
   clearTarget(scene, entity, state, Date.now());
   state.pendingFingerprint = null;
   entity.smartTurretRuntimeState = {
@@ -815,6 +826,11 @@ function fireTurret(
     targetEntity,
     weaponSnapshot: snapshot,
   });
+  const cycleEndsAtMs = nowMs + Math.max(1, toFiniteNumber(snapshot.durationMs, 1_000));
+  if (state.signatureActivity) {
+    state.signatureActivity.firedAtMs = nowMs;
+    state.signatureActivity.firingUntilMs = cycleEndsAtMs;
+  }
   if (snapshot.effectGUID && typeof scene.broadcastSpecialFx === "function") {
     scene.broadcastSpecialFx(turretEntity.itemID, snapshot.effectGUID, {
       moduleID: turretEntity.itemID,
@@ -875,21 +891,36 @@ function fireTurret(
       suppress: Boolean(weaponDamageResult?.occlusion && !weaponDamageResult?.damageResult),
     },
   );
-  state.nextCycleAtMs = nowMs + Math.max(1, toFiniteNumber(snapshot.durationMs, 1_000));
+  state.nextCycleAtMs = cycleEndsAtMs;
   if (destroyResult?.success === true) clearTarget(scene, turretEntity, state, nowMs);
+}
+
+function hasSmartTurretPower(entity: any): boolean {
+  return Boolean(
+    entity?.kind === "deployable" &&
+    entity.assemblyRelocationSuspended !== true &&
+    toInt(entity.assembly_status, 0) === deploymentRuntime.ASSEMBLY_STATUS_ONLINE &&
+    (!Array.isArray(entity.component_activate) || entity.component_activate[0] === true),
+  );
 }
 
 function isOnlineSmartTurret(entity: any, componentOverride: any = null): boolean {
   const component = componentOverride ||
     getComponentsByTypeID().get(toInt(entity?.typeID, 0));
-  return Boolean(
-    entity &&
-    entity.kind === "deployable" &&
-    component?.smartTurret &&
-    entity.assemblyRelocationSuspended !== true &&
-    toInt(entity.assembly_status, 0) === deploymentRuntime.ASSEMBLY_STATUS_ONLINE &&
-    (!Array.isArray(entity.component_activate) || entity.component_activate[0] === true),
-  );
+  return Boolean(component?.smartTurret && hasSmartTurretPower(entity));
+}
+
+function readSmartTurretSignatureActivity(entity: any, simNowMs: number) {
+  const state: SmartTurretRuntimeState | undefined = entity?.smartTurretRuntimeState;
+  const firingCycle = state?.signatureActivity;
+  if (!firingCycle || !Number.isFinite(simNowMs) || !hasSmartTurretPower(entity) ||
+      toInt(entity.typeID, 0) === TYPE_FIELD_SENTRY) return null;
+  return {
+    tracking: state.selectedTargetID !== null &&
+      state.lockStartedAtMs <= simNowMs &&
+      simNowMs - state.priorityResolvedAtMs <= SMART_TURRET_PRIORITY_MAX_STALE_MS,
+    firing: firingCycle.firedAtMs <= simNowMs && simNowMs < firingCycle.firingUntilMs,
+  };
 }
 
 function tickTurret(
@@ -900,6 +931,7 @@ function tickTurret(
 ): boolean {
   if (turretEntity.assemblyRelocationSuspended === true) {
     const state = turretEntity.smartTurretRuntimeState;
+    clearSmartTurretSignatureActivity(turretEntity);
     if (state && (state.selectedTargetID !== null || state.priorityFingerprint !== null ||
         state.pendingFingerprint !== null)) {
       quiesceSmartTurretForRelocation(scene, turretEntity);
@@ -908,20 +940,24 @@ function tickTurret(
   }
   const state = getState(turretEntity);
   if (!isOnlineSmartTurret(turretEntity, options.component)) {
+    clearSmartTurretSignatureActivity(turretEntity);
     clearTarget(scene, turretEntity, state, nowMs);
     return false;
   }
   const profile = options.profile || getWeaponProfile(turretEntity, options.component);
   const interop = options.interop || getRuntimeInterop();
   if (!profile || !interop) {
+    clearSmartTurretSignatureActivity(turretEntity);
     clearTarget(scene, turretEntity, state, nowMs);
     return false;
   }
   const fitFingerprint = `${profile.weaponTypeID}:${profile.chargeTypeID}`;
   if (state.activeFitFingerprint !== fitFingerprint) {
     state.activeFitFingerprint = fitFingerprint;
+    clearSmartTurretSignatureActivity(turretEntity);
     state.nextCycleAtMs = 0;
   }
+  state.signatureActivity ??= { firedAtMs: 0, firingUntilMs: 0 };
   turretEntity.maxTargetRange = profile.engagementRange;
   turretEntity.smartTurretOptimalRange = profile.optimalRange;
   turretEntity.smartTurretFalloffRange = profile.falloffRange;
@@ -1039,8 +1075,10 @@ function clearCaches(): void {
 }
 
 module.exports = {
+  clearSmartTurretSignatureActivity,
   noteIncomingAggression,
   quiesceSmartTurretForRelocation,
+  readSmartTurretSignatureActivity,
   tickScene,
   _testing: {
     SMART_TURRET_AGGRESSION_TTL_MS,

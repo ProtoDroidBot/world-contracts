@@ -58,9 +58,13 @@ export function getAssemblyWorkClock(facility, nowMs = Date.now()) {
   };
 }
 
-export function resumeAnchoredAssemblyWork(info, nowMs = Date.now()): void {
+export function resumeAnchoredAssemblyWork(info, nowMs = Date.now(), powerWasOff = false): void {
   const relocation: RelocationState | undefined = info[ASSEMBLY_RELOCATION_KEY];
-  if (relocation?.phase !== "anchored") return;
+  if (relocation && relocation.phase !== "anchored") return;
+  if (powerWasOff || relocation?.workPausedAtMs !== undefined) {
+    require("./digitalChemistry3712181EmSignature").recordCycleControllerHostPowerOn(info, nowMs);
+  }
+  if (!relocation) return;
   if (relocation.workPausedAtMs !== undefined) {
     relocation.workDelayMs = (relocation.workDelayMs ?? 0) + Math.max(0, nowMs - relocation.workPausedAtMs);
     delete relocation.workPausedAtMs;

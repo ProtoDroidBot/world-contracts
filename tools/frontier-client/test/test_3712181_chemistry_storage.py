@@ -372,6 +372,55 @@ class ChemistryStorageTests(unittest.TestCase):
         self.controller.OnItemChanged(materials[0], {}, 10)
         self.mark_stale.assert_called_once()
 
+    def test_field_assemblies_prime_and_refresh_only_their_ordinary_legacy_inputs(self):
+        materials = [SimpleNamespace(itemID=type_id + 10, typeID=type_id)
+                     for type_id in (95829, 99013, 95834, 99016, 88782)]
+        for facility_id, indexes in ((87161, (0, 1, 2)), (87162, (1, 3, 4))):
+            with self.subTest(facility_id=facility_id):
+                self.ensure_loaded.reset_mock()
+                self.mark_stale.reset_mock()
+                self.controller._facility._facility_type_id = facility_id
+                self.controller.prime_items(materials)
+                for item in materials:
+                    self.controller.OnItemChanged(item, {}, 10)
+                self.ensure_loaded.assert_called_once_with([materials[i].itemID for i in indexes])
+                self.assertEqual(self.mark_stale.call_args_list, [mock.call(materials[i].itemID) for i in indexes])
+
+    def test_printers_and_refineries_fetch_their_own_ordinary_legacy_inputs(self):
+        materials = [SimpleNamespace(itemID=type_id, typeID=type_id)
+                     for type_id in (88782, 95829, 95834, 99013, 99016, *range(89980, 89990))]
+        cases = {87119: (88782, 99016, *range(89980, 89990)), 87120: (88782,),
+                 88063: (95829, 95834, 99013), 88064: (95829, 95834), 88067: (88782,)}
+        for facility_id, expected in cases.items():
+            with self.subTest(facility_id=facility_id):
+                self.ensure_loaded.reset_mock()
+                self.mark_stale.reset_mock()
+                self.controller._facility._facility_type_id = facility_id
+                self.controller.prime_items(materials)
+                for item in materials:
+                    self.controller.OnItemChanged(item, {}, 10)
+                self.ensure_loaded.assert_called_once_with(list(expected))
+                self.assertEqual(self.mark_stale.call_args_list, [mock.call(item_id) for item_id in expected])
+
+    def test_fitted_crafting_uses_the_controllers_module_type_without_a_strategy_type(self):
+        # Native CreationModuleClientFacility stores only its IDs and service.
+        # The controller carries the explicit module type in both fitted UIs.
+        self.controller._facility = SimpleNamespace(facility_id=1000, _creation_id=2000)
+        materials = [SimpleNamespace(itemID=type_id, typeID=type_id)
+                     for type_id in (88782, 95829, 95834, 99013)]
+        cases = {95302: (88782,), 95486: (99013,), 97517: (88782,), 97518: (95829, 95834, 99013),
+                 190000002: (88782,), 190000003: (95829, 95834)}
+        for facility_id, expected in cases.items():
+            with self.subTest(facility_id=facility_id):
+                self.ensure_loaded.reset_mock()
+                self.mark_stale.reset_mock()
+                self.controller._facility_type_id = facility_id
+                self.controller.prime_items(materials)
+                for item in materials:
+                    self.controller.OnItemChanged(item, {}, 10)
+                self.ensure_loaded.assert_called_once_with(list(expected))
+                self.assertEqual(self.mark_stale.call_args_list, [mock.call(item_id) for item_id in expected])
+
 
 @unittest.skipUnless(sys.version_info[:2] == (3, 12) and RETAIL.is_file(),
                      "Requires CPython 3.12 and the retail 3712181 archive")

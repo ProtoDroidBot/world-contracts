@@ -1,4 +1,4 @@
-"""Export exact ship module IDs for the 3712181 Creation box catalog."""
+"""Export exact legacy ship module IDs for 3712181 Creation boxes and turrets."""
 
 import argparse
 from hashlib import sha256
@@ -12,6 +12,7 @@ CAPACITOR_TYPE_ID = 95325
 CAPACITOR_MESH = "res:/dx9/model/ui/creation/module_placeholder/capacitor.red"
 MODULE_CATEGORY_ID = 7
 SLOT_EFFECT_NAMES = frozenset(("hiPower", "medPower", "loPower", "rigSlot", "engineSlot"))
+TURRET_EFFECT_NAMES = frozenset(("hiPower", "turretFitted"))
 DEFAULT_CATALOG = REPO / "_local/frontier-catalogs/3712181"
 DEFAULT_OUTPUT = REPO / "server/src/services/frontier/data/legacyCreationBoxes3712181.json"
 
@@ -31,13 +32,14 @@ def export(catalog):
     types = {row["_key"]: row for row in read_rows("types")}
     groups = {row["_key"]: row["categoryID"] for row in read_rows("groups")}
     modules = {row["_key"]: row for row in read_rows("creationModules")}
-    slot_effects = {
+    effect_names = SLOT_EFFECT_NAMES | TURRET_EFFECT_NAMES
+    effects = {
         row["effectName"]: row["_key"]
         for row in read_rows("dogmaEffects")
-        if row["effectName"] in SLOT_EFFECT_NAMES
+        if row["effectName"] in effect_names
     }
-    if slot_effects.keys() != SLOT_EFFECT_NAMES:
-        raise ValueError("The catalog is missing a ship fitting slot effect")
+    if effects.keys() != effect_names:
+        raise ValueError("The catalog is missing a legacy ship fitting effect")
 
     capacitor = modules[CAPACITOR_TYPE_ID]
     graphic_id = types[CAPACITOR_TYPE_ID]["graphicID"]
@@ -48,21 +50,27 @@ def export(catalog):
     ):
         raise ValueError("The stock capacitor geometry differs from the 3712181 box donor")
 
-    effect_ids = frozenset(slot_effects.values())
-    legacy_ids = sorted(
-        row["_key"]
-        for row in read_rows("typeDogma")
-        if row["_key"] in types
-        and groups[types[row["_key"]]["groupID"]] == MODULE_CATEGORY_ID
-        and row["_key"] not in modules
-        and any(effect["effectID"] in effect_ids for effect in row["dogmaEffects"])
-    )
+    slot_effect_ids = {effects[name] for name in SLOT_EFFECT_NAMES}
+    turret_effect_ids = {effects[name] for name in TURRET_EFFECT_NAMES}
+    box_ids = []
+    turret_ids = []
+    for row in read_rows("typeDogma"):
+        type_id = row["_key"]
+        item_type = types.get(type_id)
+        if item_type is None or groups[item_type["groupID"]] != MODULE_CATEGORY_ID or type_id in modules:
+            continue
+        item_effect_ids = {effect["effectID"] for effect in row["dogmaEffects"]}
+        if turret_effect_ids.issubset(item_effect_ids):
+            turret_ids.append(type_id)
+        elif slot_effect_ids.intersection(item_effect_ids):
+            box_ids.append(type_id)
     return {
         "build": BUILD,
-        "revision": 1,
+        "revision": 2,
         "mesh_type_id": CAPACITOR_TYPE_ID,
         "graphic_id": graphic_id,
-        "legacy_box_type_ids": legacy_ids,
+        "legacy_box_type_ids": sorted(box_ids),
+        "legacy_turret_type_ids": sorted(turret_ids),
     }
 
 
@@ -75,10 +83,11 @@ def main():
     catalog = export(args.catalog)
     if args.check:
         if json.loads(args.out.read_bytes()) != catalog:
-            parser.exit(1, f"Generated box IDs differ from {args.out}\n")
+            parser.exit(1, f"Generated legacy module catalog differs from {args.out}\n")
     else:
         args.out.write_text(json.dumps(catalog, indent=2) + "\n", encoding="utf-8", newline="\n")
-    print(f"{len(catalog['legacy_box_type_ids'])} legacy Creation box types")
+    print(f"{len(catalog['legacy_box_type_ids'])} legacy Creation box types and "
+          f"{len(catalog['legacy_turret_type_ids'])} legacy Creation turret types")
 
 
 if __name__ == "__main__":

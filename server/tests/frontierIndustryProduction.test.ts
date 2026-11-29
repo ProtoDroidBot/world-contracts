@@ -21,10 +21,13 @@ const SHIP = 5000000002;
 const GUEST = 140000004;
 const GUEST_SHIP = 5000000003;
 const START = 1700000000000;
-const RECIPE = blueprints.getBlueprintForFacility(87119, 1026);
-const ALTERNATE_RECIPE = blueprints.getBlueprintForFacility(87119, 1027);
-const REPAIRER_BLUEPRINT = blueprints.getBlueprintForFacility(87119, 1515);
-const CUTTING_LASER_BLUEPRINT = blueprints.getBlueprintForFacility(87119, 1512);
+const RECIPE = blueprints.getStoredBlueprintForFacility(87119, 1026);
+const ALTERNATE_RECIPE = blueprints.getStoredBlueprintForFacility(87119, 1027);
+const REPAIRER_BLUEPRINT = blueprints.getStoredBlueprintForFacility(87119, 1515);
+
+const originalProfile = { clientCompatibilityProfile: config.clientCompatibilityProfile, clientBuild: config.clientBuild };
+test.before(() => { Object.assign(config, { clientCompatibilityProfile: "frontier", clientBuild: 3502403 }); });
+test.after(() => { Object.assign(config, originalProfile); });
 
 function row(itemID, typeID, locationID, flagID, quantity, extra = {}) {
   return { itemID, typeID, locationID, flagID, quantity, stacksize: quantity,
@@ -76,12 +79,6 @@ function fixture(t, runs = 3, outputQuantity = 0) {
 }
 
 function ok(result) { assert.equal(result.success, true, result.errorMsg); return result.data; }
-
-function enableOptionalProduction(t) {
-  const previous = { clientCompatibilityProfile: config.clientCompatibilityProfile, clientBuild: config.clientBuild };
-  Object.assign(config, { clientCompatibilityProfile: "frontier", clientBuild: 3712181 });
-  t.after(() => { Object.assign(config, previous); });
-}
 
 test("starting consumes exactly one run; outputs appear only at each deadline and finite runs finish", t => {
   const f = fixture(t);
@@ -136,142 +133,52 @@ test("configured job lanes remember independent blueprints and escrow", t => {
   assert.equal(production.getProduction(itemStore.findItemById(FACILITY), 2).state, "STOPPED");
 });
 
-test("optional Industry preview is read-only and only the selected lane's first paid run gets the bonus", t => {
-  enableOptionalProduction(t);
+test("3712181 Mini Printer withdraws its paid enhanced Industry output after the Chemistry cutover", t => {
   const registry = require("../src/services/inventory/itemTypeRegistry");
-  registry._setEntriesForTests(require("../src/services/frontier/data/chemistry3712181.json").types);
+  const catalog = require("../src/services/frontier/data/chemistry3712181.json");
+  registry._setEntriesForTests(catalog.types);
   t.after(() => registry._setEntriesForTests(null));
   const f = fixture(t, 2);
-  const service = new IndustryService();
-  f.prepareLane(2, 2, REPAIRER_BLUEPRINT);
-  const flag = inventory.industryInputFlagForLane(2);
-  const silica = itemStore.listContainerItems(OWNER, FACILITY, flag).find(item => item.typeID === 89259);
-  const before = f.snapshot();
-  const choices = unwrapMarshalValue(service.Handle_get_optional_inputs([FACILITY, 1515, 2], f.session)).choices;
-  assert.deepEqual(choices.find(choice => choice.type_id === 89259).items,
-    [{ item_id: silica.itemID, quantity: 2 }]);
-  assert.deepEqual(choices.find(choice => choice.type_id === 77801).items, []);
-  const args = [FACILITY, 1515, REPAIRER_BLUEPRINT.content_hash, 2, silica.itemID, 2];
-  assert.deepEqual(unwrapMarshalValue(service.Handle_preview_with_optional_inputs(args, f.session)), {
-    optional_input: { item_id: silica.itemID, type_id: 89259, quantity: 2,
-      stat: { name: "Repair amount", base_value: 300, value: 312 } },
-  });
-  assert.deepEqual(f.snapshot(), before);
-  // Stock a second paid run as well as the two optional units quoted above.
-  const stock = f.snapshot();
-  stock[silica.itemID].quantity += 2;
-  stock[silica.itemID].stacksize += 2;
-  assert.equal(itemStore._writeItemsForTest(stock), true);
-  assert.equal(unwrapMarshalValue(service.Handle_start_with_optional_inputs(args, f.session)).state, "RUNNING");
-  assert.equal(f.items(2).inputs[89259], 2, "one start spends required and optional units, not a later run's stock");
+  const laneID = 2;
+  f.prepareLane(laneID, 2, REPAIRER_BLUEPRINT);
+  ok(production.startProduction(f.session, FACILITY, 1515, REPAIRER_BLUEPRINT.content_hash, 2, { nowMs: START, laneID }));
+  const remaining = f.items(laneID).inputs;
+  const properties = { ...catalog.defaultProperties[95316], 114: 312 };
+  // Model the frozen enhancement of a run paid before this facility switched to Chemistry.
+  ok(itemStore.updateInventoryItem(FACILITY, item => {
+    const info = JSON.parse(item.customInfo);
+    info.evejsFrontierIndustry.lanes[String(laneID)].production.optionalOutput = { typeID: 95316, properties };
+    return { ...item, customInfo: JSON.stringify(info) };
+  }));
+  const previousBuild = config.clientBuild;
+  config.clientBuild = 3712181;
+  t.after(() => { config.clientBuild = previousBuild; });
+
+  const paid = production.getProduction(itemStore.findItemById(FACILITY), laneID);
+  ok(f.tick(paid.runEndAtMs + 75_000));
+  const stopped = production.getProduction(itemStore.findItemById(FACILITY), laneID);
+  assert.equal(stopped.state, "STOPPED");
+  assert.equal(stopped.completedRuns, 1);
+  assert.deepEqual(f.items(laneID), { inputs: remaining, outputs: { 95316: 1 } });
   assert.deepEqual(f.items().inputs, { 77803: 90, 83894: 2 });
-  const paid = production.getProduction(itemStore.findItemById(FACILITY), 2);
-  assert.equal(paid.optionalOutput.properties[114], 312);
-  config.clientBuild = 3693609;
-  ok(f.tick(paid.runEndAtMs));
-  assert.equal(f.items(2).inputs[89259], undefined);
-  const successor = production.getProduction(itemStore.findItemById(FACILITY), 2);
-  assert.equal(successor.optionalOutput, undefined);
-  assert.equal(successor.state, "RUNNING");
-  ok(f.tick(successor.runEndAtMs));
-  const items = itemStore.listContainerItems(OWNER, FACILITY, inventory.industryOutputFlagForLane(2));
-  assert.equal(items.filter(item => !item.singleton && item.typeID === 95316).length, 1);
-  const enhanced = items.find(item => item.chemistryVariant?.optionalProduction);
-  assert.equal(enhanced.chemistryVariant.properties[114], 312);
-  const list = unwrapMarshalValue(service.Handle_get_optional_output_items([FACILITY, 2], f.session));
-  assert.deepEqual(list, [{ item_id: enhanced.itemID, type_id: 95316, properties: enhanced.chemistryVariant.properties,
-    stat: { name: "Repair amount", value: 312 } }]);
-  assert.deepEqual(unwrapMarshalValue(service.Handle_get_optional_output_items([FACILITY, 1], f.session)), []);
+  const [enhanced] = itemStore.listContainerItems(OWNER, FACILITY, inventory.industryOutputFlagForLane(laneID));
+  const service = new IndustryService();
+  assert.deepEqual(unwrapMarshalValue(service.Handle_get_optional_output_items([FACILITY, laneID], f.session)), [
+    { item_id: enhanced.itemID, type_id: 95316, properties, stat: { name: "Repair amount", value: 312 } },
+  ]);
+
   const access = require("../src/services/frontier/industryInventoryAccess");
   const cargoFlag = itemStore.ITEM_FLAGS.CARGO_HOLD;
   t.mock.method(access, "resolveIndustryInventory", () => ({ success: true, data: {
     item: itemStore.findItemById(SHIP), flagID: cargoFlag, capacity: 1000,
   } }));
-  const withdraw = (itemID, laneID) => service.Handle_withdraw_optional_output_items(
-    [FACILITY, { [itemID]: 1 }, SHIP, cargoFlag, laneID], f.session);
-  assert.throws(() => withdraw(enhanced.itemID, 1));
-  assert.throws(() => withdraw(items.find(item => !item.singleton).itemID, 2));
-  withdraw(enhanced.itemID, 2);
+  const withdraw = lane => service.Handle_withdraw_optional_output_items(
+    [FACILITY, { [enhanced.itemID]: 1 }, SHIP, cargoFlag, lane], f.session);
+  assert.throws(() => withdraw(1));
+  withdraw(laneID);
   assert.equal(itemStore.findItemById(enhanced.itemID).locationID, SHIP);
-  assert.equal(itemStore.findItemById(enhanced.itemID).chemistryVariant.properties[114], 312);
-  assert.deepEqual(f.items(2).outputs, { 95316: 1 });
-});
-
-test("optional Industry Cutting Laser keeps its Recycled Mining Lens byproduct standard", t => {
-  enableOptionalProduction(t);
-  const registry = require("../src/services/inventory/itemTypeRegistry");
-  registry._setEntriesForTests(require("../src/services/frontier/data/chemistry3712181.json").types);
-  t.after(() => registry._setEntriesForTests(null));
-  const f = fixture(t, 0);
-  const service = new IndustryService();
-  const recipe = CUTTING_LASER_BLUEPRINT;
-  f.prepareLane(1, 1, recipe);
-  f.prepareLane(2, 1, recipe);
-  const list = unwrapMarshalValue(service.Handle_get_optional_blueprints([FACILITY, 2], f.session));
-  assert.deepEqual(list.map(b => [b.blueprint_id, b.primary_type_id]).sort(), [[1512, 95317], [1515, 95316]]);
-  const legacy = unwrapMarshalValue(service.Handle_get_optional_pilot_blueprint([FACILITY, 2], f.session));
-  assert.equal(legacy.blueprint_id, 1515);
-  assert.equal(legacy.primary_type_id, undefined);
-
-  const inputFlag = inventory.industryInputFlagForLane(2);
-  const inputRows = itemStore.listContainerItems(OWNER, FACILITY, inputFlag);
-  const silicon = inputRows.find(item => item.typeID === 77803);
-  const cinderwrack = inputRows.find(item => item.typeID === 95345);
-  const stock = f.snapshot();
-  for (const [itemID, extra] of [[silicon.itemID, 2], [cinderwrack.itemID, 1]]) {
-    stock[itemID].quantity += extra;
-    stock[itemID].stacksize += extra;
-  }
-  assert.equal(itemStore._writeItemsForTest(stock), true);
-  const args = id => [FACILITY, recipe.blueprint_id, recipe.content_hash, 1, id, 2];
-  const siliconPreview = unwrapMarshalValue(service.Handle_preview_with_optional_inputs(args(silicon.itemID), f.session));
-  assert.deepEqual(siliconPreview.optional_input.stat, { name: "Mining amount", base_value: 13, value: 14.3 });
-  const cinderwrackPreview = unwrapMarshalValue(service.Handle_preview_with_optional_inputs(args(cinderwrack.itemID), f.session));
-  assert.deepEqual(cinderwrackPreview.optional_input.stat, { name: "Mining amount", base_value: 13, value: 15.6 });
-
-  assert.equal(unwrapMarshalValue(service.Handle_start_with_optional_inputs(args(silicon.itemID), f.session)).state, "RUNNING");
-  assert.deepEqual(f.items(2).inputs, { 95345: 1 });
-  const standardArgs = [FACILITY, recipe.blueprint_id, recipe.content_hash, 1, 1];
-  assert.equal(unwrapMarshalValue(service.Handle_start_production(standardArgs, f.session)).state, "RUNNING");
-  const finishTime = Math.max(...[1, 2].map(lane => production.getProduction(itemStore.findItemById(FACILITY), lane).runEndAtMs));
-  ok(f.tick(finishTime));
-  assert.deepEqual(f.items(1).outputs, { 83463: 1, 95317: 1 });
-  assert.deepEqual(f.items(2).outputs, { 83463: 1, 95317: 1 });
-
-  const standardRows = itemStore.listContainerItems(OWNER, FACILITY, inventory.industryOutputFlagForLane(1));
-  assert.ok(standardRows.every(item => item.singleton === 0 && !item.chemistryVariant));
-  const optionalRows = itemStore.listContainerItems(OWNER, FACILITY, inventory.industryOutputFlagForLane(2));
-  const lens = optionalRows.find(item => item.typeID === 83463);
-  const laser = optionalRows.find(item => item.typeID === 95317);
-  assert.deepEqual([lens.singleton, lens.stacksize, lens.chemistryVariant], [0, 1, undefined]);
-  assert.equal(laser.chemistryVariant.properties[183], 14.3);
-  assert.deepEqual(unwrapMarshalValue(service.Handle_get_optional_output_items([FACILITY, 2], f.session)), [
-    { item_id: laser.itemID, type_id: 95317, properties: laser.chemistryVariant.properties,
-      stat: { name: "Mining amount", value: 14.3 } },
-  ]);
-});
-
-test("missing or stale optional stock leaves Industry base start available", t => {
-  enableOptionalProduction(t);
-  const f = fixture(t);
-  f.prepareLane(2, 1, REPAIRER_BLUEPRINT);
-  const silica = itemStore.listContainerItems(OWNER, FACILITY, inventory.industryInputFlagForLane(2))
-    .find(item => item.typeID === 89259);
-  const args = [f.session, FACILITY, 1515, REPAIRER_BLUEPRINT.content_hash, 1];
-  const options = { nowMs: START, laneID: 2 };
-  const before = f.snapshot();
-  assert.equal(production.startProduction(...args, { ...options, optionalInputs: silica.itemID }).errorMsg,
-    "INSUFFICIENT_OPTIONAL_INPUT");
-  assert.equal(production.startProduction(...args, { ...options, optionalInputs: 5000000011 }).errorMsg,
-    "INVALID_OPTIONAL_INPUT");
-  assert.deepEqual(f.snapshot(), before);
-  assert.deepEqual(ok(production.previewProduction(...args, options)), { optional_input: null });
-  ok(production.startProduction(...args, options));
-  ok(f.tick(START + 75000));
-  const [base] = itemStore.listContainerItems(OWNER, FACILITY, inventory.industryOutputFlagForLane(2));
-  assert.equal(base.typeID, 95316);
-  assert.equal(base.singleton, 0);
-  assert.equal(base.chemistryVariant, undefined);
+  assert.deepEqual(itemStore.findItemById(enhanced.itemID).chemistryVariant.properties, properties);
+  assert.deepEqual(f.items(laneID), { inputs: remaining, outputs: {} });
 });
 
 test("portable Industry assemblies stay on lane 1 while non-portable facilities use the configured count", t => {
@@ -288,7 +195,7 @@ test("portable Industry assemblies stay on lane 1 while non-portable facilities 
   assert.equal(production.getFacilityLaneCount(portable), 1);
   assert.deepEqual(production.getJobLanes(portable, f.session)
     .filter(lane => lane.enabled).map(lane => lane.laneID), [1]);
-  const recipe = blueprints.getBlueprintForFacility(87161, 1184);
+  const recipe = blueprints.getStoredBlueprintForFacility(87161, 1184);
   assert.ok(recipe);
   assert.equal(production.startProduction(f.session, FACILITY, 1184, recipe.content_hash, 1,
     { nowMs: START, laneID: 2 }).errorMsg, "INVALID_JOB_LANE");
@@ -472,8 +379,11 @@ async function verifyLegacyIndustryRecovery(t, facilityTypeID, blueprintID) {
   facility.customInfo = JSON.stringify(info);
   const inputs: Record<string, number> = {};
   const outputs: Record<string, number> = {};
+  // The fixture restores rows between tests, but reserved output IDs persist.
+  // Keep its inputs below the fixture's runtime item ID range.
+  const firstInputID = 500_000_011;
   for (const [index, slot] of Object.values<any>(blueprint.inputs).entries()) {
-    const itemID = 5000000011 + index;
+    const itemID = firstInputID + index;
     inputs[slot.type_id] = slot.quantity_per_run;
     seeded[itemID] = row(itemID, slot.type_id, FACILITY, inventory.INDUSTRY_INPUT_FLAG, slot.quantity_per_run * 2);
   }
@@ -493,8 +403,6 @@ async function verifyLegacyIndustryRecovery(t, facilityTypeID, blueprintID) {
   assert.equal(active.blueprintHash, blueprint.content_hash);
   assert.equal(active.production.state, "RUNNING");
   assert.deepEqual(ok(await api.blueprints("token", String(FACILITY))).blueprints, []);
-  assert.ok(blueprints.getBlueprintForFacility(91978, 1475), "Nursery still admits its historical blueprint");
-  assert.ok(blueprints.getBlueprintForFacility(87119, 1026), "Mini Printer still admits its historical blueprint");
   assert.equal(blueprints.getBlueprintForFacility(facilityTypeID, blueprintID), null);
   assert.deepEqual(blueprints.getStoredBlueprintForFacility(facilityTypeID, blueprintID), blueprint);
 
@@ -507,7 +415,7 @@ async function verifyLegacyIndustryRecovery(t, facilityTypeID, blueprintID) {
   assert.equal(production.previewProduction(f.session, FACILITY, blueprintID, blueprint.content_hash, 1).errorMsg,
     "BLUEPRINT_NOT_LOADED");
   assert.equal(inventory.loadBlueprint(f.session, FACILITY, blueprintID).errorMsg, "BLUEPRINT_NOT_FOUND");
-  assert.equal((await inventory.depositInputItems(f.session, FACILITY, { 5000000011: 1 })).errorMsg, "BLUEPRINT_NOT_LOADED");
+  assert.equal((await inventory.depositInputItems(f.session, FACILITY, { [firstInputID]: 1 })).errorMsg, "BLUEPRINT_NOT_LOADED");
   const restart = await api.start("token", String(FACILITY), {
     blueprintID: String(blueprintID), blueprintHash: blueprint.content_hash,
     runs: "1", expectedJobID: active.production.job_id,
@@ -535,6 +443,23 @@ test("3712181 Assembler finishes its paid Industry run and preserves escrow afte
 
 test("3712181 Heavy Berth finishes its paid Industry run and preserves escrow after the Chemistry cutover", t =>
   verifyLegacyIndustryRecovery(t, 88071, 1233));
+
+test("3712181 Field Refinery finishes its paid Industry run and preserves escrow after the Chemistry cutover", t =>
+  verifyLegacyIndustryRecovery(t, 87161, 1184));
+
+test("3712181 Field Printer finishes its paid Industry run and preserves escrow after the Chemistry cutover", t =>
+  verifyLegacyIndustryRecovery(t, 87162, 1472));
+
+test("3712181 Nursery finishes its paid Industry run and preserves escrow after the Chemistry cutover", t =>
+  verifyLegacyIndustryRecovery(t, 91978, 1475));
+
+for (const [name, facilityTypeID, blueprintID] of [
+  ["Mini Printer", 87119, 1026], ["Printer", 88067, 1026], ["Heavy Printer", 87120, 1026],
+  ["Refinery", 88063, 1180], ["Heavy Refinery", 88064, 1188],
+] as const) {
+  test(`3712181 ${name} finishes its paid Industry run and preserves escrow after the Chemistry cutover`, t =>
+    verifyLegacyIndustryRecovery(t, facilityTypeID, blueprintID));
+}
 
 test("a delayed tick and a freshly loaded runtime recover multiple runs from persisted deadlines", t => {
   const f = fixture(t);

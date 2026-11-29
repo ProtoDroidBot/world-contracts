@@ -8,7 +8,22 @@ from time import monotonic
 _storage_logger = logging.getLogger(__name__)
 _BERTH_TYPES = frozenset((88069, 88070, 88071))
 _SHELTER_TYPES = frozenset((88093, 88094))
-_BERTH_PLAIN_MATERIALS = frozenset((89978, 89979))
+_PLAIN_MATERIALS_BY_FACILITY = {
+    **dict.fromkeys(_BERTH_TYPES, frozenset((89978, 89979))),
+    87119: frozenset((88782, 99016, *range(89980, 89990))),
+    87161: frozenset((95829, 95834, 99013)),
+    87162: frozenset((88782, 99013, 99016)),
+    87120: frozenset((88782,)),
+    88063: frozenset((99013, 95829, 95834)),
+    88064: frozenset((95829, 95834)),
+    88067: frozenset((88782,)),
+    95302: frozenset((88782,)),
+    95486: frozenset((99013,)),
+    97517: frozenset((88782,)),
+    97518: frozenset((99013, 95829, 95834)),
+    190000002: frozenset((88782,)),
+    190000003: frozenset((95829, 95834)),
+}
 
 
 def _evejs_install_chemistry_storage(namespace, member):
@@ -23,6 +38,12 @@ def _evejs_patch_chemistry_storage_controller(controller_type):
     original_item_changed = controller_type.OnItemChanged
     original_location_name = controller_type._location_name
     original_prime_items = controller_type.prime_items
+
+    def plain_input_types(controller):
+        type_id = getattr(controller, "_facility_type_id", None)
+        if type_id is None:
+            type_id = getattr(controller._facility, "_facility_type_id", None)
+        return _PLAIN_MATERIALS_BY_FACILITY.get(type_id, ())
 
     def items_in_range(self):
         items = list(original_items(self))
@@ -39,13 +60,12 @@ def _evejs_patch_chemistry_storage_controller(controller_type):
         return items
 
     def on_item_changed(self, item, change, location):
-        if (getattr(self._facility, "_facility_type_id", None) in _BERTH_TYPES
-                and getattr(item, "typeID", None) in _BERTH_PLAIN_MATERIALS):
+        if getattr(item, "typeID", None) in plain_input_types(self):
             try:
                 from neotype.client import variantdetails
                 variantdetails.mark_stale(item.itemID)
             except Exception:
-                _storage_logger.debug("Unable to invalidate a plain shipyard material stack", exc_info=True)
+                _storage_logger.debug("Unable to invalidate a plain Chemistry input stack", exc_info=True)
         source = getattr(self, "_evejs_chemistry_locations", None)
         if source is not None:
             try:
@@ -66,18 +86,19 @@ def _evejs_patch_chemistry_storage_controller(controller_type):
         return original_location_name(self, location_id)
 
     def prime_items(self, items):
-        if getattr(self._facility, "_facility_type_id", None) not in _BERTH_TYPES:
+        plain_materials = plain_input_types(self)
+        if not plain_materials:
             return original_prime_items(self, items)
         items = tuple(items)
         result = original_prime_items(self, items)
-        item_ids = [item.itemID for item in items if getattr(item, "typeID", None) in _BERTH_PLAIN_MATERIALS
+        item_ids = [item.itemID for item in items if getattr(item, "typeID", None) in plain_materials
                     and not getattr(item, "singleton", False) and getattr(item, "itemID", None)]
         if item_ids:
             try:
                 from neotype.client import variantdetails
                 variantdetails.ensure_loaded(item_ids)
             except Exception:
-                _storage_logger.debug("Unable to describe a plain shipyard material stack", exc_info=True)
+                _storage_logger.debug("Unable to describe a plain Chemistry input stack", exc_info=True)
         return result
 
     controller_type._items_in_transfer_range = items_in_range

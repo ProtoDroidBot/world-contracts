@@ -88,8 +88,25 @@ const ITEM_FLAGS = {
     INFRASTRUCTURE_HOLD: 185,
     CAPSULEER_DELIVERIES: 187,
     EXPEDITION_HOLD: 188,
+    CHEMISTRY_HARDPOINT: 19001,
 };
 const ASSEMBLY_FITTING_RESERVED = "ASSEMBLY_FITTING_RESERVED";
+const CHEMISTRY_HARDPOINT_RESERVED = "CHEMISTRY_HARDPOINT_RESERVED";
+function isChemistryHardpointAttachment(item) {
+    return Number(item?.flagID) === ITEM_FLAGS.CHEMISTRY_HARDPOINT;
+}
+function hasChemistryHardpointChildren(items, moduleItem) {
+    return Number(moduleItem?.typeID) === 95302 && Object.values(items).some(item => Number(item?.locationID) === moduleItem.itemID && isChemistryHardpointAttachment(item));
+}
+function hasShipChemistryHardpoints(items, ship) {
+    return Number(ship?.categoryID) === SHIP_CATEGORY_ID && Object.values(items).some(item => isChemistryHardpointAttachment(item) && items[String(item.locationID)]?.locationID === ship.itemID);
+}
+function isChemistryHardpointInventoryReserved(item) {
+    if (isChemistryHardpointAttachment(item))
+        return true;
+    const items = readItems();
+    return hasChemistryHardpointChildren(items, item) || hasShipChemistryHardpoints(items, item);
+}
 function isAssemblyFittingLocation(items, locationID, flagID) {
     if (Number(flagID) !== ITEM_FLAGS.CREATION_FITTING)
         return false;
@@ -1074,7 +1091,15 @@ function normalizeModuleState(rawValue) {
         shieldCharge: toFiniteNumber(source.shieldCharge, DEFAULT_MODULE_STATE.shieldCharge),
         incapacitated: Boolean(source.incapacitated),
     };
+    if (Object.prototype.hasOwnProperty.call(source, "chemistryHardpoint")) {
+        const hardpoint = source.chemistryHardpoint;
+        normalizedState.chemistryHardpoint = Number.isSafeInteger(hardpoint?.version) &&
+            Number.isSafeInteger(hardpoint?.revision)
+            ? { version: hardpoint.version, revision: hardpoint.revision }
+            : null;
+    }
     for (const key of [
+        "cycleControllerOnlineAtMs",
         "serviceFuelOnlineAt",
         "serviceFuelLastCycleAt",
         "serviceFuelNextCycleAt",
@@ -1083,6 +1108,7 @@ function normalizeModuleState(rawValue) {
         // real fitted module row so reconnects and process restarts cannot bypass
         // that window.
         "creationLaunchBayReadyAtMs",
+        "creationTurretReadyAtMs",
     ]) {
         if (Object.prototype.hasOwnProperty.call(source, key)) {
             const value = source[key];
@@ -2259,6 +2285,9 @@ function grantItemsToCharacterLocation(charId, locationId, flagId, grantEntries 
     }
     const numericLocationId = toNumber(locationId, 0);
     const numericFlagId = toNumber(flagId, ITEM_FLAGS.HANGAR);
+    if (numericFlagId === ITEM_FLAGS.CHEMISTRY_HARDPOINT) {
+        return { success: false, errorMsg: CHEMISTRY_HARDPOINT_RESERVED };
+    }
     if (isAssemblyFittingLocation(items, numericLocationId, numericFlagId)) {
         return { success: false, errorMsg: ASSEMBLY_FITTING_RESERVED };
     }
@@ -2440,6 +2469,9 @@ function grantItemsToOwnerLocation(ownerId, locationId, flagId, grantEntries = [
     }
     const numericLocationId = toNumber(locationId, 0);
     const numericFlagId = toNumber(flagId, ITEM_FLAGS.HANGAR);
+    if (numericFlagId === ITEM_FLAGS.CHEMISTRY_HARDPOINT) {
+        return { success: false, errorMsg: CHEMISTRY_HARDPOINT_RESERVED };
+    }
     const changes = [];
     const createdItems = [];
     const grantedEntries = [];
@@ -2684,6 +2716,8 @@ function takeItemTypeFromCharacterLocation(charId, locationId, flagId, typeId, q
         entry.ownerID === numericCharId &&
         entry.locationID === numericLocationId &&
         (numericFlagId === null || entry.flagID === numericFlagId) &&
+        !isChemistryHardpointAttachment(entry) &&
+        !hasChemistryHardpointChildren(items, entry) &&
         entry.typeID === numericTypeId)
         .sort((left, right) => left.itemID - right.itemID);
     const availableQuantity = matchingItems.reduce((sum, entry) => sum + (entry.singleton === 1 ? 1 : toNumber(entry.quantity, 0)), 0);
@@ -2780,6 +2814,8 @@ function takeItemTypeFromOwnerLocation(ownerId, locationId, flagId, typeId, quan
         entry.ownerID === numericOwnerId &&
         entry.locationID === numericLocationId &&
         (numericFlagId === null || entry.flagID === numericFlagId) &&
+        !isChemistryHardpointAttachment(entry) &&
+        !hasChemistryHardpointChildren(items, entry) &&
         entry.typeID === numericTypeId)
         .sort((left, right) => left.itemID - right.itemID);
     const availableQuantity = matchingItems.reduce((sum, entry) => sum + (entry.singleton === 1 ? 1 : toNumber(entry.quantity, 0)), 0);
@@ -2888,6 +2924,14 @@ function updateInventoryItem(itemId, updater, options = {}) {
             errorMsg: "INVALID_ITEM_STATE",
         };
     }
+    if (isChemistryHardpointAttachment(currentItem) || isChemistryHardpointAttachment(normalizedItem) ||
+        ((currentItem.ownerID !== normalizedItem.ownerID || currentItem.typeID !== normalizedItem.typeID ||
+            currentItem.singleton !== normalizedItem.singleton) &&
+            (hasChemistryHardpointChildren(items, currentItem) || hasShipChemistryHardpoints(items, currentItem))) ||
+        ((currentItem.locationID !== normalizedItem.locationID || currentItem.flagID !== normalizedItem.flagID) &&
+            hasChemistryHardpointChildren(items, currentItem))) {
+        return { success: false, errorMsg: CHEMISTRY_HARDPOINT_RESERVED };
+    }
     if (["itemID", "ownerID", "locationID", "flagID", "typeID", "quantity", "stacksize", "singleton"]
         .some(field => currentItem[field] !== normalizedItem[field]) &&
         (isAssemblyFittedItem(items, currentItem) || isAssemblyFittedItem(items, normalizedItem))) {
@@ -2930,6 +2974,10 @@ function removeInventoryItem(itemId, options = {}) {
         };
     }
     const removeContents = options.removeContents !== false;
+    if ((isChemistryHardpointAttachment(rootItem) && options.chemistryHardpointDeathDisposition !== true) ||
+        (!removeContents && (hasChemistryHardpointChildren(items, rootItem) || hasShipChemistryHardpoints(items, rootItem)))) {
+        return { success: false, errorMsg: CHEMISTRY_HARDPOINT_RESERVED };
+    }
     const orderedRemovalIDs = [];
     const seen = new Set();
     const collect = (currentID) => {
@@ -3329,6 +3377,9 @@ function consumeInventoryItemQuantity(itemId, quantity = 1, options = {}) {
     if (isAssemblyFittedItem(items, currentItem)) {
         return { success: false, errorMsg: ASSEMBLY_FITTING_RESERVED };
     }
+    if (isChemistryHardpointAttachment(currentItem) || hasChemistryHardpointChildren(items, currentItem)) {
+        return { success: false, errorMsg: CHEMISTRY_HARDPOINT_RESERVED };
+    }
     const availableQuantity = currentItem.singleton === 1
         ? 1
         : normalizePositiveInteger(currentItem.stacksize ?? currentItem.quantity, 1);
@@ -3458,6 +3509,9 @@ function stageMergeItemStacks(items, sourceItemId, destinationItemId, quantity =
             success: false,
             errorMsg: "STACK_REQUIRED",
         };
+    }
+    if (isChemistryHardpointAttachment(sourceItem) || isChemistryHardpointAttachment(destinationItem)) {
+        return { success: false, errorMsg: CHEMISTRY_HARDPOINT_RESERVED };
     }
     if (isAssemblyFittedItem(items, sourceItem) || isAssemblyFittedItem(items, destinationItem)) {
         return { success: false, errorMsg: ASSEMBLY_FITTING_RESERVED };
@@ -3589,7 +3643,7 @@ function buildMovedItemState(currentItem, destinationLocationID, destinationFlag
     }
     return nextState;
 }
-function stageItemMoveToLocation(items, characters, itemId, destinationLocationId, destinationFlagId, quantity = null, options = {}, assemblyFittingMutationHostID = 0) {
+function stageItemMoveToLocation(items, characters, itemId, destinationLocationId, destinationFlagId, quantity = null, options = {}, assemblyFittingMutationHostID = 0, chemistryHardpointMutationModuleID = 0) {
     const numericItemId = toNumber(itemId, 0);
     const destinationLocationID = toNumber(destinationLocationId, 0);
     const destinationFlagID = toNumber(destinationFlagId, ITEM_FLAGS.HANGAR);
@@ -3613,6 +3667,15 @@ function stageItemMoveToLocation(items, characters, itemId, destinationLocationI
         };
     }
     const moveOptions = options && typeof options === "object" ? options : {};
+    const fromHardpoint = isChemistryHardpointAttachment(currentItem);
+    const toHardpoint = destinationFlagID === ITEM_FLAGS.CHEMISTRY_HARDPOINT;
+    const deathDisposition = moveOptions.chemistryHardpointDeathDisposition === true &&
+        destinationFlagID === ITEM_FLAGS.HANGAR;
+    if ((fromHardpoint && currentItem.locationID !== chemistryHardpointMutationModuleID && !deathDisposition) ||
+        (toHardpoint && destinationLocationID !== chemistryHardpointMutationModuleID) ||
+        (!deathDisposition && hasChemistryHardpointChildren(items, currentItem))) {
+        return { success: false, errorMsg: CHEMISTRY_HARDPOINT_RESERVED };
+    }
     if ((Number(currentItem.locationID) !== assemblyFittingMutationHostID && isAssemblyFittedItem(items, currentItem)) ||
         (destinationLocationID !== assemblyFittingMutationHostID &&
             isAssemblyFittingLocation(items, destinationLocationID, destinationFlagID))) {
@@ -3643,6 +3706,8 @@ function stageItemMoveToLocation(items, characters, itemId, destinationLocationI
     const fittingDestination = isFittingFlag(destinationFlagID) ||
         moveOptions.treatDestinationAsFitting === true;
     const movedBase = buildMovedItemState(currentItem, destinationLocationID, destinationFlagID);
+    if (fromHardpoint)
+        movedBase.customInfo = "";
     const remainderVariant = fittingVariant
         ? { ...fittingVariant, quantity: availableQuantity - 1 } : null;
     if (fittingVariant) {
@@ -3962,6 +4027,9 @@ function consumeInventoryItems(consumptionRequests, options = {}) {
         if (isAssemblyFittedItem(items, source)) {
             return { success: false, errorMsg: ASSEMBLY_FITTING_RESERVED };
         }
+        if (isChemistryHardpointAttachment(source) || hasChemistryHardpointChildren(items, source)) {
+            return { success: false, errorMsg: CHEMISTRY_HARDPOINT_RESERVED };
+        }
         const expected = request && request.expected || {};
         for (const [field, actual] of [
             ["ownerID", source.ownerID],
@@ -4078,6 +4146,9 @@ function consumeInventoryItemsAndUpdateItem(consumptionRequests, itemId, updater
         }
         if (isAssemblyFittedItem(items, source)) {
             return { success: false, errorMsg: ASSEMBLY_FITTING_RESERVED };
+        }
+        if (isChemistryHardpointAttachment(source) || hasChemistryHardpointChildren(items, source)) {
+            return { success: false, errorMsg: CHEMISTRY_HARDPOINT_RESERVED };
         }
         const expected = request && request.expected || {};
         for (const [field, actual] of [
@@ -4269,6 +4340,9 @@ function grantStackableItemsToCharacterLocationAndUpdateItem(charId, locationId,
         return { success: false, errorMsg: "CHARACTER_NOT_FOUND" };
     const previousItems = readItems();
     const items = cloneValue(previousItems);
+    if (destinationFlagID === ITEM_FLAGS.CHEMISTRY_HARDPOINT) {
+        return { success: false, errorMsg: CHEMISTRY_HARDPOINT_RESERVED };
+    }
     if (isAssemblyFittingLocation(items, destinationLocationID, destinationFlagID)) {
         return { success: false, errorMsg: ASSEMBLY_FITTING_RESERVED };
     }
@@ -4368,14 +4442,15 @@ function applyInventoryTransactionWithAtomicRows(request, additionalRows = []) {
     const validDestination = (locationID, flagID) => {
         if (!Number.isSafeInteger(locationID) || locationID <= 0 || !Number.isSafeInteger(flagID) || flagID < 0)
             return false;
-        if (isAssemblyFittingLocation(items, locationID, flagID))
+        if (flagID === ITEM_FLAGS.CHEMISTRY_HARDPOINT || isAssemblyFittingLocation(items, locationID, flagID))
             return false;
         const location = items[String(locationID)];
         return location ? (Number(location.ownerID) === ownerID || (accessible.has(locationID) && (request.destinationOwnerIDs || []).map(Number).includes(Number(location.ownerID)))) : accessible.has(locationID);
     };
     const authorizedSource = source => source && sourceOwners.has(Number(source.ownerID)) &&
         sourceLocations.has(Number(source.locationID)) && sourceFlags.has(Number(source.flagID)) &&
-        !isFreeStationFuelSupplyItem(source) && !isAssemblyFittedItem(items, source);
+        !isFreeStationFuelSupplyItem(source) && !isAssemblyFittedItem(items, source) &&
+        !isChemistryHardpointAttachment(source) && !hasChemistryHardpointChildren(items, source);
     for (const entry of consumptions) {
         const itemID = Number(entry.itemID), quantity = Number(entry.quantity);
         if (!Number.isSafeInteger(itemID) || itemID <= 0 || touched.has(itemID) || !Number.isFinite(quantity) || quantity <= 0)
@@ -4449,6 +4524,7 @@ function applyInventoryTransactionWithAtomicRows(request, additionalRows = []) {
         for (const entry of entries) {
             const itemID = Number(entry.itemID), source = normalizeInventoryItem(items[String(itemID)]);
             if (!Number.isSafeInteger(itemID) || touched.has(itemID) || !source || Number(source.ownerID) !== ownerID ||
+                isChemistryHardpointAttachment(source) ||
                 (entry.expectedOwnerID != null && Number(entry.expectedOwnerID) !== ownerID))
                 return fail("SOURCE_ITEM_NOT_ACCESSIBLE");
             const patch = entry.changes || {};
@@ -4699,6 +4775,7 @@ function moveItemsToLocationsAndUpdateItem(moveRequests, itemId, updater, option
     if (!Number.isSafeInteger(numericItemID) || numericItemID <= 0) {
         return { success: false, errorMsg: "ITEM_NOT_FOUND" };
     }
+    const hardpointEdit = options.allowChemistryHardpointMutation === true;
     const previousItems = readItems();
     const items = cloneValue(previousItems);
     const characters = readCharacters();
@@ -4721,7 +4798,7 @@ function moveItemsToLocationsAndUpdateItem(moveRequests, itemId, updater, option
                 (!Number.isSafeInteger(quantity) || quantity <= 0))) {
             return { success: false, errorMsg: "INVALID_MOVE_REQUEST" };
         }
-        const stageResult = stageItemMoveToLocation(items, characters, requestItemID, destinationLocationID, destinationFlagID, quantity, request && request.options, request?.options?.allowAssemblyFittingMutation === true ? numericItemID : 0);
+        const stageResult = stageItemMoveToLocation(items, characters, requestItemID, destinationLocationID, destinationFlagID, quantity, request && request.options, request?.options?.allowAssemblyFittingMutation === true ? numericItemID : 0, hardpointEdit ? numericItemID : 0);
         if (!stageResult.success) {
             return stageResult;
         }
@@ -4769,10 +4846,15 @@ function moveItemsToLocationsAndUpdateItem(moveRequests, itemId, updater, option
     const indexDelta = indexDeltaFromChanges(changes);
     indexDelta.upsertedIDs.push(numericItemID);
     indexDelta.upsertedIDs = [...new Set(indexDelta.upsertedIDs)];
-    if (!writeItems(items, { indexDelta })) {
+    if (hardpointEdit) {
+        const commit = commitStagedInventoryRows(items, [...changes, { item: updatedItem }]);
+        if (!commit.success)
+            return commit;
+    }
+    else if (!writeItems(items, { indexDelta })) {
         return { success: false, errorMsg: "WRITE_ERROR" };
     }
-    if (options && options.flush === true) {
+    if (!hardpointEdit && options.flush === true) {
         const flushResult = repo.flushTablesSync([ITEMS_TABLE]);
         if (!flushResult || flushResult.success !== true) {
             // The logical transaction was staged in memory but did not become
@@ -4993,6 +5075,9 @@ function moveItemsAndSetShipPackagingState(shipId, moveRequests, packaged) {
     if (!originalShip || toNumber(originalShip.categoryID, 0) !== SHIP_CATEGORY_ID) {
         return { success: false, errorMsg: "SHIP_NOT_FOUND" };
     }
+    if (packaged && hasShipChemistryHardpoints(items, originalShip)) {
+        return { success: false, errorMsg: CHEMISTRY_HARDPOINT_RESERVED };
+    }
     const initializeCreation = !packaged && isPackagedCreationShipyardHull(originalShip);
     let targetShipID = numericShipID;
     let prebuiltUpdatedShip = null;
@@ -5193,6 +5278,10 @@ function transferAssemblyItemType(request = {}) {
         Number(destinationEndpoint.ownerID) !== operation.destinationOwnerID) {
         return { success: false, errorMsg: "LOGISTICS_ENDPOINT_MISMATCH" };
     }
+    if (operation.sourceFlagID === ITEM_FLAGS.CHEMISTRY_HARDPOINT ||
+        operation.destinationFlagID === ITEM_FLAGS.CHEMISTRY_HARDPOINT) {
+        return { success: false, errorMsg: CHEMISTRY_HARDPOINT_RESERVED };
+    }
     if (isAssemblyFittingLocation(previousItems, operation.sourceLocationID, operation.sourceFlagID) ||
         isAssemblyFittingLocation(previousItems, operation.destinationLocationID, operation.destinationFlagID)) {
         return { success: false, errorMsg: ASSEMBLY_FITTING_RESERVED };
@@ -5368,6 +5457,11 @@ function transferItemToOwnerLocation(itemId, destinationOwnerId, destinationLoca
     }
     if (isAssemblyFittedItem(items, currentItem) || isAssemblyFittingLocation(items, destinationLocationID, destinationFlagID)) {
         return { success: false, errorMsg: ASSEMBLY_FITTING_RESERVED };
+    }
+    if (isChemistryHardpointAttachment(currentItem) || destinationFlagID === ITEM_FLAGS.CHEMISTRY_HARDPOINT ||
+        hasChemistryHardpointChildren(items, currentItem) ||
+        (currentItem.ownerID !== destinationOwnerID && hasShipChemistryHardpoints(items, currentItem))) {
+        return { success: false, errorMsg: CHEMISTRY_HARDPOINT_RESERVED };
     }
     const operationKey = String(options.operationKey || "").trim().toLowerCase();
     const operationFingerprint = String(options.operationFingerprint || "").trim().toLowerCase();
@@ -6041,6 +6135,7 @@ module.exports = {
     findCharacterShipByType,
     isFreeStationFuelSupplyItem,
     isAssemblyInventoryReserved,
+    isChemistryHardpointInventoryReserved,
     isCapsuleTypeID,
     ensureCharacterActiveShipItem,
     ensureFreeStationFuelSupply,

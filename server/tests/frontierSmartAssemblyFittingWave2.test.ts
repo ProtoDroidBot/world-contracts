@@ -13,7 +13,7 @@ const { createFrontierEconomyRuntime } = require("../src/services/frontier/front
 const { getFieldStorageComponent, validateFieldStorageInventory } = require("../src/services/frontier/fieldStorageInventoryRuntime");
 const { registerSuiAssemblyStateRunner, registerSuiAssemblyStatesRunner } = require("../src/services/frontier/suiAssemblyState");
 const { unwrapMarshalValue } = require("../src/services/_shared/serviceHelpers");
-const catalog = require("../src/services/frontier/data/chemistry3712181.json");
+const { chemistry3712181Catalog: catalog } = require("../src/services/frontier/digitalChemistry3712181Catalog");
 
 const OWNER = 140975000;
 const SHIP = 299975000;
@@ -25,9 +25,11 @@ const RELAY = 90184;
 const SCANNER_RECIPE = 87;
 const TARGETS = [
   { name: "Printer", typeID: 88067, moduleType: 97517, graphicID: 28049, stockRecipe: 52, fittedRecipe: SCANNER_RECIPE },
-  { name: "Heavy Printer", typeID: 87120, moduleType: 97517, graphicID: 28048, stockRecipe: 52, fittedRecipe: SCANNER_RECIPE },
+  { name: "Heavy Printer", typeID: 87120, moduleType: 97517, heavyModuleType: 190000002,
+    graphicID: 28048, stockRecipe: 52, fittedRecipe: SCANNER_RECIPE },
   { name: "Refinery", typeID: 88063, moduleType: 97518, graphicID: 28052, stockRecipe: 13, fittedRecipe: 13 },
-  { name: "Heavy Refinery", typeID: 88064, moduleType: 97518, graphicID: 28051, stockRecipe: 13, fittedRecipe: 13 },
+  { name: "Heavy Refinery", typeID: 88064, moduleType: 97518, heavyModuleType: 190000003,
+    graphicID: 28051, stockRecipe: 13, fittedRecipe: 13 },
   { name: "Field Storage", typeID: FIELD_STORAGE, moduleType: 95302, graphicID: 27959, fittedRecipe: SCANNER_RECIPE },
   { name: "Relay", typeID: RELAY, moduleType: 95302, graphicID: 28941, fittedRecipe: SCANNER_RECIPE },
 ] as const;
@@ -143,7 +145,8 @@ test("the six Wave 2 Smart Assemblies support exact-type fits and ship-equivalen
       const before = await call("get_creation", [assemblyID]);
       assert.deepEqual([before.item_id, before.type_id, before.revision], [assemblyID, typeID, 0]);
       assert.equal(before.part_definitions[graphicID].preview_model.graphic_id, graphicID);
-      assert.deepEqual(Object.keys(before.module_definitions), [String(moduleType)]);
+      const allowed = "heavyModuleType" in target ? [moduleType, target.heavyModuleType] : [moduleType];
+      assert.deepEqual(Object.keys(before.module_definitions), allowed.map(String));
       if (typeID === FIELD_STORAGE) {
         assert.equal(before.assembly_status, 2);
         assert.equal((await call("set_field_storage_fitting_power", [relay.assemblyID, true])).success, false);

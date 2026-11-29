@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import path = require("node:path");
+import { HEAVY_CREATION_MODULES_3712181 } from "./heavyCreationModules3712181";
 
 const { validateCreationLayout } = require("./creationLayoutValidation");
 
@@ -77,7 +78,6 @@ type MappedAssemblyHost = {
   moduleTypeID: number;
   module: typeof structuralBrace & { online_effect_id?: number };
 };
-
 function readMeshMapping(file: string) {
   try {
     const mapping = JSON.parse(readFileSync(path.join(__dirname, "data", file), "utf8"));
@@ -131,20 +131,36 @@ function loadMappedLayouts(file: string, hosts: readonly MappedAssemblyHost[]) {
   for (const { typeID, graphicID, moduleTypeID, module } of hosts) {
     const part = meshPart(mappings[typeID], typeID, graphicID);
     if (!part) continue;
+    const restrictions: {
+      by_type: Record<number, { max: number }>;
+      by_capability?: Record<string, { max: number }>;
+    } = { by_type: { [moduleTypeID]: { max: 1 } } };
     const template = {
       typeID,
       parts: { [ROOT_PART_ID]: { type_id: graphicID, position: [0, 0, 0], rotation: [0, 0, 0, 1] } },
       interior_modules: [],
-      restrictions: { by_type: { [moduleTypeID]: { max: 1 } } },
+      restrictions,
     };
-    const modules = { [moduleTypeID]: module };
+    const modules: Record<number, MappedAssemblyHost["module"] & { capability?: string }> = { [moduleTypeID]: module };
     const compatibility = { template, modules, cells: part.cells.map(cellKey).sort() };
+    const fingerprint = createHash("sha256").update(JSON.stringify(compatibility), "utf8").digest("hex");
+    // A Heavy variant adds another choice for the existing bay. Keep the
+    // released fingerprint so existing standard-module presets can reopen.
+    const heavy = HEAVY_CREATION_MODULES_3712181.find(row =>
+      row.assemblyTypeID === typeID && row.sourceTypeID === moduleTypeID);
+    if (heavy) {
+      restrictions.by_type[heavy.typeID] = { max: 1 };
+      restrictions.by_capability = { industry: { max: 1 } };
+      modules[moduleTypeID] = { ...module, capability: "industry" };
+      modules[heavy.typeID] = { ...module, capability: "industry", graphic_id: heavy.graphicID,
+        occupancy: heavy.occupancy };
+    }
     layouts.set(typeID, {
       status: "mapped",
       template,
       parts: { [graphicID]: part },
       modules,
-      fingerprint: createHash("sha256").update(JSON.stringify(compatibility), "utf8").digest("hex"),
+      fingerprint,
     });
   }
   return layouts;

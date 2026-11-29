@@ -291,6 +291,169 @@ test("3712181 assembly jobs debit variant stocks atomically, survive reopen, and
   assert.deepEqual(lens.chemistryVariant, { quantity: 1, properties: laserJob.frozen_plan.outputs[1].properties });
 });
 
+test("paid retail standard and Emergency module jobs deliver their frozen outputs after catalog expansion", t => {
+  const creation = require("../src/services/frontier/creationRuntime");
+  const owner = 140971368, ship = 299971368, station = 64000001;
+  const flag = inventory.ITEM_FLAGS.HANGAR;
+  const orders = [
+    { itemID: ship + 1, typeID: 97517, recipeID: 80 },
+    { itemID: ship + 2, typeID: 97518, recipeID: 12 },
+    { itemID: ship + 3, typeID: 95302, recipeID: 80 },
+    { itemID: ship + 4, typeID: 95486, recipeID: 12 },
+  ];
+  const session = { characterID: owner, shipid: ship, stationid: station, locationid: station, sendNotification() {} };
+  const shipTypeID = 95735;
+  registry._setEntriesForTests([...catalog.types, { typeID: shipTypeID, categoryID: 6, name: "Test ship", capacity: 100 }]);
+  t.after(() => registry._setEntriesForTests(null));
+  for (const table of ["characters", "items"]) database.ensureTable(table);
+  const write = (table, id, value) => assert.equal(database.write(table, "/" + id, value).success, true);
+  write("characters", owner, { characterID: owner, accountId: owner, stationID: station, shipID: ship });
+  function seed(itemID, typeID, options) {
+    write("items", itemID, inventory.buildInventoryItem({ ownerID: owner, itemID, typeID, locationID: station, flagID: flag, ...options }));
+  }
+  seed(ship, shipTypeID, { singleton: 1, customInfo: JSON.stringify({
+    [creation.CREATION_STATE_KEY]: { templateTypeID: shipTypeID, modules: orders.map(({ itemID, typeID }) => ({ itemID, typeID })) },
+  }) });
+  let nextItemID = ship + 5;
+  const staged = orders.map(({ itemID, typeID, recipeID }) => {
+    seed(itemID, typeID, { locationID: ship, flagID: creation.CREATION_FITTING_FLAG_ID, singleton: 1, moduleState: { online: true } });
+    const recipe = catalog.recipes.find(row => row.recipe_id === recipeID);
+    const inputs = Object.fromEntries(recipe.inputs.map(input => {
+      const materialID = nextItemID++;
+      seed(materialID, input.typeID, { quantity: input.quantity });
+      return [input.index, [materialID]];
+    }));
+    return { itemID, typeID, recipeID, inputs };
+  });
+  database.flushAllSync();
+  inventory.resetInventoryStoreForTests();
+
+  let at = 1700000000000;
+  const options = { now: () => at, timers: false, onExpired() {} };
+  const retail = createDigitalChemistry3712181Runtime({ ...options, catalog });
+  const paid = staged.map(({ itemID, typeID, recipeID, inputs }) => {
+    const facility = retail.forFacility(session, itemID, ship);
+    assert.equal(facility.listRecipes().length, Object.keys(catalog.facilities[typeID]).length);
+    const job = facility.start(recipeID, inputs, 1, station, flag);
+    assert.equal(job.state, 1);
+    for (const materialID of Object.values(inputs).flat()) assert.equal(inventory.findItemById(materialID), null);
+    return { job, typeID };
+  });
+  database.flushAllSync();
+  inventory.resetInventoryStoreForTests();
+
+  const expanded = createDigitalChemistry3712181Runtime(options);
+  const reopened = paid.map(({ job, typeID }) => {
+    const facility = expanded.forFacility(session, job.facility_id, ship);
+    assert.ok(facility.listRecipes().length > Object.keys(catalog.facilities[typeID]).length);
+    assert.deepEqual(facility.getFacilityJob(), job);
+    return { job, facility };
+  });
+  at += Math.max(...paid.map(({ job }) => job.run_seconds)) * 1000;
+  for (const { job, facility } of reopened) {
+    const completed = facility.complete(station, flag);
+    assert.equal(completed.recipe_job_id, job.recipe_job_id);
+    assert.equal(completed.state, 4);
+    assert.deepEqual(Object.keys(completed.minted_item_ids), Object.keys(job.frozen_plan.outputs));
+    for (const [slot, output] of Object.entries<any>(job.frozen_plan.outputs)) {
+      const item = inventory.findItemById(completed.minted_item_ids[slot]);
+      assert.deepEqual([item.typeID, item.ownerID, item.locationID, item.flagID], [output.type_id, owner, station, flag]);
+      assert.deepEqual(item.chemistryVariant, { quantity: output.quantity, properties: output.properties });
+    }
+    assert.deepEqual(completed.refunded_item_ids, {});
+    assert.throws(() => facility.complete(station, flag), /NothingToComplete/);
+  }
+});
+
+test("paid deployed Heavy Chemistry jobs survive adding the fitted Heavy recipes", t => {
+  const space = require("../src/space/runtime");
+  const { ASSEMBLY_STATUS_ONLINE } = require("../src/services/frontier/deploymentRuntime");
+  const { chemistry3712181Catalog: expandedCatalog } = require("../src/services/frontier/digitalChemistry3712181Catalog");
+  const owner = 140971369, ship = 299971390, container = ship + 1, system = 30000001;
+  const orders = [
+    { itemID: ship + 2, typeID: 87120, fittedTypeID: 190000002, recipeID: 1060, plainTypeID: 88782 },
+    { itemID: ship + 3, typeID: 88064, fittedTypeID: 190000003, recipeID: 1616, plainTypeID: 95829 },
+  ];
+  const previousCatalog = { ...expandedCatalog, facilities: { ...expandedCatalog.facilities } };
+  for (const { fittedTypeID, recipeID } of orders) {
+    assert.ok(Object.hasOwn(expandedCatalog.facilities[fittedTypeID], recipeID));
+    previousCatalog.facilities[fittedTypeID] = {};
+  }
+
+  for (const table of ["characters", "items"]) database.ensureTable(table);
+  assert.equal(database.write("characters", "/" + owner, {
+    characterID: owner, accountId: owner, shipID: ship, solarSystemID: system,
+  }).success, true);
+  let nextMaterialID = ship + 4;
+  function seed(itemID, typeID, locationID, extra = {}) {
+    const item = inventory.buildInventoryItem({ itemID, typeID, locationID, flagID: 0, singleton: 1, ownerID: owner, ...extra });
+    assert.equal(database.write("items", "/" + itemID, item).success, true);
+  }
+  const entities = new Map();
+  function anchor(itemID, typeID, kind, x, customInfo = "") {
+    const position = { x, y: 0, z: 0 };
+    entities.set(itemID, { itemID, typeID, ownerID: owner, systemID: system, kind, position });
+    seed(itemID, typeID, system, { customInfo, spaceState: { systemID: system, position, mode: "STOP" } });
+  }
+  anchor(ship, 97520, "ship", 0);
+  anchor(container, 23, "container", 500);
+  const staged = orders.map(({ itemID, typeID, recipeID, plainTypeID }) => {
+    anchor(itemID, typeID, "deployable", 600, JSON.stringify({ evejsFrontierConstruction: {
+      assemblyTypeID: typeID, assemblyStatus: ASSEMBLY_STATUS_ONLINE, ownerID: owner, solarSystemID: system,
+    } }));
+    const recipe = previousCatalog.recipes.find(row => row.recipe_id === recipeID);
+    const plainSlot = recipe.inputs.find(input => input.typeID === plainTypeID);
+    const inputs = Object.fromEntries(recipe.inputs.map(({ index, typeID, quantity }) => {
+      const materialID = nextMaterialID++;
+      seed(materialID, typeID, container, { singleton: 0, quantity: 2 * quantity });
+      return [index, [materialID]];
+    }));
+    return { itemID, recipeID, plainSlot, inputs };
+  });
+  database.flushAllSync();
+  inventory.resetInventoryStoreForTests();
+  t.mock.method(space, "getEntity", (_session, itemID) => entities.get(itemID));
+  t.mock.method(space, "getSceneForSession", () => ({
+    systemID: system, getEntityByID: itemID => entities.get(itemID),
+    getCommandTimeEntitySurfaceDistance: (first, second) => Math.abs(first.position.x - second.position.x),
+  }));
+  const session = { characterID: owner, shipid: ship, solarsystemid2: system,
+    _space: { shipID: ship, systemID: system }, sendNotification() {} };
+  let at = 1700000000000;
+  const options = { now: () => at, timers: false, onExpired() {} };
+  const previous = createDigitalChemistry3712181Runtime({ ...options, catalog: previousCatalog });
+  const paid = staged.map(({ itemID, recipeID, plainSlot, inputs }) => {
+    const facility = previous.forFacility(session, itemID);
+    const job = facility.start(recipeID, inputs, 1, container, 0);
+    const remainder = inventory.findItemById(inputs[plainSlot.index][0]);
+    assert.deepEqual([remainder.stacksize, remainder.singleton, remainder.chemistryVariant], [plainSlot.quantity, 0, undefined]);
+    return { job, recipes: facility.listRecipes() };
+  });
+  database.flushAllSync();
+  inventory.resetInventoryStoreForTests();
+
+  const expanded = createDigitalChemistry3712181Runtime(options);
+  for (const { job, recipes } of paid) {
+    const facility = expanded.forFacility(session, job.facility_id);
+    assert.deepEqual(facility.getFacilityJob(), job);
+    assert.deepEqual(facility.listRecipes(), recipes);
+  }
+  at += Math.max(...paid.map(({ job }) => job.run_seconds)) * 1000;
+  for (const { job } of paid) {
+    const facility = expanded.forFacility(session, job.facility_id);
+    const completed = facility.complete(container, 0);
+    assert.equal(completed.recipe_job_id, job.recipe_job_id);
+    assert.equal(completed.state, 4);
+    assert.deepEqual(Object.keys(completed.minted_item_ids), Object.keys(job.frozen_plan.outputs));
+    for (const [slot, output] of Object.entries<any>(job.frozen_plan.outputs)) {
+      const item = inventory.findItemById(completed.minted_item_ids[slot]);
+      assert.deepEqual([item.typeID, item.ownerID, item.locationID, item.flagID], [output.type_id, owner, container, 0]);
+      assert.deepEqual(item.chemistryVariant, { quantity: output.quantity, properties: output.properties });
+    }
+    assert.throws(() => facility.complete(container, 0), /NothingToComplete/);
+  }
+});
+
 test("3712181 restart re-arms each persisted chemistry lane timer independently", async () => {
   const at = 1700000000000;
   const end = (116444736000000000n + BigInt(at) * 10000n).toString();

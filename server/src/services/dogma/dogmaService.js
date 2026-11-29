@@ -115,6 +115,7 @@ const FALLOFF_EFFECTIVENESS_MODULE_GROUPS = new Set([
 const ATTRIBUTE_CHARGE = 18;
 const ATTRIBUTE_CAPACITY = 38;
 const ATTRIBUTE_POWER_LOAD = getAttributeIDByNames("powerLoad") || 15;
+const ATTRIBUTE_CPU_OUTPUT = getAttributeIDByNames("cpuOutput") || 48;
 const ATTRIBUTE_CPU_LOAD = getAttributeIDByNames("cpuLoad") || 49;
 const ATTRIBUTE_CAPACITOR_CAPACITY = getAttributeIDByNames("capacitorCapacity") || 482;
 // Frontier fuel tank: `fuelCharge` is the current level in fuel units, read
@@ -1870,6 +1871,11 @@ class DogmaService extends BaseService {
         if (creationShipAttributeModifierEntries.length > 0 &&
             !runtimeAlreadyIncludesCreationModifiers) {
             applyModifierGroups(attributes, creationShipAttributeModifierEntries);
+        }
+        const creationCpuState = creationDogmaContext?.cpuState;
+        if (creationCpuState) {
+            attributes[ATTRIBUTE_CPU_OUTPUT] = creationCpuState.cpuOutput;
+            attributes[ATTRIBUTE_CPU_LOAD] = creationCpuState.cpuLoad;
         }
         if (Number(attributes[ATTRIBUTE_HEAT_CAPACITY]) > 0 &&
             Number(attributes[ATTRIBUTE_HEAT_CONDUCTANCE]) > 0) {
@@ -4216,13 +4222,18 @@ class DogmaService extends BaseService {
         const modifierEntries = creationDogmaContext && Array.isArray(creationDogmaContext.shipAttributeModifierEntries)
             ? creationDogmaContext.shipAttributeModifierEntries
             : [];
-        if (numericCharID <= 0 || numericShipID <= 0 || modifierEntries.length === 0) {
+        const creationCpuState = creationDogmaContext?.cpuState;
+        if (numericCharID <= 0 || numericShipID <= 0 || (!creationCpuState && modifierEntries.length === 0)) {
             delete session._space.pendingDogmaGetAllInfoCreationAttributeRefresh;
             return 0;
         }
         const attributeIDs = new Set(modifierEntries
             .map((entry) => Number(entry && entry.modifiedAttributeID))
             .filter((attributeID) => Number.isInteger(attributeID) && attributeID > 0));
+        if (creationCpuState) {
+            attributeIDs.add(ATTRIBUTE_CPU_OUTPUT);
+            attributeIDs.add(ATTRIBUTE_CPU_LOAD);
+        }
         if (attributeIDs.has(ATTRIBUTE_CAPACITOR_CAPACITY)) {
             attributeIDs.add(ATTRIBUTE_CHARGE);
         }
@@ -5063,6 +5074,9 @@ class DogmaService extends BaseService {
                 break;
             case "NOT_ENOUGH_CPU":
                 this._throwCustomNotifyUserError("You do not have enough CPU to online that module.");
+                break;
+            case "CREATION_CPU_BUDGET_EXCEEDED":
+                this._throwCustomNotifyUserError(require("../frontier/exotronicProcessor3712181").formatCreationCpuBudgetError(data));
                 break;
             case "NOT_ENOUGH_POWER":
                 this._throwCustomNotifyUserError("You do not have enough powergrid to online that module.");

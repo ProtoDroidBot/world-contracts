@@ -263,10 +263,19 @@ the module that provides its lane.
 ### Printer, Refinery, Field Storage, and Relay fittings
 
 Use **Fit Modules** and **3D preview** on the Printer, Heavy Printer, Refinery,
-Heavy Refinery, Field Storage, or Relay. The printer and refinery tiers each
-accept the matching Creation module. Field Storage and Relay accept one
-Emergency Printer. The Relay editor starts with a quarter-turn to fit its bay.
-Presets apply to another owned assembly of the same exact type.
+Heavy Refinery, Field Storage, or Relay. Each production bay accepts one module.
+A Heavy Printer assembly takes a Printer or a Heavy Printer module. A Heavy
+Refinery takes a Refinery or a Heavy Processor. Field Storage and Relay accept
+one Emergency Printer. The Relay editor starts with a quarter-turn to fit its
+bay. Presets apply to another owned assembly of the same exact type.
+
+On a 3712181 development server, `/giveitem 190000002` and `/giveitem 190000003`
+issue a Heavy Printer and Heavy Processor to the station hangar while docked.
+Use `/createitem` with the same IDs to issue them to active ship cargo while in
+space. Fit them through the normal Creation editor. Each draws 0.5 MW while
+online on a ship. The Heavy Printer offers 21 historical printing recipes and
+the Heavy Processor offers 23 historical refining recipes, each with the
+batch limits of its deployed counterpart.
 
 For Field Storage, open **Fit Modules** from the in-space context menu and use
 **Take assembly offline** before editing the fit. Use **Bring assembly online**

@@ -43,7 +43,11 @@ const {
   ensureCreationState,
   getCreationDogmaContext,
   isCreationModuleOnline,
+  readCreationState,
+  resolveMountedLegacyCreationTurret,
 } = require(path.join(__dirname, "./creationRuntime"));
+const { isLegacyCreationTurretType } = require("./legacyCreationBoxes3712181");
+const { isLegacyShipCreationFitting } = require("./reflexCreationCandidate");
 const {
   buildCreationSnapshot,
 } = require(path.join(__dirname, "./creationCompatibility"));
@@ -153,11 +157,16 @@ function getReloadTimeMs(moduleItem) {
     : 0;
 }
 
-function getContextNowMs(context) {
+function getContextNowMs(context, legacyTurret = false) {
   const dependency = context && context.dependencies && context.dependencies.nowMs;
   const value = typeof dependency === "function" ? dependency() : dependency;
   const numeric = Number(value);
-  return Number.isFinite(numeric) && numeric >= 0 ? numeric : Date.now();
+  if (Number.isFinite(numeric) && numeric >= 0) return numeric;
+  if (legacyTurret) {
+    const scene = require("../../space/runtime").getSceneForSession(context.session);
+    if (scene) return scene.getCurrentSimTimeMs();
+  }
+  return Date.now();
 }
 
 function getLaunchBayReadyAtMs(moduleItem) {
@@ -169,6 +178,10 @@ function getLaunchBayReadyAtMs(moduleItem) {
       0,
     ),
   );
+}
+
+function getCreationLegacyTurretReadyAtMs(moduleItem) {
+  return Math.max(0, toFiniteNumber(moduleItem?.moduleState?.creationTurretReadyAtMs, 0));
 }
 
 function getReadyFileTime(session, moduleItem, nowMs = Date.now(), readyAtMs = null) {
@@ -215,6 +228,22 @@ function withLaunchBayReadyAt(moduleItem, readyAtMs, onlineState = null) {
       creationLaunchBayReadyAtMs: Math.max(0, Math.round(readyAtMs)),
     },
   };
+}
+
+function validateLegacyTurretCanChangeCharge(resolved, nowMs) {
+  if (!resolved.legacyTurret) return { success: true as const };
+  if (require("../../space/runtime").getActiveModuleEffect(resolved.session, resolved.moduleItemID)) {
+    return { success: false as const, errorMsg: "MODULE_ALREADY_ACTIVE" };
+  }
+  const readyAtMs = getCreationLegacyTurretReadyAtMs(resolved.moduleItem);
+  if (readyAtMs > nowMs) {
+    return {
+      success: false as const,
+      errorMsg: "CREATION_MODULE_RELOADING",
+      params: { readyAtMs, remainingMs: readyAtMs - nowMs },
+    };
+  }
+  return { success: true as const };
 }
 
 function normalizeVector(value, fallback = { x: 0, y: 0, z: 0 }) {
@@ -446,9 +475,21 @@ function resolveCreationChargeContext(context) {
     return { success: false as const, errorMsg: "CREATION_MODULE_NOT_AVAILABLE" };
   }
 
+  const targetSession = usesLiveCreationChargeRows(session);
+  const legacyTurret = isLegacyCreationTurretType(moduleTypeID) &&
+    (targetSession || isLegacyShipCreationFitting(creationItem));
+  const creationState = legacyTurret ? readCreationState(creationItem) : context.creationState;
+  if (legacyTurret && (!targetSession || !resolveMountedLegacyCreationTurret(
+    creationItem, characterID, creationState, moduleItemID,
+  ))) {
+    return { success: false as const, errorMsg: "CREATION_MODULE_NOT_AVAILABLE" };
+  }
   const loaded = getCreationModuleChargeState(characterID, moduleItemID);
   if (loaded.success === false) {
     return loaded;
+  }
+  if (legacyTurret && loaded.data.item && Number(loaded.data.item.categoryID) !== CHARGE_CATEGORY_ID) {
+    return { success: false as const, errorMsg: "CREATION_CHARGE_STATE_INVALID" };
   }
   return {
     success: true as const,
@@ -456,8 +497,9 @@ function resolveCreationChargeContext(context) {
       characterID,
       creationID,
       creationItem,
-      creationState: context.creationState,
+      creationState,
       creationTemplate: context.creationTemplate,
+      legacyTurret,
       loadedItem: loaded.data.item,
       loadedQuantity: loaded.data.quantity,
       moduleItem,
@@ -650,6 +692,7 @@ function resolveReloadSources(resolved, requestedTypeID, ammoItemIDs, neededQuan
       toPositiveSafeInteger(item.locationID) !== resolved.creationID ||
       Number(item.flagID) !== itemStore.ITEM_FLAGS.CARGO_HOLD ||
       !isLoadableCategory(item) ||
+      (resolved.legacyTurret && Number(item.categoryID) !== CHARGE_CATEGORY_ID) ||
       (Number(item.singleton) !== 0 && !variant) ||
       (variant && (variant.properties?.[142] !== 1 || Object.keys(variant.properties).length !== 1)) ||
       toPositiveSafeInteger(item.typeID) !== requestedTypeID ||
@@ -660,7 +703,7 @@ function resolveReloadSources(resolved, requestedTypeID, ammoItemIDs, neededQuan
     sourceItems.push({ item, quantity, variant });
     availableQuantity += quantity;
   }
-  if (!focusedRepair && availableQuantity < neededQuantity) {
+  if (!focusedRepair && !resolved.legacyTurret && availableQuantity < neededQuantity) {
     return { success: false as const, errorMsg: "CREATION_CHARGE_SOURCE_INSUFFICIENT" };
   }
 
@@ -707,7 +750,9 @@ function reloadCreationModule(context) {
     return common;
   }
   const resolved = common.data;
-  const nowMs = getContextNowMs(context);
+  const nowMs = getContextNowMs(context, resolved.legacyTurret);
+  const turretReady = validateLegacyTurretCanChangeCharge(resolved, nowMs);
+  if (!turretReady.success) return turretReady;
   const ready = validateLaunchBayReady(resolved.moduleItem, nowMs);
   if (ready.success === false) {
     return ready;
@@ -733,7 +778,8 @@ function reloadCreationModule(context) {
   const maximumQuantity = toPositiveSafeInteger(
     compatibility && compatibility.maximumQuantity,
   );
-  if (!compatibility.accepted || maximumQuantity <= 0) {
+  if (!compatibility.accepted || maximumQuantity <= 0 ||
+      (resolved.legacyTurret && compatibility.capacityConstraint !== "fits")) {
     return { success: false as const, errorMsg: "CREATION_CHARGE_INCOMPATIBLE" };
   }
 
@@ -760,7 +806,8 @@ function reloadCreationModule(context) {
           resolved.session,
           resolved.moduleItem,
           nowMs,
-          getLaunchBayReadyAtMs(resolved.moduleItem),
+          resolved.legacyTurret ? getCreationLegacyTurretReadyAtMs(resolved.moduleItem) :
+            getLaunchBayReadyAtMs(resolved.moduleItem),
         ),
         type_id: loadedTypeID,
       },
@@ -812,9 +859,10 @@ function reloadCreationModule(context) {
     return capacity;
   }
 
-  const launchBayReadyAtMs = isLaunchBayModule(resolved.moduleItem)
-    ? nowMs + getReloadTimeMs(resolved.moduleItem)
-    : 0;
+  const launchBay = isLaunchBayModule(resolved.moduleItem);
+  const readyAtMs = launchBay || resolved.legacyTurret
+    ? Math.round(nowMs + getReloadTimeMs(resolved.moduleItem))
+    : null;
   const mutation = sources.data.moveRequests.some(move => move.chemistryDebit)
     ? loadCraftedRepairCharge(resolved, sources.data.moveRequests, sources.data.quantity, requestedTypeID)
     : itemStore.moveItemStacksToLocation(
@@ -836,15 +884,16 @@ function reloadCreationModule(context) {
                 quantity: resolved.loadedQuantity,
               }]
             : [],
-        ...(isLaunchBayModule(resolved.moduleItem)
+        ...(readyAtMs !== null
           ? {
             flush: true,
             updateItemID: resolved.moduleItemID,
-            updateItem: (currentItem) => withLaunchBayReadyAt(
-              currentItem,
-              launchBayReadyAtMs,
-              isCreationModuleOnline(resolved.moduleItem),
-            ),
+            updateItem: (currentItem) => launchBay
+              ? withLaunchBayReadyAt(currentItem, readyAtMs, isCreationModuleOnline(resolved.moduleItem))
+              : {
+                  ...currentItem,
+                  moduleState: { ...currentItem.moduleState, creationTurretReadyAtMs: readyAtMs },
+                },
           }
           : {}),
       },
@@ -868,7 +917,7 @@ function reloadCreationModule(context) {
         resolved.session,
         mutation.data.updatedItem || resolved.moduleItem,
         nowMs,
-        isLaunchBayModule(resolved.moduleItem) ? launchBayReadyAtMs : null,
+        readyAtMs,
       ),
       type_id: requestedTypeID,
     },
@@ -881,6 +930,8 @@ function unloadCreationModule(context) {
     return common;
   }
   const resolved = common.data;
+  const ready = validateLegacyTurretCanChangeCharge(resolved, getContextNowMs(context, resolved.legacyTurret));
+  if (!ready.success) return ready;
   if (!resolved.loadedItem) {
     return {
       success: true as const,
@@ -907,7 +958,7 @@ function unloadCreationModule(context) {
     itemID: resolved.loadedItem.itemID,
     options: { affectsFitting: true },
     quantity: resolved.loadedQuantity,
-  }]);
+  }], { durable: resolved.legacyTurret });
   if (!mutation.success) {
     return mutation;
   }
@@ -1131,6 +1182,7 @@ module.exports = {
   TYPE_HEAT_TRAP,
   buildCreationSnapshotForSession,
   deployCreationLaunchBayPayload,
+  getCreationLegacyTurretReadyAtMs,
   getCreationModuleChargeState,
   notifyCreationChargeChangedForSession,
   registerCreationLaunchBayAbilityHandler,

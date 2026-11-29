@@ -259,7 +259,7 @@ function qualifyCandidate(t, { ownerID, haulerTypeID, haulerCapacity, fuelTypeID
   assert.equal(metadata.groupID, groupID);
   assert.equal(metadata.categoryID, 6);
   assert.equal(metadata.graphicID, graphicID);
-  assert.equal(metadata.published, false);
+  assert.equal(metadata.published, true);
   assert.equal(collision.getMetadata(graphicID)?.boundingRadius > 0, nativeCollision, `${name}: native collision`);
   assert.equal(getCreationTemplate(typeID), null);
   assert.ok(!enabledOutputs.includes(typeID), `${name}: qualification adds no recipe`);

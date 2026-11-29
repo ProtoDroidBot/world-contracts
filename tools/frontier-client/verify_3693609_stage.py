@@ -52,17 +52,14 @@ EXPECTED_PATCHED_MEMBERS = {
         "frontier/smart_assemblies/client/storage/smart_storage_inventory.pyc": "f48782f8cf4621c8b42e63e37794b1f51f76a4be98c339706574329a16875b96",
         "eveProto/generated/eve_public/assembly/container_pb2.pyc": "84968ff769841c481032ef3a30b187bd0ffcdf7a2a44d51fa8fcf83615d2735c",
         "eveProto/generated/eve_public/assembly/storageunit/api/requests_pb2.pyc": "71a1679179887cd9780f2e776a0b605830e790d8ba08e5b84e60c0a69c07ca54",
-        "frontier/creation/client/management/view.pyc": "92388c4fc30172f260cc8f34b40ce3de52d02cbdc187c5aa2ad5d3cf7e2b94b5",
         "frontier/digitalchemistry/client/facility.pyc": "772cebadc80b6c89e2096bb530b7d049f3b373e7827f569acccc43c0ed0bd26b",
-        "frontier/digitalchemistry/client/controller.pyc": "782c81d6dc84b1bd75fba53cfbd621841a0c9cfb01f6592b21165e39cc0a7961",
-        "frontier/digitalchemistry/client/ui/active_recipe_panel.pyc": "94640f50a89265386d7bdedcc87c9f4c08bd36421e013d58528427ee22cf2438",
+        "frontier/digitalchemistry/client/controller.pyc": "63f641d9c5561e24fcd2991dfe07419a5aed8c80a3e410930d63f84f6b46aaa2",
+        "frontier/digitalchemistry/client/ui/active_recipe_panel.pyc": "efbd613a496e39b9d0d9d41f52bbd1b15345a174fec968419304fd4db5fd0cfb",
         "frontier/digitalchemistry/client/ui/page.pyc": "699661afab5358566c63b2136e7beb4dc981d6324c63a23d1e4013c4b553c5ca",
-        "frontier/digitalchemistry/client/ui/recipe_selection.pyc": "ae1008ef8aaaeec0aae0553f67a946024337f8a9d78fb0ba3797a87e7446060c",
-        "frontier/industry/client/ui/active_blueprint_panel.pyc": "f43d35132640d84b4be22048f80a91883b2ba8fcef884df3a1fed930f526cb79",
-        "frontier/base_building/client/build/browse_mode/view_mode.pyc": "8b7a99994016b36cae8f603cf30510d65a4b13f103606c6913d645f566300262",
-        "frontier/industry/common/data_loader.pyc": "28eb06bfc010d175375ccea2b2267a798f7d6b4d3aee5a5465fd207b27c01dc3",
+        "frontier/base_building/client/build/browse_mode/view_mode.pyc": "0acf9e4d8eea4d968f534681d8609dca31c52ec3fc10b131e46ac0abff4e9499",
+        "frontier/industry/common/data_loader.pyc": "e6d6afc5013735af0c64e357a960f9b7dbfda933477f3c5b1d04e7f2f0851e08",
         "frontier/smart_assemblies/client/storage/controller.pyc": "385722fd5c7fde3c7f4414f51919b6d2e6273159275d75c0809f472554d290e9",
-        "frontier/smart_assemblies/client/window/window.pyc": "9e2c85cf51f266e3ba73584c68083ef363784b5b7536b4fb84f1dfee9f755204",
+        "frontier/smart_assemblies/client/window/window.pyc": "1313de4eebefb224bcc3a6726a79787baf33ffad8ae43ce93b6e44d5567dee09",
     },
 }
 MUTATED_FILES = frozenset(("code.ccp", "manifest.dat", "bin64/blue.pyd",
@@ -232,27 +229,36 @@ def expected_core_members(build, source_archive, staged_archive, marker):
     import patch_3712181_optional_production as production
     import patch_3712181_legacy_chemistry as legacy_chemistry
     import patch_3712181_chemistry_storage as chemistry_storage
+    import patch_3712181_creation_presets as creation_presets
 
-    # A legacy ship fitting upgrade does not install unrelated adapters.
-    # Their own inspectors distinguish exact retail, current, and prior bytes.
-    for patcher, receipt_key, previous in (
-        (shipyard, "localShipyardUpgrade", shipyard.PREVIOUS_SHA256),
-        (production, "optionalProductionUpgrade",
-         {kind: (digest,) for kind, digest in production.PREVIOUS_SHA256.items()}),
-    ):
-        state = patcher.inspect_archive(staged_archive)
-        if state == "source":
-            require(marker.get(receipt_key) is None, "Optional adapter receipt has no staged patch")
-            for member in patcher.MEMBERS:
-                hashes.pop(member)
-        elif state == "outdated":
-            with zipfile.ZipFile(staged_archive) as archive:
-                for member, (member_kind, _source_hash) in patcher.MEMBERS.items():
-                    member_hash = hashlib.sha256(archive.read(member)).hexdigest()
-                    require(member_hash in previous[member_kind], "Unknown previous adapter fingerprint")
-                    hashes[member] = member_hash
-        else:
-            require(state == "patched", "Unknown optional adapter state")
+    _, preset_members = creation_presets.inspect_archive(staged_archive)
+    require(preset_members[creation_presets.MEMBER][0] != "source", "Creation Presets adapter is absent")
+    current_preset_hashes = creation_presets.expected_member_hashes(source_archive)
+    with zipfile.ZipFile(staged_archive) as archive:
+        for member, (state, _) in preset_members.items():
+            if state == "patched":
+                hashes[member] = current_preset_hashes[member]
+            elif state == "outdated":
+                hashes[member] = hashlib.sha256(archive.read(member)).hexdigest()
+
+    shipyard_state = shipyard.inspect_archive(staged_archive)
+    require(shipyard_state != "source", "Smart Assembly build adapter is absent")
+    if shipyard_state == "outdated":
+        with zipfile.ZipFile(staged_archive) as archive:
+            for member, (kind, _) in shipyard.MEMBERS.items():
+                member_hash = hashlib.sha256(archive.read(member)).hexdigest()
+                require(member_hash in shipyard.PREVIOUS_SHA256[kind], "Unknown previous shipyard fingerprint")
+                hashes[member] = member_hash
+    else:
+        require(shipyard_state == "patched", "Unknown local shipyard adapter state")
+
+    production_state = production.inspect_archive(staged_archive)
+    if production_state == "source":
+        require(marker.get("optionalProductionUpgrade") is None, "Optional production receipt has no staged patch")
+    else:
+        with zipfile.ZipFile(staged_archive) as archive:
+            for member in production.MEMBERS:
+                hashes[member] = hashlib.sha256(archive.read(member)).hexdigest()
 
     chemistry_state = legacy_chemistry.inspect_archive(staged_archive)
     if chemistry_state == "patched":
@@ -290,10 +296,12 @@ def expected_legacy_ship_creation_members(source_archive, stage, marker):
     receipt = receipts[0]
     from patch_3712181_reflex_creation import (
         PREVIOUS_MEMBER_HASHES, catalog_identity, expected_member_hashes, is_previous_receipt,
+        previous_roster_fitting_state,
     )
 
-    if current is not None and is_previous_receipt("previous-published-fitting", receipt):
-        expected_hashes = PREVIOUS_MEMBER_HASHES["previous-published-fitting"]
+    previous_state = previous_roster_fitting_state(current)
+    if previous_state is not None:
+        expected_hashes = PREVIOUS_MEMBER_HASHES[previous_state]
     elif current is not None:
         require(all(receipt.get(key) == value for key, value in catalog_identity().items()),
                 "Staged legacy ship Creation catalogs differ")
@@ -607,7 +615,8 @@ def exercise_disposable_copies(source, profile, workspace):
         windows.patch_blue_atomic(blue, profile)
         windows.patch_code_archive(archive, build)
         require(first == {"blue": digest(blue), "archive": digest(archive)}, "Repeated patch changed disposable files")
-        verify_archive(source / "code.ccp", archive, EXPECTED_PATCHED_MEMBERS[build], build)
+        verify_archive(source / "code.ccp", archive,
+                       expected_core_members(build, source / "code.ccp", archive, {}), build)
         verify_native(source / "bin64/blue.pyd", blue, profile)
         altered = bytearray((source / "bin64/blue.pyd").read_bytes())
         altered[-100] ^= 1

@@ -846,10 +846,12 @@ function buildSlimItemObject(
 function buildCrDataUpdate(
   entity,
   compatibilityProfile = config.clientCompatibilityProfile,
+  session = null,
 ) {
   if (!isFrontierStatePayloadProfile(compatibilityProfile)) return null;
   const crData = normalizeCrDataDictionaryForProfile(
-    buildSlimItemDict(entity), entity, compatibilityProfile,
+    buildSlimItemDict(entity), entity, compatibilityProfile, config.clientBuild,
+    session?._legacyCreationTurretRendering === true,
   );
   // CRBaseObject rejects writes to itemID, even when its value is unchanged.
   // The action identifies the existing ball separately from the changed data.
@@ -890,7 +892,7 @@ function buildSolItem(system) {
   });
 }
 
-function buildAddBalls2Payload(stateStamp, entities, simFileTime) {
+function buildAddBalls2Payload(stateStamp, entities, simFileTime, session = null) {
   return statePayloads.buildAddBalls2Payload(
     stateStamp,
     entities,
@@ -898,6 +900,7 @@ function buildAddBalls2Payload(stateStamp, entities, simFileTime) {
     {
       compatibilityProfile: config.clientCompatibilityProfile,
       clientBuild: config.clientBuild,
+      legacyCreationTurretRendering: session?._legacyCreationTurretRendering === true,
       encodeEntityBall,
       buildSlimItemDict,
       buildDamageState,
@@ -914,6 +917,7 @@ function buildSetStatePayload(
   simFileTime,
   dbuffStateEntries: any[] = [],
   effectStateEntries: any[] = [],
+  session = null,
 ) {
   return statePayloads.buildSetStatePayload(
     stateStamp,
@@ -926,6 +930,7 @@ function buildSetStatePayload(
     {
       compatibilityProfile: config.clientCompatibilityProfile,
       clientBuild: config.clientBuild,
+      legacyCreationTurretRendering: session?._legacyCreationTurretRendering === true,
       encodeEntityBall,
       buildSlimItemDict,
       buildSlimItemObject,

@@ -1,10 +1,10 @@
 # Optional Production Inputs in Frontier 3712181
 
-Digital Chemistry and Smart Industry let players add a material to change the stats of a finished product. **Standard production** starts with the required materials alone. The Hull Repairer and Cutting Laser each have one optional slot that accepts a stack of either supported material. The server previews its cost and effect before Start. [Optional input rules](../server/src/services/frontier/optionalProductionInputs.ts) · [Client controls](../tools/frontier-client/optional_production_3712181_adapter.py)
+Digital Chemistry lets players add a material to change the stats of a finished product. **Standard production** starts with the required materials alone. The Hull Repairer and Cutting Laser each have one optional slot that accepts a stack of either supported material. The server previews its cost and effect before Start. Already-paid legacy Industry runs retain their saved material bonuses. [Optional input rules](../server/src/services/frontier/optionalProductionInputs.ts) · [Client controls](../tools/frontier-client/optional_production_3712181_adapter.py)
 
 ## Hull Repairer Pilot
 
-Both workflows make Hull Repairer item type `95316`. Each run produces one unit. The repair amount below is the module's base hull HP per cycle, before any applicable fitting or skill modifiers. [Chemistry catalog](../server/src/services/frontier/data/chemistry3712181.json) · [Industry catalog](../server/src/services/frontier/industryStaticData.json) · [Live repair cycle](../server/src/space/modules/localCycleRuntime.ts)
+Both Chemistry recipes make Hull Repairer item type `95316`. Each run produces one unit. The repair amount below is the module's base hull HP per cycle, before any applicable fitting or skill modifiers. [Chemistry catalog](../server/src/services/frontier/data/chemistry3712181.json) · [Historical recipe source](../server/src/services/frontier/industryStaticData.json) · [Live repair cycle](../server/src/space/modules/localCycleRuntime.ts)
 
 | Optional selection | Extra material per enhanced run | Hull HP per cycle |
 | --- | --- | --- |
@@ -15,13 +15,13 @@ Both workflows make Hull Repairer item type `95316`. Each run produces one unit.
 | Workflow | Required materials per run | Duration per run | Scope of the modifier |
 | --- | --- | --- | --- |
 | Digital Chemistry recipe `80` | 1 Fusion Head, 8 Heat Frame, 1 Arc Shroud, 1,709 Structural Plate | 320 seconds | Every run in the selected batch |
-| Smart Industry blueprint `1515` | 1 Brace Weld, 1 Nickel-Iron Veins, 2 Silica Grains, 1 Water Ice | 75 seconds | First paid run on the selected lane |
+| Converted Digital Chemistry recipe `1515` | 1 Brace Weld, 1 Nickel-Iron Veins, 2 Silica Grains, 1 Water Ice | 75 seconds | Every run in the selected batch |
 
-The optional cost is additional to the required materials. In Industry, for example, a Silica Grains selection uses four units for the first run, including the two required units. Later runs use the standard recipe and produce standard units. Industry uses the server's pilot blueprint on compatible facilities because the 3712181 client catalog has empty facility blueprint assignments. [Industry production runtime](../server/src/services/frontier/industryProduction.ts) · [Industry blueprint picker](../tools/frontier-client/optional_production_3712181_adapter.py)
+The optional cost is additional to the required materials. For example, a Silica Grains selection on converted recipe `1515` uses four units per run, including the two required units. The legacy Industry version preserves the quoted bonus on the already-paid run. [Chemistry planner](../server/src/services/frontier/digitalChemistry3712181Plan.ts) · [Industry paid-run settlement](../server/src/services/frontier/industryProduction.ts)
 
 ## Cutting Laser
 
-Each run produces one Cutting Laser (`95317`) and one standard Recycled Mining Lens (`83463`). The modifier applies to the laser's live base mining amount before lens effects and beam ramp. Standard Chemistry outputs still carry the property values computed by the native recipe. Chemistry applies the selected modifier to the entire batch. Industry applies it to the first paid run on the selected lane. [Chemistry catalog](../server/src/services/frontier/data/chemistry3712181.json) · [Industry catalog](../server/src/services/frontier/industryStaticData.json) · [Mining stat calculation](../server/src/services/mining/miningDogma.ts)
+Each run produces one Cutting Laser (`95317`) and one standard Recycled Mining Lens (`83463`). The modifier applies to the laser's live base mining amount before lens effects and beam ramp. Standard Chemistry outputs carry the recipe's ordinary property values. Chemistry applies the selected modifier to the entire batch. A paid Industry run retains its saved modifier. [Chemistry catalog](../server/src/services/frontier/data/chemistry3712181.json) · [Historical recipe source](../server/src/services/frontier/industryStaticData.json) · [Mining stat calculation](../server/src/services/mining/miningDogma.ts)
 
 | Optional selection | Extra material per enhanced run | Base mining amount |
 | --- | --- | --- |
@@ -32,16 +32,16 @@ Each run produces one Cutting Laser (`95317`) and one standard Recycled Mining L
 | Workflow | Required materials per run | Duration per run |
 | --- | --- | --- |
 | Digital Chemistry recipe `82` | 1 Beam Head (Laser grade), 83 Structural Plate, 1 Lens Blank (Recycled grade), 17 Cinderwrack | 60 seconds |
-| Smart Industry blueprint `1512` | 1 Cinderwrack, 2 Silicon Dust | 15 seconds |
+| Converted Digital Chemistry recipe `1512` | 1 Cinderwrack, 2 Silicon Dust | 15 seconds |
 
-For Chemistry, select a separate cargo stack when using Cinderwrack as the optional input. For Industry, deposit the optional quantity on top of the required materials in the same lane, then choose a stack with enough surplus. The server supplies both available blueprint choices to compatible Industry facilities. [Chemistry planner](../server/src/services/frontier/digitalChemistry3712181Plan.ts) · [Industry production runtime](../server/src/services/frontier/industryProduction.ts)
+Select a separate cargo stack when using Cinderwrack as the optional input. [Chemistry planner](../server/src/services/frontier/digitalChemistry3712181Plan.ts)
 
 ## Production Plan
 
 1. **Author rules per recipe or blueprint.** Keep optional definitions separate from required slots and the native blueprint hash. Each definition identifies the eligible material types, quantities, affected output, and bounded stat changes. A recipe with an empty optional selection uses the standard calculation for materials, yield, duration, and run limits. [Pilot rules](../server/src/services/frontier/optionalProductionInputs.ts) · [Blueprint hashing](../server/src/services/frontier/industryBlueprints.ts)
 2. **Preview a specific inventory stack.** Show eligible stacks and the per-run cost in **Optional inputs**. For a populated selection, show the server's before-and-after stat and total consumption. Changing the recipe, lane, or batch inputs requires a current preview. If the selected stack is unavailable, refresh the picker or choose **Standard production**. [Client controls](../tools/frontier-client/optional_production_3712181_adapter.py)
 3. **Validate and pay at Start.** Recheck the recipe, facility, inventory access, item type, stock, and selected stack. Commit the debit and frozen outcome together. Chemistry finds ordinary stacks in authorized ship cargo or the facility's onboard cargo when applicable. Industry owners select surplus in the lane's input inventory after accounting for the required draw. A stale selection fails before the debit, and the player can clear it and start standard production. [Chemistry job runtime](../server/src/services/frontier/digitalChemistry3712181Runtime.ts) · [Industry production runtime](../server/src/services/frontier/industryProduction.ts)
-4. **Deliver the saved outcome.** Chemistry finishes the in-progress run on discontinuation and returns unused optional material at withdrawal. Industry completes the paid enhanced run and starts standard successors while required stock and output capacity permit. Enhanced outputs retain their stat and item identity through withdrawal and fitting. The live repair and mining calculations read the saved value for the affected module. [Item store](../server/src/services/inventory/itemStore.ts) · [Item stat resolution](../server/src/services/fitting/liveFittingState.ts)
+4. **Deliver the saved outcome.** Chemistry finishes the in-progress run on discontinuation and returns unused optional material at withdrawal. An upgraded Industry facility completes the paid enhanced run and leaves remaining escrow for recovery. Enhanced outputs retain their stat and item identity through withdrawal and fitting. The live repair and mining calculations read the saved value for the affected module. [Item store](../server/src/services/inventory/itemStore.ts) · [Item stat resolution](../server/src/services/fitting/liveFittingState.ts)
 5. **Expand after native acceptance.** For each additional recipe or blueprint, verify the live stat consumer and the supported delivery destinations, author the allowed inputs and bounds, and repeat the standard-start, stale-selection, and item-persistence checks. If Industry adds a modifier budget for multiple runs, preview the paid run count and the behavior when that budget runs out.
 
 ## Automated Validation
@@ -51,7 +51,7 @@ Run from the repository root with Node.js 24 and Windows CPython 3.12. The focus
 ```powershell
 npm run build:server
 npm run build:tests
-$focused = '^(3712181 assembly jobs|a fitted Stillness processor|optional Industry|missing or stale optional|fitted Emergency Printer previews|a Hull Repairer made|Cutting Laser modifiers)'
+$focused = '^(3712181 assembly jobs|a fitted Stillness processor|optional Industry|missing or stale optional|fitted Emergency Printer settles|a Hull Repairer made|Cutting Laser modifiers)'
 node scripts/Tests/run-isolated-tests.js --test-concurrency=1 "--test-name-pattern=$focused" `
   server/tests/frontierDigitalChemistry3712181Plan.test.js `
   server/tests/frontierDigitalChemistry3712181Jobs.test.js `
@@ -118,13 +118,13 @@ $stage = Join-Path $stageBase '3712181'
 2. Put six Silica Grains in the cargo inventory used by the facility. Assign enough required materials for three runs and choose that stack under **Optional inputs**. Confirm the preview shows `300 → 312` and a total cost of six. Confirm the job shows three runs at the standard duration per run. Repeat the preview with four Nickel-Iron Veins for one run and expect `300 → 324`.
 3. After a preview, move the selected stack or reduce it below the quoted cost before Start. Confirm the client prompts for a refreshed selection or shows an unavailable selection. Check that a rejected Start leaves the input stock and job state intact. Use **Refresh optional inputs** to recalculate the preview after a setup change, or choose **Standard production** and start with the required materials.
 4. Start the three-run Silica Grains job and discontinue during its first run. Reopen the window or reconnect while the job is pending. After it settles, withdraw one enhanced repairer and four returned Silica Grains. Try a full destination first and confirm the job stays available for withdrawal into a destination with space. Confirm the completed withdrawal happens once.
+5. Select converted Hull Repairer recipe `1515` or Cutting Laser recipe `1512` on an online Mini Printer (`87119`), Field Printer (`87162`), or fitted Emergency Printer (`95302`). Assign the historical ingredients and select a separate optional-material stack from cargo. Verify the facility's run cap, bonus preview, and finished output. [Emergency module conversion](FRONTIER_3712181_SMART_ASSEMBLY_PRODUCTION_AUDIT.md#emergency-module-and-nursery-cutover)
 
-### Smart Industry
+### Paid Industry recovery
 
-1. Open an owned online Mini Printer (`87119`) and load the Hull Repairer blueprint. Deposit exactly the required stock for one run in the chosen lane. Start using **Standard production** and confirm one standard repairer becomes available after the 75-second run.
-2. Stock the lane for two runs. Use **Find extra materials**, select a cargo stack, and use **Deposit selected material** to add two Silica Grains. Select that stack under **Optional inputs** and confirm `300 → 312`, the extra cost of two, and the first-run scope. Start and confirm the first unit is enhanced and the second is standard. Verify a different lane's stock and outputs retain their own quantities.
-3. Use **Find modified outputs**, select the enhanced unit and the active ship's cargo, then use **Withdraw selected output**. Confirm that the exact enhanced unit arrives and the standard unit remains in the lane. Reopen the window or reconnect and check the two inventories again.
-4. Repeat the enhanced path with four Nickel-Iron Veins on a fitted Emergency Printer (`95302`) or an available Field Printer (`87162`). These facilities hold one standard run, so stock the required materials first and use the extra material deposit control to add the optional charge. After previewing, withdraw the surplus while leaving the required totals in the lane. Verify that the old selection cannot start a paid run and that **Standard production** can still start.
+1. Use a saved test fixture with an enhanced Hull Repairer `1515` or Cutting Laser `1512` job paid before the upgrade. Open Industry recovery for the fitted Emergency Printer (`95302`) and let the paid run settle.
+2. Use **Find modified outputs** and **Withdraw selected output** to collect the enhanced unit. Verify its saved stat and item identity. Withdraw any unused inputs and the Cutting Laser's standard lens from Industry escrow.
+3. Confirm the saved blueprint is available for recovery and the Industry server rejects new runs under 3712181. Start a new job through Digital Chemistry to verify the migrated recipe and optional material.
 
 ### Verify the Finished Module
 
@@ -132,4 +132,4 @@ During one Chemistry and one Industry case, restart the test server while the en
 
 Fit the standard, Silica Grains, and Nickel-Iron Veins repairers one at a time with the same pilot on a compatible hull. Use a setup without hull repair bonuses and enough missing hull HP for a full cycle. Compare the item details and the hull HP restored on each cycle. Expect 300, 312, and 324 respectively. Reconnect and repeat on an enhanced module to confirm that the saved amount survives. Record the build, facility or module, lane, optional stack and quantity, preview, and actual HP change for each result. [Repair cycle regression](../server/tests/frontierCreationActiveModules.test.ts)
 
-Repeat the standard and enhanced jobs for Cutting Laser recipe `82` and blueprint `1512`. Confirm the lens stays standard, and use **Find modified outputs** in Industry to check that the laser shows its mining amount. Fit the lasers in turn with the same lens and pilot. Compare the base amounts of 13, 14.3, and 15.6 m³. Use the same mineable target type and beam ramp when comparing delivered yield, which also reflects efficiency and quantity rounding. [Mining regression](../server/tests/frontierSkillShotUtilityRuntime.test.ts)
+Repeat the standard and enhanced jobs for Cutting Laser Chemistry recipes `82` and `1512`. Confirm the lens stays standard. Use **Find modified outputs** to verify the mining amount on a recovered Industry laser. Fit the lasers in turn with the same lens and pilot. Compare the base amounts of 13, 14.3, and 15.6 m³. Use the same mineable target type and beam ramp when comparing delivered yield, which also reflects efficiency and quantity rounding. [Mining regression](../server/tests/frontierSkillShotUtilityRuntime.test.ts)

@@ -14,9 +14,9 @@ const {
   isAssemblyRelocationSuspended,
   resumeAnchoredAssemblyWork,
 } = require("./smartAssemblyRelocationState");
-const { allowsNewShipyardPlacement, getLocalShipyardFootprintRadius,
-  isLocalShipyardPolicyType } = require("./localShipyard3712181");
-const { isShelterInventoryType } = require("./shelterInventoryRuntime");
+const { getLocalShipyardFootprintRadius } = require("./localShipyard3712181");
+const { getEffectiveSmartAssemblyBuildCost, getLegacySmartAssemblyBuild,
+  usesLocalSmartAssemblyBuildCatalog } = require("./smartAssemblyBuildCatalog3712181");
 const { isSlingshotGateType } = require("./suiGateSync");
 const {
   ROLEMASK_VIEW,
@@ -57,6 +57,7 @@ const completionTimers = new Map();
 const activationTimers = new Map();
 const pendingAssemblyTransitions = new Map();
 let buildDefinitionsByTypeID = null;
+let buildDefinitionsUseLocalCatalog = false;
 let solarSystemsByID = null;
 
 function isPortableAssemblyType(typeID) {
@@ -67,7 +68,7 @@ function isPortableAssemblyType(typeID) {
 function isConstructionDepotExemptAssemblyType(typeID) {
   const assemblyTypeID = toInt(typeID, 0);
   return assemblyTypeID === NETWORK_NODE_ASSEMBLY_TYPE_ID ||
-    isPortableAssemblyType(assemblyTypeID);
+    isPortableAssemblyType(assemblyTypeID) || Boolean(getLegacySmartAssemblyBuild(assemblyTypeID));
 }
 
 function toInt(value, fallback = 0) {
@@ -371,6 +372,7 @@ function getFrontierAssemblyFootprintRadius(definition) {
   return Math.max(
     FRONTIER_ASSEMBLY_RADIUS_FALLBACK_METERS,
     getLocalShipyardFootprintRadius(definition?.assemblyTypeID),
+    getLegacySmartAssemblyBuild(definition?.assemblyTypeID)?.footprintRadius || 0,
     toFiniteNumber(assembly && assembly.radius, 0),
     toFiniteNumber(site && site.radius, 0),
   );
@@ -451,6 +453,7 @@ function isAssemblyActivationPending(item) {
 
 function writeConstructionState(item, state, recordIntent = true) {
   const info = parseCustomInfo(item && item.customInfo);
+  const previous = info[CONSTRUCTION_INFO_KEY];
   if (toInt(item?.typeID) === NETWORK_NODE_ASSEMBLY_TYPE_ID && info.evejsFrontierNetworkNodeFuel) {
     const { state: fuel } = require("./networkNodeFuelRuntime").calculateNetworkNodeFuelBurn(item);
     if (fuel.quantity > 0 || fuel.burnRemainderMs > 0) info.evejsFrontierNetworkNodeFuel = fuel;
@@ -468,7 +471,11 @@ function writeConstructionState(item, state, recordIntent = true) {
     ...state,
     constructionCost: normalizeQuantityMap(state && state.constructionCost),
   };
-  if (state.assemblyStatus === ASSEMBLY_STATUS_ONLINE) resumeAnchoredAssemblyWork(info);
+  if (state.assemblyStatus === ASSEMBLY_STATUS_ONLINE) {
+    const poweredOn = item?.categoryID === 22 && !state.activationCompleteAtMs &&
+      (Number(previous?.assemblyStatus) !== ASSEMBLY_STATUS_ONLINE || previous?.activationCompleteAtMs > 0);
+    resumeAnchoredAssemblyWork(info, Date.now(), poweredOn);
+  }
   return JSON.stringify(info);
 }
 
@@ -551,26 +558,33 @@ function hasPendingAssemblyStateTransition(itemID) {
   return false;
 }
 
-function buildDefinitionsFromRows(rows) {
+function buildDefinitionsFromRows(rows, useLocalCatalog = false) {
   const definitions = new Map();
   for (const row of Array.isArray(rows) ? rows : []) {
     const assemblyTypeID = toInt(row && (row.typeID ?? row._key), 0);
     const smartDeployable = row && row.smartDeployable;
-    const constructionCost = normalizeQuantityMap(
-      smartDeployable && smartDeployable.constructionCost,
-    );
+    const legacy = useLocalCatalog ? getLegacySmartAssemblyBuild(assemblyTypeID) : null;
+    if (assemblyTypeID <= 0 || (!smartDeployable && !legacy)) continue;
+    if (useLocalCatalog) {
+      const assembly = itemStore.getItemMetadata(assemblyTypeID);
+      if (assembly.categoryID !== 22 || (legacy && assembly.groupID !== legacy.groupID)) continue;
+    }
+    const rawCost = smartDeployable?.constructionCost;
+    const constructionCost = useLocalCatalog
+      ? getEffectiveSmartAssemblyBuildCost(rawCost, itemStore.getItemMetadata)
+      : normalizeQuantityMap(rawCost);
     const constructionSiteTypeID = toInt(
-      smartDeployable && smartDeployable.constructionSite,
+      smartDeployable?.constructionSite,
       0,
     );
-    if (assemblyTypeID <= 0 || Object.keys(constructionCost).length === 0) {
+    if (Object.keys(constructionCost).length === 0) {
       continue;
     }
     const definition: Record<string, any> = {
       assemblyTypeID,
       constructionSiteTypeID,
       constructionCost,
-      createOnChain: toInt(smartDeployable.createOnChain, 0) === 1,
+      createOnChain: toInt(smartDeployable?.createOnChain, 0) === 1,
       durationSeconds: Math.max(0, toInt(row.activate && row.activate.durationSeconds, 0)),
     };
     const smartGate = row && row.smartGate;
@@ -589,20 +603,26 @@ function buildDefinitionsFromRows(rows) {
   return definitions;
 }
 
-function getBuildDefinition(assemblyTypeID) {
-  if (!buildDefinitionsByTypeID) {
+function getAssemblyBuildDefinitions() {
+  const useLocalCatalog = usesLocalSmartAssemblyBuildCatalog();
+  if (!buildDefinitionsByTypeID || useLocalCatalog !== buildDefinitionsUseLocalCatalog) {
     buildDefinitionsByTypeID = buildDefinitionsFromRows(
       readStaticRows(TABLE.SPACE_COMPONENTS_BY_TYPE),
+      useLocalCatalog,
     );
+    buildDefinitionsUseLocalCatalog = useLocalCatalog;
   }
-  return buildDefinitionsByTypeID.get(toInt(assemblyTypeID, 0)) ||
+  return buildDefinitionsByTypeID;
+}
+
+function getBuildDefinition(assemblyTypeID) {
+  return getAssemblyBuildDefinitions().get(toInt(assemblyTypeID, 0)) ||
     require("./creationShipBuildRecipes3693609").getCreationShipBuildDefinition(assemblyTypeID);
 }
 
 function getNewPlacementDefinition(assemblyTypeID, session = null) {
   const typeID = toInt(assemblyTypeID, 0);
-  if (!allowsNewShipyardPlacement(typeID)) return null;
-  if (session && (isLocalShipyardPolicyType(typeID) || isShelterInventoryType(typeID)) &&
+  if (session && usesLocalSmartAssemblyBuildCatalog() &&
       !require("./frontierClaimsRuntime").getFrontierClaimsRuntime().canBuild(session, typeID)) {
     return null;
   }
@@ -610,10 +630,7 @@ function getNewPlacementDefinition(assemblyTypeID, session = null) {
 }
 
 function listAssemblyDefinitions() {
-  if (!buildDefinitionsByTypeID) {
-    getBuildDefinition(0);
-  }
-  return [...buildDefinitionsByTypeID.values()]
+  return [...getAssemblyBuildDefinitions().values()]
     .map((definition) => {
       const metadata = itemStore.getItemMetadata(definition.assemblyTypeID);
       return {
@@ -1642,7 +1659,9 @@ function reconcileSuiAssemblyState(assembly, targetStatus, expectedIntentID = nu
     }
     // Status is already confirmed. Local fuel settlement must not rewrite it.
     info[CONSTRUCTION_INFO_KEY] = { ...info[CONSTRUCTION_INFO_KEY], assemblyStatus: targetStatus };
-    if (targetStatus === ASSEMBLY_STATUS_ONLINE) resumeAnchoredAssemblyWork(info);
+    if (targetStatus === ASSEMBLY_STATUS_ONLINE) {
+      resumeAnchoredAssemblyWork(info, Date.now(), state.assemblyStatus !== ASSEMBLY_STATUS_ONLINE);
+    }
     delete info.evejsSuiAssemblyStatusIntent;
     return { ...currentItem, customInfo: JSON.stringify(info) };
   });
@@ -4329,6 +4348,11 @@ function validateDismantleAssembly(session, itemID) {
   if (hasAssemblyOccupants(item)) {
     return { success: false as const, errorMsg: "ASSEMBLY_OCCUPIED" };
   }
+  const { hasChemistryHardpointAttachment } = require("./digitalChemistry3712181Hardpoints");
+  if (itemStore.listContainerItems(null, item.itemID, itemStore.ITEM_FLAGS.CREATION_FITTING)
+    .some(hasChemistryHardpointAttachment)) {
+    return { success: false as const, errorMsg: "CHEMISTRY_HARDPOINT_ATTACHED" };
+  }
   return { success: true as const, characterID, item, state };
 }
 
@@ -5145,6 +5169,10 @@ function hydrateConstructionEntityFromInventoryItem(entity, item) {
   entity.assemblyRelocationRevision = relocation.revision;
   entity.assemblyRelocationSuspended = relocation.phase !== "anchored";
   entity.assembly_status = state.assemblyStatus;
+  if (entity.smartTurretRuntimeState && (state.assemblyStatus !== ASSEMBLY_STATUS_ONLINE ||
+      state.activationCompleteAtMs > 0 || entity.assemblyRelocationSuspended)) {
+    require("./smartTurretRuntime").clearSmartTurretSignatureActivity(entity);
+  }
   if (state.assemblyStatus === ASSEMBLY_STATUS_UNDER_CONSTRUCTION) {
     delete entity.component_activate;
     delete entity.activate_comp_durationSeconds;

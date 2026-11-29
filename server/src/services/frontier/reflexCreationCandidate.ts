@@ -6,10 +6,15 @@ type Placement = {
 
 type InteriorModule = Placement & {
   type_id: number;
-  hardpoints: unknown[];
+  hardpoints: Array<{
+    part_id: number;
+    position: [number, number, number];
+    rotation: [number, number, number, number];
+    exterior_type_id?: number | null;
+  }>;
 };
 
-type LegacyBoxItem = { itemID: number; typeID: number; flagID: number };
+type LegacyFittedItem = { itemID: number; typeID: number; flagID: number };
 
 type ShipLayout = {
   template: { _key: number; parts: Record<string, { type_id: number }>; interior_modules: InteriorModule[] };
@@ -32,6 +37,7 @@ type ShipRoster = {
 export const REFLEX_CREATION_TYPE_ID = reflex.template._key;
 export const REFLEX_CREATION_CANDIDATE_REVISION = reflex.revision;
 export const REFLEX_CREATION_REPAIRER_TYPE_ID = 95316;
+export const CREATION_WEAPON_RECEIVER_TYPE_ID = 95303;
 export const REFLEX_CREATION_REVISION_KEY = "evejsReflexCreationRevision";
 export const LEGACY_SHIP_CREATION_REVISION_KEY = "evejsLegacyShipCreationRevision";
 const PUBLISHED_LEGACY_SHIP_CREATION_TYPES = new Set([
@@ -54,10 +60,14 @@ export function supportsLegacyShipCreationFitting() {
     config.clientCompatibilityProfile === validationProfile.compatibilityProfile;
 }
 
+export function isLegacyShipCreationPublicationType(typeID: number) {
+  return Object.hasOwn(getUnpublishedShipRoster().ships, typeID);
+}
+
 export function isLegacyShipCreationType(typeID: unknown) {
   const id = Number(typeID);
   return Number.isSafeInteger(id) && id > 0 &&
-    (PUBLISHED_LEGACY_SHIP_CREATION_TYPES.has(id) || Object.hasOwn(getUnpublishedShipRoster().ships, id));
+    (PUBLISHED_LEGACY_SHIP_CREATION_TYPES.has(id) || isLegacyShipCreationPublicationType(id));
 }
 
 export function getLegacyShipCreationCandidate(typeID: number): ShipCandidate | null {
@@ -97,7 +107,12 @@ export function isReflexCreationFitting(item: { typeID?: unknown; customInfo?: u
   return Number(item?.typeID) === REFLEX_CREATION_TYPE_ID && isLegacyShipCreationFitting(item);
 }
 
-export function previewLegacyShipCreationLayout(typeID: number, repairerItemID?: number, boxItems: LegacyBoxItem[] = []) {
+export function previewLegacyShipCreationLayout(
+  typeID: number,
+  repairerItemID?: number,
+  boxItems: LegacyFittedItem[] = [],
+  turretItems: LegacyFittedItem[] = [],
+) {
   const { validateCreationTemplateLayout } = require("./creationLayoutValidation");
   const { getCreationModuleForTemplate } = require("./creationStaticData");
   const { planLegacyCreationBoxPlacements } = require("./legacyCreationPlacement3712181");
@@ -106,6 +121,9 @@ export function previewLegacyShipCreationLayout(typeID: number, repairerItemID?:
   const { limits, repairerPlacement } = candidate.legacyLayout;
   const template = structuredClone(candidate.template);
   const reusedModules: Array<Placement & { itemID: number; interiorIndex: number; type_id: number }> = [];
+  const reusedTurrets: Array<InteriorModule["hardpoints"][number] & {
+    itemID: number; interiorIndex: number; hardpointIndex: number; type_id: number;
+  }> = [];
   const reusedModule = repairerItemID === undefined || !repairerPlacement ? null : {
     ...structuredClone(repairerPlacement),
     itemID: repairerItemID,
@@ -127,6 +145,23 @@ export function previewLegacyShipCreationLayout(typeID: number, repairerItemID?:
     reusedModules.push({ ...placement, itemID, interiorIndex: template.interior_modules.length });
     template.interior_modules.push(placement);
   }
+  const receivers = template.interior_modules.flatMap((interior, interiorIndex) => {
+    if (interior.type_id !== CREATION_WEAPON_RECEIVER_TYPE_ID) return [];
+    const hardpoint = interior.hardpoints[0];
+    return hardpoint && !hardpoint.exterior_type_id ? [{ interiorIndex, hardpoint }] : [];
+  });
+  if (turretItems.length > receivers.length) {
+    for (const { itemID, typeID, flagID } of turretItems.slice(receivers.length)) {
+      placementBlockers.push({ code: "LEGACY_TURRET_RECEIVER_UNAVAILABLE", itemID, typeID, flagID });
+    }
+  } else {
+    [...turretItems].sort((left, right) => left.flagID - right.flagID || left.itemID - right.itemID)
+      .forEach(({ itemID, typeID }, index) => {
+        const { interiorIndex, hardpoint } = receivers[index];
+        hardpoint.exterior_type_id = typeID;
+        reusedTurrets.push({ ...hardpoint, itemID, interiorIndex, hardpointIndex: 0, type_id: typeID });
+      });
+  }
 
   // Preview the candidate without classifying an unconverted inventory item.
   const diagnostics = validateCreationTemplateLayout(template, {
@@ -142,12 +177,13 @@ export function previewLegacyShipCreationLayout(typeID: number, repairerItemID?:
     parts: structuredClone(candidate.parts),
     reusedModule,
     reusedModules,
+    reusedTurrets,
     placementBlockers,
     limits: { ...limits },
     diagnostics,
   };
 }
 
-export function previewReflexCreationLayout(repairerItemID?: number, boxItems: LegacyBoxItem[] = []) {
-  return previewLegacyShipCreationLayout(REFLEX_CREATION_TYPE_ID, repairerItemID, boxItems);
+export function previewReflexCreationLayout(repairerItemID?: number, boxItems: LegacyFittedItem[] = [], turretItems: LegacyFittedItem[] = []) {
+  return previewLegacyShipCreationLayout(REFLEX_CREATION_TYPE_ID, repairerItemID, boxItems, turretItems);
 }

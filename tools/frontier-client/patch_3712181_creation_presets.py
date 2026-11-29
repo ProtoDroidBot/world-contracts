@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
-"""Install Creation Presets in the native build 3712181 management window."""
+"""Install Creation Presets and local inventory data on build 3712181."""
 
 import argparse
+import hashlib
+import json
 from pathlib import Path
 import sys
 from zipfile import BadZipFile, ZipFile
@@ -12,6 +14,7 @@ from patch_frontier_creation_transform import (
     patched_member,
     rewrite_archive,
 )
+from patch_3712181_reflex_creation import legacy_ship_publication_type_ids
 
 
 BUILD = 3712181
@@ -27,21 +30,88 @@ MODULE = (
     b"EVEJS_3712181_CREATION_PRESETS_ORIGINAL_V1",
     b"EVEJS_3712181_CREATION_PRESETS_ADAPTER_V1",
 )
+TYPE_MEMBER = "evetypes/__init__.pyc"
+HEAVY_ADAPTER = Path(__file__).with_name("heavy_creation_modules_3712181_adapter.py")
+HEAVY_CATALOG = (Path(__file__).resolve().parents[2]
+                 / "server/src/services/frontier/data/heavyCreationModules3712181.json")
+EXOTRONIC_PROCESSOR_CATALOG = HEAVY_CATALOG.with_name("exotronicProcessor3712181.json")
+TYPE_MODULE = (
+    "85d91886b286c4d13759f20c97b6436ab9dc666b434d4fa903fa013dd243ec85",
+    HEAVY_ADAPTER,
+    "_evejs_install_3712181_creation_item_types",
+    b"EVEJS_3712181_CYCLE_CONTROLLER_TYPE_ORIGINAL_V1",
+    b"EVEJS_3712181_CYCLE_CONTROLLER_TYPE_ADAPTER_V1",
+)
+TYPE_SUPPORT_SOURCES = (
+    Path(__file__).with_name("cycle_controller_type_3712181_adapter.py"),
+    Path(__file__).with_name("legacy_ship_publication_3712181_adapter.py"),
+)
+DOGMA_MEMBER = "dogma/data.pyc"
+DOGMA_MODULE = (
+    "98f989185fbc27839d75cead4a819d6a5dae75c557bbb5c1a1543c7bd55f7b25",
+    HEAVY_ADAPTER,
+    "_evejs_install_3712181_creation_dogma",
+    b"EVEJS_3712181_HEAVY_CREATION_DOGMA_ORIGINAL_V1",
+    b"EVEJS_3712181_HEAVY_CREATION_DOGMA_ADAPTER_V1",
+)
+DOGMA_SUPPORT_SOURCES = (Path(__file__).with_name("exotronic_processor_3712181_adapter.py"),)
+MEMBERS = {
+    MEMBER: (MODULE, SUPPORT_SOURCES),
+    TYPE_MEMBER: (TYPE_MODULE, TYPE_SUPPORT_SOURCES),
+    DOGMA_MEMBER: (DOGMA_MODULE, DOGMA_SUPPORT_SOURCES),
+}
+
+
+def _module_data():
+    heavy_modules = json.loads(HEAVY_CATALOG.read_text(encoding="utf-8"))
+    processor = json.loads(EXOTRONIC_PROCESSOR_CATALOG.read_text(encoding="utf-8"))
+    return {
+        TYPE_MEMBER: {
+            "creation_modules": [*heavy_modules, processor],
+            "published_ship_type_ids": legacy_ship_publication_type_ids(),
+        },
+        DOGMA_MEMBER: {"heavy_modules": heavy_modules, "exotronic_processor": processor},
+    }
 
 
 def inspect_archive(archive):
+    found = {}
+    data = _module_data()
     with ZipFile(archive) as source:
-        entries = [entry for entry in source.infolist() if entry.filename == MEMBER]
-        if len(entries) != 1:
-            raise CreationTransformPatchError(f"Expected exactly one {MEMBER}")
-        return inspect_member(source.read(entries[0]), MODULE, support_sources=SUPPORT_SOURCES)
+        for name, (module, support_sources) in MEMBERS.items():
+            entries = [entry for entry in source.infolist() if entry.filename == name]
+            if len(entries) != 1:
+                raise CreationTransformPatchError(f"Expected exactly one {name}")
+            found[name] = inspect_member(source.read(entries[0]), module,
+                                         support_sources=support_sources, adapter_data=data.get(name))
+    states = {state for state, _ in found.values()}
+    return (next(iter(states)) if len(states) == 1 else "outdated"), found
+
+
+def _updated_member(name, original, data):
+    module, support_sources = MEMBERS[name]
+    return patched_member(original, *module[1:], support_sources=support_sources, adapter_data=data.get(name))
+
+
+def expected_member_hashes(archive):
+    _, members = inspect_archive(archive)
+    data = _module_data()
+    return {
+        name: hashlib.sha256(_updated_member(name, original, data)).hexdigest()
+        for name, (_, original) in members.items()
+    }
 
 
 def patch_archive(archive):
-    state, original = inspect_archive(archive)
+    state, members = inspect_archive(archive)
     if state in {"source", "outdated"}:
-        prepared = patched_member(original, *MODULE[1:], support_sources=SUPPORT_SOURCES)
-        rewrite_archive(archive, {MEMBER: prepared})
+        data = _module_data()
+        replacements = {
+            name: _updated_member(name, original, data)
+            for name, (member_state, original) in members.items()
+            if member_state != "patched"
+        }
+        rewrite_archive(archive, replacements)
     if inspect_archive(archive)[0] != "patched":
         raise CreationTransformPatchError("Creation Presets patch verification failed")
 
@@ -64,6 +134,6 @@ def main():
 if __name__ == "__main__":
     try:
         main()
-    except (CreationTransformPatchError, OSError, BadZipFile) as error:
+    except (CreationTransformPatchError, OSError, BadZipFile, ValueError) as error:
         print(f"[evejs-frontier] {error}", file=sys.stderr)
         raise SystemExit(1)

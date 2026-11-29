@@ -58,6 +58,7 @@ const {
   getItemMetadata,
   getInventoryItemUnitVolume,
   isAssemblyInventoryReserved,
+  isChemistryHardpointInventoryReserved,
   grantItemToCharacterLocation,
   moveItemToLocation,
   removeInventoryItem,
@@ -5128,6 +5129,7 @@ class InvBrokerService extends BaseService {
 
     if (isShipFittingFlag(item.flagID) || getLegacyShipCreationFittingHost(item.locationID, item.flagID) ||
         isAssemblyInventoryReserved(item) ||
+        isChemistryHardpointInventoryReserved(item) ||
         this._isAssemblyRelocationInventorySuspended(item)) {
       return false;
     }
@@ -7254,7 +7256,7 @@ class InvBrokerService extends BaseService {
     if (!characterID || !Array.isArray(ids) || ids.length > 1000) return buildDict([]);
 
     const catalog = require("../frontier/data/chemistry3712181.json");
-    const { plainShipyardInputs } = require("../frontier/digitalChemistry3712181Catalog");
+    const { plainConvertedInputs } = require("../frontier/digitalChemistry3712181Catalog");
     const { getChemistryMaterialFacts, chemistryVariantID } = require("../frontier/digitalChemistry3712181Plan");
     const entries = [];
     const seen = new Set<number>();
@@ -7266,8 +7268,8 @@ class InvBrokerService extends BaseService {
       const item = findItemById(id);
       if (!item || Number(item.ownerID) !== characterID) continue;
       const facts = getChemistryMaterialFacts(catalog, item) ?? (
-        // The Berth picker also describes the plain stacks used by Stride and Carom.
-        plainShipyardInputs.has(item.typeID) && !item.singleton && !item.chemistryVariant &&
+        // Some converted recipes take ordinary stacks outside the neotype catalog.
+        plainConvertedInputs.has(item.typeID) && !item.singleton && !item.chemistryVariant &&
         Number.isSafeInteger(item.stacksize) && item.stacksize > 0
           ? { type_id: item.typeID, quantity_kind: "discrete", quantity: item.stacksize, properties: {} }
           : null

@@ -17,7 +17,9 @@ const { getCreationShipyardHullTypeID } = require("./creationShipyardRecipes3712
 // Extracted with the client's native industry_*Loader modules, build 3502403.
 // Source resource hashes live alongside the authored rows in the JSON file.
 const INDUSTRY_INFO_KEY = "evejsFrontierIndustry";
-const ASSEMBLER_TYPE_ID = 88068;
+const CHEMISTRY_ONLY_PRODUCTION_TYPES_3712181 = new Set([
+  87119, 87120, 87161, 87162, 88063, 88064, 88067, 88068, 91978, 95302, 95486,
+]);
 const FRONTIER_INDUSTRY_FACILITY_TYPE_IDS = new Set(
   Object.keys(staticData.facilities).map(Number),
 );
@@ -72,9 +74,10 @@ function getBlueprintForFacility(facilityTypeID, blueprintID) {
   const numericFacilityTypeID = Number(facilityTypeID);
   const numericBlueprintID = Number(blueprintID);
   const localShipyard = isLocalShipyardPolicyType(numericFacilityTypeID);
-  // The 3712181 Assembler and shipyards start new work in Digital Chemistry.
+  // The converted 3712181 facilities start new work in Digital Chemistry.
   // Stored Industry definitions still support paid runs and escrow recovery.
-  if ((numericFacilityTypeID === ASSEMBLER_TYPE_ID || localShipyard) && config.clientCompatibilityProfile === "frontier" &&
+  if ((CHEMISTRY_ONLY_PRODUCTION_TYPES_3712181.has(numericFacilityTypeID) || localShipyard) &&
+      config.clientCompatibilityProfile === "frontier" &&
       Number(config.clientBuild) === 3712181) return null;
   if (!localShipyard) {
     return getStoredBlueprintForFacility(numericFacilityTypeID, numericBlueprintID);

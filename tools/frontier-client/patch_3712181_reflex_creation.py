@@ -18,6 +18,8 @@ from patch_frontier_features import FeaturePatchError
 
 BUILD = 3712181
 REFLEX_TYPE_ID = 87847
+CAPSULE_TYPE_ID = 670
+CAPSULE_CATALOG_REVISION = 1
 CATALOG_REVISION = 2
 ROSTER_CATALOG_REVISION = 1
 ROSTER_TYPE_IDS = frozenset((
@@ -42,8 +44,12 @@ COMMAND_MEMBER = "eve/client/script/ui/eveCommands.pyc"
 SANDBOX_MEMBER = "frontier/creation/common/sandbox_dogma_location.pyc"
 MESH_MEMBER = "frontier/creation/client/scene/overlay.pyc"
 MENU_MEMBER = "frontier/creation/client/management/integration.pyc"
+SHIP_MEMBER = "eve/client/script/environment/spaceObject/ship.pyc"
+CR_CLASS_MAP_MEMBER = "frontier/crdata/common/class_maps.pyc"
+CREATION_SERVICE_MEMBER = "frontier/creation/client/service.pyc"
 FITTING_ADAPTER = Path(__file__).with_name("reflex_creation_3712181_adapter.py")
 CATALOG_ADAPTER = Path(__file__).with_name("reflex_creation_3712181_catalog_adapter.py")
+SPACE_TURRET_ADAPTER = Path(__file__).with_name("legacy_ship_turrets_3712181_adapter.py")
 CATALOG_PATH = (
     Path(__file__).resolve().parents[2]
     / "server/src/services/frontier/data/reflexCreation3712181.json"
@@ -51,18 +57,52 @@ CATALOG_PATH = (
 BOX_CATALOG_PATH = CATALOG_PATH.with_name("legacyCreationBoxes3712181.json")
 ROSTER_CATALOG_PATH = CATALOG_PATH.with_name("legacyShipCreations3712181.json")
 UNPUBLISHED_CATALOG_PATH = CATALOG_PATH.with_name("unpublishedLegacyShipCreations3712181.json")
-BOX_CATALOG_REVISION = 1
+CAPSULE_CATALOG_PATH = CATALOG_PATH.with_name("capsuleCreation3712181.json")
+BOX_CATALOG_REVISION = 2
+PREVIOUS_BOX_CATALOG_REVISION = 1
 PREVIOUS_LAYOUT_SHA256 = "76db156248a838b424c52963502387d227caaa4069481bdf6861192301627f7b"
 PREVIOUS_BOX_CATALOG_SHA256 = "040c4011fb42b60765aaeee71dd109e7683ec4fcf8ee04d73c9c3d3fcc468c7d"
-ROSTER_RECEIPT_FORMAT = "evejs-frontier-legacy-ship-creation-fitting-v2"
+ROSTER_RECEIPT_FORMAT = "evejs-frontier-legacy-ship-creation-fitting-v7"
 PREVIOUS_PUBLISHED_RECEIPT = {
     "format": "evejs-frontier-legacy-ship-creation-fitting-v1",
     "layoutRevision": 2,
     "layoutSha256": PREVIOUS_LAYOUT_SHA256,
     "rosterRevision": 1,
     "rosterSha256": "4a064f9cb0a816d707297a06111e3f9a61dd334b6569d9db3629ae9c2bacae09",
-    "legacyBoxRevision": 1,
+    "legacyBoxRevision": PREVIOUS_BOX_CATALOG_REVISION,
     "legacyBoxSha256": PREVIOUS_BOX_CATALOG_SHA256,
+}
+PREVIOUS_UNPUBLISHED_RECEIPT = {
+    **PREVIOUS_PUBLISHED_RECEIPT,
+    "format": "evejs-frontier-legacy-ship-creation-fitting-v2",
+    "unpublishedRevision": 1,
+    "unpublishedSha256": "eef96b9b9ab84f556d59e709d897810c1c0a4a047e9ffb4650aea5d187210ffd",
+}
+PREVIOUS_CAPSULE_RECEIPT = {
+    **PREVIOUS_UNPUBLISHED_RECEIPT,
+    "format": "evejs-frontier-legacy-ship-creation-fitting-v3",
+    "capsuleRevision": 1,
+    "capsuleSha256": "acc03b79933910a03ffad893afd868230af92d2db8fb26e37744e3295a2e06bd",
+}
+PREVIOUS_EXTERIOR_RECEIPT = {
+    **PREVIOUS_CAPSULE_RECEIPT,
+    "format": "evejs-frontier-legacy-ship-creation-fitting-v5",
+    "legacyBoxRevision": 2,
+    "legacyBoxSha256": "9e30bc3d9440cf80523d75c880369a74f434c3a12fa6562053e82ce8986d375c",
+}
+PREVIOUS_ROSTER_RECEIPTS = {
+    "previous-published-fitting": PREVIOUS_PUBLISHED_RECEIPT,
+    "previous-unpublished-fitting": PREVIOUS_UNPUBLISHED_RECEIPT,
+    "previous-capsule-fitting": PREVIOUS_CAPSULE_RECEIPT,
+    "previous-interior-box-fitting": {
+        **PREVIOUS_CAPSULE_RECEIPT,
+        "format": "evejs-frontier-legacy-ship-creation-fitting-v4",
+    },
+    "previous-exterior-fitting": PREVIOUS_EXTERIOR_RECEIPT,
+    "previous-unnegotiated-space-fitting": {
+        **PREVIOUS_EXTERIOR_RECEIPT,
+        "format": "evejs-frontier-legacy-ship-creation-fitting-v6",
+    },
 }
 MODULES = {
     CATALOG_MEMBER: (
@@ -95,6 +135,21 @@ MODULES = {
         FITTING_ADAPTER,
         "_evejs_install_reflex_creation_preview",
     ),
+    SHIP_MEMBER: (
+        "cf8446a12eed3c24a952ca613506e25d76657c8dfe14c4f2fcf88e9f9ab1111c",
+        SPACE_TURRET_ADAPTER,
+        "_evejs_install_legacy_ship_turrets",
+    ),
+    CR_CLASS_MAP_MEMBER: (
+        "3e9b57bc93b4a561795ac272ba123abd1bb717b1e46f06e8504259ee8085e2ca",
+        SPACE_TURRET_ADAPTER,
+        "_evejs_install_legacy_ship_composition",
+    ),
+    CREATION_SERVICE_MEMBER: (
+        "7b0a0252a7eee6103421282775f2dfd2426ed6aeeeed42a91de4d92c650c8416",
+        SPACE_TURRET_ADAPTER,
+        "_evejs_install_legacy_turret_registration",
+    ),
 }
 PREVIEW_ONLY_SHA256 = {
     CATALOG_MEMBER: "c1a04591aee53050ea39731d1ab5f57aaed5e1760e5081fadf3b4da7696ce358",
@@ -122,11 +177,51 @@ PREVIOUS_PUBLISHED_FITTING_SHA256 = {
     COMMAND_MEMBER: "4bd8c2d96a3d957ff56c6d21b89c9f87c7ced4532be8c8a0a47297aafaf83115",
     SANDBOX_MEMBER: "d3169fa732e9a3bd3b1774912b649a1b935b0cc9fcb10b090d7b4406fc76f5b5",
 }
+PREVIOUS_UNPUBLISHED_FITTING_SHA256 = {
+    CATALOG_MEMBER: "24794f24822e1dce49bec921d099b960df9734ff5ddb22abdb6b5c6bf81b9408",
+    MESH_MEMBER: PREVIOUS_PUBLISHED_FITTING_SHA256[MESH_MEMBER],
+    MENU_MEMBER: "93b87b46443031979ac2722ed0dfd9d75522d32c12bdee7496177adaf05d04cf",
+    INVENTORY_MEMBER: "6543fd84cb5f326ab74943cd94692bef4fc484873d5c7f017ddf6c94ef548e87",
+    COMMAND_MEMBER: "f2b832ed89b58caa09ea08991a0bb0fd8b7a44021c33a6cae2d3af4b9d138bec",
+    SANDBOX_MEMBER: "dcd48a91aad1c1abef90ecdca01ce32071b21dc15c7a74325e5c286cc0376be6",
+}
+PREVIOUS_CAPSULE_FITTING_SHA256 = {
+    CATALOG_MEMBER: "3c0410974b18b7040b5c57339952a5153b84d7bf6fcaa40021dee94dbd28a36b",
+    MESH_MEMBER: "923f81de9c651147395b79693eccf7f99914536580947114b134075bcc868dc9",
+    MENU_MEMBER: "3980f7cb8f1adc25f3836adc8d93df522a4bc05553396b6a4861309d24106248",
+    INVENTORY_MEMBER: "69e5ca6ba1ba9e0417dc8dd6b837f4c915ce58e59545c45cb79a24c6fa8c5350",
+    COMMAND_MEMBER: "cba41ebbf320824769ae38ba00f5f2c9ebd39ec29677bbf3c173e7571e77b3aa",
+    SANDBOX_MEMBER: "94904ffe3f0103a7388fdc8e96373f3316fd11bfc2b68ea065385a1ba661ece8",
+}
+PREVIOUS_INTERIOR_BOX_FITTING_SHA256 = {
+    **PREVIOUS_CAPSULE_FITTING_SHA256,
+    CATALOG_MEMBER: "9f8bbae1a3717f6feb171eb384b8dc22d35682536543fcf87675056f2c34d973",
+    MESH_MEMBER: "3f103d3faac565674e986ad3409ae5abc98d979a0a8ad4a2943c20fae38104b3",
+    MENU_MEMBER: "b232dc563506e937b5c799adec0e266ef04290b404e788ac237677ce72d30280",
+}
+PREVIOUS_EXTERIOR_FITTING_SHA256 = {
+    CATALOG_MEMBER: "994ac8afa94be75a23ee62a5ca1510d191c0216075848339450eecc170009d65",
+    MESH_MEMBER: "dc683ece1c782bd2f26d107df90fd308c31e5e2490728b268fae852727a323ea",
+    MENU_MEMBER: "b1f5f3c8f63ee6d2bbb15159f17ac7ad3da1179bc6b213537dfb1a8e942e3173",
+    INVENTORY_MEMBER: "57fcabf7dec5480768791875e6fd726d161c3b7be529d802fcd24c649da90c8a",
+    COMMAND_MEMBER: "cb4dd9aee9255c7c4ad59e6f4d461afda94f0be4f07e8cfda263f54851fd49e1",
+    SANDBOX_MEMBER: "715d57647d5945156ad96c37292ef6dcb52cb5df08b92b7a159a887677cb0b87",
+}
+PREVIOUS_UNNEGOTIATED_SPACE_FITTING_SHA256 = {
+    **PREVIOUS_EXTERIOR_FITTING_SHA256,
+    SHIP_MEMBER: "50b53ae85712027369bb9375e97bb942855f787342195c0607289a743949c2d4",
+    CR_CLASS_MAP_MEMBER: "cc1c51a02606759e3a468d8452f4f4c3fbbfe3134dc3b2c6d4f3148b6da59a07",
+}
 PREVIOUS_MEMBER_HASHES = {
     "previous-preview": PREVIEW_ONLY_SHA256,
     "previous-fitting": PREVIOUS_FITTING_SHA256,
     "previous-box-fitting": PREVIOUS_BOX_FITTING_SHA256,
     "previous-published-fitting": PREVIOUS_PUBLISHED_FITTING_SHA256,
+    "previous-unpublished-fitting": PREVIOUS_UNPUBLISHED_FITTING_SHA256,
+    "previous-capsule-fitting": PREVIOUS_CAPSULE_FITTING_SHA256,
+    "previous-interior-box-fitting": PREVIOUS_INTERIOR_BOX_FITTING_SHA256,
+    "previous-exterior-fitting": PREVIOUS_EXTERIOR_FITTING_SHA256,
+    "previous-unnegotiated-space-fitting": PREVIOUS_UNNEGOTIATED_SPACE_FITTING_SHA256,
 }
 SOURCE_SENTINEL = b"EVEJS_3712181_REFLEX_CREATION_ORIGINAL_V1"
 ADAPTER_SENTINEL = b"EVEJS_3712181_REFLEX_CREATION_ADAPTER_V1"
@@ -202,18 +297,46 @@ def _read_unpublished_catalog(boxes):
     return raw, catalog
 
 
+def legacy_ship_publication_type_ids():
+    boxes = _load_box_catalog(BOX_CATALOG_PATH.read_bytes())
+    _, catalog = _read_unpublished_catalog(boxes)
+    return tuple(sorted(map(int, catalog["ships"])))
+
+
+def _read_capsule_catalog():
+    raw = CAPSULE_CATALOG_PATH.read_bytes()
+    try:
+        catalog = json.loads(raw)
+        type_key = str(CAPSULE_TYPE_ID)
+        _validate_ship_root(type_key, catalog)
+        part = catalog["parts"][type_key]
+        template = catalog["template"]
+        if (catalog["build"] != BUILD or catalog["revision"] != CAPSULE_CATALOG_REVISION
+                or catalog["allowedModuleTypeIDs"] != [95679, 95767]
+                or len(part["cells"]) != 2 or part["hardpoints"] or part.get("connectors")
+                or template["interior_modules"] or template.get("connections")):
+            raise ValueError("Unexpected Capsule fitting limits")
+    except (ValueError, TypeError, KeyError, AttributeError) as error:
+        raise CreationTransformPatchError("Invalid 3712181 Capsule Creation catalog") from error
+    return raw, catalog
+
+
 def _load_box_catalog(raw):
     try:
         catalog = json.loads(raw)
-        type_ids = catalog["legacy_box_type_ids"]
+        boxes = catalog["legacy_box_type_ids"]
+        turrets = catalog["legacy_turret_type_ids"]
         if (catalog["build"] != BUILD or catalog["revision"] != BOX_CATALOG_REVISION
-                or catalog["mesh_type_id"] != 95325 or catalog["graphic_id"] != 35839
-                or not isinstance(type_ids, list) or not type_ids
-                or any(type(type_id) is not int or type_id <= 0 for type_id in type_ids)
-                or type_ids != sorted(set(type_ids))
-                or any(type_id in ROSTER_TYPE_IDS for type_id in type_ids)
-                or catalog["mesh_type_id"] in type_ids):
-            raise ValueError("Unexpected legacy Creation box catalog")
+                or catalog["mesh_type_id"] != 95325 or catalog["graphic_id"] != 35839):
+            raise ValueError("Unexpected legacy Creation module catalog")
+        for type_ids in (boxes, turrets):
+            if (not isinstance(type_ids, list) or not type_ids
+                    or any(type(type_id) is not int or type_id <= 0 for type_id in type_ids)
+                    or type_ids != sorted(set(type_ids))):
+                raise ValueError("Unexpected legacy Creation module type IDs")
+        if (set(boxes).intersection(turrets) or (set(boxes) | set(turrets)).intersection(
+                ROSTER_TYPE_IDS | UNPUBLISHED_LEGACY_TYPE_IDS | {catalog["mesh_type_id"], 95317})):
+            raise ValueError("Legacy Creation module type IDs must be disjoint from each other and the donor types")
     except (ValueError, TypeError, KeyError) as error:
         raise CreationTransformPatchError("Invalid 3712181 legacy Creation box catalog") from error
     return catalog
@@ -232,6 +355,7 @@ def _read_catalogs():
 def catalog_identity():
     raw, reflex, roster, boxes = _read_catalogs()
     unpublished_raw, unpublished = _read_unpublished_catalog(boxes)
+    capsule_raw, capsule = _read_capsule_catalog()
     return {
         "format": ROSTER_RECEIPT_FORMAT,
         "layoutRevision": reflex["revision"],
@@ -240,6 +364,8 @@ def catalog_identity():
         "rosterSha256": _digest(raw["roster"]),
         "unpublishedRevision": unpublished["revision"],
         "unpublishedSha256": _digest(unpublished_raw),
+        "capsuleRevision": capsule["revision"],
+        "capsuleSha256": _digest(capsule_raw),
         "legacyBoxRevision": boxes["revision"],
         "legacyBoxSha256": _digest(raw["boxes"]),
     }
@@ -248,8 +374,10 @@ def catalog_identity():
 def is_previous_receipt(state, receipt):
     if not isinstance(receipt, dict) or state not in PREVIOUS_MEMBER_HASHES:
         return False
-    if state == "previous-published-fitting":
-        return all(receipt.get(key) == value for key, value in PREVIOUS_PUBLISHED_RECEIPT.items())
+    if state in PREVIOUS_ROSTER_RECEIPTS:
+        expected = PREVIOUS_ROSTER_RECEIPTS[state]
+        return (all(key in expected or key not in receipt for key in ("capsuleRevision", "capsuleSha256"))
+                and all(receipt.get(key) == value for key, value in expected.items()))
     kind = "preview" if state == "previous-preview" else "fitting"
     version = 2 if state == "previous-box-fitting" else 1
     if (receipt.get("format") != f"evejs-frontier-reflex-creation-{kind}-v{version}"
@@ -257,9 +385,13 @@ def is_previous_receipt(state, receipt):
             or receipt.get("layoutSha256") != PREVIOUS_LAYOUT_SHA256):
         return False
     return version == 1 or (
-        receipt.get("legacyBoxRevision") == BOX_CATALOG_REVISION
+        receipt.get("legacyBoxRevision") == PREVIOUS_BOX_CATALOG_REVISION
         and receipt.get("legacyBoxSha256") == PREVIOUS_BOX_CATALOG_SHA256
     )
+
+
+def previous_roster_fitting_state(receipt):
+    return next((state for state in PREVIOUS_ROSTER_RECEIPTS if is_previous_receipt(state, receipt)), None)
 
 
 def _retail_member(name, member, expected):
@@ -338,6 +470,7 @@ def _prepare_archive(archive):
         raise CreationTransformPatchError("Legacy ship Creation fitting requires CPython 3.12")
     _, reflex, roster, boxes = _read_catalogs()
     _, unpublished = _read_unpublished_catalog(boxes)
+    _, capsule = _read_capsule_catalog()
     ships = {
         key: {"template": ship["template"], "parts": ship["parts"]}
         for key, ship in {**roster["ships"], str(REFLEX_TYPE_ID): reflex, **unpublished["ships"]}.items()
@@ -347,12 +480,20 @@ def _prepare_archive(archive):
     revisions.update(dict.fromkeys(unpublished["ships"], unpublished["revision"]))
     fitting_payload = {"layout_revisions": revisions, "legacy_box_revision": boxes["revision"]}
     payloads = {
-        CATALOG_MEMBER: {"build": BUILD, "ships": ships, "legacy_boxes": boxes},
+        CATALOG_MEMBER: {
+            "build": BUILD, "ships": {**ships, str(CAPSULE_TYPE_ID): {
+                "template": capsule["template"], "parts": capsule["parts"],
+            }}, "legacy_boxes": boxes,
+        },
         MESH_MEMBER: boxes,
-        MENU_MEMBER: {**boxes, "ship_type_ids": sorted(map(int, ships))},
+        MENU_MEMBER: {
+            **boxes, "ship_type_ids": sorted(map(int, ships)),
+            "capsule_type_id": CAPSULE_TYPE_ID, "capsule_module_type_ids": capsule["allowedModuleTypeIDs"],
+        },
         INVENTORY_MEMBER: fitting_payload,
         COMMAND_MEMBER: fitting_payload,
-        SANDBOX_MEMBER: fitting_payload,
+        SANDBOX_MEMBER: {**fitting_payload, "capsule_type_id": CAPSULE_TYPE_ID},
+        CR_CLASS_MAP_MEMBER: {"ship_type_ids": sorted(map(int, ships))},
     }
     patched = {}
     states = set()
@@ -365,9 +506,9 @@ def _prepare_archive(archive):
             state for state, hashes in PREVIOUS_MEMBER_HASHES.items()
             if member_digest == hashes.get(name, retail_hash)
         )
-        replacement = _build_member(
-            original, adapter, installer, json.dumps(payloads[name], separators=(",", ":")).encode("utf-8"),
-        )
+        payload = payloads.get(name)
+        encoded = json.dumps(payload, separators=(",", ":")).encode("utf-8") if payload is not None else None
+        replacement = _build_member(original, adapter, installer, encoded)
         if member == original:
             states.add("source")
         elif member == replacement:

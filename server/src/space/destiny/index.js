@@ -716,10 +716,10 @@ function buildSlimItemObject(entity, compatibilityProfile = config.clientCompati
         args: buildSlimItemDict(entity),
     }, compatibilityProfile);
 }
-function buildCrDataUpdate(entity, compatibilityProfile = config.clientCompatibilityProfile) {
+function buildCrDataUpdate(entity, compatibilityProfile = config.clientCompatibilityProfile, session = null) {
     if (!isFrontierStatePayloadProfile(compatibilityProfile))
         return null;
-    const crData = normalizeCrDataDictionaryForProfile(buildSlimItemDict(entity), entity, compatibilityProfile);
+    const crData = normalizeCrDataDictionaryForProfile(buildSlimItemDict(entity), entity, compatibilityProfile, config.clientBuild, session?._legacyCreationTurretRendering === true);
     // CRBaseObject rejects writes to itemID, even when its value is unchanged.
     // The action identifies the existing ball separately from the changed data.
     return { ...crData, entries: crData.entries.filter(([key]) => key !== "itemID") };
@@ -749,20 +749,22 @@ function buildSolItem(system) {
         customInfo: "",
     });
 }
-function buildAddBalls2Payload(stateStamp, entities, simFileTime) {
+function buildAddBalls2Payload(stateStamp, entities, simFileTime, session = null) {
     return statePayloads.buildAddBalls2Payload(stateStamp, entities, simFileTime, {
         compatibilityProfile: config.clientCompatibilityProfile,
         clientBuild: config.clientBuild,
+        legacyCreationTurretRendering: session?._legacyCreationTurretRendering === true,
         encodeEntityBall,
         buildSlimItemDict,
         buildDamageState,
         hasDamageableHealth,
     });
 }
-function buildSetStatePayload(stateStamp, system, egoEntityID, entities, simFileTime, dbuffStateEntries = [], effectStateEntries = []) {
+function buildSetStatePayload(stateStamp, system, egoEntityID, entities, simFileTime, dbuffStateEntries = [], effectStateEntries = [], session = null) {
     return statePayloads.buildSetStatePayload(stateStamp, system, egoEntityID, entities, simFileTime, dbuffStateEntries, effectStateEntries, {
         compatibilityProfile: config.clientCompatibilityProfile,
         clientBuild: config.clientBuild,
+        legacyCreationTurretRendering: session?._legacyCreationTurretRendering === true,
         encodeEntityBall,
         buildSlimItemDict,
         buildSlimItemObject,

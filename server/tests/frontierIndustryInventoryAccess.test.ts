@@ -3,6 +3,7 @@ const test = require("node:test");
 const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
+const relocationState = require("../src/services/frontier/smartAssemblyRelocationState");
 
 function assemblyInventoryFixture(fileName, typeID, component, capacity) {
   const ownerID = 140000001;
@@ -16,6 +17,7 @@ function assemblyInventoryFixture(fileName, typeID, component, capacity) {
     exports: {},
     require(name) {
       if (name === "path") return path;
+      if (name === "./smartAssemblyRelocationState") return relocationState;
       if (name.endsWith("services\\inventory\\itemStore") || name.endsWith("services/inventory/itemStore")) {
         return { findItemById: id => Number(id) === item.itemID ? item : null,
           getItemMetadata: id => Number(id) === typeID ? { capacity } : null };
@@ -45,6 +47,7 @@ function fixture() {
   const items = new Map([[ship.itemID, ship], [container.itemID, container], [depot.itemID, depot]]);
   const state = { distance: 2000, visible: true, depotActive: true, miningCapacity: 2500 };
   const modules = {
+    "./smartAssemblyRelocationState": relocationState,
     "../inventory/itemStore": {
       ITEM_FLAGS: { CARGO_HOLD: 5, SHIP_HANGAR: 90, FLEET_HANGAR: 155 },
       findItemById: id => items.get(id),

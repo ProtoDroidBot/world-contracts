@@ -1,6 +1,12 @@
 # Digital Chemistry module hardpoints
 
-Proposed for EveJS Stillness `3712181`. Give a fitted Digital Chemistry Creation module one hardpoint for a removable controller. The controller changes the behavior of that individual module for eligible new jobs. The first pilot uses an Emergency Printer on a ship Creation and changes run time. The same hardpoint can accept a higher-tier controller or a recipe profile after each item and its behavior qualify for release.
+The EveJS Stillness `3712181` pilot gives a fitted Emergency Printer one hardpoint for a removable controller. The controller shortens eligible ship jobs and raises the parent Creation or Smart Assembly's EM signature during active production. The same hardpoint can accept a higher-tier controller or a recipe profile after each item and its behavior qualify for release.
+
+## Emergency Printer development pilot
+
+Set `EVEJS_FRONTIER_CHEMISTRY_HARDPOINT_PILOT=1` in the `frontier-3712181` server environment. The flag defaults to off. Cycle Controller I uses local item type `190000001` and a 90% duration factor for recipes `80` and `82`. On a development server, `/createitem 190000001` can issue a test unit to active ship cargo while in space. With the Emergency Printer offline and its job settled, open the module's **Hardpoints** controls to install, replace or remove the controller. Bring the Printer online to preview and run a recipe. Disabling the flag restores standard timing for new jobs and keeps installed controllers removable after paid work settles.
+
+Run `npm run test:frontier-chemistry-3712181` against the generated `3712181` baseline for the automated regression. It reopens the paid job from SQLite in a separate server process with the dev flag disabled. **In-game validation is a separate action.** In a stopped Windows stage, apply `./PatchFrontierClientTrust.ps1 -Build 3712181 -StagedRoot <stage-root>`, then exercise fitting, preview, start, restart, withdrawal and removal with the staged client. [Restart test](../server/tests/frontierDigitalChemistry3712181Hardpoints.test.ts)
 
 ## Modules and compatible upgrades
 
@@ -8,7 +14,7 @@ A hardpoint belongs to the fitted module singleton. Two Emergency Printers on th
 
 | Fitted module | Type ID | Proposed rollout |
 | --- | ---: | --- |
-| Emergency Printer | `95302` | Pilot on a ship Creation. Qualify the fitted module on a Mini Printer next. |
+| Emergency Printer | `95302` | Ship Creations have the timing and EM pilots. Compatible assembly fits have the EM pilot. |
 | Emergency Processor | `95486` | Qualify on a ship Creation with its own recipe allowlist. |
 | Printer | `97517` | Qualify with an explicit recipe allowlist on supported ship or assembly layouts. |
 | Refinery | `97518` | Qualify on supported layouts against reprocessing plans and variable yields. |
@@ -17,11 +23,19 @@ These are the four fitted types in the retail Chemistry catalog. A built-in asse
 
 | In-development item | Admission | Behavior |
 | --- | --- | --- |
-| Cycle Controller I | First pilot. Exact module type `95302`, ship host, recipes `80` and `82`. | Shortens each run of an eligible recipe. Other admitted recipes use standard timing. |
+| Cycle Controller I | Module `95302` on a ship Creation or a compatible Smart Assembly. | Shortens ship-hosted recipes `80` and `82` and raises the host's EM signature during fitted Chemistry work. |
 | Cycle Controller II | Later. Same slot, an independently approved type and recipe list. | Replaces tier I with a separately balanced cycle time. The two tiers are mutually exclusive. |
 | Recipe Profile | Later. Explicit module and host allowlist plus reviewed recipe IDs. | Adds instance-specific recipe assignments and batch limits. The existing planner validates recipe data, traits and quantities. Release requires the client to display the additional recipe and its inputs. |
 
 Names and balance values are provisional. Register each attachment by exact inventory type ID once its item definition exists. Each versioned catalog entry declares its slot, approved module type IDs and host scope, typed effect and parameters, and recipe IDs where applicable. Check an exact assembly type and its enabled layout when qualifying assembly hosts. A valid item type and an enabled catalog entry are both required to install. A known controller on the wrong module, a disabled entry, and any unlisted item are rejected. Keep the pilot behind a server opt-in for build `3712181`. Use test-issued items until acquisition, item data, client text and balance are approved.
+
+### Cycle Controller I EM signature ramp
+
+Behind the same dev flag, the fitted controller adds 0.5 EM signature units per second to its parent Creation or Smart Assembly, up to 30 units per controller. Buildup starts when the fitted printer runs a Digital Chemistry job with both the printer and its parent online. It applies to the printer's own work, including the final run of a discontinued batch. The added signature clears immediately when work pauses or finishes, or when either goes offline. Resuming starts a fresh ramp. The scanner uses this temporary contribution for passive and directional EM measurements. The rate, cap and immediate recovery are provisional pilot values. [Signature runtime](../server/src/services/frontier/digitalChemistry3712181EmSignature.ts) · [Scanning runtime](../server/src/services/frontier/scanningRuntime.ts)
+
+During an executing Smart Industry or Digital Chemistry run, an Emergency Printer with Cycle Controller I rejects a direct power-off command. Its power toggle becomes available when the run ends, including while output awaits withdrawal. Use parent Creation or assembly power for the mid-run EM power-loss check.
+
+On a compatible assembly, switch the assembly and fitted Emergency Printer offline, select the printer in **Fit Modules**, and install a controller from the pilot's ship cargo. Bring both online to run the printer's own recipe. Automated coverage checks ship and assembly power loss, job expiry and the fitted facility boundary. Manual in-game verification is separate. [Ship tests](../server/tests/frontierDigitalChemistry3712181Hardpoints.test.ts) · [Assembly tests](../server/tests/frontierDigitalChemistry3712181AssemblyFitting.test.ts)
 
 ## Fitting and item ownership
 
@@ -53,7 +67,7 @@ Disabling a known controller prevents new installations and clears its effect fo
 1. **Server and inventory.** Define and validate the slot and attachment catalog, add the versioned state, and implement snapshot and revision-checked install, swap and remove through the fitting service. Add inventory and parent lifecycle guards. Keep the exact-build development flag off by default.
 2. **Planner and persistence.** Resolve the controller in the shared fitted preview and Start path, cover stale quotes and races, and freeze duration and provenance with the job. Prove empty-slot parity and existing job recovery before exposing controls. Exercise the ship Creation ability entry point with a fixture controller and both eligible recipes.
 3. **Native ship pilot.** Add the module's Hardpoints panel and use server preview in the native recipe window when a controller applies. Refresh on module switch, fitting changes and reconnect. Run the staged Windows build through install, preview, produce, withdraw and remove. Verify composition with the current Creation preset, optional production and Chemistry storage patches. [Windows stage dispatch](../tools/frontier-client/frontier_windows_client.py) · [Stage verification](../tools/frontier-client/verify_3693609_stage.py)
-4. **Assembly and catalog expansion.** Run the same contract through the Mini Printer fitted-module path. Verify that its built-in lanes and the fitted module's job behave independently, including power, relocation and dismantle checks. Qualify each additional host, controller tier or recipe profile through its own compatibility, balance and native-client checks before enabling its catalog entry.
+4. **Assembly and catalog expansion.** Qualify additional effects through the Mini Printer fitted-module path. Verify that its built-in lanes and the fitted module's job behave independently, including power, relocation and dismantle checks. Qualify each additional host, controller tier or recipe profile through its own compatibility, balance and native-client checks before enabling its catalog entry.
 
 ## Acceptance checks
 

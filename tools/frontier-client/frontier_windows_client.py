@@ -1525,13 +1525,14 @@ def verify_legacy_ship_fitting_receipt(stage_root, marker, paths, code_states, e
     if receipt is None:
         return None
 
-    from patch_3712181_reflex_creation import catalog_identity, is_previous_archive, is_previous_receipt
+    from patch_3712181_reflex_creation import catalog_identity, is_previous_archive, previous_roster_fitting_state
 
     if (marker.get("build") != 3712181 or not isinstance(receipt, dict)
             or marker.get("reflexCreationFitting") is not None or marker.get("reflexCreationPreview") is not None):
         raise FrontierWindowsError("Invalid legacy ship Creation fitting stage receipt.")
-    if is_previous_receipt("previous-published-fitting", receipt):
-        archive_matches = is_previous_archive(paths["code"], "previous-published-fitting")
+    previous_state = previous_roster_fitting_state(receipt)
+    if previous_state is not None:
+        archive_matches = is_previous_archive(paths["code"], previous_state)
     elif all(receipt.get(key) == value for key, value in catalog_identity().items()):
         archive_matches = run_python_patcher(LEGACY_SHIP_CREATION_PATCHER, paths["code"], 3712181, check=True) == "patched"
     else:
@@ -1540,7 +1541,7 @@ def verify_legacy_ship_fitting_receipt(stage_root, marker, paths, code_states, e
         raise FrontierWindowsError("Invalid legacy ship Creation fitting stage receipt.")
     verify_backup(stage_root, receipt, [paths["code"], paths["manifest"], paths["marker"]])
     backup_code = Path(receipt["clientPatchBackup"]) / paths["code"].relative_to(stage_root)
-    for key in ("optionalProduction", "localShipyard", "legacyChemistry"):
+    for key in ("optionalProduction", "legacyChemistry"):
         if code_states[key] == "source" and marker.get(f"{key}Upgrade") is None:
             # A fitting-only transaction can retain these exact retail members.
             adapter = CODE_PATCH_ADAPTERS[key]
@@ -2168,7 +2169,7 @@ def upgrade_industry_storage_stage(stage_root: Path, **check_options) -> dict:
         raise
 
 
-def upgrade_3712181_stage(stage_root: Path, **check_options) -> dict:
+def upgrade_3712181_stage(stage_root: Path, *, adapter_keys: tuple[str, ...] | None = None, **check_options) -> dict:
     """Apply missing or superseded adapters to a verified 3712181 stage."""
     stage_root = stage_root.resolve()
     marker_path, marker = load_stage(stage_root)
@@ -2176,7 +2177,8 @@ def upgrade_3712181_stage(stage_root: Path, **check_options) -> dict:
         raise FrontierWindowsError("Client upgrade requires a completed build-3712181 stage.")
     marker_hash = sha256_file(marker_path)
     report = check_stage(stage_root, allow_3712181_upgrade_sources=True, **check_options)
-    upgrades = [key for key in _3712181_UPGRADE_PATCHES
+    selected = _3712181_UPGRADE_PATCHES if adapter_keys is None else adapter_keys
+    upgrades = [key for key in selected
                 if report["codeStates"][key] in CODE_PATCH_ADAPTERS[key]["writeStates"]]
     if not upgrades:
         return report
@@ -2214,7 +2216,7 @@ def upgrade_3712181_stage(stage_root: Path, **check_options) -> dict:
         for key in upgrades:
             marker[f"{key}Upgrade"] = {"clientPatchBackup": str(backup_root), "prePatchHashes": hashes}
         write_json_atomic(marker_path, marker)
-        return check_stage(stage_root, **check_options)
+        return check_stage(stage_root, allow_3712181_upgrade_sources=adapter_keys is not None, **check_options)
     except Exception as error:
         if stage_write_started:
             try:
@@ -2230,7 +2232,7 @@ def upgrade_3712181_stage(stage_root: Path, **check_options) -> dict:
 
 def configure_legacy_ship_creation_fitting(stage_root: Path, profile_path: Path | None = None) -> dict:
     """Install or upgrade legacy ship fitting on a stopped 3712181 stage."""
-    from patch_3712181_reflex_creation import catalog_identity, is_previous_receipt
+    from patch_3712181_reflex_creation import PREVIOUS_ROSTER_RECEIPTS, catalog_identity, is_previous_receipt
 
     stage_root = stage_root.resolve()
     marker_path, marker = load_stage(stage_root)
@@ -2262,7 +2264,7 @@ def configure_legacy_ship_creation_fitting(stage_root: Path, profile_path: Path 
                 or any(receipt.get(key) != value for key, value in identity.items())):
             raise FrontierWindowsError("Legacy ship fitting archive and stage receipt disagree.")
         return {"stage": str(stage_root), "legacyShipCreationFitting": receipt, "updated": False}
-    if state == "previous-published-fitting":
+    if state in PREVIOUS_ROSTER_RECEIPTS:
         upgrade_allowed = (previous_fitting is None and previous_preview is None
                            and is_previous_receipt(state, receipt))
     elif state == "previous-preview":
@@ -2576,7 +2578,8 @@ def main() -> int:
         description="Strict Windows EVE Frontier stage and native-blue patch verifier."
     )
     subparsers = parser.add_subparsers(dest="command", required=True)
-    for name in ("patch", "check", "sync-base", "map-upgrade", "adapters-upgrade", "xmpp-port", "strafe-input"):
+    for name in ("patch", "check", "sync-base", "map-upgrade", "adapters-upgrade", "xmpp-port", "strafe-input",
+                 "legacy-ship-publication"):
         command = subparsers.add_parser(name)
         command.add_argument("--staged-root", type=Path, required=True)
         command.add_argument("--profile", type=Path)
@@ -2629,6 +2632,13 @@ def main() -> int:
                 ca_path=args.ca,
                 xmpp_leaf=args.xmpp_leaf,
                 gateway_leaf=args.gateway_leaf,
+            )
+            print(json.dumps(report, sort_keys=True))
+            return 0
+        if args.command == "legacy-ship-publication":
+            report = upgrade_3712181_stage(
+                args.staged_root, adapter_keys=("creationPresets",), profile_path=args.profile,
+                node_path=args.node, ca_path=args.ca, xmpp_leaf=args.xmpp_leaf, gateway_leaf=args.gateway_leaf,
             )
             print(json.dumps(report, sort_keys=True))
             return 0

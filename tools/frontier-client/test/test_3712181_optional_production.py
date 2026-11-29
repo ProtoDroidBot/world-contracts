@@ -59,6 +59,98 @@ PREVIEW = {"optional_input": {"item_id": 700, "quantity": 2,
                              "stat": {"name": "Repair amount", "base_value": 300, "value": 312}}}
 
 
+class ChemistryHardpointPreviewTests(TestCase):
+    def setUp(self):
+        self.affected = True
+        self.native_start = mock.Mock(return_value=True)
+        self.calls = []
+        self.decline = False
+
+        def activate(ship_id, module_id, ability, **params):
+            self.calls.append((ship_id, module_id, ability, params))
+            if ability.endswith("list_optional_inputs"):
+                return {"optional_inputs": MATERIALS}
+            if ability.endswith("preview"):
+                runs = params["requested_multiplier"]
+                plan = {"duration": (288 if self.affected else 320) * runs}
+                if params["optional_input_item_id"]:
+                    plan.update(PREVIEW)
+                if self.affected:
+                    return {"plan": plan, "hardpoint": {"run_seconds": 288, "base_run_seconds": 320,
+                                                       "quote": "quote-{}-{}".format(runs, params["optional_input_item_id"])}}
+                return {"plan": plan}
+            if self.decline:
+                raise ValueError("DigitalChemistryPlanError_HardpointPreviewRequired")
+            return {"recipe_job_id": 22}
+
+        class Controller:
+            start = self.native_start
+
+        class Outcome:
+            _build_action = Close = mock.Mock()
+
+        class RecipePanel:
+            _on_recipe_changed = _on_plan_changed = _on_runs_changed = _on_jobs_changed = mock.Mock()
+
+        adapter._patch_optional_chemistry(Controller, {**UI, "OutcomePanel": Outcome, "ActiveRecipePanel": RecipePanel})
+        self.controller = Controller()
+        self.controller.recipe_id = 80
+        self.controller._facility_type_id = 95302
+        self.controller._facility_id = 721
+        self.controller._facility = SimpleNamespace(facility_id=721, _creation_id=50,
+                                                   _creation_service=SimpleNamespace(activate_ability=activate))
+        self.controller.assignments = {0: SimpleNamespace(item_ids=[300])}
+        self.controller.multiplier = 3
+        self.controller.block_reason = None
+        self.controller._rederive = self.controller.refresh_jobs = self.controller.on_plan_changed = mock.Mock()
+        self.outcome = Outcome()
+        self.outcome._controller = self.controller
+        self.outcome._action_box = Widget()
+        self.destination = SimpleNamespace(itemID=900, locationFlag=5)
+
+    def test_preview_shows_server_times_and_start_carries_the_displayed_quote(self):
+        self.outcome._build_action()
+        hardpoint = self.controller._evejs_chemistry_hardpoint_preview
+        self.assertEqual(hardpoint.status.text, "Cycle Controller  ·  320 s → 288 s per run  ·  864 s for this batch")
+        self.assertTrue(self.controller.start(self.destination))
+        self.assertEqual(self.calls[-1], (50, 721, "digital_chemistry_start", {
+            "recipe_id": 80, "input_item_ids": {0: [300]}, "requested_multiplier": 3,
+            "destination_id": 900, "destination_flag_id": 5, "optional_input_item_id": None,
+            "hardpoint_quote": "quote-3-None",
+        }))
+        self.native_start.assert_not_called()
+
+    def test_changed_and_declined_quotes_require_another_confirmed_preview(self):
+        self.outcome._build_action()
+        self.controller.multiplier = 4
+        self.assertFalse(self.controller.start(self.destination))
+        hardpoint = self.controller._evejs_chemistry_hardpoint_preview
+        self.assertIn("1152 s", hardpoint.status.text)
+        self.assertFalse(any(call[2].endswith("start") for call in self.calls))
+        self.decline = True
+        self.assertFalse(self.controller.start(self.destination))
+        self.assertIn("Job did not start", hardpoint.status.text)
+        self.decline = False
+        self.assertFalse(self.controller.start(self.destination))
+        self.assertTrue(self.controller.start(self.destination))
+
+    def test_optional_material_and_controller_share_the_same_quote(self):
+        self.outcome._build_action()
+        section = self.controller._evejs_optional_materials
+        section.combo.SelectItemByValue(700)
+        self.assertIn("300 → 312", section.status.text)
+        self.assertTrue(self.controller.start(self.destination))
+        self.assertEqual(self.calls[-1][-1]["hardpoint_quote"], "quote-3-700")
+        self.assertEqual(self.calls[-1][-1]["optional_input_item_id"], 700)
+
+    def test_unaffected_plan_uses_native_start(self):
+        self.affected = False
+        self.outcome._build_action()
+        self.assertFalse(self.controller._evejs_chemistry_hardpoint_preview.status.display)
+        self.assertTrue(self.controller.start(self.destination))
+        self.native_start.assert_called_once_with(self.controller, self.destination)
+
+
 class OptionalProductionTests(TestCase):
     def setUp(self):
         self.scope = (80, 1)
@@ -263,6 +355,97 @@ class OptionalProductionTests(TestCase):
             mock.call(1, 2, "industry_get_optional_blueprints", lane_id=1),
             mock.call(1, 2, "industry_get_optional_pilot_blueprint", lane_id=1),
         ])
+
+    def test_recovery_reads_migrated_blueprint_metadata_without_restoring_new_job_choices(self):
+        legacy = SimpleNamespace(evejsMigratedIndustry=True, primaryTypeID=95317, nameID=123456)
+        stock = SimpleNamespace(primaryTypeID=82221, nameID=123457)
+        native_rows = {}
+        utility = SimpleNamespace(get_blueprint_data=native_rows.__getitem__)
+        crew = mock.Mock()
+        crew.activate_ability.return_value = {"blueprints": []}
+        fitted = SimpleNamespace(creation_id=1, facility_id=2, _creation_service=crew)
+
+        class Controller:
+            _facility_id = 2
+            _facility_type_id = 95302
+            _strategy = fitted
+            _service = SimpleNamespace(get_facility_strategy=lambda _: fitted)
+
+            @property
+            def available_blueprints(self):
+                return []
+
+        frontier = SimpleNamespace(industry=SimpleNamespace(client=SimpleNamespace(utility=utility)))
+        data = SimpleNamespace(get_recipe={1512: legacy, 801: stock}.__getitem__)
+        modules = {
+            "frontier": frontier,
+            "frontier.industry": frontier.industry,
+            "frontier.industry.client": frontier.industry.client,
+            "frontier.industry.common.model": SimpleNamespace(FacilityBlueprint=mock.Mock()),
+            "neotype": SimpleNamespace(data=data),
+            "neotype.data": data,
+        }
+        with mock.patch.dict(sys.modules, modules):
+            adapter._patch_optional_industry_blueprints(Controller)
+            self.assertEqual(Controller().available_blueprints, [])
+            crew.activate_ability.assert_not_called()
+            self.assertEqual(vars(utility.get_blueprint_data(1512)),
+                             {"primaryTypeID": 95317, "name": 123456, "icon": None})
+            with self.assertRaises(KeyError):
+                utility.get_blueprint_data(801)
+
+    def test_recovery_hides_start_and_deposit_withdrawals_work_while_offline(self):
+        states = SimpleNamespace(IDLE=object(), RUNNING=object(), DISCONTINUING=object())
+
+        class Controller:
+            _facility_type_id = 95302
+            _strategy = SimpleNamespace(_creation_service=object())
+            is_online = False
+            facility_instance = SimpleNamespace(production_state=states.IDLE)
+
+            def _update_slot_controllers(self):
+                self.input_slots = [SimpleNamespace(_deposit=mock.Mock(), _withdraw=mock.Mock())]
+                self.output_slots = [SimpleNamespace(_withdraw=mock.Mock())]
+
+        class Production:
+            def _update_cta_button(self):
+                self._cta_button = SimpleNamespace(display=True)
+
+        class Panel:
+            def _on_drop_input(self, payload):
+                return payload
+
+        class Coupler:
+            def _input_type_ids(self):
+                return {88782}
+
+        with mock.patch.dict(sys.modules, {"frontier.industry.common.model": SimpleNamespace(ProductionState=states)}):
+            adapter._patch_emergency_industry_recovery({
+                "FacilityPageController": Controller, "ProductionContainer": Production,
+                "ActiveBlueprintPanel": Panel, "BlueprintCargoCoupler": Coupler,
+            })
+        controller = Controller()
+        production, panel, coupler = Production(), Panel(), Coupler()
+        production._controller = panel._controller = coupler._controller = controller
+        for type_id in (95302, 95486):
+            with self.subTest(type_id=type_id):
+                controller._facility_type_id = type_id
+                controller._update_slot_controllers()
+                self.assertIsNone(controller.input_slots[0]._deposit)
+                self.assertIsNone(panel._on_drop_input("materials"))
+                self.assertFalse(coupler._input_type_ids())
+                for slot in (*controller.input_slots, *controller.output_slots):
+                    slot._withdraw()
+                    slot._withdraw.assert_called_once()
+                for state, visible in ((states.IDLE, False), (states.RUNNING, True), (states.DISCONTINUING, False)):
+                    controller.facility_instance.production_state = state
+                    production._update_cta_button()
+                    self.assertEqual(production._cta_button.display, visible)
+        controller._facility_type_id = 97517
+        controller._update_slot_controllers()
+        self.assertIsNotNone(controller.input_slots[0]._deposit)
+        self.assertEqual(panel._on_drop_input("materials"), "materials")
+        self.assertEqual(coupler._input_type_ids(), {88782})
 
 
 class OptionalProductionArchiveTests(TestCase):

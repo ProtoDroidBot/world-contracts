@@ -3,6 +3,7 @@ Object.defineProperty(exports, "__esModule", { value: true });
 const path = require("path");
 const log = require(path.join(__dirname, "../../utils/logger"));
 const { TABLE, readStaticRows, } = require(path.join(__dirname, "../_shared/referenceData"));
+const cycleController = require("../frontier/data/chemistryCycleController3712181.json");
 const FALLBACK_ITEMS = [
     {
         typeID: 34,
@@ -141,6 +142,18 @@ function loadRegistry() {
         for (const entry of require("../frontier/data/remoteRepair3712181.json").inventoryTypes) {
             addEntry(registry, { ...registry.byTypeID.get(entry.typeID), ...entry });
         }
+        for (const { typeID, sourceTypeID, name, description, graphicID, iconID, mass, volume } of require("../frontier/heavyCreationModules3712181").HEAVY_CREATION_MODULES_3712181) {
+            addEntry(registry, {
+                ...registry.byTypeID.get(sourceTypeID), typeID, name, description, graphicID, iconID, mass, volume,
+                groupName: "Crafting", published: false,
+            });
+        }
+        const { typeID, name, description, graphicID, iconID, mass, volume } = require("../frontier/exotronicProcessor3712181").EXOTRONIC_PROCESSOR_3712181;
+        addEntry(registry, {
+            typeID, name, description, graphicID, iconID, mass, volume,
+            groupID: 4840, groupName: "Structure", categoryID: 7,
+            published: false, portionSize: 1, capacity: 0, radius: 1,
+        });
         cachedRegistry = registry;
         return registry;
     }
@@ -270,7 +283,12 @@ function resolveItemByTypeID(typeID) {
         return null;
     }
     const registry = loadRegistry();
-    return registry.byTypeID.get(numericTypeID) || null;
+    const entry = registry.byTypeID.get(numericTypeID);
+    if (entry || numericTypeID !== cycleController.typeID)
+        return entry || null;
+    const config = require("../../config");
+    return config.clientCompatibilityProfile === "frontier" && Number(config.clientBuild) === 3712181
+        ? normalizeEntry(cycleController) : null;
 }
 const CATEGORY_SHIP = 6;
 let cachedShipTypeIDs = null;
@@ -305,6 +323,12 @@ function resolveItemByName(query) {
         };
     }
     const registry = loadRegistry();
+    if ((normalizedQuery === String(cycleController.typeID) || normalizedQuery === normalizeItemName(cycleController.name)) &&
+        require("../frontier/digitalChemistry3712181Hardpoints").chemistryHardpointPilotEnabled()) {
+        const match = resolveItemByTypeID(cycleController.typeID);
+        if (match)
+            return { success: true, match, suggestions: [] };
+    }
     if (/^\d+$/.test(normalizedQuery)) {
         const exactTypeMatch = registry.byTypeID.get(Number(normalizedQuery)) || null;
         if (exactTypeMatch) {

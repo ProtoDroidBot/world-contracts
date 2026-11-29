@@ -64,6 +64,8 @@ const PROJECTILE_TURRET_GROUP_ID = 55;
 const HYBRID_TURRET_GROUP_ID = 74;
 const PRECURSOR_WEAPON_GROUP_ID = 1986;
 const VORTON_PROJECTOR_GROUP_ID = 4060;
+const FRONTIER_MASS_DRIVER_GROUP_ID = 4805;
+const FRONTIER_PLASMA_WEAPON_GROUP_ID = 4806;
 const PROJECTILE_AMMO_GROUP_ID = 83;
 const HYBRID_CHARGE_GROUP_ID = 85;
 const FREQUENCY_CRYSTAL_GROUP_ID = 86;
@@ -119,6 +121,8 @@ const WEAPON_FAMILY_BY_MODULE_GROUP_ID = Object.freeze({
   [HYBRID_TURRET_GROUP_ID]: "hybridTurret",
   [PRECURSOR_WEAPON_GROUP_ID]: "precursorTurret",
   [VORTON_PROJECTOR_GROUP_ID]: "vortonProjector",
+  [FRONTIER_MASS_DRIVER_GROUP_ID]: "projectileTurret",
+  [FRONTIER_PLASMA_WEAPON_GROUP_ID]: "hybridTurret",
 });
 // Frontier Creation weapons use module and charge groups which deliberately do
 // not overlap the legacy EVE turret groups.  Their client-side skill-shot

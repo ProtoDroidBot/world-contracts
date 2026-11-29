@@ -19,6 +19,18 @@ _ASSEMBLY_FITTING_AXES = ("x", "y", "z")
 _ASSEMBLY_FITTING_OFFLINE = 1
 _ASSEMBLY_FITTING_ONLINE = 2
 _ASSEMBLY_FITTING_SESSION_KEYS = ("charid", "shipid", "locationid", "solarsystemid", "solarsystemid2", "stationid")
+_ASSEMBLY_HARDPOINT_STATUS = {
+    "ASSEMBLY_NOT_OFFLINE": "Take the assembly offline to change its controller.",
+    "CHEMISTRY_HARDPOINT_ASSEMBLY_ONLINE": "Take the assembly offline to change its controller.",
+    "CHEMISTRY_HARDPOINT_MODULE_ONLINE": "Switch the Emergency Printer off to change its controller.",
+    "CHEMISTRY_HARDPOINT_JOB_PENDING": "Withdraw the paid Chemistry job before changing the controller.",
+    "CHEMISTRY_HARDPOINT_REVISION_CHANGED": "The controller changed. Refresh and try again.",
+    "CHEMISTRY_HARDPOINT_DISABLED": "The Cycle Controller pilot is disabled.",
+    "CHEMISTRY_HARDPOINT_INVALID": "The installed controller needs repair.",
+    "CHEMISTRY_HARDPOINT_SOURCE_UNAVAILABLE": "The selected controller is no longer available in ship cargo.",
+    "CHEMISTRY_HARDPOINT_CARGO_FULL": "Free cargo space for the returned controller.",
+    "NOT_ENOUGH_CARGO_SPACE": "Free cargo space for the returned controller.",
+}
 _assembly_fitting_log = logging.getLogger(__name__)
 
 
@@ -38,6 +50,10 @@ def _assembly_fitting_diagnostic(result, fallback):
         if reason:
             reasons.append(str(reason).replace("_", " ").capitalize())
     return ", ".join(dict.fromkeys(reasons)) or fallback
+
+
+def _assembly_fitting_hardpoint_status(code, fallback):
+    return _ASSEMBLY_HARDPOINT_STATUS.get(code, fallback)
 
 
 def _assembly_fitting_footprint(definition, position, rotation):
@@ -521,6 +537,7 @@ def _evejs_install_3712181_smart_assembly_fitting(namespace):
             self._model = _SmartAssemblyFitting3712181(window.controller.item_id, window.controller.type_id,
                                                      runtime("sm").RemoteSvc("creation"), cargo)
             self._selected_item = None
+            self._hardpoint = None
             self._position = (0, 0, 0)
             self._rotation = (0, 0, 0)
             self._busy = False
@@ -569,6 +586,13 @@ def _evejs_install_3712181_smart_assembly_fitting(namespace):
             self._apply_preset = button(preview, "Apply preset", lambda: self._run(self._model.apply_preset))
             self._preset_preview = label(presets, "")
 
+            self._controller_panel = Container(parent=presets, align=Align.TOTOP, height=58, top=5)
+            self._controller_panel.display = False
+            self._controller_status = label(self._controller_panel, "")
+            controller_actions = Container(parent=self._controller_panel, align=Align.TOTOP, height=30, top=4)
+            self._controller_mount = button(controller_actions, "Install", lambda: self._run(self._mount_controller))
+            self._controller_remove = button(controller_actions, "Remove", lambda: self._run(self._remove_controller))
+
             self._model_preview_button = button(presets, "3D preview", self._toggle_model_preview, 105, Align.TOTOP)
             self._model_preview_button.display = False
             self._model_preview_status = label(presets, "")
@@ -597,6 +621,7 @@ def _evejs_install_3712181_smart_assembly_fitting(namespace):
             self._busy = True
             try:
                 operation()
+                self._refresh_hardpoint()
             except Exception as error:
                 _assembly_fitting_log.exception("Assembly fitting operation failed")
                 reason = getattr(error, "msg", None)
@@ -615,11 +640,76 @@ def _evejs_install_3712181_smart_assembly_fitting(namespace):
                 self._status.text = "Unable to display part of this fitting. Refresh to retry."
 
         def _choose_item(self, item_id):
-            if self._busy:
+            def select():
+                self._selected_item = item_id
+                self._position, self._rotation = self._model.edit_position(item_id)
+
+            self._run(select)
+
+        def _refresh_hardpoint(self):
+            if self._recipe_host is not None:
                 return
-            self._selected_item = item_id
-            self._position, self._rotation = self._model.edit_position(item_id)
-            self._render_safely()
+            self._hardpoint = None
+            model, item_id = self._model, self._selected_item
+            if model.stale or model.installed.get(item_id, {}).get("type_id") != 95302:
+                return
+            try:
+                result = model.remote.get_chemistry_hardpoint(model.assembly_id, item_id)
+                if result.get("success"):
+                    data = result["data"]
+                    if (data["host_id"], data["module_item_id"], data["slot_id"]) == (model.assembly_id, item_id, "controller"):
+                        self._hardpoint = data
+            except Exception:
+                _assembly_fitting_log.debug("Could not read the selected assembly's Chemistry hardpoint", exc_info=True)
+
+        def _mount_controller(self):
+            data = self._hardpoint or {}
+            sources = data.get("eligible_items", ())
+            if data.get("can_install") and sources:
+                self._edit_controller("replace" if data.get("installed") else "install", sources[0]["item_id"])
+
+        def _remove_controller(self):
+            data = self._hardpoint or {}
+            if data.get("can_edit") and data.get("installed"):
+                self._edit_controller("remove", None)
+
+        def _edit_controller(self, operation, source_item_id):
+            model, data = self._model, self._hardpoint
+            if model.stale or model.draft or data["module_item_id"] != self._selected_item:
+                return
+            try:
+                result = model.remote.edit_chemistry_hardpoint(model.assembly_id, self._selected_item, data["slot_id"],
+                                                              operation, data["revision"], source_item_id)
+            except Exception:
+                model.status = "Could not change the Cycle Controller. Refresh and try again."
+                _assembly_fitting_log.debug("Could not edit the selected assembly's Chemistry hardpoint", exc_info=True)
+                return
+            model.status = "Cycle Controller fitting updated." if result.get("success") else _assembly_fitting_hardpoint_status(
+                result.get("error"), "Cycle Controller fitting was rejected.")
+
+        def _render_hardpoint(self, clean):
+            data = self._hardpoint or {}
+            self._controller_panel.display = bool(data) and not self._model.stale
+            if not self._controller_panel.display:
+                return
+            try:
+                installed = data.get("installed")
+                title = installed.get("name", "Cycle Controller I") if installed else "Cycle Controller slot empty"
+                status = _assembly_fitting_hardpoint_status(data.get("blocker"), "")
+                available = bool(data.get("eligible_items"))
+                if not status and data.get("can_install") and not available:
+                    status = "No controller in ship cargo."
+                if not status and installed:
+                    status = ("Raises host EM during Chemistry work" if installed.get("active")
+                              else "Pilot disabled")
+                self._controller_status.text = escape(title + (" · " + status if status else ""))
+                self._controller_mount.SetLabel("Replace" if installed else "Install")
+                for control, enabled in ((self._controller_mount, data.get("can_install") and available),
+                                         (self._controller_remove, data.get("can_edit") and installed)):
+                    (control.Enable if clean and enabled else control.Disable)()
+            except Exception:
+                self._controller_panel.display = False
+                _assembly_fitting_log.debug("Could not display the selected assembly's Chemistry hardpoint", exc_info=True)
 
         def _choose_preset(self, row):
             if self._busy:
@@ -762,6 +852,7 @@ def _evejs_install_3712181_smart_assembly_fitting(namespace):
                     _assembly_fitting_log.exception("Could not display one missing assembly preset module")
             self._preset_preview.text = "<br>".join(details) or ("No fitting changes." if model.can_apply_preset else "")
             clean = not model.stale and not model.draft
+            self._render_hardpoint(clean)
             if self._assembly_power is not None:
                 self._assembly_power.SetLabel("Take assembly offline" if ready else "Bring assembly online")
                 if clean and snapshot.get("assembly_status") in (_ASSEMBLY_FITTING_OFFLINE, _ASSEMBLY_FITTING_ONLINE):

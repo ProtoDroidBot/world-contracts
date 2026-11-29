@@ -1,5 +1,7 @@
 import { getLocalShipyardBlueprintIDs, getLocalShipyardRecipeDefinition,
   LOCAL_SHIPYARD_FACILITY_TYPE_IDS, LOCAL_SHIPYARD_RECIPE_LABELS } from "./localShipyard3712181";
+import { HEAVY_CREATION_MODULES_3712181 } from "./heavyCreationModules3712181";
+import { loadNebulaRecipeOverlay } from "./nebulaRecipeOverlay3712181";
 
 const retailCatalog = require("./data/chemistry3712181.json");
 const historicalIndustry = require("./industryStaticData.json");
@@ -8,11 +10,27 @@ const historicalIndustry = require("./industryStaticData.json");
 // is also used as the reference for client-authored Chemistry recipe parity.
 const convertedBlueprints: Record<string, Record<string, { name: string; nameID: number }>> =
   require("./data/legacyChemistryBlueprints3712181.json");
+const fieldModuleTypes: Record<string, number> = require("./data/fieldChemistryEquivalentFacilities3712181.json");
+const fittedLegacyFacilityTypes: Record<string, number> = {
+  ...require("./data/fittedChemistryLegacyFacilities3712181.json"),
+  ...Object.fromEntries(HEAVY_CREATION_MODULES_3712181.map(({ typeID, assemblyTypeID }) => [typeID, assemblyTypeID])),
+};
+const FIELD_REFINERY_TYPE_ID = 87161;
+const FIELD_PRINTER_TYPE_ID = 87162;
 
 type BlueprintSlot = { typeID: number; quantity: number };
-type BlueprintSource = { runTime: number; inputs: BlueprintSlot[]; outputs: BlueprintSlot[] };
+type BlueprintSource = { runTime: number; primaryTypeID: number; inputs: BlueprintSlot[]; outputs: BlueprintSlot[] };
 type BlueprintLimits = { maxInputRuns: number; maxOutputRuns: number };
-type RecipeLabel = { name: string; nameID: number };
+type RecipeLabel = { name: string; nameID: number | null };
+const processorRecipe: {
+  recipeID: number;
+  facilityTypeID: number;
+  name: string;
+  duration: number;
+  maxMultiplier: number;
+  inputs: BlueprintSlot[];
+  outputs: [BlueprintSlot];
+} = require("./data/exotronicProcessorRecipe3712181.json");
 
 function recipeSlots(items: BlueprintSlot[]) {
   return items.map(({ typeID, quantity }, index) => ({ index, typeID, quantity }));
@@ -30,13 +48,24 @@ function fixedOutputTransforms(outputs: ReturnType<typeof recipeSlots>) {
   );
 }
 
+function legacyRecipeType(recipeID: number, source: BlueprintSource) {
+  // These shared recipes keep the category already used by the Field catalog.
+  if (Object.hasOwn(convertedBlueprints[FIELD_REFINERY_TYPE_ID], recipeID)) return "reprocessing";
+  if (Object.hasOwn(convertedBlueprints[FIELD_PRINTER_TYPE_ID], recipeID)) return "manufacturing";
+  const primary = source.primaryTypeID;
+  return source.inputs.some(slot => slot.typeID === primary) && !source.outputs.some(slot => slot.typeID === primary)
+    ? "reprocessing" : "manufacturing";
+}
+
 function composeCatalog() {
   const recipes = [...retailCatalog.recipes];
   const retailRecipeIDs = new Set(recipes.map(recipe => recipe.recipe_id));
-  const facilities = { ...retailCatalog.facilities };
+  const facilities = Object.fromEntries(Object.entries<Record<number, number>>(retailCatalog.facilities)
+    .map(([typeID, assignments]) => [typeID, { ...assignments }]));
+  for (const { typeID } of HEAVY_CREATION_MODULES_3712181) facilities[typeID] = {};
   const localSources = new Map<number, BlueprintSource>();
-  const neotypeIDs = new Set(retailCatalog.types.filter(type => type.quantityKind != null).map(type => type.typeID));
-  const plainShipyardInputs = new Set<number>();
+  const neotypeIDs = new Set<number>(retailCatalog.types.filter(type => type.quantityKind != null).map(type => type.typeID));
+  const plainConvertedInputs = new Set<number>();
 
   function addAssignment(facilityTypeID: number, recipeID: number, label: RecipeLabel,
     source: BlueprintSource, limits: BlueprintLimits) {
@@ -45,13 +74,13 @@ function composeCatalog() {
       throw new Error(`Invalid converted Chemistry blueprint ${recipeID} for facility ${facilityTypeID}`);
     }
 
-    // MAUL shares one recipe definition across Berth and Heavy Berth.
+    // A recipe ID has one definition. Each eligible facility sets its own cap.
     if (!previous) {
       const outputs = recipeSlots(source.outputs);
       recipes.push({
         recipe_id: recipeID,
         ...label,
-        recipeType: "manufacturing",
+        recipeType: legacyRecipeType(recipeID, source),
         duration: source.runTime,
         inputs: recipeSlots(source.inputs),
         outputs,
@@ -65,6 +94,9 @@ function composeCatalog() {
         yieldBreakpoints: [],
       });
       localSources.set(recipeID, source);
+      for (const { typeID } of source.inputs) {
+        if (!neotypeIDs.has(typeID)) plainConvertedInputs.add(typeID);
+      }
     }
     // Chemistry has one batch cap. Keep it within both historical limits.
     (facilities[facilityTypeID] ??= {})[recipeID] = Math.min(limits.maxInputRuns, limits.maxOutputRuns);
@@ -79,19 +111,70 @@ function composeCatalog() {
     }
   }
 
+  // Field assemblies offer the full Emergency module catalogs and retain
+  // their own historical limits for recipes assigned to both types.
+  for (const [facility, moduleTypeID] of Object.entries(fieldModuleTypes)) {
+    const field = facilities[facility];
+    const module = facilities[moduleTypeID];
+    if (!field || !module) {
+      throw new Error(`Invalid Chemistry facility equivalent ${moduleTypeID} for facility ${facility}`);
+    }
+    facilities[facility] = { ...module, ...field };
+  }
+
+  // Each fitted module inherits its deployed counterpart's historical assignments.
+  // Authored Chemistry assignments stay on their original facility types.
+  for (const [moduleTypeID, facilityTypeID] of Object.entries(fittedLegacyFacilityTypes)) {
+    const target = facilities[moduleTypeID];
+    const source = facilities[facilityTypeID];
+    const historicalRecipes = convertedBlueprints[facilityTypeID];
+    if (!target || !source || !historicalRecipes) {
+      throw new Error(`Invalid legacy recipe source ${facilityTypeID} for fitted module ${moduleTypeID}`);
+    }
+    for (const recipeID of Object.keys(historicalRecipes).map(Number)) {
+      if (!Object.hasOwn(source, recipeID) || Object.hasOwn(target, recipeID)) {
+        throw new Error(`Invalid historical Chemistry recipe ${recipeID} for fitted module ${moduleTypeID}`);
+      }
+      target[recipeID] = source[recipeID];
+    }
+  }
+
   for (const facilityTypeID of LOCAL_SHIPYARD_FACILITY_TYPE_IDS) {
     for (const recipeID of getLocalShipyardBlueprintIDs(facilityTypeID)) {
       const blueprint = getLocalShipyardRecipeDefinition(facilityTypeID, recipeID);
       addAssignment(facilityTypeID, recipeID, LOCAL_SHIPYARD_RECIPE_LABELS[recipeID], blueprint?.source, blueprint?.configuration);
-      for (const { typeID } of blueprint.source.inputs) {
-        if (!neotypeIDs.has(typeID)) plainShipyardInputs.add(typeID);
-      }
     }
   }
 
-  return { catalog: { ...retailCatalog, recipes, facilities }, plainShipyardInputs };
+  const { recipeID, facilityTypeID, name, duration, maxMultiplier, inputs, outputs } = processorRecipe;
+  if (localSources.has(recipeID) || Object.hasOwn(historicalIndustry.blueprints, recipeID) ||
+      !Object.hasOwn(facilities, facilityTypeID)) {
+    throw new Error(`Invalid Exotronic Processor recipe ${recipeID} at facility ${facilityTypeID}`);
+  }
+  addAssignment(facilityTypeID, recipeID, { name, nameID: null },
+    { runTime: duration, primaryTypeID: outputs[0].typeID, inputs, outputs },
+    { maxInputRuns: maxMultiplier, maxOutputRuns: maxMultiplier });
+
+  const reservedRecipeIDs = new Set<number>([
+    ...recipes.map(recipe => recipe.recipe_id), ...Object.keys(historicalIndustry.blueprints).map(Number),
+  ]);
+  const nebulaRecipes = loadNebulaRecipeOverlay(reservedRecipeIDs, neotypeIDs, facilities);
+  for (const recipe of nebulaRecipes) {
+    recipes.push({
+      recipe_id: recipe.recipeID, name: recipe.name, nameID: recipe.nameID, recipeType: "manufacturing",
+      duration: recipe.duration, inputs: recipeSlots(recipe.inputs), outputs: recipeSlots(recipe.outputs),
+      inputTraits: recipe.inputTraits ?? [], transforms: recipe.transforms ?? [],
+      sources: [], breakpoints: [], yieldSources: [], yieldBreakpoints: [],
+    });
+    facilities[recipe.facilityTypeID][recipe.recipeID] = recipe.maxMultiplier;
+    for (const { typeID } of recipe.inputs) {
+      if (!neotypeIDs.has(typeID)) plainConvertedInputs.add(typeID);
+    }
+  }
+
+  return { catalog: { ...retailCatalog, recipes, facilities }, plainConvertedInputs };
 }
 
 const composed = composeCatalog();
 export const chemistry3712181Catalog = composed.catalog;
-export const plainShipyardInputs: ReadonlySet<number> = composed.plainShipyardInputs;
+export const plainConvertedInputs: ReadonlySet<number> = composed.plainConvertedInputs;

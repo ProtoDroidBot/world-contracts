@@ -118,7 +118,7 @@ test("3712181 blocks a loaded Recurve fit and atomically migrates it once the ch
   assert.equal(clear.success, true);
   assert.deepEqual(clear.data.blockers, []);
   assert.deepEqual(clear.data.layout.diagnostics, []);
-  assert.deepEqual(clear.data.layout.reusedModules.map(({ itemID }) => itemID), [turretID]);
+  assert.deepEqual(clear.data.layout.reusedTurrets.map(({ itemID }) => itemID), [turretID]);
   const activated = activate();
   assert.equal(activated.success, true, activated.errorMsg);
   assert.equal(activated.data.snapshot.type_id, shipTypeID);
@@ -133,7 +133,9 @@ test("3712181 blocks a loaded Recurve fit and atomically migrates it once the ch
   assert.equal(customInfo.fixture, "preserved");
   assert.equal(customInfo[LEGACY_SHIP_CREATION_REVISION_KEY], revision);
   assert.ok(getCreationTemplateForItem(converted));
-  assert.ok(state.interiorPlacements.some(({ itemID }) => itemID === turretID));
+  assert.equal(state.interiorPlacements.some(({ itemID }) => itemID === turretID), false);
+  const turretMount = state.hardpoints.find(({ attachedItemID }) => attachedItemID === turretID);
+  assert.equal(fitting.find(({ itemID }) => itemID === turretMount.interiorItemID).typeID, 95303);
   assert.deepEqual(fitting.filter(({ flagID }) => flagID === CREATION_FITTING).map(({ itemID }) => itemID),
     state.modules.map(({ itemID }) => itemID).sort((left, right) => left - right));
   const beforeTurret = originalContents.find(({ itemID }) => itemID === turretID);
@@ -185,9 +187,12 @@ test("3712181 opens an existing Reflex layout with the original revision marker"
   assert.equal(inventory.listContainerItems(ownerID, shipID).length, modules.length);
 });
 
-test("3712181 accounts for every unpublished legacy ship without changing recipe or registry visibility", targetBuild, t => {
+test("3712181 publishes exactly the qualified legacy hulls without changing shipyard recipes", targetBuild, t => {
   const config = require("../src/config");
-  const { getAllShipTypes, getUnpublishedShipTypes } = require("../src/services/chat/shipTypeRegistry");
+  const database = require("../src/gameStore");
+  const { getAllShipTypes, getUnpublishedShipTypes, resolveShipByTypeID } = require("../src/services/chat/shipTypeRegistry");
+  const { resolveItemByTypeID } = require("../src/services/inventory/itemTypeRegistry");
+  const { getItemMetadata } = require("../src/services/inventory/itemStore");
   const { chemistry3712181Catalog } = require("../src/services/frontier/digitalChemistry3712181Catalog");
   const { recipesAtFacility } = require("../src/services/frontier/digitalChemistry3712181Plan");
   const { getCreationShipBuildDefinition } = require("../src/services/frontier/creationShipBuildRecipes3693609");
@@ -200,10 +205,17 @@ test("3712181 accounts for every unpublished legacy ship without changing recipe
   const byTypeID = (left: number, right: number) => left - right;
   const stockIDs = Object.keys(catalog.ships).map(Number);
   const excludedIDs = Object.keys(catalog.excluded).map(Number);
-  const unpublished = getUnpublishedShipTypes();
-  const auditedIDs = unpublished.filter(({ typeID }) => !getCreationTemplate(typeID)).map(({ typeID }) => typeID);
+  const stockSet = new Set(stockIDs);
+  const rawFlags = new Map<number, boolean>(database.read("shipTypes", "/").data.ships
+    .map(({ typeID, published }) => [typeID, published]));
+  const rawItemFlags = new Map<number, boolean>(database.read("itemTypes", "/").data.types
+    .filter(({ categoryID }) => categoryID === 6).map(({ typeID, published }) => [typeID, published]));
+  const auditedIDs = [...rawFlags].filter(([typeID, published]) => !published && !getCreationTemplate(typeID))
+    .map(([typeID]) => typeID);
 
   assert.equal(catalog.build, 3712181);
+  assert.equal(stockIDs.length, 58);
+  assert.deepEqual(excludedIDs.sort(byTypeID), [670, 72512, 82429, 86368, 95748]);
   assert.equal(auditedIDs.length, 63);
   assert.deepEqual([...stockIDs, ...excludedIDs].sort(byTypeID), auditedIDs.sort(byTypeID));
   for (const [typeID, graphicID] of [[77799, 26977], [84213, 27630], [84216, 27629]]) {
@@ -211,7 +223,25 @@ test("3712181 accounts for every unpublished legacy ship without changing recipe
     assert.equal(catalog.ships[typeID].source.graphicID, graphicID);
   }
 
-  const publishedIDs = new Set(getAllShipTypes({ includeUnpublished: false }).map(({ typeID }) => typeID));
+  const publishedIDs = getAllShipTypes({ includeUnpublished: false }).map(({ typeID }) => typeID).sort(byTypeID);
+  const hiddenIDs = getUnpublishedShipTypes().map(({ typeID }) => typeID).sort(byTypeID);
+  assert.deepEqual(publishedIDs, [...rawFlags].filter(([typeID, published]) => published || stockSet.has(typeID))
+    .map(([typeID]) => typeID).sort(byTypeID));
+  assert.deepEqual(hiddenIDs, [...rawFlags].filter(([typeID, published]) => !published && !stockSet.has(typeID))
+    .map(([typeID]) => typeID).sort(byTypeID));
+  for (const [typeID, original] of rawFlags) {
+    const published = original || stockSet.has(typeID);
+    assert.equal(resolveShipByTypeID(typeID).published, published, `ship registry for ${typeID}`);
+    assert.equal(resolveItemByTypeID(typeID).published, published, `item registry for ${typeID}`);
+    assert.equal(getItemMetadata(typeID).published, published, `inventory metadata for ${typeID}`);
+    assert.equal(rawItemFlags.get(typeID), original, `source flag parity for ${typeID}`);
+  }
+  assert.deepEqual(new Map(database.read("shipTypes", "/").data.ships.map(({ typeID, published }) => [typeID, published])),
+    rawFlags, "runtime publication leaves the raw ship seed intact");
+  assert.deepEqual(new Map(database.read("itemTypes", "/").data.types
+    .filter(({ categoryID }) => categoryID === 6).map(({ typeID, published }) => [typeID, published])),
+    rawItemFlags, "runtime publication leaves the raw item seed intact");
+
   const previousShipyardSetting = config.frontierLocalShipyardEnabled;
   config.frontierLocalShipyardEnabled = true;
   t.after(() => { config.frontierLocalShipyardEnabled = previousShipyardSetting; });
@@ -224,7 +254,6 @@ test("3712181 accounts for every unpublished legacy ship without changing recipe
 
   for (const typeID of stockIDs) {
     assert.ok(isLegacyShipCreationType(typeID), `missing activation policy for ${typeID}`);
-    assert.ok(!publishedIDs.has(typeID), `published registry exposed ${typeID}`);
     assert.equal(getCreationShipBuildDefinition(typeID), null, `unexpected depot recipe for ${typeID}`);
     assert.equal(getCreationTemplate(typeID), null, `unexpected native/NPC template for ${typeID}`);
     assert.equal(getCreationTemplateForItem({ typeID, customInfo: "" }), null, `unconverted item ${typeID}`);
@@ -233,13 +262,49 @@ test("3712181 accounts for every unpublished legacy ship without changing recipe
     assert.deepEqual(stock.diagnostics, [], `stock layout for ${typeID}`);
   }
 
-  for (const typeID of [670, 72512, 82429, 95748]) assert.ok(excludedIDs.includes(typeID));
   for (const typeID of [...excludedIDs, 97233, 98323]) {
     assert.ok(!isLegacyShipCreationType(typeID), `unavailable or native ship ${typeID} in policy`);
     assert.equal(getLegacyShipCreationCandidate(typeID), null);
   }
   for (const { reason } of Object.values<{ reason: string }>(catalog.excluded)) assert.ok(reason);
   for (const nativeTypeID of [97233, 98323]) assert.ok(getCreationTemplate(nativeTypeID));
+});
+
+test("legacy hull publication applies only to the exact 3712181 Frontier profile", targetBuild, t => {
+  const config = require("../src/config");
+  const { TABLE, readStaticRows, clearReferenceCache } = require("../src/services/_shared/referenceData");
+  const original = { clientBuild: config.clientBuild, clientCompatibilityProfile: config.clientCompatibilityProfile };
+  t.after(() => {
+    Object.assign(config, original);
+    clearReferenceCache([TABLE.ITEM_TYPES, TABLE.SHIP_TYPES]);
+  });
+
+  for (const [clientBuild, clientCompatibilityProfile, expected] of [
+    [3693609, "frontier", false], [3712181, "eve", false], [3712181, "frontier", true],
+  ]) {
+    Object.assign(config, { clientBuild, clientCompatibilityProfile });
+    clearReferenceCache([TABLE.ITEM_TYPES, TABLE.SHIP_TYPES]);
+    for (const table of [TABLE.ITEM_TYPES, TABLE.SHIP_TYPES]) {
+      const rows = readStaticRows(table);
+      assert.equal(rows.find(({ typeID }) => typeID === 84213).published, expected, `${table} Crawler on ${clientCompatibilityProfile}-${clientBuild}`);
+      assert.equal(rows.find(({ typeID }) => typeID === 82430).published, true, `${table} retail MAUL`);
+    }
+  }
+});
+
+test("3712181 HyperNet restock keeps its retail-source hull order when the seed hangar is empty", targetBuild, t => {
+  const config = require("../src/config");
+  const inventory = require("../src/services/inventory/itemStore");
+  const { ensureSeedShips } = require("../src/services/raffles/raffleSeed");
+  const ownerID = 140971850;
+  seedStationShip(ownerID, 0);
+  const previous = config.hyperNetSeedRestockEnabled;
+  config.hyperNetSeedRestockEnabled = true;
+  t.after(() => { config.hyperNetSeedRestockEnabled = previous; });
+
+  assert.deepEqual(inventory.getCharacterHangarShipItems(ownerID, STATION_ID), []);
+  const restocked = ensureSeedShips({ isItemReserved: () => false }, STATION_ID, 5, ownerID);
+  assert.deepEqual(restocked.map(({ typeID }) => typeID), [9854, 9860, 1233, 81905, 85157]);
 });
 
 test("3712181 leaves a packaged Crawler conventional and reuses its Embark engine on explicit conversion", targetBuild, () => {
@@ -291,6 +356,6 @@ test("3712181 leaves a packaged Crawler conventional and reuses its Embark engin
   assert.equal(migrated.data.item.itemID, shipID);
   assert.equal(migrated.data.item.typeID, crawlerTypeID);
   assert.equal(getCreationTemplateForItem(findShipItemById(shipID))._key, crawlerTypeID);
-  assert.equal(inventory.getItemMetadata(crawlerTypeID).published, false);
+  assert.equal(inventory.getItemMetadata(crawlerTypeID).published, true);
   assert.deepEqual(findItemById(legacyEngine.itemID), { ...legacyEngine, flagID: CREATION_FITTING });
 });

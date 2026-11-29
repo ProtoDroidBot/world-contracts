@@ -1,0 +1,338 @@
+#!/usr/bin/env python3
+"""Prepare an isolated Stillness store for the audited Nebula Stage 1."""
+
+import argparse
+from contextlib import closing
+import hashlib
+import json
+from pathlib import Path, PurePosixPath
+import shutil
+import sqlite3
+import subprocess
+import sys
+import tempfile
+
+
+ROOT = Path(__file__).resolve().parents[2]
+BASELINE = ROOT / "_local/frontier-gameStore/3712181"
+CANDIDATES = ROOT / "_local/nebula-content-conversion"
+DONOR = ROOT / "clientbuilds/EVE Frontier Phase 4 Closed Alpha - Mod"
+SOURCE_BUILD = 2703993
+TARGET_BUILD = 3712181
+BLUEPRINT_TYPE = 27039
+MATERIAL_TYPE = 27029
+PRODUCT_TYPE = 27038
+FACILITY_TYPE = 87119
+BLUEPRINT_CACHE_SHA256 = "6b080d43a27cb13f792dc450a8f632e520367e4a131bb3b5fea1c7f1cc8a40c6"
+ITEM_TYPES = "itemTypes/data.json"
+TYPE_DOGMA = "typeDogma/data.json"
+RECIPE_CATALOG = ROOT / "server/src/services/frontier/data/nebulaStage1Recipes3712181.json"
+RECIPE_OVERLAY = "nebula-recipe-overlay.json"
+OVERLAY_V1 = "evejs-nebula-3712181-recipe-overlay-v1"
+OVERLAY_V2 = "evejs-nebula-3712181-recipe-overlay-v2"
+
+
+def file_receipt(path):
+    with path.open("rb") as stream:
+        digest = hashlib.file_digest(stream, "sha256").hexdigest()
+    return {"sha256": digest, "bytes": path.stat().st_size}
+
+
+def read_json(path):
+    return json.loads(path.read_bytes())
+
+
+def json_bytes(value):
+    return (json.dumps(value, indent=2, ensure_ascii=False, allow_nan=False) + "\n").encode("utf-8")
+
+
+def write_json(path, value):
+    path.write_bytes(json_bytes(value))
+
+
+def replace_bytes(path, data):
+    with tempfile.TemporaryDirectory(prefix="nebula-manifest-", dir=path.parent) as scratch:
+        pending = Path(scratch) / path.name
+        pending.write_bytes(data)
+        pending.replace(path)
+
+
+def relative_path(value):
+    path = PurePosixPath(value)
+    if path.is_absolute() or not path.parts or ".." in path.parts or "\\" in value or ":" in value:
+        raise ValueError(f"Unsafe manifest path {value!r}")
+    return Path(*path.parts)
+
+
+def copy_verified(source, target, expected):
+    if source.is_symlink() or source.resolve() != source or not source.is_file():
+        raise ValueError(f"Expected owned baseline file {source}")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with source.open("rb") as before, target.open("xb") as after:
+        shutil.copyfileobj(before, after)
+    actual = file_receipt(target)
+    if actual != {"sha256": expected["sha256"], "bytes": expected.get("bytes", expected.get("size"))}:
+        raise ValueError(f"Baseline file differs from its manifest: {source}")
+
+
+def copy_baseline(work, manifest):
+    if (manifest["build"], manifest["profile"], manifest["targetCatalog"]["build"]) != (
+        TARGET_BUILD, "frontier", TARGET_BUILD
+    ):
+        raise ValueError("Expected a generated Stillness 3712181 baseline")
+    for entry, receipt in manifest["dataFiles"].items():
+        name = relative_path(entry)
+        copy_verified(BASELINE / "data" / name, work / "data" / name, receipt)
+    collision = manifest["assets"]["collisionBundle"]
+    name = relative_path(collision["path"])
+    copy_verified(BASELINE / name, work / name, collision)
+
+
+def local_label(row, field="name"):
+    return (row.get(field) or {}).get("en", "")
+
+
+def project_item(evidence):
+    row = evidence["sourceType"]
+    group = evidence["sourceGroup"]
+    category = evidence["sourceCategory"]
+    if row["groupID"] != group["_key"] or group["categoryID"] != category["_key"]:
+        raise ValueError(f"Inconsistent group or category for {row['_key']}")
+    return {
+        "typeID": row["_key"], "groupID": group["_key"], "categoryID": category["_key"],
+        "groupName": local_label(group), "categoryName": local_label(category),
+        "name": local_label(row), "description": local_label(row, "description"),
+        "mass": row.get("mass", 0), "volume": row.get("volume", 0),
+        "capacity": row.get("capacity", 0), "portionSize": row.get("portionSize", 1),
+        "raceID": row.get("raceID"), "basePrice": row.get("basePrice", 0),
+        "marketGroupID": row.get("marketGroupID"), "iconID": row.get("iconID"),
+        "soundID": row.get("soundID"), "graphicID": row.get("graphicID"),
+        "radius": row.get("radius", 0), "published": row.get("published") is True,
+        "metaGroupID": row.get("metaGroupID"), "tags": row.get("tags", []),
+    }
+
+
+def append_items(work, selected):
+    types_path = work / "data" / ITEM_TYPES
+    dogma_path = work / "data" / TYPE_DOGMA
+    types = read_json(types_path)
+    dogma = read_json(dogma_path)
+    occupied_types = {row["typeID"] for row in types["types"]}
+    for evidence in selected:
+        item = project_item(evidence)
+        type_id = item["typeID"]
+        if type_id in occupied_types or str(type_id) in dogma["typesByTypeID"] or not item["name"]:
+            raise ValueError(f"Type ID {type_id} cannot be added to the candidate")
+        occupied_types.add(type_id)
+        types["types"].append(item)
+        authored = evidence.get("sourceDogma") or {}
+        if authored.get("dogmaEffects"):
+            raise ValueError(f"Active Dogma is outside the pilot: {type_id}")
+        attributes = {str(row["attributeID"]): row["value"] for row in authored.get("dogmaAttributes", [])}
+        if not attributes:
+            continue
+        if attributes.keys() - dogma["attributeTypesByID"].keys():
+            raise ValueError(f"Missing target Dogma authority for type {type_id}")
+        dogma["typesByTypeID"][str(type_id)] = {
+            "typeID": type_id, "typeName": item["name"], "attributeCount": len(attributes),
+            "effectCount": 0, "attributes": attributes, "effects": [], "effectEntries": [],
+        }
+        dogma["counts"]["totalAttributes"] += len(attributes)
+    types["types"].sort(key=lambda row: row["typeID"])
+    types["count"] = len(types["types"])
+    dogma["counts"]["types"] = len(dogma["typesByTypeID"])
+    write_json(types_path, types)
+    write_json(dogma_path, dogma)
+
+
+def read_blueprint():
+    index = DONOR / "nebula/resfileindex.txt"
+    rows = [line.split(",") for line in index.read_text(encoding="utf-8-sig").splitlines()
+            if line.split(",", 1)[0].lower() == "res:/staticdata/blueprints.static"]
+    if len(rows) != 1:
+        raise ValueError("Expected one indexed Nebula blueprint cache")
+    _, cache_path, md5, size, _ = rows[0]
+    cache = DONOR / "ResFiles" / relative_path(cache_path)
+    receipt = file_receipt(cache)
+    if receipt != {"sha256": BLUEPRINT_CACHE_SHA256, "bytes": int(size)}:
+        raise ValueError("Nebula blueprint payload differs from the audited source")
+    with cache.open("rb") as stream:
+        if hashlib.file_digest(stream, "md5").hexdigest() != md5:
+            raise ValueError("Nebula blueprint payload differs from the resource index")
+    with closing(sqlite3.connect(cache.as_uri() + "?mode=ro&immutable=1", uri=True)) as connection:
+        records = connection.execute("SELECT value FROM cache WHERE key = ?", (str(BLUEPRINT_TYPE),)).fetchall()
+    if len(records) != 1:
+        raise ValueError("Expected a unique Clay Pigeon blueprint")
+    blueprint = json.loads(records[0][0])
+    authored = blueprint["activities"]["manufacturing"]
+    inputs = [{"typeID": MATERIAL_TYPE, "quantity": 1111}]
+    outputs = [{"typeID": PRODUCT_TYPE, "quantity": 1}]
+    if (blueprint["blueprintTypeID"] != BLUEPRINT_TYPE or authored.get("skills") or
+            authored["materials"] != inputs or authored["products"] != outputs or authored["time"] != 120):
+        raise ValueError("Clay Pigeon manufacturing differs from the supported pilot")
+    return blueprint, receipt
+
+
+def select_item(evidence, baseline_receipt):
+    if (evidence.get("format"), evidence.get("sourceBuild"), evidence.get("targetBuild")) != (
+        "evejs-nebula-pilot-item-evidence-v1", SOURCE_BUILD, TARGET_BUILD
+    ):
+        raise ValueError("Item evidence is for a different source or target build")
+    by_id = {row["typeID"]: row for row in evidence["items"]}
+    for type_id in (BLUEPRINT_TYPE, MATERIAL_TYPE, PRODUCT_TYPE):
+        if type_id not in evidence["certifiedTypeIDs"] or by_id[type_id]["blockers"]:
+            raise ValueError(f"Type {type_id} or a prerequisite is held for review")
+    item = by_id[BLUEPRINT_TYPE]
+    if item["targetType"] is not None or item["sourceType"]["_key"] != BLUEPRINT_TYPE:
+        raise ValueError("The pilot blueprint ID must be unoccupied on 3712181")
+    baseline_path = (BASELINE / "data" / ITEM_TYPES).relative_to(ROOT).as_posix()
+    if evidence["inputFingerprints"][baseline_path] != baseline_receipt:
+        raise ValueError("The item evidence is for a different baseline")
+    audit_path = CANDIDATES / "item-key-audit.json"
+    if audit_path.is_file():
+        audit = read_json(audit_path)
+        held = set(map(int, audit["sharedTypeOrDependencyDeltasByTypeID"])) | set(audit["sourceOnlyIDsReservedByTarget"])
+        if set(by_id) & held:
+            raise ValueError("The preliminary review queue holds a selected type")
+    for type_id in (MATERIAL_TYPE, PRODUCT_TYPE):
+        if by_id[type_id]["sourceType"] != by_id[type_id]["targetType"]:
+            raise ValueError(f"Type {type_id} cannot reuse a target ID")
+    return item, by_id[PRODUCT_TYPE]["targetType"]
+
+
+def prepare(candidate, evidence_path):
+    destination = candidate / "store"
+    if destination.exists() or destination.is_symlink():
+        raise ValueError(f"Candidate store already exists: {destination}")
+    baseline_manifest = BASELINE / "manifest.json"
+    manifest = read_json(baseline_manifest)
+    evidence_bytes = subprocess.check_output([
+        sys.executable, "-B", str(Path(__file__).with_name("audit-nebula-items.py")),
+    ])
+    if evidence_path and read_json(evidence_path) != json.loads(evidence_bytes):
+        raise ValueError("Provided item evidence differs from the exact current audit")
+    evidence = json.loads(evidence_bytes)
+    baseline_types = manifest["dataFiles"][ITEM_TYPES]
+    item, product = select_item(evidence, baseline_types)
+    blueprint, blueprint_receipt = read_blueprint()
+    activity = blueprint["activities"]["manufacturing"]
+    with tempfile.TemporaryDirectory(prefix="nebula-store-", dir=candidate) as scratch:
+        work = Path(scratch) / "store"
+        copy_baseline(work, manifest)
+        append_items(work, [item])
+        (work / "nebula-item-evidence.json").write_bytes(evidence_bytes)
+        for name in (ITEM_TYPES, TYPE_DOGMA):
+            manifest["dataFiles"][name] = file_receipt(work / "data" / name)
+        manifest["outputDataDir"] = str(destination / "data")
+        manifest["nebulaContent"] = {
+            "sourceBuild": SOURCE_BUILD, "targetBuild": TARGET_BUILD, "candidate": True,
+            "baselineManifest": file_receipt(baseline_manifest), "itemEvidence": file_receipt(work / "nebula-item-evidence.json"),
+            "sourceBlueprintCache": blueprint_receipt,
+            "itemTypesAdded": [BLUEPRINT_TYPE], "itemTypesReused": [MATERIAL_TYPE, PRODUCT_TYPE],
+            "assetPayloadsAdded": [], "recipeIDsAdded": [BLUEPRINT_TYPE],
+        }
+        write_json(work / "manifest.json", manifest)
+        write_json(work / RECIPE_OVERLAY, {
+            "format": OVERLAY_V1,
+            "sourceBuild": SOURCE_BUILD, "targetBuild": TARGET_BUILD,
+            "storeManifestSHA256": file_receipt(work / "manifest.json")["sha256"],
+            "itemTypesSHA256": manifest["dataFiles"][ITEM_TYPES]["sha256"],
+            "recipes": [{
+                "sourceBlueprintTypeID": BLUEPRINT_TYPE, "recipeID": BLUEPRINT_TYPE,
+                "name": local_label(product), "nameID": product["typeNameID"],
+                "facilityTypeID": FACILITY_TYPE, "maxMultiplier": 1,
+                "duration": activity["time"], "sourceMaxProductionLimit": blueprint["maxProductionLimit"],
+                "inputs": activity["materials"], "outputs": activity["products"],
+            }],
+        })
+        work.rename(destination)
+    return destination
+
+
+def upgrade_stage1_recipes(candidate):
+    store = candidate / "store"
+    manifest_path = store / "manifest.json"
+    overlay_path = store / RECIPE_OVERLAY
+    items_path = store / "data" / ITEM_TYPES
+    for path in (store, manifest_path, overlay_path, items_path):
+        if path.resolve(strict=True) != path:
+            raise ValueError(f"Expected an owned Stage 1 path: {path}")
+
+    manifest_before = manifest_path.read_bytes()
+    overlay_before = overlay_path.read_bytes()
+    manifest = json.loads(manifest_before)
+    overlay = json.loads(overlay_before)
+    content = manifest["nebulaContent"]
+    if (manifest["build"], manifest["profile"], content.get("candidate"), content["sourceBuild"], content["targetBuild"]) != (
+        TARGET_BUILD, "frontier", True, SOURCE_BUILD, TARGET_BUILD
+    ) or Path(manifest["outputDataDir"]).resolve(strict=True) != store / "data":
+        raise ValueError("Expected the exact isolated Nebula Stage 1 store")
+    actual_items = file_receipt(items_path)
+    if (content["assetPayloadsAdded"] or content["itemTypesAdded"] != [BLUEPRINT_TYPE]
+            or overlay["sourceBuild"] != SOURCE_BUILD or overlay["targetBuild"] != TARGET_BUILD
+            or overlay["itemTypesSHA256"] != actual_items["sha256"] or manifest["dataFiles"][ITEM_TYPES] != actual_items):
+        raise ValueError("Stage 1 asset or item receipts differ from the audited store")
+
+    recipes = read_json(RECIPE_CATALOG)["recipes"]
+    recipe_ids = [recipe["recipeID"] for recipe in recipes]
+    if recipe_ids[0] != BLUEPRINT_TYPE or len(set(recipe_ids)) != len(recipe_ids):
+        raise ValueError("Stage 1 recipe catalog does not retain the Clay Pigeon pilot")
+    if not ((overlay["format"] == OVERLAY_V1 and overlay["recipes"] == recipes[:1])
+            or (overlay["format"] == OVERLAY_V2 and overlay["recipes"] == recipes)):
+        raise ValueError("The store contains a different Nebula recipe catalog")
+
+    used_types = {MATERIAL_TYPE, PRODUCT_TYPE}
+    for recipe in recipes[1:]:
+        used_types.add(recipe["facilityTypeID"])
+        used_types.update(slot["typeID"] for slot in [*recipe["inputs"], *recipe["outputs"]])
+    baseline = {row["typeID"]: row for row in read_json(BASELINE / "data" / ITEM_TYPES)["types"] if row["typeID"] in used_types}
+    candidate_rows = [row for row in read_json(items_path)["types"] if row["typeID"] in used_types]
+    if set(baseline) != used_types or len(candidate_rows) != len(used_types) or any(
+        row != baseline[row["typeID"]] for row in candidate_rows
+    ):
+        raise ValueError("A Stage 1 recipe type differs from its existing Stillness definition")
+
+    if overlay["format"] == OVERLAY_V1 and content["recipeIDsAdded"] != [BLUEPRINT_TYPE]:
+        raise ValueError("The Clay Pigeon store has an unexpected recipe receipt")
+    content.update(recipeIDsAdded=recipe_ids, recipeOverlayVersion=2, itemTypesReused=sorted(used_types))
+    upgraded_manifest = json_bytes(manifest)
+    manifest_digest = hashlib.sha256(upgraded_manifest).hexdigest()
+    current_digest = hashlib.sha256(manifest_before).hexdigest()
+    if overlay["storeManifestSHA256"] not in {current_digest, manifest_digest}:
+        raise ValueError("The recipe overlay does not match its current or pending store manifest")
+    overlay.update(format=OVERLAY_V2, storeManifestSHA256=manifest_digest, recipes=recipes)
+    upgraded_overlay = json_bytes(overlay)
+    if (upgraded_overlay, upgraded_manifest) == (overlay_before, manifest_before):
+        return overlay_path
+
+    # The launcher requires matching receipts. An interruption between these
+    # writes leaves the old store unlaunchable and this upgrade safe to retry.
+    replace_bytes(overlay_path, upgraded_overlay)
+    try:
+        replace_bytes(manifest_path, upgraded_manifest)
+    except OSError:
+        replace_bytes(overlay_path, overlay_before)
+        raise
+    return overlay_path
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--candidate", type=Path, default=CANDIDATES / "candidate")
+    parser.add_argument("--evidence", type=Path, help="Check previous item evidence against a fresh audit")
+    parser.add_argument("--upgrade-stage1-recipes", action="store_true",
+                        help="Add the reviewed Digital Chemistry recipes to an existing Stage 1 store")
+    args = parser.parse_args()
+    candidate = args.candidate.resolve()
+    if CANDIDATES.resolve() != CANDIDATES or CANDIDATES not in candidate.parents or not candidate.is_dir():
+        parser.error(f"Candidate must be an existing directory under {CANDIDATES}")
+    if args.upgrade_stage1_recipes:
+        if args.evidence:
+            parser.error("--evidence is for creating the Clay Pigeon store")
+        print(upgrade_stage1_recipes(candidate))
+    else:
+        print(prepare(candidate, args.evidence.resolve(strict=True) if args.evidence else None))
+
+
+if __name__ == "__main__":
+    main()

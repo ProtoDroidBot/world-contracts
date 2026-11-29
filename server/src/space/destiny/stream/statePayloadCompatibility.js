@@ -1,6 +1,7 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
 const { buildDbRowset, } = require("../../../services/_shared/serviceHelpers");
+const { getLegacyShipCreationComposition, usesLegacyShipCreationComposition, } = require("../presentation/legacyShipCreationComposition");
 const FRONTIER_CROWSET_NAME = "carbon.common.script.sys.crowset.CRowset";
 const FRONTIER_STARGATE_JUMP_COLUMNS = [
     ["toCelestialID", 0x14],
@@ -141,7 +142,7 @@ function buildFrontierStargateJumps(entity) {
         : [];
     return buildDbRowset(FRONTIER_STARGATE_JUMP_COLUMNS, rows, FRONTIER_CROWSET_NAME);
 }
-function normalizeCrDataDictionaryForProfile(crData, entity, compatibilityProfile) {
+function normalizeCrDataDictionaryForProfile(crData, entity, compatibilityProfile, clientBuild = undefined, legacyCreationTurretRendering = false) {
     if (!isFrontierStatePayloadProfile(compatibilityProfile) ||
         !crData ||
         crData.type !== "dict" ||
@@ -165,16 +166,20 @@ function normalizeCrDataDictionaryForProfile(crData, entity, compatibilityProfil
     const assemblyStatusEntry = crData.entries.find((entry) => (Array.isArray(entry) && entry[0] === "assembly_status"));
     const isConstructionSite = kind === "deployable" && (Number(assemblyStatusEntry && assemblyStatusEntry[1]) ===
         FRONTIER_ASSEMBLY_STATUS_UNDER_CONSTRUCTION);
-    return {
-        ...crData,
-        entries: crData.entries
-            .filter((entry) => (Array.isArray(entry) &&
-            allowedKeys.has(entry[0]) &&
-            !(isConstructionSite && entry[0] === "component_activate")))
-            .map((entry) => (kind === "stargate" && entry[0] === "jumps"
-            ? ["jumps", buildFrontierStargateJumps(entity)]
-            : entry)),
-    };
+    const entries = crData.entries
+        .filter((entry) => (Array.isArray(entry) &&
+        allowedKeys.has(entry[0]) &&
+        !(isConstructionSite && entry[0] === "component_activate")))
+        .map((entry) => (kind === "stargate" && entry[0] === "jumps"
+        ? ["jumps", buildFrontierStargateJumps(entity)]
+        : entry));
+    if (kind === "ship" && legacyCreationTurretRendering === true &&
+        usesLegacyShipCreationComposition(compatibilityProfile, clientBuild)) {
+        const composition = getLegacyShipCreationComposition(entity);
+        if (composition !== undefined)
+            entries.push(["composition", composition]);
+    }
+    return { ...crData, entries };
 }
 /**
  * Frontier (build 3455996) never accepts a wire SlimItem object:

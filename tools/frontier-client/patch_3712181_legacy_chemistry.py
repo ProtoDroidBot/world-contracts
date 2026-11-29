@@ -17,11 +17,27 @@ from patch_frontier_features import rewrite_archive
 BUILD = 3712181
 MEMBER = "neotype/data.pyc"
 SOURCE_SHA256 = "fe5202d7226ef8822978982c433e386315c6c5bb8ed5d56a00e0ab031cb55643"
+RECIPE_MEMBER = "neotype/recipecatalog.pyc"
+RECIPE_SOURCE_SHA256 = "044eeb665b8a3acd2390c822e2f9a8f81e4affb2522c29e128514288c99957d1"
+MEMBERS = (MEMBER, RECIPE_MEMBER)
 PREVIOUS_SHA256 = frozenset((
     "eb9e06ecc304abbf5ecc211f41d293a191e1fad0e2cab998cb7fde3eb8919884",
     "094d826e13de8d168dcc00a8d6e395f96578c50944f62f1e58cd875a06fd85cd",
+    "ffe43f1b0fd2297eb929701e81f36d400c9c4e395f98a7517604d8c8472dda71",
+    "ff79897ab27c43da6b786711d3ce476034c16368c161872e985b2cacd953353a",
+    "8cb4ac3db2e4d7050141687fef706724c4a8cbad3b35cdc8423dc71d50ff5617",
+    "20f4d952b0b03e492e2fea6ad506d53ce633ad30d15b16ebd2dd36f46b6fcb6d",
+    "5b52724c418178c3c5fe6cf159565f78ed4e9fa4ce1ce678a56f5b75bbd36b6b",
+    "66f58dca8e355232568b110c9c9bb2db5c1ae584db1f26fb553cc0a8d72a2eea",
+    "5d3f85467a49be713cd5acac690b8637eafafed6b83c005fc5da92266d24a30b",
+    "d4f69ce4817568d5eb0fdc35e0ecebe5738f8ae9144931bc4ae5abf527b902eb",
 ))
+PREVIOUS_PATCHED_PAIR = (
+    "d4f69ce4817568d5eb0fdc35e0ecebe5738f8ae9144931bc4ae5abf527b902eb",
+    "bd2c84af95a0620f0d28bbaad91b678f4e778123da3c758f0657c0a4505e8bbd",
+)
 ADAPTER = Path(__file__).with_name("legacy_chemistry_3712181_adapter.py")
+RECIPE_ADAPTER = Path(__file__).with_name("legacy_chemistry_3712181_recipe_adapter.py")
 FRONTIER = Path(__file__).resolve().parents[2] / "server/src/services/frontier"
 SOURCE_SENTINEL = b"EVEJS_3712181_LEGACY_CHEMISTRY_ORIGINAL_V1"
 ADAPTER_SENTINEL = b"EVEJS_3712181_LEGACY_CHEMISTRY_ADAPTER_V1"
@@ -56,6 +72,18 @@ def _shipyard_blueprint(legacy, shipyards, depots, facility_id, recipe_id):
     return _legacy_blueprint(legacy, str(source_id), recipe_id)
 
 
+def _legacy_recipe_type(selected, recipe_id, definition):
+    blueprint_id = str(recipe_id)
+    if blueprint_id in selected["87161"]:
+        return "reprocessing"
+    if blueprint_id in selected["87162"]:
+        return "manufacturing"
+    primary = definition.get("primaryTypeID")
+    input_primary = any(item["typeID"] == primary for item in definition["inputs"])
+    output_primary = any(item["typeID"] == primary for item in definition["outputs"])
+    return "reprocessing" if input_primary and not output_primary else "manufacturing"
+
+
 def local_recipe_catalog():
     selected = _read_catalog("data/legacyChemistryBlueprints3712181.json")
     legacy = _read_catalog("industryStaticData.json")
@@ -66,8 +94,6 @@ def local_recipe_catalog():
     definitions = {}
     catalog = {}
     for facility_id in (*selected.keys(), *shipyards["facilities"].keys()):
-        if facility_id in retail["facilities"]:
-            raise ValueError(f"Local Digital Chemistry facility {facility_id} already exists in retail")
         recipes = {}
         is_shipyard = facility_id in shipyards["facilities"]
         labels = shipyards["labels"] if is_shipyard else selected[facility_id]
@@ -85,12 +111,40 @@ def local_recipe_catalog():
                     # native defaults for outputs with authored properties.
                     transforms.append({"outputIndex": slot, "propertyID": int(property_id),
                                        "op": "fixed", "fixedValue": retail["defaultProperties"][type_id][property_id]})
-            row = {"duration": definition["runTime"], "nameID": labels[str(recipe_id)]["nameID"],
+            label = labels[str(recipe_id)]
+            row = {"duration": definition["runTime"], "nameID": label["nameID"], "name": label["name"],
+                   "recipeType": _legacy_recipe_type(selected, recipe_id, definition),
+                   "primaryTypeID": definition.get("primaryTypeID", definition["outputs"][0]["typeID"]),
                    "inputs": definition["inputs"], "outputs": definition["outputs"], "transforms": transforms}
             if definitions.setdefault(recipe_id, row) != row:
                 raise ValueError(f"Inconsistent definitions for shared Digital Chemistry recipe {recipe_id}")
             recipes[recipe_id] = {**row, "maxMultiplier": min(assignment["maxInputRuns"], assignment["maxOutputRuns"])}
         catalog[int(facility_id)] = recipes
+    fitted = {int(target): source for target, source in
+              _read_catalog("data/fittedChemistryLegacyFacilities3712181.json").items()}
+    heavy_modules = _read_catalog("data/heavyCreationModules3712181.json")
+    fitted.update({module["typeID"]: module["assemblyTypeID"] for module in heavy_modules})
+    for target_id, source_id in fitted.items():
+        # Only the converted rows are shared. Each fitted module keeps the
+        # native assignments from its own RecipeFacilitiesData entry.
+        catalog[target_id] = catalog[source_id]
+    for target_id, source_id in _read_catalog("data/fieldChemistryEquivalentFacilities3712181.json").items():
+        field_rows = catalog[int(target_id)]
+        # Portable facilities retain their own limits on shared recipes.
+        for recipe_id, row in catalog[source_id].items():
+            field_rows.setdefault(recipe_id, row)
+
+    processor = _read_catalog("data/exotronicProcessorRecipe3712181.json")
+    recipe_id = processor["recipeID"]
+    facility_id = processor["facilityTypeID"]
+    if (recipe_id in retail_ids or recipe_id in definitions or str(recipe_id) in legacy["blueprints"]
+            or str(facility_id) not in retail["facilities"]):
+        raise ValueError(f"Invalid Exotronic Processor recipe {recipe_id} at facility {facility_id}")
+    row = {"duration": processor["duration"], "nameID": None, "name": processor["name"],
+           "recipeType": "manufacturing", "inputs": processor["inputs"], "outputs": processor["outputs"],
+           "transforms": [], "maxMultiplier": processor["maxMultiplier"]}
+    # The fitted Printer only inherits historical conversions from this host.
+    catalog[facility_id] = {**catalog.get(facility_id, {}), recipe_id: row}
     return catalog
 
 
@@ -102,39 +156,81 @@ def patched_member(source):
         "import marshal as _evejs_legacy_chemistry_marshal\n"
         "exec(_evejs_legacy_chemistry_marshal.loads(b'EVEJS_3712181_LEGACY_CHEMISTRY_ORIGINAL_V1'[16:]))\n"
         "exec(_evejs_legacy_chemistry_marshal.loads(b'EVEJS_3712181_LEGACY_CHEMISTRY_ADAPTER_V1'))\n"
-        "_evejs_install_legacy_chemistry(globals(), _evejs_legacy_chemistry_marshal.loads("
+        "_evejs_install_legacy_chemistry(globals(), **_evejs_legacy_chemistry_marshal.loads("
         "b'EVEJS_3712181_LEGACY_CHEMISTRY_CATALOG_V1'))\n"
         "del _evejs_legacy_chemistry_marshal\n",
         original.co_filename, "exec", dont_inherit=True,
     )
+    aliases = _read_catalog("data/fieldChemistryEquivalentFacilities3712181.json")
+    overlay = {
+        "catalog": local_recipe_catalog(),
+        "facility_aliases": {int(key): val for key, val in aliases.items()},
+    }
     replacements = {SOURCE_SENTINEL: source, ADAPTER_SENTINEL: marshal.dumps(adapter),
-                    CATALOG_SENTINEL: marshal.dumps(local_recipe_catalog())}
+                    CATALOG_SENTINEL: marshal.dumps(overlay)}
     constants = tuple(replacements.get(value, value) for value in wrapper.co_consts)
     return source[:16] + marshal.dumps(wrapper.replace(co_consts=constants))
+
+
+def patched_recipe_member(source):
+    original = marshal.loads(source[16:])
+    adapter = compile(RECIPE_ADAPTER.read_text(encoding="utf-8"), "evejs/legacy_chemistry_3712181_recipe_adapter.py",
+                      "exec", dont_inherit=True)
+    wrapper = compile(
+        "import marshal as _evejs_chemistry_recipe_marshal\n"
+        "exec(_evejs_chemistry_recipe_marshal.loads(b'EVEJS_3712181_CHEMISTRY_RECIPE_ORIGINAL_V1'[16:]))\n"
+        "exec(_evejs_chemistry_recipe_marshal.loads(b'EVEJS_3712181_CHEMISTRY_RECIPE_ADAPTER_V1'))\n"
+        "del _evejs_chemistry_recipe_marshal\n",
+        original.co_filename, "exec", dont_inherit=True,
+    )
+    replacements = {b"EVEJS_3712181_CHEMISTRY_RECIPE_ORIGINAL_V1": source,
+                    b"EVEJS_3712181_CHEMISTRY_RECIPE_ADAPTER_V1": marshal.dumps(adapter)}
+    constants = tuple(replacements.get(value, value) for value in wrapper.co_consts)
+    return source[:16] + marshal.dumps(wrapper.replace(co_consts=constants))
+
+
+def _embedded_original(member, source_hash):
+    wrapper = marshal.loads(member[16:])
+    if isinstance(wrapper, types.CodeType):
+        originals = [value for value in wrapper.co_consts if isinstance(value, bytes)
+                     and hashlib.sha256(value).hexdigest() == source_hash]
+        if len(originals) == 1:
+            return originals[0]
 
 
 def _inspect_archive(archive, build):
     if build != BUILD or sys.version_info[:2] != (3, 12):
         raise ValueError("Local Digital Chemistry recipes require build 3712181 and Python 3.12")
+    payloads = {}
     with zipfile.ZipFile(archive) as handle:
-        members = [entry for entry in handle.infolist() if entry.filename == MEMBER]
-        if len(members) != 1:
-            raise ValueError(f"Expected exactly one {MEMBER}")
-        data = handle.read(members[0])
-    if len(data) < 16 or data[:4] != importlib.util.MAGIC_NUMBER:
-        raise ValueError("Unexpected Digital Chemistry catalog bytecode header")
-    member_hash = hashlib.sha256(data).hexdigest()
-    if member_hash == SOURCE_SHA256:
-        return "source", data
-    wrapper = marshal.loads(data[16:])
-    if isinstance(wrapper, types.CodeType):
-        originals = [value for value in wrapper.co_consts if isinstance(value, bytes)
-                     and hashlib.sha256(value).hexdigest() == SOURCE_SHA256]
-        if len(originals) == 1:
-            if member_hash in PREVIOUS_SHA256:
-                return "outdated", originals[0]
-            if patched_member(originals[0]) == data:
-                return "patched", originals[0]
+        for member in MEMBERS:
+            entries = [entry for entry in handle.infolist() if entry.filename == member]
+            if len(entries) != 1:
+                raise ValueError(f"Expected exactly one {member}")
+            payload = handle.read(entries[0])
+            if len(payload) < 16 or payload[:4] != importlib.util.MAGIC_NUMBER:
+                raise ValueError(f"Unexpected Digital Chemistry bytecode header for {member}")
+            payloads[member] = payload
+
+    catalog, recipe = (payloads[member] for member in MEMBERS)
+    catalog_hash = hashlib.sha256(catalog).hexdigest()
+    recipe_hash = hashlib.sha256(recipe).hexdigest()
+    if recipe_hash == RECIPE_SOURCE_SHA256:
+        if catalog_hash == SOURCE_SHA256:
+            return "source", payloads
+        if catalog_hash in PREVIOUS_SHA256:
+            original = _embedded_original(catalog, SOURCE_SHA256)
+            if original is not None:
+                return "outdated", {MEMBER: original, RECIPE_MEMBER: recipe}
+    elif catalog_hash != SOURCE_SHA256:
+        original = _embedded_original(catalog, SOURCE_SHA256)
+        recipe_original = _embedded_original(recipe, RECIPE_SOURCE_SHA256)
+        if original is not None and recipe_original is not None:
+            originals = {MEMBER: original, RECIPE_MEMBER: recipe_original}
+            if patched_member(original) == catalog and patched_recipe_member(recipe_original) == recipe:
+                return "patched", originals
+            if (catalog_hash, recipe_hash) == PREVIOUS_PATCHED_PAIR:
+                return "outdated", originals
     raise ValueError("Digital Chemistry catalog differs from the exact 3712181 source and patch")
 
 
@@ -146,13 +242,17 @@ def expected_member_hashes(source_archive):
     state, source = _inspect_archive(source_archive, BUILD)
     if state != "source":
         raise ValueError("Expected the retail Digital Chemistry catalog")
-    return {MEMBER: hashlib.sha256(patched_member(source)).hexdigest()}
+    return {name: hashlib.sha256(payload).hexdigest() for name, payload in _replacements(source).items()}
+
+
+def _replacements(source):
+    return {MEMBER: patched_member(source[MEMBER]), RECIPE_MEMBER: patched_recipe_member(source[RECIPE_MEMBER])}
 
 
 def patch_archive(archive, build=BUILD):
     state, source = _inspect_archive(archive, build)
     if state in ("source", "outdated"):
-        rewrite_archive(archive, {MEMBER: patched_member(source)})
+        rewrite_archive(archive, _replacements(source))
     if inspect_archive(archive, build) != "patched":
         raise ValueError("Local Digital Chemistry catalog patch verification failed")
 

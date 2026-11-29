@@ -52,9 +52,10 @@ function collectScanCandidates(spaceRuntime, session, shipID) {
     if (!scene || typeof scene.getDynamicEntities !== "function") {
         return [];
     }
+    const wallNowMs = Date.now();
     const nowMs = typeof scene.getCurrentSimTimeMs === "function"
         ? scene.getCurrentSimTimeMs()
-        : Date.now();
+        : wallNowMs;
     const candidates = [];
     for (const entity of scene.getDynamicEntities()) {
         const itemID = toInt(entity && entity.itemID, 0);
@@ -69,12 +70,10 @@ function collectScanCandidates(spaceRuntime, session, shipID) {
             itemID,
             typeID: toInt(entity.typeID, 0),
             position: entity.position,
-            mass: Number(entity.mass),
+            ...scanningRuntime.resolveTargetSignatureInputs(entity, nowMs, wallNowMs),
             hasLineOfSight: typeof scene.hasLineOfSightForSession === "function"
                 ? scene.hasLineOfSightForSession(session, entity)
                 : true,
-            emSignatureMultiplier: scanningRuntime.resolveEntityEmSignatureMultiplier(entity, nowMs),
-            thermalSignatureMultiplier: temperatureRuntime.resolveEntityThermalSignatureMultiplier(entity, nowMs),
             ...(scanningRuntime.isCombatResolvedScanningContact(session, itemID, nowMs)
                 ? { forceCombatResolved: true }
                 : {}),

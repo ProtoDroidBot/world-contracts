@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { createHash } from "node:crypto";
 import { readAssemblyMoveObject } from "./suiAssemblyGrpc";
+import { SUI_GRPC_BASE_URL } from "./suiGrpcClient";
 import { Ed25519Keypair } from "@mysten/sui/keypairs/ed25519";
 import { normalizeStructTag, normalizeSuiAddress } from "@mysten/sui/utils";
 import { buildSuiAssemblySnapshot, type AssemblySnapshot, type SuiAssemblySnapshotInput } from "./suiAssemblySnapshot";
@@ -801,7 +802,7 @@ export function startSuiAssemblySync() {
         gateRouteTypeOrigin: relocationDeployment.gateRouteTypeOrigin,
         catapultTravelTypeOrigin: relocationDeployment.catapultTravelTypeOrigin } : undefined,
     };
-    const rpcUrl = "http://127.0.0.1:9000";
+    const rpcUrl = SUI_GRPC_BASE_URL;
     const rpcDeadlineMs = Math.max(1_000, Number(process.env.EVEJS_SUI_ASSEMBLY_RPC_TIMEOUT_MS) || 10_000);
     const client = supervisor.createSuiGrpcClient(rpcUrl, rpcDeadlineMs);
     const locationRegistry = await client.getObject({ objectId: locationRegistryId });

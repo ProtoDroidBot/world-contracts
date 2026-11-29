@@ -245,26 +245,105 @@ def _chemistry_list(controller):
     return facility._remote_service.list_optional_inputs(facility.facility_id, controller.recipe_id, _lane(facility))
 
 
+def _fitted_chemistry_preview(controller, item_id):
+    return _fitted_call(controller._facility, "digital_chemistry_preview", recipe_id=controller.recipe_id,
+                        input_item_ids=_chemistry_items(controller), requested_multiplier=controller.multiplier,
+                        optional_input_item_id=item_id or None)
+
+
+class _ChemistryHardpointPreview:
+    def __init__(self, namespace, parent, controller):
+        self.controller = controller
+        self.status = namespace["eveui"].EveLabelSmall(parent=parent, align=namespace["Align"].TOTOP,
+                                                       padTop=4, text="")
+        self.status.Hide()
+        self.key = None
+        self.quote = None
+
+    def selection(self):
+        section = getattr(self.controller, "_evejs_optional_materials", None)
+        return section.selection() if section is not None else 0
+
+    def signature(self, item_id):
+        controller, facility = self.controller, self.controller._facility
+        if (getattr(controller, "_facility_type_id", None) != 95302 or
+                controller.recipe_id not in (80, 82) or not hasattr(facility, "_creation_service")):
+            return None
+        plan = _chemistry_plan_key(controller)
+        if plan is None:
+            return None
+        return (getattr(facility, "_creation_id", None), facility.facility_id, controller.recipe_id, item_id, plan)
+
+    def record(self, key, result):
+        if not key or self.status.destroyed or self.signature(self.selection()) != key:
+            return
+        hardpoint = result.get("hardpoint")
+        if hardpoint is None:
+            self.quote = None
+            self.status.Hide()
+        else:
+            quote = hardpoint["quote"]
+            if not isinstance(quote, str) or not quote:
+                raise ValueError("Cycle Controller preview requires a quote")
+            self.status.text = "Cycle Controller  ·  {:g} s → {:g} s per run  ·  {:g} s for this batch".format(
+                hardpoint["base_run_seconds"], hardpoint["run_seconds"], result["plan"]["duration"],
+            )
+            self.status.Show()
+            self.quote = quote
+        self.key = key
+
+    def update(self, force=False):
+        if self.status.destroyed:
+            return
+        item_id = self.selection()
+        key = self.signature(item_id)
+        if key == self.key and (not force or key is None):
+            return
+        previous_quote = self.quote
+        self.key = None
+        self.quote = None
+        self.status.Hide()
+        if key is None:
+            return
+        try:
+            self.record(key, _fitted_chemistry_preview(self.controller, item_id))
+        except Exception:
+            _optional_logger.debug("Unable to load the Cycle Controller preview", exc_info=True)
+            if previous_quote and not self.status.destroyed and self.signature(self.selection()) == key:
+                self.start_failed()
+
+    def start_failed(self):
+        self.key = None
+        self.quote = None
+        if not self.status.destroyed:
+            self.status.text = "Job did not start. Preview the current Cycle Controller duration and try again."
+            self.status.Show()
+
+
 def _chemistry_preview(controller, item_id):
     facility = controller._facility
-    inputs = _chemistry_items(controller)
     if hasattr(facility, "_creation_service"):
-        return _fitted_call(facility, "digital_chemistry_preview", recipe_id=controller.recipe_id,
-                            input_item_ids=inputs, requested_multiplier=controller.multiplier,
-                            optional_input_item_id=item_id).get("plan")
+        preview = getattr(controller, "_evejs_chemistry_hardpoint_preview", None)
+        key = preview.signature(item_id) if preview is not None else None
+        result = _fitted_chemistry_preview(controller, item_id)
+        if preview is not None:
+            _ignore_optional_error("Unable to display the Cycle Controller preview", preview.record, key, result)
+        return result.get("plan")
     return facility._remote_service.preview_with_optional_inputs(
-        facility.facility_id, controller.recipe_id, inputs, controller.multiplier, item_id, _lane(facility),
+        facility.facility_id, controller.recipe_id, _chemistry_items(controller),
+        controller.multiplier, item_id, _lane(facility),
     )
 
 
-def _chemistry_start(controller, inventory, item_id):
+def _chemistry_start(controller, inventory, item_id, quote=None):
     facility = controller._facility
     inputs = _chemistry_items(controller)
     if hasattr(facility, "_creation_service"):
+        extra = {"hardpoint_quote": quote} if quote is not None else {}
         return _fitted_call(facility, "digital_chemistry_start", recipe_id=controller.recipe_id,
                             input_item_ids=inputs, requested_multiplier=controller.multiplier,
                             destination_id=inventory.itemID, destination_flag_id=inventory.locationFlag,
-                            optional_input_item_id=item_id)
+                            optional_input_item_id=item_id or None, **extra)
     return facility._remote_service.start_with_optional_inputs(
         facility.facility_id, controller.recipe_id, inputs, controller.multiplier, item_id, _lane(facility),
     )
@@ -281,6 +360,14 @@ def _patch_optional_chemistry(controller_type, namespace):
         original_build(self)
         controller = self._controller
         try:
+            if getattr(controller, "_facility_type_id", None) == 95302 and hasattr(controller._facility, "_creation_service"):
+                hardpoint = _ChemistryHardpointPreview(namespace, self._action_box, controller)
+                self._evejs_chemistry_hardpoint_preview = hardpoint
+                controller._evejs_chemistry_hardpoint_preview = hardpoint
+                hardpoint.update()
+        except Exception:
+            _optional_logger.debug("Unable to build the Cycle Controller preview", exc_info=True)
+        try:
             section = _OptionalMaterials(
                 namespace, self._action_box,
                 lambda: (controller.recipe_id, _lane(controller._facility)) if controller.recipe_id is not None else None,
@@ -295,6 +382,9 @@ def _patch_optional_chemistry(controller_type, namespace):
             _optional_logger.debug("Unable to build Digital Chemistry optional inputs", exc_info=True)
 
     def close(self):
+        hardpoint = getattr(self, "_evejs_chemistry_hardpoint_preview", None)
+        if hardpoint is not None and getattr(self._controller, "_evejs_chemistry_hardpoint_preview", None) is hardpoint:
+            self._controller._evejs_chemistry_hardpoint_preview = None
         section = getattr(self, "_evejs_optional_materials", None)
         if section is not None:
             if getattr(self._controller, "_evejs_optional_materials", None) is section:
@@ -305,20 +395,34 @@ def _patch_optional_chemistry(controller_type, namespace):
     def start(self, inventory):
         section = getattr(self, "_evejs_optional_materials", None)
         item_id = section.selection() if section is not None else 0
-        if not item_id:
+        if item_id and (self.block_reason is not None or not section.ready_to_start()):
+            return False
+        hardpoint = getattr(self, "_evejs_chemistry_hardpoint_preview", None)
+        quote = None
+        if hardpoint is not None:
+            key = hardpoint.signature(item_id)
+            if key is not None:
+                if key != hardpoint.key or hardpoint.quote is None:
+                    hardpoint.update(force=True)
+                    if hardpoint.quote is not None:
+                        # Let the player see a newly quoted duration before paying.
+                        return False
+                quote = hardpoint.quote
+        if not item_id and quote is None:
             return original_start(self, inventory)
-        if self.block_reason is not None or not section.ready_to_start():
-            return False
         try:
-            started = _chemistry_start(self, inventory, item_id)
+            started = _chemistry_start(self, inventory, item_id, quote)
         except Exception:
-            _optional_logger.debug("Optional Digital Chemistry start failed", exc_info=True)
-            section.start_failed()
-            return False
+            _optional_logger.debug("Digital Chemistry start with an extension failed", exc_info=True)
+            started = None
         if started is None:
-            section.start_failed()
+            if quote is not None:
+                hardpoint.start_failed()
+            if item_id:
+                section.start_failed()
             return False
-        _ignore_optional_error("Unable to clear paid Digital Chemistry selection", section.clear)
+        if item_id:
+            _ignore_optional_error("Unable to clear paid Digital Chemistry selection", section.clear)
         self._slot_choices = {}
         self._assignments = {}
         _ignore_optional_error("Unable to update paid Digital Chemistry input plan", self._rederive)
@@ -333,6 +437,9 @@ def _patch_optional_chemistry(controller_type, namespace):
             section = getattr(self._controller, "_evejs_optional_materials", None)
             if section is not None:
                 _ignore_optional_error("Unable to refresh Digital Chemistry optional materials", section.update)
+            hardpoint = getattr(self._controller, "_evejs_chemistry_hardpoint_preview", None)
+            if hardpoint is not None:
+                _ignore_optional_error("Unable to refresh the Cycle Controller preview", hardpoint.update)
             return result
         return refresh
 
@@ -396,6 +503,11 @@ def _industry_optional_blueprints(strategy, lane_id):
     return [pilot] if isinstance(pilot, Mapping) else []
 
 
+def _emergency_industry_recovery(controller):
+    return (getattr(controller, "_facility_type_id", None) in (95302, 95486)
+            and hasattr(getattr(controller, "_strategy", None), "_creation_service"))
+
+
 def _patch_optional_industry_blueprints(controller_type):
     from types import SimpleNamespace
     from frontier.industry.client import utility
@@ -406,14 +518,24 @@ def _patch_optional_industry_blueprints(controller_type):
     optional_display_data = {}
 
     def get_display_data(blueprint_id):
-        if blueprint_id in optional_display_data:
-            try:
-                return native_data(blueprint_id)
-            except KeyError:
+        try:
+            return native_data(blueprint_id)
+        except KeyError:
+            if blueprint_id in optional_display_data:
                 return optional_display_data[blueprint_id]
-        return native_data(blueprint_id)
+            try:
+                from neotype import data as chemistry
+
+                recipe = chemistry.get_recipe(blueprint_id)
+                if getattr(recipe, "evejsMigratedIndustry", False):
+                    return SimpleNamespace(primaryTypeID=recipe.primaryTypeID, name=recipe.nameID, icon=None)
+            except Exception:
+                _optional_logger.debug("Unable to read legacy Industry recovery display data", exc_info=True)
+            raise
 
     def available_blueprints(self):
+        if _emergency_industry_recovery(self):
+            return []
         native = native_available.fget(self)
         try:
             strategy = _industry_strategy(self)
@@ -450,6 +572,44 @@ def _patch_optional_industry_blueprints(controller_type):
     controller_type.available_blueprints = native_available.getter(available_blueprints)
 
 
+def _patch_emergency_industry_recovery(namespace):
+    from frontier.industry.common.model import ProductionState
+
+    controller_type = namespace["FacilityPageController"]
+    production_type = namespace["ProductionContainer"]
+    panel_type = namespace["ActiveBlueprintPanel"]
+    coupler_type = namespace["BlueprintCargoCoupler"]
+    stock_slots = controller_type._update_slot_controllers
+    stock_cta = production_type._update_cta_button
+    stock_drop = panel_type._on_drop_input
+    stock_deposit_types = coupler_type._input_type_ids
+
+    def update_slots(self):
+        stock_slots(self)
+        if _emergency_industry_recovery(self):
+            for slot in self.input_slots:
+                slot._deposit = None
+
+    def update_cta(self):
+        stock_cta(self)
+        if _emergency_industry_recovery(self._controller):
+            self._cta_button.display = self._controller.facility_instance.production_state == ProductionState.RUNNING
+
+    def drop_input(self, *args, **kwargs):
+        if not _emergency_industry_recovery(self._controller):
+            return stock_drop(self, *args, **kwargs)
+
+    def deposit_types(self):
+        if _emergency_industry_recovery(self._controller):
+            return ()
+        return stock_deposit_types(self)
+
+    controller_type._update_slot_controllers = update_slots
+    production_type._update_cta_button = update_cta
+    panel_type._on_drop_input = drop_input
+    coupler_type._input_type_ids = deposit_types
+
+
 def _patch_optional_industry(namespace):
     production_type = namespace["ProductionContainer"]
     controller_type = namespace["FacilityPageController"]
@@ -457,23 +617,25 @@ def _patch_optional_industry(namespace):
     original_close = production_type.Close
     original_start = controller_type.start_production
     _ignore_optional_error("Unable to extend the Industry blueprint picker", _patch_optional_industry_blueprints, controller_type)
+    _ignore_optional_error("Unable to configure Industry recovery controls", _patch_emergency_industry_recovery, namespace)
 
     def layout(self):
         original_layout(self)
         controller = self._controller
-        try:
-            section = _OptionalMaterials(
-                namespace, self, lambda: _industry_scope(controller), lambda: _industry_list(controller),
-                lambda: None if controller.get_start_errors() else _industry_scope(controller),
-                lambda item_id: _industry_optional_job(controller, item_id, True),
-                "Optional materials use extra lane stock and modify the first run only.",
-            )
-            self._evejs_optional_materials = section
-            controller._evejs_optional_materials = section
-            section.update()
-            self._evejs_extra_materials = _IndustryExtraMaterials(namespace, section, controller)
-        except Exception:
-            _optional_logger.debug("Unable to build Industry optional inputs", exc_info=True)
+        if not _emergency_industry_recovery(controller):
+            try:
+                section = _OptionalMaterials(
+                    namespace, self, lambda: _industry_scope(controller), lambda: _industry_list(controller),
+                    lambda: None if controller.get_start_errors() else _industry_scope(controller),
+                    lambda item_id: _industry_optional_job(controller, item_id, True),
+                    "Optional materials use extra lane stock and modify the first run only.",
+                )
+                self._evejs_optional_materials = section
+                controller._evejs_optional_materials = section
+                section.update()
+                self._evejs_extra_materials = _IndustryExtraMaterials(namespace, section, controller)
+            except Exception:
+                _optional_logger.debug("Unable to build Industry optional inputs", exc_info=True)
         try:
             self._evejs_optional_outputs = _IndustryOptionalOutputs(namespace, self, controller)
         except Exception:
@@ -488,6 +650,8 @@ def _patch_optional_industry(namespace):
         return original_close(self)
 
     def start(self):
+        if _emergency_industry_recovery(self):
+            return
         section = getattr(self, "_evejs_optional_materials", None)
         item_id = section.selection() if section is not None else 0
         if not item_id:

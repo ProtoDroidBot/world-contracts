@@ -59,13 +59,23 @@ export function runWithSmartAssemblyFittingState<T>(assemblyID: number, operatio
   return smartAssemblyFittingUsesSui(assemblyID) ? runWithSuiAssemblyState(assemblyID, operation) : operation();
 }
 
-function persistsAnchoredAssembly(item, construction) {
+function isRealizedSmartAssembly(item, construction) {
   const position = item?.spaceState?.position;
   return construction && [deployment.ASSEMBLY_STATUS_OFFLINE, deployment.ASSEMBLY_STATUS_ONLINE]
     .includes(construction.assemblyStatus) && item.typeID === construction.assemblyTypeID &&
     item.flagID === 0 && item.locationID === construction.solarSystemID && construction.ownerID === item.ownerID &&
     Number.isSafeInteger(construction.solarSystemID) && construction.solarSystemID > 0 &&
-    item.spaceState?.mode === "STOP" && position && [position.x, position.y, position.z].every(Number.isFinite);
+    position && [position.x, position.y, position.z].every(Number.isFinite);
+}
+
+function persistsAnchoredAssembly(item, construction) {
+  return item?.spaceState?.mode === "STOP" && isRealizedSmartAssembly(item, construction);
+}
+
+export function readRealizedSmartAssembly(item) {
+  if (item?.categoryID !== 22) return null;
+  const construction = deployment.readConstructionState(item);
+  return isRealizedSmartAssembly(item, construction) ? construction : null;
 }
 
 function moduleAbilities(layout, typeID: number) {
@@ -75,9 +85,7 @@ function moduleAbilities(layout, typeID: number) {
   return [...power, ...getRegisteredTypeAbilities(typeID).filter(ability => ability.startsWith("digital_chemistry_"))];
 }
 
-export function readSmartAssemblyFittingState(item, layout = assemblyLayout(item)) {
-  const construction = deployment.readConstructionState(item);
-  if (!layout || !persistsAnchoredAssembly(item, construction)) return null;
+function readStoredSmartAssemblyFitting(item, layout) {
   const stored = customInfo(item)[FITTING_KEY];
   if (stored === undefined) {
     return { version: FITTING_VERSION, templateTypeID: item.typeID, revision: 0, modules: [],
@@ -88,7 +96,14 @@ export function readSmartAssemblyFittingState(item, layout = assemblyLayout(item
       ![stored.modules, stored.interiorPlacements, stored.hardpoints].every(Array.isArray) ||
       stored.modules.some(module => !Number.isSafeInteger(module?.itemID) || module.itemID <= 0 ||
         !Object.hasOwn(layout.modules, module?.typeID))) return null;
-  return { ...stored, modules: stored.modules.map(module => ({
+  return stored;
+}
+
+export function readSmartAssemblyFittingState(item, layout = assemblyLayout(item)) {
+  const construction = deployment.readConstructionState(item);
+  if (!layout || !persistsAnchoredAssembly(item, construction)) return null;
+  const stored = readStoredSmartAssemblyFitting(item, layout);
+  return stored && { ...stored, modules: stored.modules.map(module => ({
     itemID: module.itemID, typeID: module.typeID, abilities: moduleAbilities(layout, module.typeID),
   })) };
 }
@@ -97,6 +112,20 @@ function fittedChildMatches(child, assembly, typeID) {
   return child?.typeID === typeID && child.ownerID === assembly.ownerID && child.locationID === assembly.itemID &&
     child.flagID === CREATION_FITTING_FLAG_ID && child.categoryID === 7 && child.singleton === 1 && child.stacksize === 1 &&
     (child.chemistryVariant == null || child.chemistryVariant.quantity === 1);
+}
+
+export function readRealizedSmartAssemblyFittedItems(assembly) {
+  const layout = getAuthoredSmartAssemblyLayout(assembly.typeID);
+  const stored = layout && readStoredSmartAssemblyFitting(assembly, layout);
+  if (!stored || stored.modules.length === 0 || validateAuthoredSmartAssemblyLayout(stored).length > 0) {
+    return [];
+  }
+  const children = new Map();
+  for (const { itemID, typeID } of stored.modules) {
+    const child = inventory.findItemById(itemID);
+    if (fittedChildMatches(child, assembly, typeID)) children.set(itemID, child);
+  }
+  return [...children.values()];
 }
 
 export function findSmartAssemblyFittedModule(assembly, itemID: number) {
@@ -223,8 +252,12 @@ export function planSmartAssemblyFittingDraft(host: FittingHost, changes, expect
       }
       draft.push({ ...change, sourceLocationID: ship.itemID, sourceFlagID: CARGO_HOLD });
     } else {
-      if (!findSmartAssemblyFittedModule(item, change.itemID)) {
+      const fitted = findSmartAssemblyFittedModule(item, change.itemID);
+      if (!fitted) {
         return rejected("ASSEMBLY_MODULE_NOT_FITTED", change, "item_unavailable");
+      }
+      if (require("./digitalChemistry3712181Hardpoints").hasChemistryHardpointAttachment(fitted)) {
+        return rejected("CHEMISTRY_HARDPOINT_ATTACHED", change);
       }
       if (require("./digitalChemistry3712181Runtime").getActiveDigitalChemistryJobForFacility(item, change.itemID)) {
         return rejected("ASSEMBLY_CHEMISTRY_LANE_JOB_ACTIVE", change);
@@ -307,8 +340,13 @@ export function setSmartAssemblyModuleOnlineState(session, assemblyID: number, m
     }
     const serverTime = typeof session?._space?.simFileTime === "bigint" ? session._space.simFileTime : currentFileTime();
     if (module.moduleState?.online === online) return { success: true as const, data: { serverTime } };
+    if (!online && require("./digitalChemistry3712181Hardpoints").cycleControllerHasExecutingJob(module)) {
+      return failure("CHEMISTRY_HARDPOINT_JOB_ACTIVE");
+    }
+    const powerOnPatch = online
+      ? require("./digitalChemistry3712181EmSignature").cycleControllerModulePowerOnPatch(module) : {};
     const saved = inventory.moveItemsToLocationsAndUpdateItem([], moduleItemID, current => ({
-      ...current, moduleState: { ...current.moduleState, online },
+      ...current, moduleState: { ...current.moduleState, ...powerOnPatch, online },
     }), { expectedCategoryID: 7, flush: true });
     if (!saved.success) return failure(saved.errorMsg || "ONLINE_STATE_FAILED");
     if (target.data.construction.assemblyStatus === deployment.ASSEMBLY_STATUS_ONLINE) {

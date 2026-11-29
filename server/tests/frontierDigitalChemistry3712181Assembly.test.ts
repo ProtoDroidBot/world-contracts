@@ -64,7 +64,7 @@ test("deployed Mini Printer enforces owner, online and range checks and jettison
   const stranger = { ...session, characterID: actor + 1 };
   const cans = () => inventory.listContainerItems(actor, system, 0).filter(i => i.typeID === 23).map(i => i.itemID).sort();
 
-  assert.equal(service.Handle_list_recipes([printer], session).items.length, 81);
+  assert.equal(service.Handle_list_recipes([printer], session).items.length, 147);
   assert.throws(() => service.Handle_list_recipes([printer], stranger), /FacilityError_AccessDenied/);
   assert.throws(() => service.Handle_list_recipes([offlinePrinter], session), /FacilityError_FacilityOffline/);
   entities.get(printer).position.x = 5001;

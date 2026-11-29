@@ -163,7 +163,7 @@ test("3712181 Berths produce approved Chemistry hulls and deliver packaged ships
   const ownItems = () => inventory.listOwnedItems(OWNER);
   const find = (id: number) => inventory.findItemById(id);
 
-  assert.equal(inventory.getItemMetadata(RUNNER).published, false);
+  assert.equal(inventory.getItemMetadata(RUNNER).published, true);
   config.clientBuild = 3693609;
   config.frontierLocalShipyardEnabled = true;
   assert.equal(profile(), null);
@@ -173,11 +173,15 @@ test("3712181 Berths produce approved Chemistry hulls and deliver packaged ships
   assert.equal(blueprints.getBlueprintForFacility(BERTH, MAUL_BLUEPRINT), null);
   config.clientBuild = 3712181;
   config.frontierLocalShipyardEnabled = false;
-  assert.equal(profile().build_enabled, false);
-  assert.equal(profile().production_enabled, false);
-  assert.deepEqual(profile().shelters, [SHELTER, HEAVY_SHELTER].map(facility_type_id =>
-    ({ facility_type_id, build_enabled: false })));
-  for (const typeID of [MINI_BERTH, BERTH, HEAVY_BERTH]) assert.throws(() => place(typeID));
+  const profileWithoutProduction = profile();
+  assert.equal(profileWithoutProduction.build_enabled, true);
+  assert.equal(profileWithoutProduction.production_enabled, false);
+  assert.deepEqual(profileWithoutProduction.shelters, [SHELTER, HEAVY_SHELTER].map(facility_type_id =>
+    ({ facility_type_id, build_enabled: true })));
+  for (const facility of profileWithoutProduction.facilities) {
+    assert.equal(facility.build_enabled, true);
+    assert.equal(facility.production_enabled, false);
+  }
   assert.equal(blueprints.getBlueprintForFacility(MINI_BERTH, RUNNER_BLUEPRINT), null);
   assert.equal(ownItems().some(row => row.typeID === MINI_BERTH_SITE), false);
   config.frontierLocalShipyardEnabled = true;

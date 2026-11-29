@@ -12,8 +12,12 @@ const itemTypeRegistry = require(path.join(
   "../inventory/itemTypeRegistry",
 ));
 const {
-  getUnpublishedShipTypes,
+  getAllShipTypes,
 } = require(path.join(__dirname, "../chat/shipTypeRegistry"));
+const {
+  isLegacyShipCreationPublicationType,
+  supportsLegacyShipCreationFitting,
+} = require("../frontier/reflexCreationCandidate");
 const {
   FILETIME_TICKS_PER_MS,
   SEED_DURATION_MS,
@@ -161,11 +165,14 @@ function getAvailableSeedItems(runtimeState, locationId, ownerId = getSeedOwnerI
 }
 
 function buildFallbackShipPool() {
-  const unpublishedShips = getUnpublishedShipTypes();
+  const usesCreationPublication = supportsLegacyShipCreationFitting();
+  // Keep restock on its retail-source cohort when the runtime publishes these ships.
+  const sourceShips = getAllShipTypes().filter(shipType => shipType.published === false ||
+    (usesCreationPublication && isLegacyShipCreationPublicationType(shipType.typeID)));
   const preferredShips = SEED_PREFERRED_TYPE_IDS
-    .map((typeId) => unpublishedShips.find((shipType) => shipType.typeID === typeId))
+    .map((typeId) => sourceShips.find((shipType) => shipType.typeID === typeId))
     .filter(Boolean);
-  const otherShips = unpublishedShips.filter((shipType) => (
+  const otherShips = sourceShips.filter((shipType) => (
     !preferredShips.some((preferredShip) => preferredShip.typeID === shipType.typeID)
   ));
   return [...preferredShips, ...otherShips];

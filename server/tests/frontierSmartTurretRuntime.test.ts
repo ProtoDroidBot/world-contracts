@@ -283,18 +283,28 @@ test("Smart Turret waits for Sui priority and target lock before firing", async 
     broadcastSpecialFx() {},
   };
   let shots = 0;
+  let fired = 0;
+  let shotHits = true;
+  let hitDestroysTarget = false;
   const interop = {
     hasDamageableHealth: () => true,
     getEntityMaxHealthLayers: () => ({ shield: 100, armor: 100, structure: 100 }),
     getEntityCurrentHealthLayers: () => ({ shield: 100, armor: 100, structure: 100 }),
-    resolveTurretShot: () => ({
-      hit: true,
-      quality: 1,
-      shotDamage: { em: 0, thermal: 10, kinetic: 0, explosive: 0 },
-    }),
+    resolveTurretShot: () => {
+      fired += 1;
+      return {
+        hit: shotHits,
+        quality: shotHits ? 1 : 0,
+        shotDamage: { em: 0, thermal: 10, kinetic: 0, explosive: 0 },
+      };
+    },
     applyWeaponDamageToTarget: () => {
       shots += 1;
-      return { damageResult: { success: true, data: {} }, destroyResult: null };
+      if (hitDestroysTarget) entities.delete(target.itemID);
+      return {
+        damageResult: { success: true, data: {} },
+        destroyResult: hitDestroysTarget ? { success: true } : null,
+      };
     },
     getAppliedDamageAmount: () => 10,
     noteKillmailDamage() {},
@@ -331,9 +341,12 @@ test("Smart Turret waits for Sui priority and target lock before firing", async 
     priorityResolver,
     profile,
   };
+  const activity = (nowMs: number) => smartTurretRuntime.readSmartTurretSignatureActivity(turret, nowMs);
+  const idle = { tracking: false, firing: false };
 
   smartTurretRuntime._testing.tickTurret(scene, turret, 10_000, options);
   assert.equal(shots, 0, "contract result is asynchronous");
+  assert.deepEqual(activity(10_000) ?? idle, idle, "a powered turret waiting for priority is idle");
   assert.equal(turret.maxTargetRange, 160_000);
   assert.equal(turret.smartTurretOptimalRange, 120_000);
   assert.equal(turret.smartTurretFalloffRange, 20_000);
@@ -341,9 +354,11 @@ test("Smart Turret waits for Sui priority and target lock before firing", async 
   await new Promise((resolve) => setImmediate(resolve));
   smartTurretRuntime._testing.tickTurret(scene, turret, 10_100, options);
   assert.equal(shots, 0, "target lock has not completed");
+  assert.deepEqual(activity(10_100), { tracking: true, firing: false });
   smartTurretRuntime._testing.tickTurret(scene, turret, 11_601, options);
   assert.equal(shots, 1);
   assert.equal(turret.lockedTargets.has(target.itemID), true);
+  assert.deepEqual(activity(11_601), { tracking: true, firing: true });
 
   const heavyProfile = {
     ...profile,
@@ -353,14 +368,61 @@ test("Smart Turret waits for Sui priority and target lock before firing", async 
     falloffRange: 20_000,
     engagementRange: 180_000,
   };
-  smartTurretRuntime._testing.tickTurret(scene, turret, 11_602, {
-    ...options,
-    profile: heavyProfile,
-  });
+  const heavyOptions = { ...options, profile: heavyProfile };
+  smartTurretRuntime._testing.tickTurret(scene, turret, 11_602, heavyOptions);
   assert.equal(turret.maxTargetRange, 180_000, "range follows the newly fitted weapon");
   assert.equal(turret.activeSmartTurretWeaponTypeID, 92_511);
   assert.equal(turret.lockedTargets.has(target.itemID), false, "weapon changes reacquire priority");
+  assert.deepEqual(activity(11_602) ?? idle, idle, "a refit ends the old tracking and firing cycle");
   await new Promise((resolve) => setImmediate(resolve));
+
+  smartTurretRuntime._testing.tickTurret(scene, turret, 12_000, heavyOptions);
+  assert.deepEqual(activity(12_000), { tracking: true, firing: false });
+  shotHits = false;
+  smartTurretRuntime._testing.tickTurret(scene, turret, 13_501, heavyOptions);
+  assert.equal(fired, 2);
+  assert.equal(shots, 1, "the missed shot deals no damage");
+  assert.deepEqual(activity(13_501), { tracking: true, firing: true }, "a miss still starts a firing cycle");
+
+  entities.delete(target.itemID);
+  smartTurretRuntime._testing.tickTurret(scene, turret, 13_502, heavyOptions);
+  assert.deepEqual(activity(13_502), { tracking: false, firing: true });
+  assert.deepEqual(activity(16_900), { tracking: false, firing: true });
+  assert.deepEqual(activity(16_901) ?? idle, idle, "the remaining heat ends at the authored cycle deadline");
+
+  entities.set(target.itemID, target);
+  smartTurretRuntime._testing.tickTurret(scene, turret, 17_000, heavyOptions);
+  smartTurretRuntime._testing.tickTurret(scene, turret, 18_501, heavyOptions);
+  assert.deepEqual(activity(18_501), { tracking: true, firing: true });
+  turret.assembly_status = 1;
+  assert.deepEqual(activity(18_502) ?? idle, idle, "committed power loss suppresses both sources");
+  smartTurretRuntime._testing.tickTurret(scene, turret, 18_502, heavyOptions);
+  turret.assembly_status = 2;
+  assert.deepEqual(activity(18_503) ?? idle, idle, "power restoration starts without stale activity");
+
+  smartTurretRuntime._testing.tickTurret(scene, turret, 22_000, heavyOptions);
+  smartTurretRuntime._testing.tickTurret(scene, turret, 23_501, heavyOptions);
+  assert.deepEqual(activity(23_501), { tracking: true, firing: true });
+  turret.assemblyRelocationSuspended = true;
+  assert.deepEqual(activity(23_502) ?? idle, idle, "relocation suppresses both sources");
+  smartTurretRuntime._testing.tickTurret(scene, turret, 23_502, heavyOptions);
+  turret.assemblyRelocationSuspended = false;
+  assert.deepEqual(activity(23_503) ?? idle, idle, "a relocated turret starts without stale activity");
+
+  shotHits = true;
+  hitDestroysTarget = true;
+  smartTurretRuntime._testing.tickTurret(scene, turret, 24_000, heavyOptions);
+  await new Promise((resolve) => setImmediate(resolve));
+  smartTurretRuntime._testing.tickTurret(scene, turret, 24_001, heavyOptions);
+  const lethalShotAtMs = 23_501 + heavyProfile.snapshot.durationMs;
+  smartTurretRuntime._testing.tickTurret(scene, turret, lethalShotAtMs, heavyOptions);
+  assert.equal(entities.has(target.itemID), false);
+  assert.equal(turret.lockedTargets.has(target.itemID), false);
+  assert.deepEqual(activity(lethalShotAtMs), { tracking: false, firing: true },
+    "the lethal shot immediately ends tracking and starts its firing cycle");
+  const lethalCycleEndsAtMs = lethalShotAtMs + heavyProfile.snapshot.durationMs;
+  assert.deepEqual(activity(lethalCycleEndsAtMs - 1), { tracking: false, firing: true });
+  assert.deepEqual(activity(lethalCycleEndsAtMs) ?? idle, idle);
 });
 
 test("Field Sentry uses its authored direct-fire weapon profile", () => {
@@ -592,5 +654,6 @@ test("Field Sentry fires through the shared weapon damage and FX path", () => {
   assert.equal(damageCalls, 1, "shared obstruction/damage authority applies the hit");
   assert.equal(fxCalls, 1, "shared weapon presentation broadcasts the authored projectile effect");
   assert.equal(sentry.lockedTargets.has(attacker.itemID), true);
+  assert.equal(smartTurretRuntime.readSmartTurretSignatureActivity(sentry, nowMs + 3_000), null);
   smartTurretRuntime._testing.clearCaches();
 });

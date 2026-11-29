@@ -19,7 +19,7 @@ function buildInitialBootstrapAddBallsPresentationUpdate(options = {}) {
     }
     return {
         stamp,
-        payload: options.buildAddBalls2Payload(stamp, entities, options.simFileTime ?? 0),
+        payload: options.buildAddBalls2Payload(stamp, entities, options.simFileTime ?? 0, options.session),
     };
 }
 function buildInitialBootstrapSetStatePresentationUpdate(options = {}) {
@@ -34,7 +34,7 @@ function buildInitialBootstrapSetStatePresentationUpdate(options = {}) {
             ? options.dbuffStateEntries
             : [], Array.isArray(options.effectStateEntries)
             ? options.effectStateEntries
-            : []),
+            : [], options.session),
     };
 }
 function buildMissileLaunchActionUpdates(options = {}) {
@@ -88,7 +88,7 @@ function buildAddBallsPresentationUpdates(options = {}) {
     const buildActiveSpecialFxReplayUpdates = options.buildActiveSpecialFxReplayUpdates;
     const addBallsUpdate = {
         stamp,
-        payload: options.buildAddBalls2Payload(stamp, entities, options.simFileTime || 0),
+        payload: options.buildAddBalls2Payload(stamp, entities, options.simFileTime || 0, options.session),
     };
     if (options.tagFreshAcquireLifecycle === true) {
         // This metadata is dependency-only. Dispatch strips it and serializes the

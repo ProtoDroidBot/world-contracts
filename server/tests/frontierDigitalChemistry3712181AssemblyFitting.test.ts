@@ -15,6 +15,7 @@ const { unwrapMarshalValue } = require("../src/services/_shared/serviceHelpers")
 const { registerSuiAssemblyStateRunner, registerSuiAssemblyStatesRunner } = require("../src/services/frontier/suiAssemblyState");
 const space = require("../src/space/runtime");
 const catalog = require("../src/services/frontier/data/chemistry3712181.json");
+const historical = require("../src/services/frontier/industryStaticData.json");
 
 test("an assembly-fitted Emergency Printer runs its native recipes through Creation abilities", async t => {
   const ownerID = 140971401, systemID = 30000001, shipID = 299971401;
@@ -94,7 +95,7 @@ test("an assembly-fitted Emergency Printer runs its native recipes through Creat
     [assemblyID, fitted.itemID, "digital_chemistry_" + name], session, { type: "dict", entries: Object.entries(kwargs) }));
   const order = { recipe_id: 32, input_item_ids: { 0: [magnetID], 1: [windingID] }, requested_multiplier: 1 };
   const destination = { destination_id: shipID, destination_flag_id: cargoFlag };
-  assert.equal((await invoke("list_recipes")).recipes.length, Object.keys(catalog.facilities[printerTypeID]).length);
+  assert.equal((await invoke("list_recipes")).recipes.length, 89);
   assert.equal((await invoke("list_jobs")).job, null);
   await assert.rejects(invoke("preview", order), /DigitalChemistryInputError_OutOfRange/);
   const canOrder = { ...order, input_item_ids: { 0: [canMagnetID], 1: [canWindingID] } };
@@ -144,6 +145,117 @@ test("an assembly-fitted Emergency Printer runs its native recipes through Creat
   assert.equal((await invoke("list_jobs")).job, null);
   assert.equal(getActiveDigitalChemistryJobForFacility(fitted), null);
   await assert.rejects(invoke("complete", destination), /DigitalChemistryJobError_NothingToComplete/);
+
+  const convertedID = 1502;
+  const convertedSource = historical.blueprints[convertedID];
+  const convertedInputs = Object.fromEntries(convertedSource.inputs.map(({ typeID, quantity }, slot) => {
+    const itemID = shipID + 50 + slot;
+    seed(itemID, typeID, shipID, cargoFlag, { singleton: 0, quantity: quantity * 6 });
+    return [slot, [itemID]];
+  }));
+  inventory.resetInventoryStoreForTests();
+  const convertedOrder = { recipe_id: convertedID, input_item_ids: convertedInputs, requested_multiplier: 1 };
+  const convertedPlan = (await invoke("preview", convertedOrder)).plan;
+  assert.equal(convertedPlan.max_multiplier, 5);
+  assert.equal(convertedPlan.duration, convertedSource.runTime);
+  const convertedJob = await invoke("start", { ...convertedOrder, ...destination });
+  assert.deepEqual([convertedJob.facility_id, convertedJob.location_id], [fitted.itemID, assemblyID]);
+  now += convertedSource.runTime * 1000;
+  const convertedDelivery = (await invoke("complete", destination)).completed;
+  const printedCircuits = inventory.findItemById(convertedDelivery.minted_item_ids[0]);
+  assert.deepEqual([printedCircuits.typeID, printedCircuits.locationID, printedCircuits.flagID], [84180, shipID, cargoFlag]);
+  assert.deepEqual(printedCircuits.chemistryVariant, { quantity: 1, properties: catalog.defaultProperties[84180] });
+
+  await t.test("a fitted controller raises only the working assembly's EM signature", async subtest => {
+    const flag = "EVEJS_FRONTIER_CHEMISTRY_HARDPOINT_PILOT";
+    const previousFlag = process.env[flag];
+    process.env[flag] = "1";
+    subtest.after(() => {
+      if (previousFlag === undefined) delete process.env[flag];
+      else process.env[flag] = previousFlag;
+    });
+    const { CHEMISTRY_CYCLE_CONTROLLER_TYPE_ID } = require("../src/services/frontier/digitalChemistry3712181Hardpoints");
+    const { resolveEntityEmSignatureMultiplier } = require("../src/services/frontier/scanningRuntime");
+    const { readConstructionState, _testing } = require("../src/services/frontier/deploymentRuntime");
+    const controllerID = shipID + 20;
+    const controllerMagnet = shipID + 21, controllerWinding = shipID + 22;
+    seed(controllerID, CHEMISTRY_CYCLE_CONTROLLER_TYPE_ID, shipID, cargoFlag);
+    seed(controllerMagnet, 98212, shipID, cargoFlag, { singleton: 0, quantity: 600 });
+    seed(controllerWinding, 98211, shipID, cargoFlag, { singleton: 0, quantity: 600 });
+    inventory.resetInventoryStoreForTests();
+    const workOrder = { ...order, input_item_ids: { 0: [controllerMagnet], 1: [controllerWinding] } };
+    const setAssemblyStatus = status => assert.equal(inventory.updateInventoryItem(assemblyID, item => ({
+      ...item,
+      customInfo: _testing.writeConstructionState(item, { ...readConstructionState(item), assemblyStatus: status }, false),
+    })).success, true);
+    const setModulePower = async online => await service.Handle_activate_ability(
+      [assemblyID, fitted.itemID, online ? "online" : "offline"], session, {});
+    const editController = async (operation, revision, source = null) => unwrapMarshalValue(
+      await service.Handle_edit_chemistry_hardpoint([assemblyID, fitted.itemID, "controller", operation, revision, source], session));
+    const target = { ...assembly, categoryID: 22, passiveDerivedState: { attributes: { 6094: 100 } } };
+    const emSignature = () => resolveEntityEmSignatureMultiplier(target, 1_000, now);
+
+    await setModulePower(false);
+    setAssemblyStatus(1);
+    const installed = await editController("install", 0, controllerID);
+    assert.equal(installed.success, true, JSON.stringify(installed));
+    setAssemblyStatus(2);
+    await setModulePower(true);
+    assert.equal(emSignature(), 1);
+
+    const stockFacility = () => getDigitalChemistry3712181Runtime().forFacility(session, assemblyID);
+    const stockJob = await stockFacility().start(workOrder.recipe_id, workOrder.input_item_ids,
+      1, destination.destination_id, destination.destination_flag_id);
+    now += 5_000;
+    assert.equal(emSignature(), 1, "a built-in assembly job does not activate the fitted controller");
+    await setModulePower(false);
+    await setModulePower(true);
+    now += Number(stockJob.end_time - stockJob.start_time) / 10000 - 5_000;
+    await stockFacility().complete(destination.destination_id, destination.destination_flag_id);
+
+    const paid = await invoke("start", { ...workOrder, ...destination });
+    assert.equal(paid.run_seconds, preview.duration, "the ship-only duration pilot does not change assembly job timing");
+    const startedAt = now;
+    now += 5_000;
+    assert.equal(emSignature(), 1.025);
+
+    await assert.rejects(setModulePower(false),
+      (error: any) => error.machoErrorResponse?.payload.header[1][0] === "CreationError_ModuleBusy");
+    assert.equal(inventory.findItemById(fitted.itemID).moduleState.online, true);
+    now += 4_000;
+    assert.equal(emSignature(), 1.045, "a rejected module power toggle leaves the running ramp intact");
+
+    setAssemblyStatus(1);
+    now += 20_000;
+    setAssemblyStatus(2);
+    now += 2_000;
+    assert.equal(emSignature(), 1.01, "assembly power cycling skips the offline interval without a scan during it");
+
+    const { ASSEMBLY_RELOCATION_KEY } = require("../src/services/frontier/smartAssemblyRelocationState");
+    assert.equal(inventory.updateInventoryItem(assemblyID, item => ({
+      ...item,
+      customInfo: JSON.stringify({ ...JSON.parse(item.customInfo),
+        [ASSEMBLY_RELOCATION_KEY]: { phase: "anchored", revision: 1, workPausedAtMs: now } }),
+    })).success, true);
+    const pauseMs = 7_000;
+    now += pauseMs;
+    assert.equal(emSignature(), 1, "a paused work clock clears the ramp even with both power flags online");
+    setAssemblyStatus(2);
+    now += 2_000;
+    assert.equal(emSignature(), 1.01, "the resumed work clock begins a new ramp");
+
+    now = startedAt + preview.duration * 1000 + pauseMs;
+    assert.equal(emSignature(), 1, "an expired fitted job has no active signature bonus");
+    await setModulePower(false);
+    assert.equal(inventory.findItemById(fitted.itemID).moduleState.online, false);
+    await setModulePower(true);
+    assert.equal((await invoke("complete", destination)).completed.state, 4);
+    await setModulePower(false);
+    setAssemblyStatus(1);
+    assert.equal((await editController("remove", 1)).success, true);
+    setAssemblyStatus(2);
+    await setModulePower(true);
+  });
 
   const storage = require("../src/services/frontier/smartStorageUnitRuntime");
   await t.test("fallback SSU reads, input debits and output deposits share the host refresh", {

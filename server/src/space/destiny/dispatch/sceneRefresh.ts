@@ -244,6 +244,8 @@ function createMovementSceneRefresh(deps: Record<string, any> = {}) {
             typeof buildDbuffStateEntriesForSession === "function"
               ? buildDbuffStateEntriesForSession(session, egoEntity, rawSimTimeMs)
               : [],
+            [],
+            session,
           ),
         },
       ], false, {
@@ -267,6 +269,7 @@ function createMovementSceneRefresh(deps: Record<string, any> = {}) {
               addStamp,
               deferredStaticEntities,
               simFileTime,
+              session,
             ),
           },
         ], false, {

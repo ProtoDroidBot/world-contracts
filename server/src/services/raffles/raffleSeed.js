@@ -5,7 +5,8 @@ const config = require(path.join(__dirname, "../../config"));
 const { currentFileTime, } = require(path.join(__dirname, "../_shared/serviceHelpers"));
 const { listCharacterItems, } = require(path.join(__dirname, "../inventory/itemStore"));
 const itemTypeRegistry = require(path.join(__dirname, "../inventory/itemTypeRegistry"));
-const { getUnpublishedShipTypes, } = require(path.join(__dirname, "../chat/shipTypeRegistry"));
+const { getAllShipTypes, } = require(path.join(__dirname, "../chat/shipTypeRegistry"));
+const { isLegacyShipCreationPublicationType, supportsLegacyShipCreationFitting, } = require("../frontier/reflexCreationCandidate");
 const { FILETIME_TICKS_PER_MS, SEED_DURATION_MS, SEED_OWNER_ID, SEED_FALLBACK_STATION_ID, SEED_FALLBACK_SYSTEM_ID, SEED_PREFERRED_TYPE_IDS, SEED_FALLBACK_ITEM_TYPE_IDS, TICKET_COUNT_POOL, TOKEN_TYPE_ID, RAFFLE_STATUS, } = require(path.join(__dirname, "./raffleConstants"));
 const { normalizeInteger, pickRandomEntries, shuffleArray, isValidTotalPrice, } = require(path.join(__dirname, "./raffleHelpers"));
 const { resolveCharacterStationId, resolveStationSolarSystemId, ITEM_FLAGS, seedShipsForCharacter, seedItemsForCharacter, } = require(path.join(__dirname, "./raffleInventory"));
@@ -105,11 +106,14 @@ function getAvailableSeedItems(runtimeState, locationId, ownerId = getSeedOwnerI
         !isSeedReserved(runtimeState, item)));
 }
 function buildFallbackShipPool() {
-    const unpublishedShips = getUnpublishedShipTypes();
+    const usesCreationPublication = supportsLegacyShipCreationFitting();
+    // Keep restock on its retail-source cohort when the runtime publishes these ships.
+    const sourceShips = getAllShipTypes().filter(shipType => shipType.published === false ||
+        (usesCreationPublication && isLegacyShipCreationPublicationType(shipType.typeID)));
     const preferredShips = SEED_PREFERRED_TYPE_IDS
-        .map((typeId) => unpublishedShips.find((shipType) => shipType.typeID === typeId))
+        .map((typeId) => sourceShips.find((shipType) => shipType.typeID === typeId))
         .filter(Boolean);
-    const otherShips = unpublishedShips.filter((shipType) => (!preferredShips.some((preferredShip) => preferredShip.typeID === shipType.typeID)));
+    const otherShips = sourceShips.filter((shipType) => (!preferredShips.some((preferredShip) => preferredShip.typeID === shipType.typeID)));
     return [...preferredShips, ...otherShips];
 }
 function buildFallbackItemPool() {

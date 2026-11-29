@@ -1,4 +1,4 @@
-"""Project the server's local shipyard policy into the native 3712181 UI."""
+"""Project local shipyard and Smart Assembly catalogs into the 3712181 UI."""
 
 import builtins as _evejs_shipyard_builtins
 import hashlib as _evejs_shipyard_hashlib
@@ -11,6 +11,7 @@ from types import SimpleNamespace as _evejs_shipyard_record
 _EVEJS_MINI_BERTH = 88069
 _EVEJS_SHIPYARD_TYPES = frozenset((_EVEJS_MINI_BERTH, 88070, 88071))
 _EVEJS_SHELTER_TYPES = frozenset((88093, 88094))
+_EVEJS_ASSEMBLY_BUILD_GROUPS = (4852, 4856)
 _EVEJS_V1_MINI_BERTH_RECIPES = {1009: 87847, 10084216: 84216}
 
 
@@ -44,6 +45,112 @@ def _evejs_shipyard_profile_rows(rows, allowed_types):
     return tuple(row for row in rows if isinstance(row, dict)
                  and type(row.get("facility_type_id")) is int
                  and row["facility_type_id"] in allowed_types)
+
+
+def _evejs_assembly_build_catalog(manager, active_session):
+    try:
+        character_id = active_session.charid
+        if not character_id:
+            return None
+        rows = manager.RemoteSvc("deploymentMgr").get_local_smart_assembly_build_catalog()
+        if active_session.charid != character_id or not isinstance(rows, (list, tuple)):
+            return None
+    except Exception:
+        return None
+
+    catalog = {}
+    denied_type_ids = set()
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        type_id = row.get("type_id")
+        if type(type_id) is not int or type_id <= 0:
+            continue
+        if row.get("build_enabled") is False:
+            denied_type_ids.add(type_id)
+            continue
+        site_id = row.get("construction_site_type_id")
+        cost = row.get("construction_cost")
+        if (row.get("build_enabled") is True and type(site_id) is int and site_id >= 0
+                and isinstance(cost, dict) and cost
+                and all(type(material) is int and material > 0 and type(quantity) is int and quantity > 0
+                        for material, quantity in cost.items())):
+            catalog[type_id] = (site_id, dict(cost))
+    for type_id in denied_type_ids:
+        catalog.pop(type_id, None)
+    return catalog, denied_type_ids
+
+
+def _evejs_add_assembly_build_tabs(selection_container):
+    original = getattr(selection_container, "_layout", None)
+    if not isinstance(original, _evejs_shipyard_function) or "BUILD_GROUPS" not in original.__globals__:
+        return
+
+    def layout(self):
+        native_groups = original.__globals__["BUILD_GROUPS"]
+        additional_groups = [group for group in _EVEJS_ASSEMBLY_BUILD_GROUPS
+                             if group not in native_groups and self._entries_by_group.get(group)]
+        if not additional_groups:
+            return original(self)
+        # The stock grouping and labels still come from the type's FSD group.
+        scoped_layout = _evejs_shipyard_function(
+            original.__code__, dict(original.__globals__, BUILD_GROUPS=[*native_groups, *additional_groups]),
+            original.__name__, original.__defaults__, original.__closure__,
+        )
+        return scoped_layout(self)
+
+    selection_container._layout = layout
+
+
+def _evejs_build_catalog_overrides(namespace, catalog):
+    native_sites = namespace["get_assembly_site_type_ids_dict"]
+    native_cost = namespace["get_construction_cost"]
+    native_entry = namespace["BuildEntryController"]
+    costs = {site_id or type_id: cost for type_id, (site_id, cost) in catalog.items()}
+    costs.update({type_id: cost for type_id, (_, cost) in catalog.items()})
+
+    def sites(site_type_ids):
+        # Direct rows use the completed type as a private lookup key in the native
+        # enumeration. The resulting card always has a null site for direct placement.
+        return {**native_sites(site_type_ids),
+                **{type_id: site_id or type_id for type_id, (site_id, _) in catalog.items()}}
+
+    def cost(type_id):
+        return dict(costs[type_id]) if type_id in costs else native_cost(type_id)
+
+    def entry(**fields):
+        definition = catalog.get(fields["type_id"])
+        if definition:
+            fields["site_type_id"] = definition[0] or None
+        return native_entry(**fields)
+
+    return {"get_assembly_site_type_ids_dict": sites, "get_construction_cost": cost,
+            "BuildEntryController": entry}
+
+
+def _evejs_install_assembly_build_claims(browse, namespace):
+    original = getattr(browse, "_update_claimed_packs", None)
+    body = getattr(original, "__wrapped__", None)
+    if not isinstance(body, _evejs_shipyard_function):
+        return
+    native_pack = namespace["get_building_pack_for_type_id"]
+    threaded = namespace["threadutils"].threaded
+
+    def update_claimed_packs(self):
+        approved = getattr(self, "_evejs_assembly_build_approved", ())
+        if not approved:
+            return original(self)
+
+        def get_pack(type_id):
+            return None if type_id in approved else native_pack(type_id)
+
+        scoped_update = _evejs_shipyard_function(
+            body.__code__, dict(body.__globals__, get_building_pack_for_type_id=get_pack),
+            body.__name__, body.__defaults__, body.__closure__,
+        )
+        return threaded(scoped_update)(self)
+
+    browse._update_claimed_packs = update_claimed_packs
 
 
 def _evejs_shipyard_slots(slots):
@@ -91,15 +198,26 @@ def _evejs_shipyard_recipe(source, is_v1):
 def _evejs_install_shipyard_build_menu(namespace):
     browse = namespace["BrowseViewMode"]
     original = browse._initialize_build_entries
+    _evejs_install_assembly_build_claims(browse, namespace)
+    selection_container = namespace.get("BuildModeSelectionContainer")
+    if selection_container is not None:
+        _evejs_add_assembly_build_tabs(selection_container)
 
     def initialize(self):
         if self._build_entries:
             return original(self)
-        profile = _evejs_shipyard_profile(self._service_manager, self._session)
-        shelters = _evejs_shipyard_profile_rows((profile or {}).get("shelters"), _EVEJS_SHELTER_TYPES)
-        build_rows = (*_evejs_shipyard_facilities(profile), *shelters)
-        enabled_type_ids = frozenset(row["facility_type_id"] for row in build_rows if row.get("build_enabled") is True)
-        if not enabled_type_ids:
+        build_catalog = _evejs_assembly_build_catalog(self._service_manager, self._session)
+        if build_catalog is None:
+            catalog, denied_type_ids = {}, set()
+            profile = _evejs_shipyard_profile(self._service_manager, self._session)
+            shelters = _evejs_shipyard_profile_rows((profile or {}).get("shelters"), _EVEJS_SHELTER_TYPES)
+            build_rows = (*_evejs_shipyard_facilities(profile), *shelters)
+            enabled_type_ids = {row["facility_type_id"] for row in build_rows if row.get("build_enabled") is True}
+        else:
+            catalog, denied_type_ids = build_catalog
+            enabled_type_ids = set(catalog)
+        self._evejs_assembly_build_approved = enabled_type_ids if build_catalog is not None else ()
+        if not enabled_type_ids and not denied_type_ids:
             return original(self)
 
         # This clone gives only the native menu enumeration a local predicate.
@@ -107,15 +225,23 @@ def _evejs_install_shipyard_build_menu(namespace):
         try:
             native_types = namespace["evetypes"]
             scoped_types = _evejs_shipyard_record(
-                IsPublished=lambda type_id: type_id in enabled_type_ids or native_types.IsPublished(type_id),
+                IsPublished=lambda type_id: type_id not in denied_type_ids
+                and (type_id in enabled_type_ids or native_types.IsPublished(type_id)),
             )
+            scoped_globals = dict(namespace, evetypes=scoped_types)
+            if catalog:
+                scoped_globals.update(_evejs_build_catalog_overrides(namespace, catalog))
             scoped_initialize = _evejs_shipyard_function(
-                original.__code__, dict(namespace, evetypes=scoped_types),
+                original.__code__, scoped_globals,
                 original.__name__, original.__defaults__, original.__closure__,
             )
         except (AttributeError, KeyError, TypeError):
             return original(self)
-        return scoped_initialize(self)
+        result = scoped_initialize(self)
+        if denied_type_ids:
+            # The native Network Node card is created before the publication check.
+            self._build_entries[:] = [entry for entry in self._build_entries if entry.type_id not in denied_type_ids]
+        return result
 
     browse._initialize_build_entries = initialize
 

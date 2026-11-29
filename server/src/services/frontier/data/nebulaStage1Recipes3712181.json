@@ -1,0 +1,69 @@
+{
+  "recipes": [
+    {
+      "sourceBlueprintTypeID": 27039,
+      "recipeID": 27039,
+      "name": "Clay Pigeon",
+      "nameID": 100323,
+      "facilityTypeID": 87119,
+      "maxMultiplier": 1,
+      "duration": 120,
+      "sourceMaxProductionLimit": 5000,
+      "inputs": [{ "typeID": 27029, "quantity": 1111 }],
+      "outputs": [{ "typeID": 27038, "quantity": 1 }]
+    },
+    {
+      "sourceBlueprintTypeID": 84805,
+      "recipeID": 10084805,
+      "name": "Light Metal Sheets",
+      "nameID": 726151,
+      "facilityTypeID": 87119,
+      "maxMultiplier": 1,
+      "duration": 20,
+      "sourceMaxProductionLimit": 1000,
+      "inputs": [{ "typeID": 78423, "quantity": 200 }, { "typeID": 84210, "quantity": 14 }],
+      "outputs": [{ "typeID": 84805, "quantity": 100 }]
+    },
+    {
+      "sourceBlueprintTypeID": 83899,
+      "recipeID": 10083899,
+      "name": "Catalytic Dust",
+      "nameID": 722564,
+      "facilityTypeID": 87120,
+      "maxMultiplier": 15,
+      "duration": 30,
+      "sourceMaxProductionLimit": 20,
+      "inputs": [
+        { "typeID": 83891, "quantity": 1 },
+        { "typeID": 83892, "quantity": 1 },
+        { "typeID": 83893, "quantity": 1 },
+        { "typeID": 83894, "quantity": 1 }
+      ],
+      "outputs": [{ "typeID": 83899, "quantity": 40 }],
+      "inputTraits": [
+        { "inputIndex": 0, "traitID": 171 },
+        { "inputIndex": 1, "traitID": 169 },
+        { "inputIndex": 2, "traitID": 170 },
+        { "inputIndex": 3, "traitID": 168 }
+      ],
+      "transforms": [
+        { "outputIndex": 0, "propertyID": 4, "op": "fixed", "fixedValue": 2000 },
+        { "outputIndex": 0, "propertyID": 14, "op": "fixed", "fixedValue": 0.8999999999999999 },
+        { "outputIndex": 0, "propertyID": 60, "op": "fixed", "fixedValue": 0.6000000000000001 },
+        { "outputIndex": 0, "propertyID": 99, "op": "fixed", "fixedValue": 0.035 }
+      ]
+    },
+    {
+      "sourceBlueprintTypeID": 77818,
+      "recipeID": 10077818,
+      "name": "Unstable Fuel",
+      "nameID": 662914,
+      "facilityTypeID": 87119,
+      "maxMultiplier": 1,
+      "duration": 55,
+      "sourceMaxProductionLimit": 1000,
+      "inputs": [{ "typeID": 78423, "quantity": 50 }],
+      "outputs": [{ "typeID": 77818, "quantity": 50 }]
+    }
+  ]
+}

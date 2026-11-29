@@ -1,0 +1,13 @@
+{
+  "recipeID": 190000004,
+  "facilityTypeID": 88067,
+  "name": "Exotronic Processor",
+  "duration": 90,
+  "maxMultiplier": 10,
+  "inputs": [
+    { "typeID": 98376, "quantity": 6 },
+    { "typeID": 98210, "quantity": 10 },
+    { "typeID": 98214, "quantity": 250 }
+  ],
+  "outputs": [{ "typeID": 190000004, "quantity": 1 }]
+}

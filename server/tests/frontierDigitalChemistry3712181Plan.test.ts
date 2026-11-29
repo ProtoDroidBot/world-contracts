@@ -179,6 +179,31 @@ test("Cutting Laser modifiers affect mining amount and preserve the Recycled Min
     { code: "DigitalChemistryInputError_DuplicateItem" });
 });
 
+test("converted Mini and Field Printer recipes retain optional Cutting Laser and Hull Repairer bonuses", () => {
+  const { chemistry3712181Catalog } = require("../src/services/frontier/digitalChemistry3712181Catalog");
+  const cases = [
+    { recipeID: 1512, materialTypeID: 95345, quantity: 1, statProperty: 183, bonus: 15.6 },
+    { recipeID: 1515, materialTypeID: 77801, quantity: 4, statProperty: 114, bonus: 324 },
+  ];
+  for (const { recipeID, materialTypeID, quantity, statProperty, bonus } of cases) {
+    const recipe = chemistry3712181Catalog.recipes.find(row => row.recipe_id === recipeID);
+    const stock = Object.fromEntries(recipe.inputs.map(slot => [slot.index, [slot.typeID, slot.quantity]]));
+    const inputs = Object.fromEntries(Object.keys(stock).map(key => [key, [100 + Number(key)]]));
+    const items = Object.entries<[number, number]>(stock).map(([key, [typeID, quantity]]) =>
+      ({ itemID: 100 + Number(key), typeID, stacksize: quantity, singleton: 0 }));
+    const optionalItemID = 200;
+    items.push({ itemID: optionalItemID, typeID: materialTypeID, stacksize: quantity, singleton: 0 });
+    for (const facilityTypeID of [87119, 87162]) {
+      const { plan, consumptions } = preparePlan(chemistry3712181Catalog, { recipeID, facilityTypeID, inputs,
+        multiplier: 1, optionalInputItemID: optionalItemID, resolveItem: id => ({ item: items.find(row => row.itemID === id) }) });
+      assert.equal(plan.outputs[0].properties[statProperty], bonus);
+      assert.equal(plan.optional_input.quantity, quantity);
+      assert.equal(consumptions.find(row => row.itemID === optionalItemID).plainStack, true);
+      if (recipeID === 1512) assert.equal(plan.outputs[1].type_id, 83463);
+    }
+  }
+});
+
 test("a multi-stack slot apportions real material to four places and rejects duplicate and incompatible material", () => {
   const { args, items } = request(112, { 0: [98199, 1], 2: [96713, 15] });
   items[103] = { ...items[102], itemID: 103, chemistryVariant: { ...items[102].chemistryVariant, quantity: 7 } };

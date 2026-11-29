@@ -310,15 +310,38 @@ function normalizeTypeDogmaPayload(payload) {
         },
     };
 }
+function publishLegacyCreationShips(payload, rowKey) {
+    const { supportsLegacyShipCreationFitting, isLegacyShipCreationPublicationType, } = require("../frontier/reflexCreationCandidate");
+    const rows = payload[rowKey];
+    if (!rows || typeof rows !== "object" || !supportsLegacyShipCreationFitting())
+        return payload;
+    const publish = (row, key) => {
+        const typeID = Number(row?.typeID ?? row?._key ?? key);
+        return row?.published === false && isLegacyShipCreationPublicationType(typeID)
+            ? { ...row, published: true }
+            : row;
+    };
+    return {
+        ...payload,
+        [rowKey]: Array.isArray(rows)
+            ? rows.map(row => publish(row))
+            : Object.fromEntries(Object.entries(rows).map(([key, row]) => [key, publish(row, key)])),
+    };
+}
 function normalizePayload(tableName, payload) {
     if (tableName === TABLE.TYPE_DOGMA) {
         payload = require("../frontier/remoteRepair3712181Static").addRemoteRepairDogma(payload);
+        payload = require("../frontier/heavyCreationModules3712181").addHeavyCreationModuleDogma(payload);
+        payload = require("../frontier/exotronicProcessor3712181").addExotronicProcessorDogma(payload);
     }
     if (!payload || typeof payload !== "object") {
         return {};
     }
     if (tableName === TABLE.TYPE_DOGMA) {
         return normalizeTypeDogmaPayload(payload);
+    }
+    if (tableName === TABLE.ITEM_TYPES || tableName === TABLE.SHIP_TYPES) {
+        return publishLegacyCreationShips(payload, ROW_KEY[tableName]);
     }
     return payload;
 }

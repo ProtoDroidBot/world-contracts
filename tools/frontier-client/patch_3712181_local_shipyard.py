@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Install local shipyard support into the verified 3712181 client."""
+"""Install the Smart Assembly Build Menu and local shipyard UI for 3712181."""
 
 import argparse
 import hashlib
@@ -27,10 +27,12 @@ PREVIOUS_SHA256 = {
     "build": frozenset((
         "2a23b7baec778c53c1bc69e2640b03e2f3035b8cb6fd77b5f9a5d26f50979333",
         "c5320d7448c20b84ca6b9d5a9c63038582f6177cdc59cdb6815083719f737652",
+        "8b7a99994016b36cae8f603cf30510d65a4b13f103606c6913d645f566300262",
     )),
     "industry": frozenset((
         "9595b4301f884f913a615de03dba20ba8e16d1600e9aedfd629c077f4df3dcae",
         "de23f38c718b09cf811ac2b86d3b772aa4adfa7ba780ac863383a5c5632bb517",
+        "28eb06bfc010d175375ccea2b2267a798f7d6b4d3aee5a5465fd207b27c01dc3",
     )),
 }
 SOURCE_SENTINEL = b"EVEJS_3712181_LOCAL_SHIPYARD_ORIGINAL"

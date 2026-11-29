@@ -40,6 +40,7 @@ function buildInitialBootstrapAddBallsPresentationUpdate(options: Record<string,
       stamp,
       entities,
       options.simFileTime ?? 0,
+      options.session,
     ),
   };
 }
@@ -66,6 +67,7 @@ function buildInitialBootstrapSetStatePresentationUpdate(options: Record<string,
       Array.isArray(options.effectStateEntries)
         ? options.effectStateEntries
         : [],
+      options.session,
     ),
   };
 }
@@ -143,6 +145,7 @@ function buildAddBallsPresentationUpdates(options: Record<string, any> = {}) {
       stamp,
       entities,
       options.simFileTime || 0,
+      options.session,
     ),
   };
   if (options.tagFreshAcquireLifecycle === true) {

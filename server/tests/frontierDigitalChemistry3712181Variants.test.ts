@@ -15,7 +15,10 @@ test("invbroker serves owned 3712181 material details and refreshes quantity aft
   Object.assign(config, { clientBuild: 3712181, clientCompatibilityProfile: "frontier" });
   const actor = 140971219, locationID = 60000004, flagID = 4;
   const material = 299971231, legacy = material + 1, foreign = material + 2, vanilla = material + 3;
-  const strideStack = material + 4, caromStack = material + 5, singletonStack = material + 6;
+  const plainStacks = [[89978, 3], [89979, 5], [95829, 30], [95834, 31], [99016, 7], [99013, 10], [88782, 2],
+    ...Array.from({ length: 10 }, (_, index) => [89980 + index, 1])]
+    .map(([typeID, quantity], index) => ({ itemID: material + 4 + index, typeID, singleton: 0, quantity, stacksize: quantity }));
+  const singletonStack = material + 4 + plainStacks.length;
   const stock = createTableRepository("service:inventory", { strict: true });
   const people = createTableRepository("service:character", { strict: true });
   people.ensureTable("characters");
@@ -23,7 +26,7 @@ test("invbroker serves owned 3712181 material details and refreshes quantity aft
   const properties = catalog.defaultProperties[96713];
   registry._setEntriesForTests(catalog.types);
   t.after(() => {
-    for (const id of [material, legacy, foreign, vanilla, strideStack, caromStack, singletonStack]) stock.remove("items", "/" + id);
+    for (const id of [material, legacy, foreign, vanilla, ...plainStacks.map(item => item.itemID), singletonStack]) stock.remove("items", "/" + id);
     people.remove("characters", "/" + actor);
     inventory.resetInventoryStoreForTests();
     registry._setEntriesForTests(null);
@@ -35,8 +38,7 @@ test("invbroker serves owned 3712181 material details and refreshes quantity aft
     { itemID: legacy, typeID: 96713, singleton: 0, quantity: 8, stacksize: 8 },
     { itemID: foreign, typeID: 96713, ownerID: actor + 1 },
     { itemID: vanilla, typeID: 34 },
-    { itemID: strideStack, typeID: 89978, singleton: 0, quantity: 3, stacksize: 3 },
-    { itemID: caromStack, typeID: 89979, singleton: 0, quantity: 5, stacksize: 5 },
+    ...plainStacks,
     { itemID: singletonStack, typeID: 89978, singleton: 1 },
   ]) {
     stock.write("items", "/" + item.itemID, inventory.buildInventoryItem({ ownerID: actor, locationID, flagID, ...item }));
@@ -60,14 +62,15 @@ test("invbroker serves owned 3712181 material details and refreshes quantity aft
   assert.deepEqual(previously.properties.entries, Object.entries(properties).map(([key, value]) => [Number(key), { type: "real", value }]));
   assert.equal(details(Array(1001).fill(material)).size, 0);
   assert.deepEqual(broker.Handle_GetVariantDetails([[material]], {}).entries, []);
-  const shipyardStacks = details([strideStack, caromStack, singletonStack]);
-  assert.deepEqual([...shipyardStacks.keys()], [strideStack, caromStack]);
-  for (const [itemID, typeID, quantity] of [[strideStack, 89978, 3], [caromStack, 89979, 5]]) {
-    const details = Object.fromEntries(shipyardStacks.get(itemID).entries);
-    assert.equal(details.type_id, typeID);
-    assert.equal(details.quantity_kind, "discrete");
-    assert.equal(details.quantity, quantity);
-    assert.deepEqual(details.properties.entries, []);
+  const plainIDs = plainStacks.map(item => item.itemID);
+  const plainDetails = details([...plainIDs, singletonStack]);
+  assert.deepEqual([...plainDetails.keys()], plainIDs);
+  for (const { itemID, typeID, quantity } of plainStacks) {
+    const row = Object.fromEntries(plainDetails.get(itemID).entries);
+    assert.equal(row.type_id, typeID);
+    assert.equal(row.quantity_kind, "discrete");
+    assert.equal(row.quantity, quantity);
+    assert.deepEqual(row.properties.entries, []);
   }
 
   const debit = inventory.applyInventoryTransactionWithAtomicRows({ characterID: actor, sourceLocationIDs: [locationID],

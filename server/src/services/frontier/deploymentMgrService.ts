@@ -10,12 +10,14 @@ const {
   usesLocalShipyardProfile,
 } = require("./localShipyard3712181");
 const { SHELTER_TYPE_IDS } = require("./shelterInventoryRuntime");
+const { usesLocalSmartAssemblyBuildCatalog } = require("./smartAssemblyBuildCatalog3712181");
 
 const ERROR_MESSAGES = Object.freeze({
   ASSEMBLY_CREATE_FAILED: "The assembly could not be created in the current ballpark.",
   ASSEMBLY_PLACEMENT_OCCUPIED: "That placement overlaps an existing assembly or construction site.",
   ASSEMBLY_TYPE_NOT_FOUND: "This client build does not contain the requested assembly type.",
   ASSEMBLY_TYPE_NOT_SUPPORTED: "This assembly cannot be deployed by the local Frontier server yet.",
+  BUILDING_PACK_REQUIRED: "The required building pack has not been claimed.",
   CONSTRUCTION_SITE_TYPE_NOT_FOUND: "The construction-depot type is absent from this client build.",
   DEPLOYMENT_TOO_FAR: "The construction site must be placed within range of your ship.",
   INSUFFICIENT_PLACEMENT_MATERIALS: "You do not have the required placement materials in your ship cargo or personal inventory.",
@@ -65,6 +67,25 @@ class DeploymentMgrService extends BaseService {
     return buildList(require("./frontierClaimsRuntime").getFrontierClaimsRuntime().getClaimedPacks(session));
   }
 
+  Handle_get_local_smart_assembly_build_catalog(_args, session) {
+    const characterID = Number(session?.characterID || session?.charid);
+    if (!Number.isSafeInteger(characterID) || characterID <= 0 || !usesLocalSmartAssemblyBuildCatalog()) return null;
+
+    const deployment = getDeploymentRuntime();
+    const claims = require("./frontierClaimsRuntime").getFrontierClaimsRuntime();
+    return buildList(deployment.listAssemblyDefinitions().map(definition => {
+      const typeID = definition.assemblyTypeID;
+      const siteTypeID = deployment.isConstructionDepotExemptAssemblyType(typeID) ? 0 : definition.constructionSiteTypeID;
+      return buildDict([
+        ["type_id", typeID],
+        ["construction_site_type_id", siteTypeID],
+        ["construction_cost", buildDict(Object.entries(definition.constructionCost)
+          .map(([materialTypeID, quantity]) => [Number(materialTypeID), quantity]))],
+        ["build_enabled", claims.canBuild(session, typeID)],
+      ]);
+    }));
+  }
+
   Handle_get_local_shipyard_profile(_args, session) {
     const characterID = Number(session?.characterID || session?.charid);
     if (!Number.isSafeInteger(characterID) || characterID <= 0 || !usesLocalShipyardProfile()) return null;
@@ -74,7 +95,7 @@ class DeploymentMgrService extends BaseService {
     const { getLocalShipyardBlueprints } = require("./industryBlueprints");
     const facilities = LOCAL_SHIPYARD_FACILITY_TYPE_IDS.map(typeID => ({
       typeID,
-      buildEnabled: productionEnabled && claims.canBuild(session, typeID),
+      buildEnabled: claims.canBuild(session, typeID),
       productionEnabled,
       blueprints: getLocalShipyardBlueprints(typeID),
     }));
@@ -84,7 +105,7 @@ class DeploymentMgrService extends BaseService {
       ["facilities", buildList(facilities.map(facility => buildDict(buildShipyardFacilityEntries(facility))))],
       ["shelters", buildList(SHELTER_TYPE_IDS.map(typeID => buildDict([
         ["facility_type_id", typeID],
-        ["build_enabled", productionEnabled && claims.canBuild(session, typeID)],
+        ["build_enabled", claims.canBuild(session, typeID)],
       ])))],
     ]);
   }
