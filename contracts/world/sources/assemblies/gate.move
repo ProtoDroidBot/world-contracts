@@ -15,9 +15,9 @@
 module world::gate;
 
 use std::{bcs, string::String, type_name::{Self, TypeName}};
-use sui::{clock::Clock, derived_object, event, hash, table::{Self, Table}};
+use sui::{clock::Clock, derived_object, dynamic_field as df, event, hash, table::{Self, Table}, transfer::Receiving};
 use world::{
-    access::{Self, OwnerCap, ServerAddressRegistry, AdminACL},
+    access::{Self, OwnerCap, ReturnOwnerCapReceipt, ServerAddressRegistry, AdminACL},
     character::{Self, Character},
     energy::EnergyConfig,
     extension_freeze,
@@ -26,7 +26,9 @@ use world::{
     metadata::{Self, Metadata},
     network_node::{NetworkNode, OfflineAssemblies, HandleOrphanedAssemblies, UpdateEnergySources},
     object_registry::ObjectRegistry,
-    status::{Self, AssemblyStatus}
+    status::{Self, AssemblyStatus},
+    storage_unit::{Self, NetworkBindingAuthorization, NetworkBindingChange, NetworkBindingEndpoint,
+        NetworkBindingGrant, NetworkBindingTarget},
 };
 
 // === Errors ===
@@ -76,11 +78,35 @@ const ENoExtensionToRevoke: vector<u8> = b"No extension authorization to revoke"
 const EGateSelfLink: vector<u8> = b"A gate cannot link to itself";
 #[error(code = 21)]
 const EGateTenantMismatch: vector<u8> = b"Gates belong to different tenants";
+#[error(code = 22)]
+const ERouteRevalidationRequired: vector<u8> = b"Gate route requires current location verification";
+#[error(code = 23)]
+const EStaleRouteRevision: vector<u8> = b"Gate location revisions changed; read and retry";
+#[error(code = 24)]
+const EGateBindingApprovalRequired: vector<u8> =
+    b"Smart Gate power binding requires Network Node owner approval";
 
 // === Structs ===
 public struct GateConfig has key {
     id: UID,
     max_distance_by_type: Table<u64, u64>,
+}
+
+public struct GateRouteKey has copy, drop, store {}
+
+/// Dedicated state key and fresh-publication marker for owner-approved power bindings.
+public struct NetworkBindingKey has copy, drop, store {}
+
+/// Occupies the operational status of a gate once it has been released for travel relocation.
+public struct TravelStatusKey has copy, drop, store { dummy: bool }
+
+/// Earlier relocation bytecode cannot re-anchor a Gate using this separate phase record.
+public struct TravelRelocationKey has copy, drop, store { dummy: bool }
+
+public struct GateRouteValidation has copy, drop, store {
+    partner_id: ID,
+    revision: u64,
+    partner_revision: u64,
 }
 
 public struct Gate has key {
@@ -169,6 +195,7 @@ public struct ExtensionRevokedEvent has copy, drop {
 
 // === Public Functions ===
 public fun authorize_extension<Auth: drop>(gate: &mut Gate, owner_cap: &OwnerCap<Gate>) {
+    travel_status(gate).assert_anchored();
     let gate_id = object::id(gate);
     assert!(access::is_authorized(owner_cap, gate_id), EGateNotAuthorized);
     assert!(!extension_freeze::is_extension_frozen(&gate.id), EExtensionConfigFrozen);
@@ -186,6 +213,7 @@ public fun authorize_extension<Auth: drop>(gate: &mut Gate, owner_cap: &OwnerCap
 /// Freezes the gate's extension configuration so the owner can no longer change it (builds user trust).
 /// Requires an extension to be configured. One-time; cannot be undone.
 public fun freeze_extension_config(gate: &mut Gate, owner_cap: &OwnerCap<Gate>) {
+    travel_status(gate).assert_anchored();
     let gate_id = object::id(gate);
     assert!(access::is_authorized(owner_cap, gate_id), EGateNotAuthorized);
     assert!(option::is_some(&gate.extension), EExtensionNotConfigured);
@@ -196,6 +224,7 @@ public fun freeze_extension_config(gate: &mut Gate, owner_cap: &OwnerCap<Gate>) 
 /// Clears extension authorization and restores default gate behaviour (e.g. `jump` without extension permits).
 /// Only the `OwnerCap` holder may call; **not allowed after** `freeze_extension_config`.
 public fun revoke_extension_authorization(gate: &mut Gate, owner_cap: &OwnerCap<Gate>) {
+    travel_status(gate).assert_anchored();
     let gate_id = object::id(gate);
     assert!(access::is_authorized(owner_cap, gate_id), EGateNotAuthorized);
     assert!(!extension_freeze::is_extension_frozen(&gate.id), EExtensionConfigFrozen);
@@ -217,7 +246,19 @@ public fun online(
     energy_config: &EnergyConfig,
     owner_cap: &OwnerCap<Gate>,
 ) {
+    online_at_travel_revision(gate, network_node, energy_config, owner_cap, 0);
+}
+
+public fun online_at_travel_revision(
+    gate: &mut Gate,
+    network_node: &mut NetworkNode,
+    energy_config: &EnergyConfig,
+    owner_cap: &OwnerCap<Gate>,
+    expected_revision: u64,
+) {
+    assert!(relocation_revision(gate) == expected_revision, EStaleRouteRevision);
     let gate_id = object::id(gate);
+    let gate_key = gate.key;
     assert!(access::is_authorized(owner_cap, gate_id), EGateNotAuthorized);
     assert!(
         option::contains(&gate.energy_source_id, &object::id(network_node)),
@@ -225,7 +266,7 @@ public fun online(
     );
     reserve_energy(gate, network_node, energy_config);
 
-    gate.status.online(gate_id, gate.key);
+    travel_status_mut(gate).online(gate_id, gate_key);
 }
 
 public fun offline(
@@ -234,7 +275,19 @@ public fun offline(
     energy_config: &EnergyConfig,
     owner_cap: &OwnerCap<Gate>,
 ) {
+    offline_at_travel_revision(gate, network_node, energy_config, owner_cap, 0);
+}
+
+public fun offline_at_travel_revision(
+    gate: &mut Gate,
+    network_node: &mut NetworkNode,
+    energy_config: &EnergyConfig,
+    owner_cap: &OwnerCap<Gate>,
+    expected_revision: u64,
+) {
+    assert!(relocation_revision(gate) == expected_revision, EStaleRouteRevision);
     let gate_id = object::id(gate);
+    let gate_key = gate.key;
     assert!(access::is_authorized(owner_cap, gate_id), EGateNotAuthorized);
     assert!(
         option::contains(&gate.energy_source_id, &object::id(network_node)),
@@ -242,7 +295,7 @@ public fun offline(
     );
     release_energy(gate, network_node, energy_config);
 
-    gate.status.offline(gate_id, gate.key);
+    travel_status_mut(gate).offline(gate_id, gate_key);
 }
 
 public fun link_gates(
@@ -257,9 +310,28 @@ public fun link_gates(
     clock: &Clock,
     ctx: &mut TxContext,
 ) {
+    link_gates_at_revisions(source_gate, destination_gate, gate_config, server_registry, admin_acl,
+        0, 0, source_gate_owner_cap, destination_gate_owner_cap, distance_proof, clock, ctx);
+}
+
+public fun link_gates_at_revisions(
+    source_gate: &mut Gate,
+    destination_gate: &mut Gate,
+    gate_config: &GateConfig,
+    server_registry: &ServerAddressRegistry,
+    admin_acl: &AdminACL,
+    source_revision: u64,
+    destination_revision: u64,
+    source_gate_owner_cap: &OwnerCap<Gate>,
+    destination_gate_owner_cap: &OwnerCap<Gate>,
+    distance_proof: vector<u8>,
+    clock: &Clock,
+    ctx: &mut TxContext,
+) {
     // TODO: Remove admin_acl once a location service is exposed for signed server proofs.
     // Until then, this txn must be an authorized sponsored transaction.
     admin_acl.verify_sponsor(ctx);
+    assert_route_revisions(source_gate, destination_gate, source_revision, destination_revision);
     validate_gate_link(source_gate, destination_gate, source_gate_owner_cap, destination_gate_owner_cap);
 
     // Bind the signed distance to these exact Gate objects and both committed locations.
@@ -274,6 +346,30 @@ public fun link_gates(
     );
 
     link(source_gate, destination_gate);
+}
+
+/// Restores an existing link once both committed locations pass the distance check.
+public fun revalidate_link_after_relocation(
+    source_gate: &mut Gate,
+    destination_gate: &mut Gate,
+    gate_config: &GateConfig,
+    server_registry: &ServerAddressRegistry,
+    admin_acl: &AdminACL,
+    distance_proof: vector<u8>,
+    clock: &Clock,
+    ctx: &mut TxContext,
+) {
+    admin_acl.verify_sponsor(ctx);
+    travel_status(source_gate).assert_anchored();
+    travel_status(destination_gate).assert_anchored();
+    assert!(are_gates_linked(source_gate, destination_gate), EGatesNotLinked);
+    assert!(in_game_id::tenant(&source_gate.key) == in_game_id::tenant(&destination_gate.key),
+        EGateTenantMismatch);
+    assert!(source_gate.type_id == destination_gate.type_id, EGateTypeMismatch);
+    verify_gates_within_range(
+        source_gate, destination_gate, server_registry, gate_config, distance_proof, clock, ctx,
+    );
+    record_route_validation(source_gate, destination_gate);
 }
 
 // TODO:  Should we allow this ?
@@ -304,11 +400,13 @@ public fun issue_jump_permit<Auth: drop>(
     expires_at_timestamp_ms: u64,
     ctx: &mut TxContext,
 ) {
-    let _ = issue_jump_permit_internal<Auth>(
+    let _ = issue_jump_permit_at_revisions<Auth>(
         source_gate,
         destination_gate,
         character,
         auth,
+        0,
+        0,
         expires_at_timestamp_ms,
         ctx,
     );
@@ -323,6 +421,30 @@ public fun issue_jump_permit_with_id<Auth: drop>(
     expires_at_timestamp_ms: u64,
     ctx: &mut TxContext,
 ): ID {
+    issue_jump_permit_at_revisions<Auth>(
+        source_gate,
+        destination_gate,
+        character,
+        auth,
+        0,
+        0,
+        expires_at_timestamp_ms,
+        ctx,
+    )
+}
+
+/// Issues a permit only for the endpoint revisions the extension authorized.
+public fun issue_jump_permit_at_revisions<Auth: drop>(
+    source_gate: &Gate,
+    destination_gate: &Gate,
+    character: &Character,
+    auth: Auth,
+    source_revision: u64,
+    destination_revision: u64,
+    expires_at_timestamp_ms: u64,
+    ctx: &mut TxContext,
+): ID {
+    assert_route_revisions(source_gate, destination_gate, source_revision, destination_revision);
     issue_jump_permit_internal<Auth>(
         source_gate,
         destination_gate,
@@ -360,7 +482,21 @@ public fun jump(
     admin_acl: &AdminACL,
     ctx: &mut TxContext,
 ) {
+    jump_at_revisions(source_gate, destination_gate, character, admin_acl, 0, 0, ctx);
+}
+
+/// A default jump is authorized for an exact pair of location revisions.
+public fun jump_at_revisions(
+    source_gate: &Gate,
+    destination_gate: &Gate,
+    character: &Character,
+    admin_acl: &AdminACL,
+    source_revision: u64,
+    destination_revision: u64,
+    ctx: &mut TxContext,
+) {
     admin_acl.verify_sponsor(ctx);
+    assert_route_revisions(source_gate, destination_gate, source_revision, destination_revision);
     // Default jump is only allowed when no extension is configured
     assert!(option::is_none(&source_gate.extension), EExtensionNotAuthorized);
     jump_internal(source_gate, destination_gate, character);
@@ -377,26 +513,36 @@ public fun jump_with_permit(
     clock: &Clock,
     ctx: &mut TxContext,
 ) {
+    jump_with_permit_at_revisions(source_gate, destination_gate, character, jump_permit,
+        admin_acl, 0, 0, clock, ctx);
+}
+
+public fun jump_with_permit_at_revisions(
+    source_gate: &Gate,
+    destination_gate: &Gate,
+    character: &Character,
+    jump_permit: JumpPermit,
+    admin_acl: &AdminACL,
+    source_revision: u64,
+    destination_revision: u64,
+    clock: &Clock,
+    ctx: &mut TxContext,
+) {
     admin_acl.verify_sponsor(ctx);
+    assert_route_revisions(source_gate, destination_gate, source_revision, destination_revision);
     validate_jump_permit(source_gate, destination_gate, character, jump_permit, clock);
     jump_internal(source_gate, destination_gate, character);
 }
 
-/// Updates the gate's energy source and removes it from the UpdateEnergySources hot potato.
-/// Must be called for each gate in the hot potato returned by connect_assemblies.
+/// Keep the historical ABI while preventing sponsor-only power binding changes.
+#[allow(lint(unused_object_with_fields))]
 public fun update_energy_source_connected_gate(
     gate: &mut Gate,
     mut update_energy_sources: UpdateEnergySources,
-    network_node: &NetworkNode,
+    _network_node: &NetworkNode,
 ): UpdateEnergySources {
-    if (update_energy_sources.update_energy_sources_ids_length() > 0) {
-        let gate_id = object::id(gate);
-        let found = update_energy_sources.remove_energy_sources_assembly_id(gate_id);
-        if (found) {
-            assert!(!gate.status.is_online(), ENotOnline);
-            gate.energy_source_id = option::some(object::id(network_node));
-        };
-    };
+    let found = update_energy_sources.remove_energy_sources_assembly_id(object::id(gate));
+    assert!(!found, EGateBindingApprovalRequired);
     update_energy_sources
 }
 
@@ -412,8 +558,9 @@ public fun offline_connected_gate(
 
         let found = offline_assemblies.remove_assembly_id(gate_id);
         if (found) {
-            if (gate.status.is_online()) {
-                gate.status.offline(gate_id, gate.key);
+            if (is_travel_online(gate)) {
+                let gate_key = gate.key;
+                travel_status_mut(gate).offline(gate_id, gate_key);
                 release_energy(gate, network_node, energy_config);
             };
         }
@@ -430,24 +577,23 @@ public fun offline_orphaned_gate(
     network_node: &mut NetworkNode,
     energy_config: &EnergyConfig,
 ): HandleOrphanedAssemblies {
-    if (orphaned_assemblies.orphaned_assemblies_length() > 0) {
-        let gate_id = object::id(gate);
-        let found = orphaned_assemblies.remove_orphaned_assembly_id(gate_id);
-        if (found) {
-            // Bring gate offline and release energy if needed
-            if (gate.status.is_online()) {
-                gate.status.offline(gate_id, gate.key);
-                release_energy(gate, network_node, energy_config);
-            };
-
-            gate.energy_source_id = option::none();
-        }
+    let gate_id = object::id(gate);
+    if (orphaned_assemblies.remove_orphaned_assembly_id(network_node, gate_id)) {
+        travel_status(gate).assert_anchored();
+        assert!(gate.energy_source_id.contains(&object::id(network_node)), ENetworkNodeMismatch);
+        if (is_travel_online(gate)) {
+            let gate_key = gate.key;
+            travel_status_mut(gate).offline(gate_id, gate_key);
+            release_energy(gate, network_node, energy_config);
+        };
+        gate.energy_source_id = option::none();
     };
     orphaned_assemblies
 }
 
 public fun update_metadata_name(gate: &mut Gate, owner_cap: &OwnerCap<Gate>, name: String) {
     assert!(access::is_authorized(owner_cap, object::id(gate)), EGateNotAuthorized);
+    travel_status(gate).assert_anchored();
     assert!(option::is_some(&gate.metadata), EMetadataNotSet);
     let metadata = option::borrow_mut(&mut gate.metadata);
     metadata.update_name(gate.key, name);
@@ -459,6 +605,7 @@ public fun update_metadata_description(
     description: String,
 ) {
     assert!(access::is_authorized(owner_cap, object::id(gate)), EGateNotAuthorized);
+    travel_status(gate).assert_anchored();
     assert!(option::is_some(&gate.metadata), EMetadataNotSet);
     let metadata = option::borrow_mut(&mut gate.metadata);
     metadata.update_description(gate.key, description);
@@ -466,6 +613,7 @@ public fun update_metadata_description(
 
 public fun update_metadata_url(gate: &mut Gate, owner_cap: &OwnerCap<Gate>, url: String) {
     assert!(access::is_authorized(owner_cap, object::id(gate)), EGateNotAuthorized);
+    travel_status(gate).assert_anchored();
     assert!(option::is_some(&gate.metadata), EMetadataNotSet);
     let metadata = option::borrow_mut(&mut gate.metadata);
     metadata.update_url(gate.key, url);
@@ -484,6 +632,18 @@ public fun reveal_location(
     ctx: &TxContext,
 ) {
     admin_acl.verify_sponsor(ctx);
+    travel_status(gate).assert_anchored();
+    publish_location(gate, registry, solarsystem, x, y, z);
+}
+
+fun publish_location(
+    gate: &Gate,
+    registry: &mut LocationRegistry,
+    solarsystem: u64,
+    x: String,
+    y: String,
+    z: String,
+) {
     location::reveal_location(
         registry,
         object::id(gate),
@@ -496,6 +656,79 @@ public fun reveal_location(
         y,
         z,
     );
+}
+
+/// Releases a finished assembly for movement while retaining its object and owned state.
+public fun release_for_relocation(
+    gate: &mut Gate,
+    registry: &mut LocationRegistry,
+    admin_acl: &AdminACL,
+    expected_revision: u64,
+    revision: u64,
+    ctx: &TxContext,
+) {
+    release_for_travel_relocation(gate, registry, admin_acl, expected_revision, revision, ctx);
+}
+
+/// The legacy status stays NULL permanently once the gate first uses this release path.
+public fun release_for_travel_relocation(
+    gate: &mut Gate,
+    registry: &mut LocationRegistry,
+    admin_acl: &AdminACL,
+    expected_revision: u64,
+    revision: u64,
+    ctx: &TxContext,
+) {
+    admin_acl.verify_sponsor(ctx);
+    assert!(location::relocation_revision(&gate.id) == 0, EStaleRouteRevision);
+    travel_status_mut(gate).release_for_relocation();
+    if (!df::exists_(&gate.id, travel_status_key())) {
+        df::add(&mut gate.id, travel_status_key(), status::new_released());
+    };
+    location::release_for_relocation_with_key(
+        &mut gate.id, &mut gate.location, registry, travel_relocation_key(), expected_revision, revision,
+    );
+}
+
+/// Commits the authorized destination and restores the assembly offline.
+public fun anchor_after_relocation(
+    gate: &mut Gate,
+    registry: &mut LocationRegistry,
+    admin_acl: &AdminACL,
+    expected_revision: u64,
+    revision: u64,
+    location_hash: vector<u8>,
+    solarsystem: u64,
+    x: String,
+    y: String,
+    z: String,
+    ctx: &TxContext,
+) {
+    anchor_after_travel_relocation(gate, registry, admin_acl, expected_revision, revision,
+        location_hash, solarsystem, x, y, z, ctx);
+}
+
+/// Commits the destination and restores the operational status, leaving legacy travel fenced.
+public fun anchor_after_travel_relocation(
+    gate: &mut Gate,
+    registry: &mut LocationRegistry,
+    admin_acl: &AdminACL,
+    expected_revision: u64,
+    revision: u64,
+    location_hash: vector<u8>,
+    solarsystem: u64,
+    x: String,
+    y: String,
+    z: String,
+    ctx: &TxContext,
+) {
+    admin_acl.verify_sponsor(ctx);
+    assert!(df::exists_(&gate.id, travel_status_key()), EStaleRouteRevision);
+    travel_status_mut(gate).anchor_after_relocation();
+    location::anchor_after_relocation_with_key(
+        &mut gate.id, &mut gate.location, travel_relocation_key(), expected_revision, revision, location_hash,
+    );
+    publish_location(gate, registry, solarsystem, x, y, z);
 }
 
 // === View Functions ===
@@ -519,6 +752,7 @@ public fun jump_permit_id(permit: &JumpPermit): ID {
     object::id(permit)
 }
 
+/// The historical view remains permanently released after the first guarded move.
 public fun status(gate: &Gate): &AssemblyStatus {
     &gate.status
 }
@@ -527,8 +761,37 @@ public fun location(gate: &Gate): &Location {
     &gate.location
 }
 
+/// Historical callers deliberately cannot observe a relocated gate as online.
 public fun is_online(gate: &Gate): bool {
     gate.status.is_online()
+}
+
+public fun travel_status_key(): TravelStatusKey { TravelStatusKey { dummy: false } }
+
+public fun travel_relocation_key(): TravelRelocationKey { TravelRelocationKey { dummy: false } }
+
+public fun travel_status(gate: &Gate): &AssemblyStatus {
+    if (df::exists_(&gate.id, travel_status_key())) {
+        df::borrow<TravelStatusKey, AssemblyStatus>(&gate.id, travel_status_key())
+    } else {
+        &gate.status
+    }
+}
+
+public fun is_travel_online(gate: &Gate): bool {
+    location::relocation_revision(&gate.id) == 0 && travel_status(gate).is_online()
+}
+
+public fun is_travel_anchored(gate: &Gate): bool {
+    location::relocation_revision(&gate.id) == 0 && status::is_anchored(travel_status(gate))
+}
+
+fun travel_status_mut(gate: &mut Gate): &mut AssemblyStatus {
+    if (df::exists_(&gate.id, travel_status_key())) {
+        df::borrow_mut<TravelStatusKey, AssemblyStatus>(&mut gate.id, travel_status_key())
+    } else {
+        &mut gate.status
+    }
 }
 
 public fun are_gates_linked(gate_a: &Gate, gate_b: &Gate): bool {
@@ -538,15 +801,38 @@ public fun are_gates_linked(gate_a: &Gate, gate_b: &Gate): bool {
         option::contains(&gate_b.linked_gate_id, &gate_a_id)
 }
 
+public fun relocation_revision(gate: &Gate): u64 {
+    location::relocation_revision_with_key(&gate.id, travel_relocation_key())
+}
+
+/// Reciprocal configuration is retained during transit. After any relocation,
+/// both endpoints must attest the exact current pair of location revisions.
+public fun is_route_available(source_gate: &Gate, destination_gate: &Gate): bool {
+    if (!is_travel_anchored(source_gate) || !is_travel_anchored(destination_gate) ||
+        !are_gates_linked(source_gate, destination_gate)) return false;
+    let source_revision = relocation_revision(source_gate);
+    let destination_revision = relocation_revision(destination_gate);
+    if (source_revision == 0 && destination_revision == 0) return true;
+    has_validated_route(source_gate, object::id(destination_gate), source_revision, destination_revision) &&
+        has_validated_route(destination_gate, object::id(source_gate), destination_revision, source_revision)
+}
+
 public fun linked_gate_id(gate: &Gate): Option<ID> {
     gate.linked_gate_id
 }
 
-/// Route hash for a jump permit: `blake2b256(bcs(source_id) || bcs(destination_id))`.
-/// Same encoding as `issue_jump_permit(source_gate, destination_gate, ...)` stores in `JumpPermit.route_hash`.
-/// `jump` accepts either argument order; swap the gates if you need the reversed hash.
+/// The route hash keeps the original encoding at revision zero, then binds both endpoint revisions.
+/// Permit redemption accepts either argument order.
 public fun route_hash(source_gate: &Gate, destination_gate: &Gate): vector<u8> {
-    compute_route_hash(object::id(source_gate), object::id(destination_gate))
+    let source_revision = relocation_revision(source_gate);
+    let destination_revision = relocation_revision(destination_gate);
+    let legacy_hash = compute_route_hash(object::id(source_gate), object::id(destination_gate));
+    if (source_revision == 0 && destination_revision == 0) return legacy_hash;
+    let mut preimage = b"evejs:gate-route:v1";
+    preimage.append(legacy_hash);
+    preimage.append(bcs::to_bytes(&source_revision));
+    preimage.append(bcs::to_bytes(&destination_revision));
+    hash::blake2b256(&preimage)
 }
 
 public fun owner_cap_id(gate: &Gate): ID {
@@ -556,6 +842,138 @@ public fun owner_cap_id(gate: &Gate): ID {
 /// Returns the gate's energy source (network node) ID if set
 public fun energy_source_id(gate: &Gate): &Option<ID> {
     &gate.energy_source_id
+}
+
+public fun network_binding_revision(gate: &Gate): u64 {
+    storage_unit::binding_revision(&gate.id, NetworkBindingKey {})
+}
+
+public fun is_network_binding_supported(): bool {
+    // Upgrading an older World cannot disable that publication's legacy Gate setters.
+    type_name::defining_id<Gate>() == type_name::defining_id<NetworkBindingKey>()
+}
+
+public fun network_binding_endpoint(node: &NetworkNode): NetworkBindingEndpoint {
+    storage_unit::network_binding_endpoint(node)
+}
+
+public fun new_network_binding_change(
+    gate: &Gate,
+    requester: &Character,
+    operation_id: vector<u8>,
+    source: Option<NetworkBindingEndpoint>,
+    destination: Option<NetworkBindingEndpoint>,
+    solar_system_id: u64,
+): NetworkBindingChange {
+    storage_unit::new_binding_change(
+        &binding_target(gate), &gate.id, NetworkBindingKey {},
+        requester, operation_id, source, destination, solar_system_id,
+    )
+}
+
+public fun network_binding_proof_data(change: &NetworkBindingChange): vector<u8> {
+    storage_unit::network_binding_proof_data(change)
+}
+
+public fun grant_network_binding_change(
+    gate: &Gate,
+    node: &NetworkNode,
+    owner: &mut Character,
+    cap_ticket: Receiving<OwnerCap<NetworkNode>>,
+    change: NetworkBindingChange,
+    expires_at_ms: u64,
+    clock: &Clock,
+    ctx: &mut TxContext,
+): ID {
+    storage_unit::grant_binding_change(
+        &binding_target(gate), &gate.id, NetworkBindingKey {},
+        node, owner, cap_ticket, change, expires_at_ms, clock, ctx,
+    )
+}
+
+public fun revoke_network_binding_grant(grant: NetworkBindingGrant, owner: &Character, ctx: &TxContext) {
+    storage_unit::revoke_network_binding_grant(grant, owner, ctx);
+}
+
+public fun expire_network_binding_grant(grant: NetworkBindingGrant, clock: &Clock) {
+    storage_unit::expire_network_binding_grant(grant, clock);
+}
+
+public fun authorize_network_binding_change(
+    grant: NetworkBindingGrant,
+    gate: &Gate,
+    node: &NetworkNode,
+    owner: &mut Character,
+    cap_ticket: Receiving<OwnerCap<NetworkNode>>,
+    proof: vector<u8>,
+    server_registry: &ServerAddressRegistry,
+    clock: &Clock,
+    ctx: &mut TxContext,
+): NetworkBindingAuthorization {
+    storage_unit::authorize_binding_change(
+        grant, &binding_target(gate), &gate.id, NetworkBindingKey {},
+        &gate.location, node, owner, cap_ticket, proof, server_registry, clock, ctx,
+    )
+}
+
+/// Removes only the power source. The configured travel destination is retained.
+public fun delink_network_node(
+    gate: &mut Gate,
+    requester: &Character,
+    cap: &OwnerCap<Gate>,
+    receipt: &ReturnOwnerCapReceipt,
+    source: &mut NetworkNode,
+    source_owner: &Character,
+    approval: NetworkBindingAuthorization,
+    ctx: &mut TxContext,
+) {
+    let target = binding_target(gate);
+    storage_unit::apply_delink(
+        &target, &mut gate.id, &mut gate.energy_source_id, NetworkBindingKey {},
+        requester, cap, receipt, source, source_owner, approval, ctx,
+    );
+}
+
+/// Attaches an offline gate with no power source to the approving Network Node.
+public fun link_network_node(
+    gate: &mut Gate,
+    requester: &Character,
+    cap: &OwnerCap<Gate>,
+    receipt: &ReturnOwnerCapReceipt,
+    destination: &mut NetworkNode,
+    destination_owner: &Character,
+    approval: NetworkBindingAuthorization,
+    energy_config: &EnergyConfig,
+    ctx: &mut TxContext,
+) {
+    let target = binding_target(gate);
+    storage_unit::apply_link(
+        &target, &mut gate.id, &mut gate.energy_source_id, NetworkBindingKey {},
+        requester, cap, receipt, destination, destination_owner, approval, energy_config, ctx,
+    );
+}
+
+/// Moves the power connection atomically after both Network Node owners approve.
+public fun relink_network_node(
+    gate: &mut Gate,
+    requester: &Character,
+    cap: &OwnerCap<Gate>,
+    receipt: &ReturnOwnerCapReceipt,
+    source: &mut NetworkNode,
+    destination: &mut NetworkNode,
+    source_owner: &Character,
+    destination_owner: &Character,
+    source_approval: NetworkBindingAuthorization,
+    destination_approval: NetworkBindingAuthorization,
+    energy_config: &EnergyConfig,
+    ctx: &mut TxContext,
+) {
+    let target = binding_target(gate);
+    storage_unit::apply_relink(
+        &target, &mut gate.id, &mut gate.energy_source_id, NetworkBindingKey {},
+        requester, cap, receipt, source, destination, source_owner, destination_owner,
+        source_approval, destination_approval, energy_config, ctx,
+    );
 }
 
 /// Returns the configured extension type (if any)
@@ -639,19 +1057,14 @@ public fun share_gate(gate: Gate, admin_acl: &AdminACL, ctx: &TxContext) {
     transfer::share_object(gate);
 }
 
+/// Kept for ABI compatibility. Use the owner-approved power binding operations.
 public fun update_energy_source(
-    gate: &mut Gate,
-    network_node: &mut NetworkNode,
-    admin_acl: &AdminACL,
-    ctx: &TxContext,
+    _gate: &mut Gate,
+    _network_node: &mut NetworkNode,
+    _admin_acl: &AdminACL,
+    _ctx: &TxContext,
 ) {
-    admin_acl.verify_sponsor(ctx);
-    let gate_id = object::id(gate);
-    let nwn_id = object::id(network_node);
-    assert!(!gate.status.is_online(), ENotOnline);
-
-    network_node.connect_assembly(gate_id);
-    gate.energy_source_id = option::some(nwn_id);
+    abort EGateBindingApprovalRequired
 }
 
 public fun unanchor(
@@ -679,6 +1092,7 @@ public fun unanchor(
 
     // Verify gate is not linked before unanchoring
     assert!(option::is_none(&linked_gate_id), EGatesLinked);
+    let status = take_retiring_status(&mut id, status);
 
     // Release energy if gate is online
     if (status.is_online()) {
@@ -695,6 +1109,8 @@ public fun unanchor(
     location.remove();
     metadata.do!(|metadata| metadata.delete());
     let _ = option::destroy_with_default(energy_source_id, nwn_id);
+    storage_unit::remove_network_binding_state(&mut id, NetworkBindingKey {});
+    location::remove_relocation(&mut id);
     id.delete();
 }
 
@@ -711,6 +1127,7 @@ public fun unanchor_orphan(gate: Gate, admin_acl: &AdminACL, ctx: &TxContext) {
         ..,
     } = gate;
 
+    let status = take_retiring_status(&mut id, status);
     assert!(option::is_none(&energy_source_id), EGateHasEnergySource);
     assert!(!status.is_online(), EGateOnline);
     // Verify gate is not linked before unanchoring
@@ -721,6 +1138,8 @@ public fun unanchor_orphan(gate: Gate, admin_acl: &AdminACL, ctx: &TxContext) {
     extension_freeze::remove_frozen_marker_if_present(&mut id);
     location.remove();
     metadata.do!(|metadata| metadata.delete());
+    storage_unit::remove_network_binding_state(&mut id, NetworkBindingKey {});
+    location::remove_relocation(&mut id);
     id.delete();
 }
 
@@ -787,6 +1206,13 @@ public fun max_distance(gate_config: &GateConfig, type_id: u64): u64 {
 }
 
 // === Private Functions ===
+fun binding_target(gate: &Gate): NetworkBindingTarget {
+    storage_unit::network_binding_target(
+        &gate.id, gate.key, gate.type_id, gate.owner_cap_id, travel_status(gate),
+        gate.energy_source_id, NetworkBindingKey {}, relocation_revision(gate), is_network_binding_supported(),
+    )
+}
+
 fun reserve_energy(gate: &Gate, network_node: &mut NetworkNode, energy_config: &EnergyConfig) {
     let network_node_id = object::id(network_node);
     network_node
@@ -828,7 +1254,17 @@ fun verify_gates_within_range(
     ctx: &mut TxContext,
 ) {
     let max_distance = max_distance(gate_config, source_gate.type_id);
-    location::verify_distance_between(
+    let source_revision = relocation_revision(source_gate);
+    let destination_revision = relocation_revision(destination_gate);
+    let expected_data = if (source_revision == 0 && destination_revision == 0) {
+        option::none()
+    } else {
+        let mut data = b"evejs:gate-distance:v1";
+        data.append(bcs::to_bytes(&source_revision));
+        data.append(bcs::to_bytes(&destination_revision));
+        option::some(data)
+    };
+    location::verify_distance_between_with_data(
         &source_gate.location,
         &destination_gate.location,
         object::id(source_gate),
@@ -836,6 +1272,7 @@ fun verify_gates_within_range(
         server_registry,
         distance_proof,
         max_distance,
+        expected_data,
         clock,
         ctx,
     );
@@ -847,6 +1284,7 @@ fun validate_gate_link(
     source_gate_owner_cap: &OwnerCap<Gate>,
     destination_gate_owner_cap: &OwnerCap<Gate>,
 ) {
+    assert!(is_travel_anchored(source_gate) && is_travel_anchored(destination_gate), ERouteRevalidationRequired);
     let source_gate_id = object::id(source_gate);
     let destination_gate_id = object::id(destination_gate);
     assert!(source_gate_id != destination_gate_id, EGateSelfLink);
@@ -854,7 +1292,7 @@ fun validate_gate_link(
     assert!(access::is_authorized(destination_gate_owner_cap, destination_gate_id), EGateNotAuthorized);
     assert!(option::is_none(&source_gate.linked_gate_id) &&
         option::is_none(&destination_gate.linked_gate_id), EGatesAlreadyLinked);
-    assert!(!source_gate.status.is_online() && !destination_gate.status.is_online(), EGateOnline);
+    assert!(!is_travel_online(source_gate) && !is_travel_online(destination_gate), EGateOnline);
     assert!(in_game_id::tenant(&source_gate.key) == in_game_id::tenant(&destination_gate.key),
         EGateTenantMismatch);
     assert!(source_gate.type_id == destination_gate.type_id, EGateTypeMismatch);
@@ -865,12 +1303,65 @@ fun link(source_gate: &mut Gate, destination_gate: &mut Gate) {
     let destination_gate_id = object::id(destination_gate);
     source_gate.linked_gate_id = option::some(destination_gate_id);
     destination_gate.linked_gate_id = option::some(source_gate_id);
+    record_route_validation(source_gate, destination_gate);
     event::emit(GateLinkedEvent {
         source_gate_id,
         source_gate_key: source_gate.key,
         destination_gate_id,
         destination_gate_key: destination_gate.key,
     });
+}
+
+fun record_route_validation(source_gate: &mut Gate, destination_gate: &mut Gate) {
+    let source_revision = relocation_revision(source_gate);
+    let destination_revision = relocation_revision(destination_gate);
+    if (source_revision == 0 && destination_revision == 0) return;
+    let source_id = object::id(source_gate);
+    let destination_id = object::id(destination_gate);
+    set_route_validation(source_gate, GateRouteValidation {
+        partner_id: destination_id, revision: source_revision, partner_revision: destination_revision,
+    });
+    set_route_validation(destination_gate, GateRouteValidation {
+        partner_id: source_id, revision: destination_revision, partner_revision: source_revision,
+    });
+}
+
+fun set_route_validation(gate: &mut Gate, validation: GateRouteValidation) {
+    if (df::exists_(&gate.id, GateRouteKey {})) {
+        *df::borrow_mut<GateRouteKey, GateRouteValidation>(&mut gate.id, GateRouteKey {}) = validation;
+    } else {
+        df::add(&mut gate.id, GateRouteKey {}, validation);
+    };
+}
+
+fun has_validated_route(gate: &Gate, partner_id: ID, revision: u64, partner_revision: u64): bool {
+    if (!df::exists_(&gate.id, GateRouteKey {})) return false;
+    let validated = df::borrow<GateRouteKey, GateRouteValidation>(&gate.id, GateRouteKey {});
+    validated.partner_id == partner_id && validated.revision == revision &&
+        validated.partner_revision == partner_revision
+}
+
+fun assert_route_revisions(source: &Gate, destination: &Gate, source_revision: u64, destination_revision: u64) {
+    assert!(relocation_revision(source) == source_revision && relocation_revision(destination) == destination_revision,
+        EStaleRouteRevision);
+}
+
+fun take_retiring_status(id: &mut UID, legacy_status: AssemblyStatus): AssemblyStatus {
+    if (!df::exists_(id, travel_status_key())) return legacy_status;
+    status::destroy_released(legacy_status);
+    location::remove_relocation_with_key(id, travel_relocation_key());
+    remove_route_validation_from_id(id);
+    df::remove<TravelStatusKey, AssemblyStatus>(id, travel_status_key())
+}
+
+fun remove_route_validation(gate: &mut Gate) {
+    remove_route_validation_from_id(&mut gate.id);
+}
+
+fun remove_route_validation_from_id(id: &mut UID) {
+    if (df::exists_(id, GateRouteKey {})) {
+        df::remove<GateRouteKey, GateRouteValidation>(id, GateRouteKey {});
+    };
 }
 
 fun compute_route_hash(gate_a_id: ID, gate_b_id: ID): vector<u8> {
@@ -888,11 +1379,12 @@ fun jump_internal(source_gate: &Gate, destination_gate: &Gate, character: &Chara
     let destination_gate_id = object::id(destination_gate);
 
     // Verify both gates are online
-    assert!(source_gate.status.is_online(), ENotOnline);
-    assert!(destination_gate.status.is_online(), ENotOnline);
+    assert!(is_travel_online(source_gate), ENotOnline);
+    assert!(is_travel_online(destination_gate), ENotOnline);
 
     // Verify gates are linked
     assert!(option::contains(&source_gate.linked_gate_id, &destination_gate_id), EGatesNotLinked);
+    assert!(is_route_available(source_gate, destination_gate), ERouteRevalidationRequired);
 
     event::emit(JumpEvent {
         source_gate_id,
@@ -911,15 +1403,12 @@ fun validate_jump_permit(
     jump_permit: JumpPermit,
     clock: &Clock,
 ) {
-    let source_gate_id = object::id(source_gate);
-    let destination_gate_id = object::id(destination_gate);
-
     // Validate jump permit then invalidate it
     assert!(jump_permit.expires_at_timestamp_ms > clock.timestamp_ms(), EJumpPermitExpired);
     assert!(jump_permit.character_id == object::id(character), EInvalidJumpPermit);
     assert!(
-        jump_permit.route_hash == compute_route_hash(source_gate_id, destination_gate_id)
-        || jump_permit.route_hash == compute_route_hash(destination_gate_id, source_gate_id),
+        jump_permit.route_hash == route_hash(source_gate, destination_gate)
+        || jump_permit.route_hash == route_hash(destination_gate, source_gate),
         EInvalidJumpPermit,
     );
 
@@ -943,6 +1432,8 @@ fun unlink(source_gate: &mut Gate, destination_gate: &mut Gate) {
     // Unlink the gates
     source_gate.linked_gate_id = option::none();
     destination_gate.linked_gate_id = option::none();
+    remove_route_validation(source_gate);
+    remove_route_validation(destination_gate);
 
     event::emit(GateUnlinkedEvent {
         source_gate_id,
@@ -977,6 +1468,10 @@ fun issue_jump_permit_internal<Auth: drop>(
     expires_at_timestamp_ms: u64,
     ctx: &mut TxContext,
 ): ID {
+    assert!(is_travel_anchored(source_gate) && is_travel_anchored(destination_gate), ERouteRevalidationRequired);
+    if (relocation_revision(source_gate) != 0 || relocation_revision(destination_gate) != 0) {
+        assert!(is_route_available(source_gate, destination_gate), ERouteRevalidationRequired);
+    };
     assert_jump_permit_extension_authorization<Auth>(source_gate, destination_gate);
 
     let source_gate_id = object::id(source_gate);
@@ -984,7 +1479,7 @@ fun issue_jump_permit_internal<Auth: drop>(
 
     // Bind the permit to the (source, destination) gate pair in a direction-agnostic way
     // so that the holder can jump both ways between the two linked gates.
-    let route_hash = compute_route_hash(source_gate_id, destination_gate_id);
+    let route_hash = route_hash(source_gate, destination_gate);
     let character_id = object::id(character);
 
     let permit_uid = object::new(ctx);
@@ -1024,6 +1519,24 @@ fun init(ctx: &mut TxContext) {
 }
 
 // === Test Functions ===
+#[test_only]
+public fun authorize_network_binding_change_for_testing(
+    grant: NetworkBindingGrant,
+    gate: &Gate,
+    node: &NetworkNode,
+    owner: &mut Character,
+    cap_ticket: Receiving<OwnerCap<NetworkNode>>,
+    proof: vector<u8>,
+    server_registry: &ServerAddressRegistry,
+    clock: &Clock,
+    ctx: &mut TxContext,
+): NetworkBindingAuthorization {
+    storage_unit::authorize_binding_change_for_testing(
+        grant, &binding_target(gate), &gate.id, NetworkBindingKey {},
+        &gate.location, node, owner, cap_ticket, proof, server_registry, clock, ctx,
+    )
+}
+
 #[test_only]
 public fun init_for_testing(ctx: &mut TxContext) {
     init(ctx);

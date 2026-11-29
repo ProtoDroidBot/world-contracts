@@ -69,6 +69,35 @@ fun create_character() {
     ts.end();
 }
 
+#[test]
+fun owner_revision_tracks_wallet_and_tenant_changes() {
+    let mut scenario = ts::begin(governor());
+    setup_world(&mut scenario);
+    setup_character(&mut scenario, 1, 100, b"test");
+
+    ts::next_tx(&mut scenario, admin());
+    {
+        let mut character = ts::take_shared<Character>(&scenario);
+        let admin_acl = ts::take_shared<AdminACL>(&scenario);
+        assert_eq!(character::owner_revision(&character), 0);
+
+        character::update_address(&mut character, &admin_acl, user_a(), scenario.ctx());
+        character::update_tenant_id(&mut character, &admin_acl, tenant(), scenario.ctx());
+        assert_eq!(character::owner_revision(&character), 0);
+
+        character::update_address(&mut character, &admin_acl, user_b(), scenario.ctx());
+        character::update_address(&mut character, &admin_acl, user_a(), scenario.ctx());
+        assert_eq!(character::owner_revision(&character), 2);
+
+        character::update_tenant_id(&mut character, &admin_acl, utf8(TENANT_A), scenario.ctx());
+        character::update_tenant_id(&mut character, &admin_acl, tenant(), scenario.ctx());
+        assert_eq!(character::owner_revision(&character), 4);
+        ts::return_shared(character);
+        ts::return_shared(admin_acl);
+    };
+    ts::end(scenario);
+}
+
 /// Tests that character IDs are deterministic and can be pre-computed
 /// Scenario: Pre-compute character ID using derive_address, then create character
 /// Expected: Actual character ID matches the pre-computed ID

@@ -14,7 +14,7 @@
 module world::access;
 
 use std::type_name;
-use sui::{event, table::{Self, Table}, transfer::Receiving};
+use sui::{dynamic_field, event, table::{Self, Table}, transfer::Receiving};
 use world::world::GovernorCap;
 
 #[error(code = 0)]
@@ -51,6 +51,9 @@ public struct OwnerCap<phantom T> has key {
     id: UID,
     authorized_object_id: ID,
 }
+
+/// Opt-in transfer tracking for owner grants that must expire on changes to cap custody.
+public struct OwnerCapTransferRevision has copy, drop, store {}
 
 /// Registry of authorized server addresses that can sign location proofs.
 /// Only the deployer (stored in `admin`) can modify it.
@@ -97,7 +100,8 @@ fun init(ctx: &mut TxContext) {
 /// Security: Ownership is enforced by the Sui runtime. Only the current owner of the OwnerCap
 /// can call this function - if a non-owner attempts to move the object, the transaction will
 /// be rejected by the runtime before this function is even called.
-public fun transfer_owner_cap<T: key>(owner_cap: OwnerCap<T>, owner: address) {
+public fun transfer_owner_cap<T: key>(mut owner_cap: OwnerCap<T>, owner: address) {
+    record_owner_cap_transfer(&mut owner_cap);
     transfer::transfer(owner_cap, owner);
 }
 
@@ -122,7 +126,7 @@ public fun return_owner_cap_to_object<T: key>(
     owner_id: address,
 ) {
     validate_return_receipt(receipt, object::id(&owner_cap), owner_id);
-    transfer_owner_cap(owner_cap, owner_id);
+    transfer::transfer(owner_cap, owner_id);
 }
 
 /// Transfers a borrowed owner cap to an address, consuming the return receipt.
@@ -150,6 +154,22 @@ public fun is_authorized_server_address(
 /// Returns true iff the `OwnerCap` has mutation access for the specified object.
 public fun is_authorized<T: key>(owner_cap: &OwnerCap<T>, object_id: ID): bool {
     owner_cap.authorized_object_id == object_id
+}
+
+public(package) fun was_borrowed_from<T: key>(
+    owner_cap: &OwnerCap<T>, receipt: &ReturnOwnerCapReceipt, owner: address,
+): bool {
+    receipt.owner_cap_id == object::id(owner_cap) && receipt.owner_id == owner
+}
+
+public fun owner_cap_transfer_revision<T: key>(owner_cap: &OwnerCap<T>): u64 {
+    if (dynamic_field::exists(&owner_cap.id, OwnerCapTransferRevision {})) {
+        *dynamic_field::borrow<OwnerCapTransferRevision, u64>(
+            &owner_cap.id, OwnerCapTransferRevision {},
+        )
+    } else {
+        0
+    }
 }
 
 // === View Functions (shared objects) ===
@@ -188,6 +208,13 @@ public fun authorized_participant_for_testing(admin_acl: &AdminACL, sender: addr
 }
 
 // === Package Functions ===
+public(package) fun track_owner_cap_transfers<T: key>(owner_cap: &mut OwnerCap<T>): u64 {
+    if (!dynamic_field::exists(&owner_cap.id, OwnerCapTransferRevision {})) {
+        dynamic_field::add(&mut owner_cap.id, OwnerCapTransferRevision {}, 0u64);
+    };
+    owner_cap_transfer_revision(owner_cap)
+}
+
 public(package) fun create_and_transfer_owner_cap<T: key>(
     object_id: ID,
     admin_acl: &AdminACL,
@@ -283,12 +310,25 @@ public fun remove_server_address(
 
 public fun delete_owner_cap<T: key>(owner_cap: OwnerCap<T>, admin_acl: &AdminACL, ctx: &TxContext) {
     admin_acl.verify_sponsor(ctx);
-    let OwnerCap { id, .. } = owner_cap;
+    let OwnerCap { mut id, .. } = owner_cap;
+    if (dynamic_field::exists(&id, OwnerCapTransferRevision {})) {
+        dynamic_field::remove<OwnerCapTransferRevision, u64>(&mut id, OwnerCapTransferRevision {});
+    };
     id.delete();
 }
 
 // === Private Functions ===
-fun transfer<T: key>(owner_cap: OwnerCap<T>, previous_owner: address, new_owner: address) {
+fun record_owner_cap_transfer<T: key>(owner_cap: &mut OwnerCap<T>) {
+    if (dynamic_field::exists(&owner_cap.id, OwnerCapTransferRevision {})) {
+        let revision = dynamic_field::borrow_mut<OwnerCapTransferRevision, u64>(
+            &mut owner_cap.id, OwnerCapTransferRevision {},
+        );
+        *revision = *revision + 1;
+    };
+}
+
+fun transfer<T: key>(mut owner_cap: OwnerCap<T>, previous_owner: address, new_owner: address) {
+    record_owner_cap_transfer(&mut owner_cap);
     event::emit(OwnerCapTransferred {
         owner_cap_id: object::id(&owner_cap),
         authorized_object_id: owner_cap.authorized_object_id,

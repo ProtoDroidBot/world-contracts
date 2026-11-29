@@ -2,15 +2,16 @@
 module world::gate_tests;
 
 use std::{bcs, string::utf8, unit_test::assert_eq};
-use sui::{clock, test_scenario as ts};
+use sui::{clock::{Self, Clock}, test_scenario as ts};
 use world::{
-    access::{AdminACL, OwnerCap, ServerAddressRegistry},
+    access::{Self, AdminACL, OwnerCap, ServerAddressRegistry},
     character::{Self, Character},
     energy::EnergyConfig,
     gate::{Self, Gate, GateConfig, JumpPermit},
-    location,
+    location::{Self, LocationRegistry},
     network_node::{Self, NetworkNode},
     object_registry::ObjectRegistry,
+    storage_unit::{Self, NetworkBindingAuthorization, NetworkBindingChange, NetworkBindingEndpoint, NetworkBindingGrant},
     test_helpers::{Self, admin, governor, server_admin, tenant, user_a, user_b}
 };
 
@@ -30,6 +31,12 @@ const FUEL_BURN_RATE_IN_MS: u64 = 3600 * MS_PER_SECOND;
 const MAX_PRODUCTION: u64 = 100;
 const FUEL_TYPE_ID: u64 = 1;
 const FUEL_VOLUME: u64 = 10;
+const DESTINATION_NODE_ITEM_ID: u64 = 5001;
+const POWER_SOURCE_OWNER: address = @0xe;
+const POWER_GRANT_EXPIRES_MS: u64 = 10_000;
+const POWER_RELINK_ID: vector<u8> = x"11111111111111111111111111111111";
+const POWER_DELINK_ID: vector<u8> = x"22222222222222222222222222222222";
+const POWER_LINK_ID: vector<u8> = x"33333333333333333333333333333333";
 
 // Mock extension witness types
 public struct GateAuth has drop {}
@@ -103,6 +110,10 @@ fun create_character(ts: &mut ts::Scenario, user: address, item_id: u32): ID {
 }
 
 fun create_network_node(ts: &mut ts::Scenario, character_id: ID): ID {
+    create_network_node_with_item(ts, character_id, NWN_ITEM_ID)
+}
+
+fun create_network_node_with_item(ts: &mut ts::Scenario, character_id: ID, item_id: u64): ID {
     ts::next_tx(ts, admin());
     let mut registry = ts::take_shared<ObjectRegistry>(ts);
     let character = ts::take_shared_by_id<Character>(ts, character_id);
@@ -111,7 +122,7 @@ fun create_network_node(ts: &mut ts::Scenario, character_id: ID): ID {
         &mut registry,
         &character,
         &admin_acl,
-        NWN_ITEM_ID,
+        item_id,
         NWN_TYPE_ID,
         test_helpers::get_verified_location_hash(),
         FUEL_MAX_CAPACITY,
@@ -278,6 +289,297 @@ fun distance_proof_bytes(
         x"00",
     );
     bcs::to_bytes(&proof)
+}
+
+public struct PowerBindingFixture has drop {
+    gate: ID,
+    travel_partner: ID,
+    requester: ID,
+    source: ID,
+    source_owner: ID,
+    destination: ID,
+    destination_owner: ID,
+}
+
+fun setup_power_binding(ts: &mut ts::Scenario): PowerBindingFixture {
+    setup(ts);
+    let requester = create_character(ts, user_a(), 501);
+    let source_owner = create_character(ts, POWER_SOURCE_OWNER, 502);
+    let destination_owner = create_character(ts, user_b(), 503);
+    let source = create_network_node(ts, source_owner);
+    let destination = create_network_node_with_item(ts, destination_owner, DESTINATION_NODE_ITEM_ID);
+    let gate = create_gate(ts, requester, source, GATE_TYPE_ID_1, GATE_ITEM_ID_1);
+    let travel_partner = create_gate(ts, requester, source, GATE_TYPE_ID_1, GATE_ITEM_ID_2);
+    PowerBindingFixture { gate, travel_partner, requester, source, source_owner, destination, destination_owner }
+}
+
+fun relocate_power_binding_gate(ts: &mut ts::Scenario, gate_id: ID) {
+    ts.next_tx(admin());
+    let mut gate = ts.take_shared_by_id<Gate>(gate_id);
+    let acl = ts.take_shared<AdminACL>();
+    let mut registry = ts.take_shared<LocationRegistry>();
+    gate.release_for_travel_relocation(&mut registry, &acl, 0, 1, ts.ctx());
+    gate.anchor_after_travel_relocation(&mut registry, &acl, 1, 2,
+        test_helpers::get_verified_location_hash(), 30000001, utf8(b"1"), utf8(b"2"), utf8(b"3"), ts.ctx());
+    ts::return_shared(gate);
+    ts::return_shared(registry);
+    ts::return_shared(acl);
+}
+
+fun link_power_fixture_travel_route(ts: &mut ts::Scenario, fixture: &PowerBindingFixture): vector<u8> {
+    ts.next_tx(user_a());
+    let mut gate = ts.take_shared_by_id<Gate>(fixture.gate);
+    let mut partner = ts.take_shared_by_id<Gate>(fixture.travel_partner);
+    let mut requester = ts.take_shared_by_id<Character>(fixture.requester);
+    let config = ts.take_shared<GateConfig>();
+    let server = ts.take_shared<ServerAddressRegistry>();
+    let acl = ts.take_shared<AdminACL>();
+    let ticket = ts::receiving_ticket_by_id<OwnerCap<Gate>>(gate.owner_cap_id());
+    let partner_ticket = ts::receiving_ticket_by_id<OwnerCap<Gate>>(partner.owner_cap_id());
+    let (cap, receipt) = requester.borrow_owner_cap(ticket, ts.ctx());
+    let (partner_cap, partner_receipt) = requester.borrow_owner_cap(partner_ticket, ts.ctx());
+    let proof = distance_proof_bytes(gate.id(), partner.id(), 20_000, user_a(),
+        gate.location().hash(), partner.location().hash());
+    gate.link_gates_for_testing(&mut partner, &config, &server, &acl, &cap, &partner_cap, proof, ts.ctx());
+    let route_hash = gate.route_hash(&partner);
+    requester.return_owner_cap(cap, receipt);
+    requester.return_owner_cap(partner_cap, partner_receipt);
+    ts::return_shared(gate);
+    ts::return_shared(partner);
+    ts::return_shared(requester);
+    ts::return_shared(config);
+    ts::return_shared(server);
+    ts::return_shared(acl);
+    route_hash
+}
+
+fun make_power_binding_terms(
+    ts: &mut ts::Scenario, fixture: &PowerBindingFixture, operation: vector<u8>, from: Option<ID>, to: Option<ID>,
+): NetworkBindingChange {
+    ts.next_tx(user_a());
+    let gate = ts.take_shared_by_id<Gate>(fixture.gate);
+    let requester = ts.take_shared_by_id<Character>(fixture.requester);
+    let source = from.map!(|id| power_binding_endpoint(ts, id));
+    let destination = to.map!(|id| power_binding_endpoint(ts, id));
+    let terms = gate.new_network_binding_change(&requester, operation, source, destination, 30000001);
+    ts::return_shared(gate);
+    ts::return_shared(requester);
+    terms
+}
+
+fun power_binding_endpoint(ts: &ts::Scenario, id: ID): NetworkBindingEndpoint {
+    let node = ts.take_shared_by_id<NetworkNode>(id);
+    let endpoint = gate::network_binding_endpoint(&node);
+    ts::return_shared(node);
+    endpoint
+}
+
+fun issue_power_binding_grant(
+    ts: &mut ts::Scenario, fixture: &PowerBindingFixture, node_id: ID,
+    terms: NetworkBindingChange, clock: &Clock, alternate_cap: Option<ID>,
+): ID {
+    let source = node_id == fixture.source;
+    ts.next_tx(if (source) POWER_SOURCE_OWNER else user_b());
+    let gate = ts.take_shared_by_id<Gate>(fixture.gate);
+    let node = ts.take_shared_by_id<NetworkNode>(node_id);
+    let mut owner = ts.take_shared_by_id<Character>(if (source) fixture.source_owner else fixture.destination_owner);
+    let ticket = ts::receiving_ticket_by_id<OwnerCap<NetworkNode>>(alternate_cap.destroy_with_default(node.owner_cap_id()));
+    let grant = gate.grant_network_binding_change(&node, &mut owner, ticket, terms, POWER_GRANT_EXPIRES_MS, clock, ts.ctx());
+    ts::return_shared(gate);
+    ts::return_shared(node);
+    ts::return_shared(owner);
+    grant
+}
+
+fun power_binding_approval(
+    ts: &mut ts::Scenario, gate: &Gate, node: &NetworkNode, owner_id: ID, grant_id: ID,
+    terms: &NetworkBindingChange, server: &ServerAddressRegistry, clock: &Clock,
+): (NetworkBindingAuthorization, Character) {
+    let mut owner = ts.take_shared_by_id<Character>(owner_id);
+    let ticket = ts::receiving_ticket_by_id<OwnerCap<NetworkNode>>(node.owner_cap_id());
+    let grant = ts.take_shared_by_id<NetworkBindingGrant>(grant_id);
+    let proof = bcs::to_bytes(&location::create_location_proof(
+        server_admin(), user_a(), gate.id(), gate.location().hash(), node.id(), node.binding_location().hash(),
+        80_000, gate::network_binding_proof_data(terms), POWER_GRANT_EXPIRES_MS * 2, x"00",
+    ));
+    let approval = gate::authorize_network_binding_change_for_testing(
+        grant, gate, node, &mut owner, ticket, proof, server, clock, ts.ctx(),
+    );
+    (approval, owner)
+}
+
+fun assert_gate_power_and_travel_route(
+    ts: &mut ts::Scenario, fixture: &PowerBindingFixture, power: Option<ID>, revision: u64, route_hash: vector<u8>,
+) {
+    ts.next_tx(user_a());
+    let gate = ts.take_shared_by_id<Gate>(fixture.gate);
+    let partner = ts.take_shared_by_id<Gate>(fixture.travel_partner);
+    let source = ts.take_shared_by_id<NetworkNode>(fixture.source);
+    let destination = ts.take_shared_by_id<NetworkNode>(fixture.destination);
+    assert_eq!(*gate.energy_source_id(), power);
+    assert_eq!(gate.network_binding_revision(), revision);
+    assert_eq!(source.is_assembly_connected(fixture.gate), power == option::some(fixture.source));
+    assert_eq!(destination.is_assembly_connected(fixture.gate), power == option::some(fixture.destination));
+    assert!(source.is_assembly_connected(fixture.travel_partner));
+    assert_eq!(gate.linked_gate_id(), option::some(fixture.travel_partner));
+    assert_eq!(partner.linked_gate_id(), option::some(fixture.gate));
+    assert!(gate.is_route_available(&partner));
+    assert_eq!(gate.route_hash(&partner), route_hash);
+    assert_eq!(gate.relocation_revision(), 2);
+    assert!(gate.is_travel_anchored() && !gate.is_travel_online());
+    ts::return_shared(gate);
+    ts::return_shared(partner);
+    ts::return_shared(source);
+    ts::return_shared(destination);
+}
+
+#[test]
+fun relocated_gate_power_relink_and_delink_preserve_its_validated_travel_route() {
+    let mut ts = ts::begin(governor());
+    let fixture = setup_power_binding(&mut ts);
+    let clock = clock::create_for_testing(ts.ctx());
+    assert!(gate::is_network_binding_supported());
+    relocate_power_binding_gate(&mut ts, fixture.gate);
+    let route_hash = link_power_fixture_travel_route(&mut ts, &fixture);
+    let source_id = option::some(fixture.source);
+    let destination_id = option::some(fixture.destination);
+    let terms = make_power_binding_terms(&mut ts, &fixture, POWER_RELINK_ID, source_id, destination_id);
+    let from = issue_power_binding_grant(&mut ts, &fixture, fixture.source, terms, &clock, option::none());
+    assert_gate_power_and_travel_route(&mut ts, &fixture, option::some(fixture.source), 0, route_hash);
+    let to = issue_power_binding_grant(&mut ts, &fixture, fixture.destination, terms, &clock, option::none());
+    assert_gate_power_and_travel_route(&mut ts, &fixture, option::some(fixture.source), 0, route_hash);
+
+    ts.next_tx(user_a());
+    let mut gate = ts.take_shared_by_id<Gate>(fixture.gate);
+    let mut source = ts.take_shared_by_id<NetworkNode>(fixture.source);
+    let mut destination = ts.take_shared_by_id<NetworkNode>(fixture.destination);
+    let mut requester = ts.take_shared_by_id<Character>(fixture.requester);
+    let server = ts.take_shared<ServerAddressRegistry>();
+    let energy = ts.take_shared<EnergyConfig>();
+    let (from, source_owner) = power_binding_approval(&mut ts, &gate, &source, fixture.source_owner, from, &terms, &server, &clock);
+    let (to, destination_owner) = power_binding_approval(&mut ts, &gate, &destination, fixture.destination_owner, to, &terms, &server, &clock);
+    let ticket = ts::receiving_ticket_by_id<OwnerCap<Gate>>(gate.owner_cap_id());
+    let (cap, receipt) = requester.borrow_owner_cap(ticket, ts.ctx());
+    gate.relink_network_node(&requester, &cap, &receipt, &mut source, &mut destination,
+        &source_owner, &destination_owner, from, to, &energy, ts.ctx());
+    requester.return_owner_cap(cap, receipt);
+    ts::return_shared(gate);
+    ts::return_shared(source);
+    ts::return_shared(destination);
+    ts::return_shared(requester);
+    ts::return_shared(source_owner);
+    ts::return_shared(destination_owner);
+    ts::return_shared(server);
+    ts::return_shared(energy);
+    assert_gate_power_and_travel_route(&mut ts, &fixture, option::some(fixture.destination), 1, route_hash);
+
+    let terms = make_power_binding_terms(&mut ts, &fixture, POWER_DELINK_ID, destination_id, option::none());
+    let grant = issue_power_binding_grant(&mut ts, &fixture, fixture.destination, terms, &clock, option::none());
+    ts.next_tx(user_a());
+    let mut gate = ts.take_shared_by_id<Gate>(fixture.gate);
+    let mut destination = ts.take_shared_by_id<NetworkNode>(fixture.destination);
+    let mut requester = ts.take_shared_by_id<Character>(fixture.requester);
+    let server = ts.take_shared<ServerAddressRegistry>();
+    let (approval, owner) = power_binding_approval(&mut ts, &gate, &destination, fixture.destination_owner, grant, &terms, &server, &clock);
+    let ticket = ts::receiving_ticket_by_id<OwnerCap<Gate>>(gate.owner_cap_id());
+    let (cap, receipt) = requester.borrow_owner_cap(ticket, ts.ctx());
+    gate.delink_network_node(&requester, &cap, &receipt, &mut destination, &owner, approval, ts.ctx());
+    requester.return_owner_cap(cap, receipt);
+    ts::return_shared(gate);
+    ts::return_shared(destination);
+    ts::return_shared(requester);
+    ts::return_shared(owner);
+    ts::return_shared(server);
+    assert_gate_power_and_travel_route(&mut ts, &fixture, option::none(), 2, route_hash);
+
+    let terms = make_power_binding_terms(&mut ts, &fixture, POWER_LINK_ID, option::none(), source_id);
+    let grant = issue_power_binding_grant(&mut ts, &fixture, fixture.source, terms, &clock, option::none());
+    ts.next_tx(user_a());
+    let mut gate = ts.take_shared_by_id<Gate>(fixture.gate);
+    let mut node = ts.take_shared_by_id<NetworkNode>(fixture.source);
+    let mut requester = ts.take_shared_by_id<Character>(fixture.requester);
+    let server = ts.take_shared<ServerAddressRegistry>();
+    let energy = ts.take_shared<EnergyConfig>();
+    let (approval, owner) = power_binding_approval(&mut ts, &gate, &node, fixture.source_owner, grant, &terms, &server, &clock);
+    let ticket = ts::receiving_ticket_by_id<OwnerCap<Gate>>(gate.owner_cap_id());
+    let (cap, receipt) = requester.borrow_owner_cap(ticket, ts.ctx());
+    gate.link_network_node(&requester, &cap, &receipt, &mut node, &owner, approval, &energy, ts.ctx());
+    requester.return_owner_cap(cap, receipt);
+    ts::return_shared(gate);
+    ts::return_shared(node);
+    ts::return_shared(requester);
+    ts::return_shared(owner);
+    ts::return_shared(server);
+    ts::return_shared(energy);
+    assert_gate_power_and_travel_route(&mut ts, &fixture, source_id, 3, route_hash);
+    clock.destroy_for_testing();
+    ts.end();
+}
+
+#[test]
+#[expected_failure(abort_code = storage_unit::EInvalidNetworkBinding)]
+fun gate_relocation_invalidates_earlier_power_binding_terms() {
+    let mut ts = ts::begin(governor());
+    let fixture = setup_power_binding(&mut ts);
+    let clock = clock::create_for_testing(ts.ctx());
+    let terms = make_power_binding_terms(&mut ts, &fixture, POWER_DELINK_ID, option::some(fixture.source), option::none());
+    relocate_power_binding_gate(&mut ts, fixture.gate);
+    issue_power_binding_grant(&mut ts, &fixture, fixture.source, terms, &clock, option::none());
+    clock.destroy_for_testing();
+    ts.end();
+}
+
+#[test]
+#[expected_failure(abort_code = storage_unit::ENetworkBindingOwnerMismatch)]
+fun cannot_approve_gate_power_with_duplicate_network_node_cap() {
+    let mut ts = ts::begin(governor());
+    let fixture = setup_power_binding(&mut ts);
+    ts.next_tx(admin());
+    let acl = ts.take_shared<AdminACL>();
+    let duplicate = access::create_owner_cap_by_id<NetworkNode>(fixture.destination, &acl, ts.ctx());
+    let duplicate_id = object::id(&duplicate);
+    access::transfer_owner_cap(duplicate, fixture.destination_owner.to_address());
+    ts::return_shared(acl);
+    let clock = clock::create_for_testing(ts.ctx());
+    let terms = make_power_binding_terms(&mut ts, &fixture, POWER_RELINK_ID,
+        option::some(fixture.source), option::some(fixture.destination));
+    issue_power_binding_grant(&mut ts, &fixture, fixture.destination, terms, &clock, option::some(duplicate_id));
+    clock.destroy_for_testing();
+    ts.end();
+}
+
+#[test]
+#[expected_failure(abort_code = gate::EGateBindingApprovalRequired)]
+fun sponsor_cannot_change_gate_power_through_legacy_setter() {
+    let mut ts = ts::begin(governor());
+    let fixture = setup_power_binding(&mut ts);
+    ts.next_tx(admin());
+    let mut gate = ts.take_shared_by_id<Gate>(fixture.gate);
+    let mut destination = ts.take_shared_by_id<NetworkNode>(fixture.destination);
+    let acl = ts.take_shared<AdminACL>();
+    gate.update_energy_source(&mut destination, &acl, ts.ctx());
+    ts::return_shared(gate);
+    ts::return_shared(destination);
+    ts::return_shared(acl);
+    ts.end();
+}
+
+#[test]
+#[expected_failure(abort_code = gate::EGateBindingApprovalRequired)]
+fun sponsor_cannot_change_gate_power_through_legacy_batch_setter() {
+    let mut ts = ts::begin(governor());
+    let fixture = setup_power_binding(&mut ts);
+    ts.next_tx(admin());
+    let mut gate = ts.take_shared_by_id<Gate>(fixture.gate);
+    let mut destination = ts.take_shared_by_id<NetworkNode>(fixture.destination);
+    let acl = ts.take_shared<AdminACL>();
+    let update = destination.connect_assemblies(&acl, vector[fixture.gate], ts.ctx());
+    let update = gate.update_energy_source_connected_gate(update, &destination);
+    network_node::destroy_update_energy_sources(update);
+    ts::return_shared(gate);
+    ts::return_shared(destination);
+    ts::return_shared(acl);
+    ts.end();
 }
 
 const TAMPER_SOURCE_ID: u8 = 1;

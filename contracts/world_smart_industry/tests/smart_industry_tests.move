@@ -1,22 +1,28 @@
 #[test_only]
 module world_smart_industry::smart_industry_tests;
 
-use std::unit_test::assert_eq;
-use sui::{clock, derived_object, test_scenario as ts};
+use std::{bcs, unit_test::assert_eq};
+use sui::{clock::{Self, Clock}, derived_object, test_scenario as ts};
 use world::{
-    access::{Self, AdminACL, OwnerCap},
+    access::{Self, AdminACL, OwnerCap, ServerAddressRegistry},
     assembly::{Self, Assembly},
     character::{Self, Character},
     energy::EnergyConfig,
+    location,
     network_node::{Self, NetworkNode},
     object_registry::ObjectRegistry,
-    test_helpers::{Self, governor, admin, user_a, tenant}
+    storage_unit::{Self, NetworkBindingAuthorization, NetworkBindingChange, NetworkBindingEndpoint, NetworkBindingGrant},
+    test_helpers::{Self, governor, admin, server_admin, user_a, user_b, tenant}
 };
-use world_smart_industry::smart_industry::{Self, SmartIndustry, SmartIndustryRegistry, Snapshot};
+use world_smart_industry::smart_industry::{Self, LaneState, SmartIndustry, SmartIndustryRegistry, Snapshot};
 
 const LOCATION_HASH: vector<u8> =
     x"7a8f3b2e9c4d1a6f5e8b2d9c3f7a1e5b7a8f3b2e9c4d1a6f5e8b2d9c3f7a1e5b";
 const CHAIN_TIME: u64 = 100_000;
+const SOURCE_OWNER: address = @0xe;
+const GRANT_EXPIRY: u64 = CHAIN_TIME + 10_000;
+const RELINK_OPERATION_ID: vector<u8> = x"11111111111111111111111111111111";
+const DELINK_OPERATION_ID: vector<u8> = x"22222222222222222222222222222222";
 
 /// Build real generic assemblies so parent binding and ACL tests use the same
 /// paths as live facilities, including the pre-existing TenantItemId registry.
@@ -90,6 +96,245 @@ fun sample(quantity: u64): Snapshot {
         vector[smart_industry::new_recipe_slot(10, 5, 500)],
         vector[smart_industry::new_recipe_slot(20, 1, 100)],
     )
+}
+
+public struct IndustryBindingFixture has drop {
+    assembly: ID,
+    requester: ID,
+    source: ID,
+    source_owner: ID,
+    destination: ID,
+    destination_owner: ID,
+}
+
+fun create_binding_character(
+    registry: &mut ObjectRegistry, acl: &AdminACL, item: u32, wallet: address, ctx: &mut TxContext,
+): Character {
+    character::create_character(registry, acl, item, tenant(), 100, wallet, b"owner".to_string(), ctx)
+}
+
+fun setup_industry_binding(ts: &mut ts::Scenario): IndustryBindingFixture {
+    smart_industry::init_for_testing(ts.ctx());
+    test_helpers::setup_world(ts);
+    test_helpers::configure_assembly_energy(ts);
+    test_helpers::register_server_address(ts);
+    ts.next_tx(admin());
+    let mut registry = ts.take_shared<ObjectRegistry>();
+    let acl = ts.take_shared<AdminACL>();
+    let requester = create_binding_character(&mut registry, &acl, 2001, user_a(), ts.ctx());
+    let source_owner = create_binding_character(&mut registry, &acl, 2002, SOURCE_OWNER, ts.ctx());
+    let destination_owner = create_binding_character(&mut registry, &acl, 2003, user_b(), ts.ctx());
+    let mut source = network_node::anchor(&mut registry, &source_owner, &acl, 5000, 111000,
+        LOCATION_HASH, 1_000, 3_600_000, 100, ts.ctx());
+    let destination = network_node::anchor(&mut registry, &destination_owner, &acl, 5001, 111000,
+        LOCATION_HASH, 1_000, 3_600_000, 100, ts.ctx());
+    let assembly = assembly::anchor(&mut registry, &mut source, &requester, &acl, 1001, 8888, LOCATION_HASH, ts.ctx());
+    let fixture = IndustryBindingFixture {
+        assembly: assembly.id(), requester: requester.id(),
+        source: source.id(), source_owner: source_owner.id(),
+        destination: destination.id(), destination_owner: destination_owner.id(),
+    };
+    assembly.share_assembly(&acl, ts.ctx());
+    source.share_network_node(&acl, ts.ctx());
+    destination.share_network_node(&acl, ts.ctx());
+    requester.share_character(&acl, ts.ctx());
+    source_owner.share_character(&acl, ts.ctx());
+    destination_owner.share_character(&acl, ts.ctx());
+    ts::return_shared(acl);
+    ts::return_shared(registry);
+    fixture
+}
+
+fun binding_lane_states(): vector<LaneState> {
+    vector[
+        smart_industry::new_lane_state(1, sample(10),
+            smart_industry::new_production(8, 1, 3, 1, 90_000, 150_000, b"".to_string())),
+        smart_industry::new_lane_state(2, sample(25),
+            smart_industry::new_production(9, 1, 0, 4, 92_000, 152_000, b"".to_string())),
+    ]
+}
+
+fun create_active_industry(ts: &mut ts::Scenario, assembly_id: ID, clock: &Clock): ID {
+    ts.next_tx(admin());
+    let mut registry = ts.take_shared<SmartIndustryRegistry>();
+    let assembly = ts.take_shared_by_id<Assembly>(assembly_id);
+    let acl = ts.take_shared<AdminACL>();
+    let industry_id = object::id_from_address(derived_object::derive_address(
+        object::id(&registry), smart_industry::new_industry_key(assembly_id),
+    ));
+    smart_industry::create_with_lane_states(
+        &mut registry, &assembly, &acl, 90_000, binding_lane_states(), clock, ts.ctx(),
+    );
+    ts::return_shared(assembly);
+    ts::return_shared(registry);
+    ts::return_shared(acl);
+    industry_id
+}
+
+fun binding_endpoint(ts: &ts::Scenario, id: ID): NetworkBindingEndpoint {
+    let node = ts.take_shared_by_id<NetworkNode>(id);
+    let endpoint = assembly::network_binding_endpoint(&node);
+    ts::return_shared(node);
+    endpoint
+}
+
+fun binding_terms(
+    ts: &mut ts::Scenario, fixture: &IndustryBindingFixture, operation: vector<u8>, from: ID, to: Option<ID>,
+): NetworkBindingChange {
+    ts.next_tx(user_a());
+    let assembly = ts.take_shared_by_id<Assembly>(fixture.assembly);
+    let requester = ts.take_shared_by_id<Character>(fixture.requester);
+    let source = option::some(binding_endpoint(ts, from));
+    let destination = to.map!(|id| binding_endpoint(ts, id));
+    let change = assembly.new_network_binding_change(&requester, operation, source, destination, 30000142);
+    ts::return_shared(assembly);
+    ts::return_shared(requester);
+    change
+}
+
+fun issue_binding_grant(
+    ts: &mut ts::Scenario, fixture: &IndustryBindingFixture, node_id: ID,
+    change: NetworkBindingChange, clock: &Clock, alternate_cap: Option<ID>,
+): ID {
+    let source = node_id == fixture.source;
+    ts.next_tx(if (source) SOURCE_OWNER else user_b());
+    let assembly = ts.take_shared_by_id<Assembly>(fixture.assembly);
+    let node = ts.take_shared_by_id<NetworkNode>(node_id);
+    let mut owner = ts.take_shared_by_id<Character>(if (source) fixture.source_owner else fixture.destination_owner);
+    let ticket = ts::receiving_ticket_by_id<OwnerCap<NetworkNode>>(alternate_cap.destroy_with_default(node.owner_cap_id()));
+    let grant = assembly.grant_network_binding_change(&node, &mut owner, ticket, change, GRANT_EXPIRY, clock, ts.ctx());
+    ts::return_shared(assembly);
+    ts::return_shared(node);
+    ts::return_shared(owner);
+    grant
+}
+
+fun binding_approval(
+    ts: &mut ts::Scenario, assembly: &Assembly, node: &NetworkNode, owner_id: ID, grant_id: ID,
+    terms: &NetworkBindingChange, registry: &ServerAddressRegistry, clock: &Clock,
+): (NetworkBindingAuthorization, Character) {
+    let mut owner = ts.take_shared_by_id<Character>(owner_id);
+    let ticket = ts::receiving_ticket_by_id<OwnerCap<NetworkNode>>(node.owner_cap_id());
+    let grant = ts.take_shared_by_id<NetworkBindingGrant>(grant_id);
+    let proof = bcs::to_bytes(&location::create_location_proof(
+        server_admin(), user_a(), assembly.id(), LOCATION_HASH, node.id(), LOCATION_HASH,
+        80_000, assembly::network_binding_proof_data(terms), GRANT_EXPIRY + 1_000, x"00",
+    ));
+    let approval = assembly::authorize_network_binding_change_for_testing(
+        grant, assembly, node, &mut owner, ticket, proof, registry, clock, ts.ctx(),
+    );
+    (approval, owner)
+}
+
+fun assert_binding_preserves_industry(
+    ts: &mut ts::Scenario, fixture: &IndustryBindingFixture, industry_id: ID, power: Option<ID>, revision: u64,
+) {
+    ts.next_tx(user_a());
+    let assembly = ts.take_shared_by_id<Assembly>(fixture.assembly);
+    let source = ts.take_shared_by_id<NetworkNode>(fixture.source);
+    let destination = ts.take_shared_by_id<NetworkNode>(fixture.destination);
+    let industry = ts.take_shared_by_id<SmartIndustry>(industry_id);
+    assert_eq!(*assembly.energy_source_id(), power);
+    assert_eq!(assembly.network_binding_revision(), revision);
+    assert_eq!(source.is_assembly_connected(fixture.assembly), power == option::some(fixture.source));
+    assert_eq!(destination.is_assembly_connected(fixture.assembly), power == option::some(fixture.destination));
+    assert_eq!(industry.assembly_id(), fixture.assembly);
+    assert_eq!(industry.assembly_key(), assembly.key());
+    assert_eq!(industry.revision(), 1);
+    assert_eq!(industry.assembly_status(), 1);
+    assert_eq!(industry.synced_at_ms(), CHAIN_TIME);
+    assert_eq!(*industry.snapshot(), sample(10));
+    let lanes = binding_lane_states();
+    assert_eq!(*industry.lane_states(), lanes);
+    assert_eq!(industry.production(), smart_industry::lane_state_production(&lanes[0]));
+    ts::return_shared(assembly);
+    ts::return_shared(source);
+    ts::return_shared(destination);
+    ts::return_shared(industry);
+}
+
+#[test]
+fun industry_power_relink_and_delink_preserve_inventory_and_active_production_lanes() {
+    let mut ts = ts::begin(governor());
+    let fixture = setup_industry_binding(&mut ts);
+    let mut clock = clock::create_for_testing(ts.ctx());
+    clock.set_for_testing(CHAIN_TIME);
+    let industry = create_active_industry(&mut ts, fixture.assembly, &clock);
+    assert!(assembly::is_network_binding_supported());
+
+    let terms = binding_terms(&mut ts, &fixture, RELINK_OPERATION_ID, fixture.source, option::some(fixture.destination));
+    let source_grant = issue_binding_grant(&mut ts, &fixture, fixture.source, terms, &clock, option::none());
+    assert_binding_preserves_industry(&mut ts, &fixture, industry, option::some(fixture.source), 0);
+    let destination_grant = issue_binding_grant(&mut ts, &fixture, fixture.destination, terms, &clock, option::none());
+    assert_binding_preserves_industry(&mut ts, &fixture, industry, option::some(fixture.source), 0);
+
+    ts.next_tx(user_a());
+    let mut assembly = ts.take_shared_by_id<Assembly>(fixture.assembly);
+    let mut source = ts.take_shared_by_id<NetworkNode>(fixture.source);
+    let mut destination = ts.take_shared_by_id<NetworkNode>(fixture.destination);
+    let mut requester = ts.take_shared_by_id<Character>(fixture.requester);
+    let registry = ts.take_shared<ServerAddressRegistry>();
+    let energy = ts.take_shared<EnergyConfig>();
+    let (from, source_owner) = binding_approval(&mut ts, &assembly, &source,
+        fixture.source_owner, source_grant, &terms, &registry, &clock);
+    let (to, destination_owner) = binding_approval(&mut ts, &assembly, &destination,
+        fixture.destination_owner, destination_grant, &terms, &registry, &clock);
+    let ticket = ts::receiving_ticket_by_id<OwnerCap<Assembly>>(assembly.owner_cap_id());
+    let (cap, receipt) = requester.borrow_owner_cap(ticket, ts.ctx());
+    assembly.relink_network_node(&requester, &cap, &receipt, &mut source, &mut destination,
+        &source_owner, &destination_owner, from, to, &energy, ts.ctx());
+    requester.return_owner_cap(cap, receipt);
+    ts::return_shared(assembly);
+    ts::return_shared(source);
+    ts::return_shared(destination);
+    ts::return_shared(requester);
+    ts::return_shared(source_owner);
+    ts::return_shared(destination_owner);
+    ts::return_shared(registry);
+    ts::return_shared(energy);
+    assert_binding_preserves_industry(&mut ts, &fixture, industry, option::some(fixture.destination), 1);
+
+    let terms = binding_terms(&mut ts, &fixture, DELINK_OPERATION_ID, fixture.destination, option::none());
+    let grant = issue_binding_grant(&mut ts, &fixture, fixture.destination, terms, &clock, option::none());
+    ts.next_tx(user_a());
+    let mut assembly = ts.take_shared_by_id<Assembly>(fixture.assembly);
+    let mut destination = ts.take_shared_by_id<NetworkNode>(fixture.destination);
+    let mut requester = ts.take_shared_by_id<Character>(fixture.requester);
+    let registry = ts.take_shared<ServerAddressRegistry>();
+    let (approval, owner) = binding_approval(&mut ts, &assembly, &destination,
+        fixture.destination_owner, grant, &terms, &registry, &clock);
+    let ticket = ts::receiving_ticket_by_id<OwnerCap<Assembly>>(assembly.owner_cap_id());
+    let (cap, receipt) = requester.borrow_owner_cap(ticket, ts.ctx());
+    assembly.delink_network_node(&requester, &cap, &receipt, &mut destination, &owner, approval, ts.ctx());
+    requester.return_owner_cap(cap, receipt);
+    ts::return_shared(assembly);
+    ts::return_shared(destination);
+    ts::return_shared(requester);
+    ts::return_shared(owner);
+    ts::return_shared(registry);
+    assert_binding_preserves_industry(&mut ts, &fixture, industry, option::none(), 2);
+    clock.destroy_for_testing();
+    ts.end();
+}
+
+#[test]
+#[expected_failure(abort_code = storage_unit::ENetworkBindingOwnerMismatch)]
+fun industry_power_approval_rejects_a_duplicate_network_node_cap() {
+    let mut ts = ts::begin(governor());
+    let fixture = setup_industry_binding(&mut ts);
+    let mut clock = clock::create_for_testing(ts.ctx());
+    clock.set_for_testing(CHAIN_TIME);
+    create_active_industry(&mut ts, fixture.assembly, &clock);
+    ts.next_tx(admin());
+    let acl = ts.take_shared<AdminACL>();
+    let duplicate = access::create_owner_cap_by_id<NetworkNode>(fixture.destination, &acl, ts.ctx());
+    let duplicate_id = object::id(&duplicate);
+    access::transfer_owner_cap(duplicate, fixture.destination_owner.to_address());
+    ts::return_shared(acl);
+    let terms = binding_terms(&mut ts, &fixture, RELINK_OPERATION_ID, fixture.source, option::some(fixture.destination));
+    issue_binding_grant(&mut ts, &fixture, fixture.destination, terms, &clock, option::some(duplicate_id));
+    clock.destroy_for_testing();
+    ts.end();
 }
 
 fun create_record(ts: &mut ts::Scenario, assembly_id: ID, sender: address, observed: u64): ID {

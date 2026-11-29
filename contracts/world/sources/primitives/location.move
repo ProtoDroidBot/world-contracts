@@ -6,8 +6,8 @@
 /// to a structure before allowing interactions.
 module world::location;
 
-use std::string::String;
-use sui::{bcs, clock::Clock, event, table::{Self, Table}};
+use std::{hash as std_hash, string::String};
+use sui::{bcs, clock::Clock, dynamic_field as df, event, table::{Self, Table}};
 use world::{access::{Self, AdminACL, ServerAddressRegistry}, in_game_id::TenantItemId, sig_verify};
 
 // === Errors ===
@@ -33,6 +33,12 @@ const EInvalidSourceStructure: vector<u8> = b"Location proof source object does 
 const EInvalidTargetStructure: vector<u8> = b"Location proof target object does not match";
 #[error(code = 10)]
 const EInvalidSourceLocationHash: vector<u8> = b"Location proof source hash does not match";
+#[error(code = 11)]
+const ERelocationRevision: vector<u8> = b"Assembly relocation revision changed";
+#[error(code = 12)]
+const ERelocationPhase: vector<u8> = b"Assembly relocation phase changed";
+#[error(code = 13)]
+const EInvalidProofData: vector<u8> = b"Distance proof does not match the current route revisions";
 
 // === Structs ===
 
@@ -87,6 +93,21 @@ public struct Coordinates has copy, drop, store {
     x: String, // to support negative values
     y: String, // to support negative values
     z: String, // to support negative values
+}
+
+/// Optional dynamic field on the assembly UID. Existing objects start anchored at revision zero.
+public struct RelocationKey has copy, drop, store {}
+
+public struct RelocationState has copy, drop, store {
+    revision: u64,
+    released: bool,
+}
+
+public struct RelocationChangedEvent has copy, drop {
+    assembly_id: ID,
+    revision: u64,
+    released: bool,
+    location_hash: vector<u8>,
 }
 
 public struct LocationRevealedEvent has copy, drop {
@@ -223,7 +244,50 @@ public fun verify_distance_between(
     clock: &Clock,
     ctx: &mut TxContext,
 ) {
+    verify_distance_between_with_data(source_location, target_location, source_id, target_id,
+        server_registry, proof_bytes, max_distance, option::none(), clock, ctx);
+}
+
+public(package) fun verify_distance_between_with_data(
+    source_location: &Location,
+    target_location: &Location,
+    source_id: ID,
+    target_id: ID,
+    server_registry: &ServerAddressRegistry,
+    proof_bytes: vector<u8>,
+    max_distance: u64,
+    expected_data: Option<vector<u8>>,
+    clock: &Clock,
+    ctx: &mut TxContext,
+) {
+    let (message, signature) = validate_scoped_distance(source_location, target_location, source_id, target_id,
+        server_registry, proof_bytes, max_distance, expected_data, clock, ctx);
+    assert!(
+        sig_verify::verify_signature(
+            bcs::to_bytes(&message),
+            signature,
+            message.server_address,
+        ),
+        ESignatureVerificationFailed,
+    )
+}
+
+fun validate_scoped_distance(
+    source_location: &Location,
+    target_location: &Location,
+    source_id: ID,
+    target_id: ID,
+    server_registry: &ServerAddressRegistry,
+    proof_bytes: vector<u8>,
+    max_distance: u64,
+    expected_data: Option<vector<u8>>,
+    clock: &Clock,
+    ctx: &TxContext,
+): (LocationProofMessage, vector<u8>) {
     let (message, signature) = unpack_proof(proof_bytes);
+    if (expected_data.is_some()) {
+        assert!(&message.data == expected_data.borrow(), EInvalidProofData);
+    };
     validate_distance_pair(
         &message,
         source_location,
@@ -235,14 +299,7 @@ public fun verify_distance_between(
         max_distance,
     );
     assert!(is_deadline_valid(message.deadline_ms, clock), EDeadlineExpired);
-    assert!(
-        sig_verify::verify_signature(
-            bcs::to_bytes(&message),
-            signature,
-            message.server_address,
-        ),
-        ESignatureVerificationFailed,
-    )
+    (message, signature)
 }
 
 /// Verifies if two locations are in proximity based on their hashes.
@@ -326,6 +383,105 @@ public(package) fun reveal_location(
 }
 
 // === Package Functions ===
+
+public(package) fun relocation_revision(id: &UID): u64 {
+    relocation_revision_with_key(id, RelocationKey {})
+}
+
+public(package) fun relocation_revision_with_key<K: copy + drop + store>(id: &UID, key: K): u64 {
+    if (df::exists_(id, key)) {
+        df::borrow<K, RelocationState>(id, key).revision
+    } else {
+        0
+    }
+}
+
+public(package) fun release_for_relocation(
+    id: &mut UID,
+    location: &mut Location,
+    registry: &mut LocationRegistry,
+    expected_revision: u64,
+    revision: u64,
+) {
+    release_for_relocation_with_key(id, location, registry, RelocationKey {}, expected_revision, revision);
+}
+
+public(package) fun release_for_relocation_with_key<K: copy + drop + store>(
+    id: &mut UID,
+    location: &mut Location,
+    registry: &mut LocationRegistry,
+    key: K,
+    expected_revision: u64,
+    revision: u64,
+) {
+    assert_relocation(id, key, false, expected_revision, revision);
+    let assembly_id = object::uid_to_inner(id);
+    let mut transit_preimage = b"evejs:assembly-transit:v1";
+    transit_preimage.append(bcs::to_bytes(&assembly_id));
+    transit_preimage.append(bcs::to_bytes(&revision));
+    location.location_hash = std_hash::sha2_256(transit_preimage);
+    if (registry.locations.contains(assembly_id)) {
+        registry.locations.remove(assembly_id);
+    };
+    record_relocation(id, location, key, revision, true);
+}
+
+public(package) fun anchor_after_relocation(
+    id: &mut UID,
+    location: &mut Location,
+    expected_revision: u64,
+    revision: u64,
+    location_hash: vector<u8>,
+) {
+    anchor_after_relocation_with_key(id, location, RelocationKey {}, expected_revision, revision, location_hash);
+}
+
+public(package) fun anchor_after_relocation_with_key<K: copy + drop + store>(
+    id: &mut UID,
+    location: &mut Location,
+    key: K,
+    expected_revision: u64,
+    revision: u64,
+    location_hash: vector<u8>,
+) {
+    assert_relocation(id, key, true, expected_revision, revision);
+    assert!(location_hash.length() == 32, EInvalidHashLength);
+    assert!(location_hash != location.location_hash, EInvalidLocationHash);
+    location.location_hash = location_hash;
+    record_relocation(id, location, key, revision, false);
+}
+
+public(package) fun remove_relocation(id: &mut UID) {
+    remove_relocation_with_key(id, RelocationKey {});
+}
+
+public(package) fun remove_relocation_with_key<K: copy + drop + store>(id: &mut UID, key: K) {
+    if (df::exists_(id, key)) {
+        df::remove<K, RelocationState>(id, key);
+    };
+}
+
+fun assert_relocation<K: copy + drop + store>(id: &UID, key: K, released: bool, expected_revision: u64, revision: u64) {
+    assert!(relocation_revision_with_key(id, key) == expected_revision && expected_revision + 1 == revision,
+        ERelocationRevision);
+    let current_released = df::exists_(id, key) && df::borrow<K, RelocationState>(id, key).released;
+    assert!(released == current_released, ERelocationPhase);
+}
+
+fun record_relocation<K: copy + drop + store>(id: &mut UID, location: &Location, key: K, revision: u64, released: bool) {
+    let state = RelocationState { revision, released };
+    if (df::exists_(id, key)) {
+        *df::borrow_mut<K, RelocationState>(id, key) = state;
+    } else {
+        df::add(id, key, state);
+    };
+    event::emit(RelocationChangedEvent {
+        assembly_id: object::uid_to_inner(id),
+        revision,
+        released,
+        location_hash: hash(location),
+    });
+}
 
 /// Records plaintext coordinates for an object without requiring an owner cap.
 /// Used by object types (e.g. Rifts) that have no OwnerCap.
@@ -553,6 +709,23 @@ public fun verify_distance_between_without_signature(
         ctx.sender(),
         max_distance,
     );
+}
+
+#[test_only]
+public fun verify_scoped_distance_without_signature(
+    source_location: &Location,
+    target_location: &Location,
+    source_id: ID,
+    target_id: ID,
+    server_registry: &ServerAddressRegistry,
+    proof_bytes: vector<u8>,
+    max_distance: u64,
+    expected_data: vector<u8>,
+    clock: &Clock,
+    ctx: &TxContext,
+) {
+    let (_, _) = validate_scoped_distance(source_location, target_location, source_id, target_id,
+        server_registry, proof_bytes, max_distance, option::some(expected_data), clock, ctx);
 }
 
 #[test_only]

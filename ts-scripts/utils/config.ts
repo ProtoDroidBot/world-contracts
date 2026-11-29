@@ -12,6 +12,14 @@ export type WorldObjectIds = {
 export type ExtractedObjectIds = {
     network: string;
     world: WorldObjectIds & { packageId: string };
+    travelRelocation?: {
+        packageId: string;
+        typeOrigin: string;
+        travelTypeOrigin: string;
+        gateRouteTypeOrigin: string;
+        catapultPackageId: string;
+        catapultTravelTypeOrigin: string;
+    };
     builder?: {
         packageId: string;
         extensionConfigId: string;

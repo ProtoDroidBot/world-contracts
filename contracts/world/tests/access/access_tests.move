@@ -50,6 +50,66 @@ fun faction_gas_does_not_grant_broad_admin_acl_access() {
     ts::end(scenario);
 }
 
+#[test]
+fun owner_revision_tracks_cap_transfers_but_not_verified_returns() {
+    let mut scenario = ts::begin(governor());
+    test_helpers::setup_world(&mut scenario);
+    setup_character_for_receipt_tests(&mut scenario);
+    let target_id = test_helpers::create_test_object(&mut scenario, user_b());
+
+    ts::next_tx(&mut scenario, admin());
+    let (character_address, cap_id) = {
+        let character = ts::take_shared<Character>(&scenario);
+        let admin_acl = ts::take_shared<AdminACL>(&scenario);
+        let cap = access::create_owner_cap_by_id<TestObject>(target_id, &admin_acl, scenario.ctx());
+        let cap_id = object::id(&cap);
+        let character_address = object::id_address(&character);
+        access::transfer_owner_cap(cap, character_address);
+        ts::return_shared(admin_acl);
+        ts::return_shared(character);
+        (character_address, cap_id)
+    };
+
+    ts::next_tx(&mut scenario, admin());
+    {
+        let mut character = ts::take_shared<Character>(&scenario);
+        let ticket = ts::receiving_ticket_by_id<OwnerCap<TestObject>>(cap_id);
+        let (mut cap, receipt) = character::receive_owner_cap_for_verified_grant(&mut character, ticket);
+        assert_eq!(access::track_owner_cap_transfers(&mut cap), 0);
+        character.return_owner_cap(cap, receipt);
+        ts::return_shared(character);
+    };
+
+    ts::next_tx(&mut scenario, user_a());
+    {
+        let mut character = ts::take_shared<Character>(&scenario);
+        let ticket = ts::receiving_ticket_by_id<OwnerCap<TestObject>>(cap_id);
+        let (cap, receipt) = character.borrow_owner_cap(ticket, scenario.ctx());
+        assert_eq!(access::owner_cap_transfer_revision(&cap), 0);
+        access::transfer_owner_cap_with_receipt(cap, receipt, user_b(), scenario.ctx());
+        ts::return_shared(character);
+    };
+
+    ts::next_tx(&mut scenario, user_b());
+    {
+        let cap = ts::take_from_sender_by_id<OwnerCap<TestObject>>(&scenario, cap_id);
+        assert_eq!(access::owner_cap_transfer_revision(&cap), 1);
+        access::transfer_owner_cap(cap, character_address);
+    };
+
+    ts::next_tx(&mut scenario, admin());
+    {
+        let mut character = ts::take_shared<Character>(&scenario);
+        let ticket = ts::receiving_ticket_by_id<OwnerCap<TestObject>>(cap_id);
+        let (mut cap, receipt) = character::receive_owner_cap_for_verified_grant(&mut character, ticket);
+        assert_eq!(access::owner_cap_transfer_revision(&cap), 2);
+        assert_eq!(access::track_owner_cap_transfers(&mut cap), 2);
+        character.return_owner_cap(cap, receipt);
+        ts::return_shared(character);
+    };
+    ts::end(scenario);
+}
+
 /// Tests creating, transferring, and deleting an owner cap
 /// Scenario: Admin creates an owner cap, transfers it to a user, then deletes it
 /// Expected: Owner cap is created, transferred successfully, and can be deleted by admin

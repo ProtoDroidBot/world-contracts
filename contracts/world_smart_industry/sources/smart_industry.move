@@ -36,6 +36,8 @@ const EInvalidBlueprint: vector<u8> = b"Blueprint and recipe runtime are inconsi
 const EInvalidProduction: vector<u8> = b"Production state, counters, or timing are inconsistent";
 #[error(code = 11)]
 const EInvalidLane: vector<u8> = b"Industry lanes must start at one and be strictly increasing";
+#[error(code = 12)]
+const EAssemblyReleased: vector<u8> = b"Industry assembly must be anchored";
 
 const MAX_ITEMS: u64 = 256;
 const MAX_FUTURE_SKEW_MS: u64 = 30_000;
@@ -819,7 +821,7 @@ fun lane_productions_from_states(lanes: &vector<LaneState>): vector<LaneProducti
 }
 
 fun parent_status(assembly: &Assembly): u8 {
-    // An Assembly exists only while anchored; unanchor consumes the object.
+    assert!(status::is_anchored(assembly.status()), EAssemblyReleased);
     if (status::is_online(assembly.status())) 2 else 1
 }
 

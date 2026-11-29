@@ -136,6 +136,8 @@ A supported feature upgrade must:
 
 The feature packages also require a compatible base ABI. `world_npc` calls NPC bridge functions in `character`; access and transponder depend on `world_npc`; the other sidecars call base assembly/gate APIs. Package splitting isolates feature type origins, but does not make the features installable on an arbitrary older base package. Historical base-package bytecode remains callable after an upgrade, so new guard logic does not retroactively constrain old entry points.
 
+For the 3712181 Localnet travel rollout, `FrontierWorld.ps1 upgrade-travel -Build 3712181` runs the travel upgrade inside the existing efctl container. It upgrades the legacy `world` and then `world_catapult` using their existing capabilities. The extracted deployment preserves the original world and registry identity and records the guarded world call package and travel key origins in `travelRelocation`. Only the callable package in the Catapult feature record advances. The normal sync sends those values to EveJS and refreshes the dApp feature manifest. Assembly type admission still requires `EVEJS_SUI_ASSEMBLY_RELOCATION_TYPES`.
+
 ## Synchronization and verification boundary
 
 EveJS `FrontierWorld.ps1 sync` validates deployment metadata against the live chain ID. For build 3712181, it also verifies all nine modular package records and the shared ObjectRegistry, AdminACL, and VariantRegistry types against that chain. The synchronized workspace stores public feature records beside its protected `world.private.json`.

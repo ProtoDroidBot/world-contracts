@@ -57,6 +57,9 @@ public struct PlayerProfile has key {
 /// Dynamic marker preserves the deployed Character and PlayerProfile layouts.
 public struct NpcProfileMarker has copy, drop, store {}
 
+/// Version of the Character's wallet and tenant identity for scoped owner approvals.
+public struct OwnerRevision has copy, drop, store {}
+
 // Events
 public struct CharacterCreatedEvent has copy, drop {
     character_id: ID,
@@ -92,6 +95,14 @@ public fun tribe(character: &Character): u32 {
 
 public fun owner_cap_id(character: &Character): ID {
     character.owner_cap_id
+}
+
+public fun owner_revision(character: &Character): u64 {
+    if (dynamic_field::exists(&character.id, OwnerRevision {})) {
+        *dynamic_field::borrow<OwnerRevision, u64>(&character.id, OwnerRevision {})
+    } else {
+        0
+    }
 }
 
 public fun is_npc_character(character: &Character): bool {
@@ -227,7 +238,14 @@ public fun borrow_owner_cap<T: key>(
     ctx: &TxContext,
 ): (OwnerCap<T>, access::ReturnOwnerCapReceipt) {
     assert!(character.character_address == ctx.sender(), ESenderCannotAccessCharacter);
+    receive_owner_cap_for_verified_grant(character, owner_cap_ticket)
+}
 
+/// The caller must verify the exact cap, its owner grant, and its return in the same transaction.
+public(package) fun receive_owner_cap_for_verified_grant<T: key>(
+    character: &mut Character,
+    owner_cap_ticket: Receiving<OwnerCap<T>>,
+): (OwnerCap<T>, access::ReturnOwnerCapReceipt) {
     let owner_cap = access::receive_owner_cap(&mut character.id, owner_cap_ticket);
     let return_receipt = access::create_return_receipt(
         object::id(&owner_cap),
@@ -274,7 +292,10 @@ public fun update_address(
     admin_acl.verify_sponsor(ctx);
     assert!(!is_npc_character(character), ENpcCharacterPermanent);
     assert!(character_address != @0x0, EAddressEmpty);
-    character.character_address = character_address;
+    if (character_address != character.character_address) {
+        character.character_address = character_address;
+        record_owner_revision(character);
+    };
 }
 
 // for emergencies
@@ -287,8 +308,11 @@ public fun update_tenant_id(
     admin_acl.verify_sponsor(ctx);
     assert!(!is_npc_character(character), ENpcCharacterPermanent);
     assert!(tenant.length() > 0, ETenantEmpty);
-    let current_id = in_game_id::item_id(&character.key);
-    character.key = in_game_id::create_key(current_id, tenant);
+    if (tenant != character.tenant()) {
+        let current_id = in_game_id::item_id(&character.key);
+        character.key = in_game_id::create_key(current_id, tenant);
+        record_owner_revision(character);
+    };
 }
 
 /// Deletes the character and its metadata. PlayerProfile (if any) is wallet-owned and not
@@ -296,14 +320,28 @@ public fun update_tenant_id(
 public fun delete_character(character: Character, admin_acl: &AdminACL, ctx: &TxContext) {
     admin_acl.verify_sponsor(ctx);
     assert!(!is_npc_character(&character), ENpcCharacterPermanent);
-    let Character { id, metadata, .. } = character;
+    let Character { mut id, metadata, .. } = character;
     if (std::option::is_some(&metadata)) {
         let m = std::option::destroy_some(metadata);
         metadata::delete(m);
     } else {
         std::option::destroy_none(metadata);
     };
+    if (dynamic_field::exists(&id, OwnerRevision {})) {
+        dynamic_field::remove<OwnerRevision, u64>(&mut id, OwnerRevision {});
+    };
     id.delete();
+}
+
+fun record_owner_revision(character: &mut Character) {
+    if (dynamic_field::exists(&character.id, OwnerRevision {})) {
+        let revision = dynamic_field::borrow_mut<OwnerRevision, u64>(
+            &mut character.id, OwnerRevision {},
+        );
+        *revision = *revision + 1;
+    } else {
+        dynamic_field::add(&mut character.id, OwnerRevision {}, 1u64);
+    };
 }
 
 // === Test Functions ===

@@ -2,10 +2,10 @@
 /// Basic operations are anchor, unanchor, online, offline and destroy
 module world::assembly;
 
-use std::string::String;
-use sui::{derived_object, event};
+use std::{string::String, type_name};
+use sui::{clock::Clock, derived_object, event, transfer::Receiving};
 use world::{
-    access::{Self, AdminACL, OwnerCap},
+    access::{Self, AdminACL, OwnerCap, ReturnOwnerCapReceipt, ServerAddressRegistry},
     character::Character,
     energy::EnergyConfig,
     in_game_id::{Self, TenantItemId},
@@ -13,7 +13,9 @@ use world::{
     metadata::{Self, Metadata},
     network_node::{NetworkNode, OfflineAssemblies, HandleOrphanedAssemblies, UpdateEnergySources},
     object_registry::ObjectRegistry,
-    status::{Self, AssemblyStatus}
+    status::{Self, AssemblyStatus},
+    storage_unit::{Self, NetworkBindingAuthorization, NetworkBindingChange, NetworkBindingEndpoint,
+        NetworkBindingGrant, NetworkBindingTarget},
 };
 
 // === Errors ===
@@ -34,6 +36,9 @@ const EAssemblyOnline: vector<u8> = b"Assembly should be offline";
 const EAssemblyHasEnergySource: vector<u8> = b"Assembly has an energy source";
 #[error(code = 7)]
 const EMetadataNotSet: vector<u8> = b"Metadata not set on assembly";
+#[error(code = 8)]
+const EAssemblyBindingApprovalRequired: vector<u8> =
+    b"Assembly power binding requires Network Node owner approval";
 
 // === Structs ===
 // TODO: find an elegant way to decouple the common fields across all structs
@@ -47,6 +52,9 @@ public struct Assembly has key {
     energy_source_id: Option<ID>,
     metadata: Option<Metadata>, // TODO: make it non-optional
 }
+
+/// Dedicated state key and fresh-publication marker for guarded Assembly power bindings.
+public struct NetworkBindingKey has copy, drop, store {}
 
 // === Events ===
 public struct AssemblyCreatedEvent has copy, drop {
@@ -101,6 +109,7 @@ public fun update_metadata_name(
     name: String,
 ) {
     assert!(access::is_authorized(owner_cap, object::id(assembly)), EAssemblyNotAuthorized);
+    assembly.status.assert_anchored();
     assert!(option::is_some(&assembly.metadata), EMetadataNotSet);
     let metadata = option::borrow_mut(&mut assembly.metadata);
     metadata.update_name(assembly.key, name);
@@ -112,6 +121,7 @@ public fun update_metadata_description(
     description: String,
 ) {
     assert!(access::is_authorized(owner_cap, object::id(assembly)), EAssemblyNotAuthorized);
+    assembly.status.assert_anchored();
     assert!(option::is_some(&assembly.metadata), EMetadataNotSet);
     let metadata = option::borrow_mut(&mut assembly.metadata);
     metadata.update_description(assembly.key, description);
@@ -123,6 +133,7 @@ public fun update_metadata_url(
     url: String,
 ) {
     assert!(access::is_authorized(owner_cap, object::id(assembly)), EAssemblyNotAuthorized);
+    assembly.status.assert_anchored();
     assert!(option::is_some(&assembly.metadata), EMetadataNotSet);
     let metadata = option::borrow_mut(&mut assembly.metadata);
     metadata.update_url(assembly.key, url);
@@ -141,6 +152,18 @@ public fun reveal_location(
     ctx: &TxContext,
 ) {
     admin_acl.verify_sponsor(ctx);
+    assembly.status.assert_anchored();
+    publish_location(assembly, registry, solarsystem, x, y, z);
+}
+
+fun publish_location(
+    assembly: &Assembly,
+    registry: &mut LocationRegistry,
+    solarsystem: u64,
+    x: String,
+    y: String,
+    z: String,
+) {
     location::reveal_location(
         registry,
         object::id(assembly),
@@ -153,6 +176,44 @@ public fun reveal_location(
         y,
         z,
     );
+}
+
+/// Releases a finished assembly for movement while retaining its object and owned state.
+public fun release_for_relocation(
+    assembly: &mut Assembly,
+    registry: &mut LocationRegistry,
+    admin_acl: &AdminACL,
+    expected_revision: u64,
+    revision: u64,
+    ctx: &TxContext,
+) {
+    admin_acl.verify_sponsor(ctx);
+    assembly.status.release_for_relocation();
+    location::release_for_relocation(
+        &mut assembly.id, &mut assembly.location, registry, expected_revision, revision,
+    );
+}
+
+/// Commits the authorized destination and restores the assembly offline.
+public fun anchor_after_relocation(
+    assembly: &mut Assembly,
+    registry: &mut LocationRegistry,
+    admin_acl: &AdminACL,
+    expected_revision: u64,
+    revision: u64,
+    location_hash: vector<u8>,
+    solarsystem: u64,
+    x: String,
+    y: String,
+    z: String,
+    ctx: &TxContext,
+) {
+    admin_acl.verify_sponsor(ctx);
+    assembly.status.anchor_after_relocation();
+    location::anchor_after_relocation(
+        &mut assembly.id, &mut assembly.location, expected_revision, revision, location_hash,
+    );
+    publish_location(assembly, registry, solarsystem, x, y, z);
 }
 
 // === View Functions ===
@@ -176,6 +237,136 @@ public fun owner_cap_id(assembly: &Assembly): ID {
 /// Returns the assembly's energy source (network node) ID if set
 public fun energy_source_id(assembly: &Assembly): &Option<ID> {
     &assembly.energy_source_id
+}
+
+/// Power bindings operate on this host without changing any supplemental record.
+public fun network_binding_revision(assembly: &Assembly): u64 {
+    storage_unit::binding_revision(&assembly.id, NetworkBindingKey {})
+}
+
+public fun is_network_binding_supported(): bool {
+    // Upgrading an older World cannot disable that publication's legacy Assembly setters.
+    type_name::defining_id<Assembly>() == type_name::defining_id<NetworkBindingKey>()
+}
+
+public fun network_binding_endpoint(node: &NetworkNode): NetworkBindingEndpoint {
+    storage_unit::network_binding_endpoint(node)
+}
+
+public fun new_network_binding_change(
+    assembly: &Assembly,
+    requester: &Character,
+    operation_id: vector<u8>,
+    source: Option<NetworkBindingEndpoint>,
+    destination: Option<NetworkBindingEndpoint>,
+    solar_system_id: u64,
+): NetworkBindingChange {
+    storage_unit::new_binding_change(
+        &binding_target(assembly), &assembly.id, NetworkBindingKey {},
+        requester, operation_id, source, destination, solar_system_id,
+    )
+}
+
+public fun network_binding_proof_data(change: &NetworkBindingChange): vector<u8> {
+    storage_unit::network_binding_proof_data(change)
+}
+
+public fun grant_network_binding_change(
+    assembly: &Assembly,
+    node: &NetworkNode,
+    owner: &mut Character,
+    cap_ticket: Receiving<OwnerCap<NetworkNode>>,
+    change: NetworkBindingChange,
+    expires_at_ms: u64,
+    clock: &Clock,
+    ctx: &mut TxContext,
+): ID {
+    storage_unit::grant_binding_change(
+        &binding_target(assembly), &assembly.id, NetworkBindingKey {},
+        node, owner, cap_ticket, change, expires_at_ms, clock, ctx,
+    )
+}
+
+public fun revoke_network_binding_grant(grant: NetworkBindingGrant, owner: &Character, ctx: &TxContext) {
+    storage_unit::revoke_network_binding_grant(grant, owner, ctx);
+}
+
+public fun expire_network_binding_grant(grant: NetworkBindingGrant, clock: &Clock) {
+    storage_unit::expire_network_binding_grant(grant, clock);
+}
+
+public fun authorize_network_binding_change(
+    grant: NetworkBindingGrant,
+    assembly: &Assembly,
+    node: &NetworkNode,
+    owner: &mut Character,
+    cap_ticket: Receiving<OwnerCap<NetworkNode>>,
+    proof: vector<u8>,
+    server_registry: &ServerAddressRegistry,
+    clock: &Clock,
+    ctx: &mut TxContext,
+): NetworkBindingAuthorization {
+    storage_unit::authorize_binding_change(
+        grant, &binding_target(assembly), &assembly.id, NetworkBindingKey {},
+        &assembly.location, node, owner, cap_ticket, proof, server_registry, clock, ctx,
+    )
+}
+
+public fun delink_network_node(
+    assembly: &mut Assembly,
+    requester: &Character,
+    cap: &OwnerCap<Assembly>,
+    receipt: &ReturnOwnerCapReceipt,
+    source: &mut NetworkNode,
+    source_owner: &Character,
+    approval: NetworkBindingAuthorization,
+    ctx: &mut TxContext,
+) {
+    let target = binding_target(assembly);
+    storage_unit::apply_delink(
+        &target, &mut assembly.id, &mut assembly.energy_source_id, NetworkBindingKey {},
+        requester, cap, receipt, source, source_owner, approval, ctx,
+    );
+}
+
+public fun link_network_node(
+    assembly: &mut Assembly,
+    requester: &Character,
+    cap: &OwnerCap<Assembly>,
+    receipt: &ReturnOwnerCapReceipt,
+    destination: &mut NetworkNode,
+    destination_owner: &Character,
+    approval: NetworkBindingAuthorization,
+    energy_config: &EnergyConfig,
+    ctx: &mut TxContext,
+) {
+    let target = binding_target(assembly);
+    storage_unit::apply_link(
+        &target, &mut assembly.id, &mut assembly.energy_source_id, NetworkBindingKey {},
+        requester, cap, receipt, destination, destination_owner, approval, energy_config, ctx,
+    );
+}
+
+public fun relink_network_node(
+    assembly: &mut Assembly,
+    requester: &Character,
+    cap: &OwnerCap<Assembly>,
+    receipt: &ReturnOwnerCapReceipt,
+    source: &mut NetworkNode,
+    destination: &mut NetworkNode,
+    source_owner: &Character,
+    destination_owner: &Character,
+    source_approval: NetworkBindingAuthorization,
+    destination_approval: NetworkBindingAuthorization,
+    energy_config: &EnergyConfig,
+    ctx: &mut TxContext,
+) {
+    let target = binding_target(assembly);
+    storage_unit::apply_relink(
+        &target, &mut assembly.id, &mut assembly.energy_source_id, NetworkBindingKey {},
+        requester, cap, receipt, source, destination, source_owner, destination_owner,
+        source_approval, destination_approval, energy_config, ctx,
+    );
 }
 
 // === View Functions ===
@@ -248,39 +439,25 @@ public fun share_assembly(assembly: Assembly, admin_acl: &AdminACL, ctx: &TxCont
     transfer::share_object(assembly);
 }
 
-/// Updates the energy source (network node) for an assembly
+/// Kept for ABI compatibility. Use the owner-approved power binding operations.
 public fun update_energy_source(
-    assembly: &mut Assembly,
-    network_node: &mut NetworkNode,
-    admin_acl: &AdminACL,
-    ctx: &TxContext,
+    _assembly: &mut Assembly,
+    _network_node: &mut NetworkNode,
+    _admin_acl: &AdminACL,
+    _ctx: &TxContext,
 ) {
-    admin_acl.verify_sponsor(ctx);
-    let assembly_id = object::id(assembly);
-    let nwn_id = object::id(network_node);
-    assert!(!assembly.status.is_online(), EAssemblyOnline);
-
-    network_node.connect_assembly(assembly_id);
-    assembly.energy_source_id = option::some(nwn_id);
+    abort EAssemblyBindingApprovalRequired
 }
 
-/// Updates the assembly's energy source and removes it from the UpdateEnergySources hot potato.
-/// Must be called for each assembly in the hot potato returned by connect_assemblies.
+/// Keep the historical ABI while preventing sponsor-only power binding changes.
+#[allow(lint(unused_object_with_fields))]
 public fun update_energy_source_connected_assembly(
     assembly: &mut Assembly,
     mut update_energy_sources: UpdateEnergySources,
-    network_node: &NetworkNode,
+    _network_node: &NetworkNode,
 ): UpdateEnergySources {
-    if (update_energy_sources.update_energy_sources_ids_length() > 0) {
-        let assembly_id = object::id(assembly);
-        let found = update_energy_sources.remove_energy_sources_assembly_id(
-            assembly_id,
-        );
-        if (found) {
-            assert!(!assembly.status.is_online(), EAssemblyOnline);
-            assembly.energy_source_id = option::some(object::id(network_node));
-        };
-    };
+    let found = update_energy_sources.remove_energy_sources_assembly_id(object::id(assembly));
+    assert!(!found, EAssemblyBindingApprovalRequired);
     update_energy_sources
 }
 
@@ -313,13 +490,15 @@ public fun offline_orphaned_assembly(
     network_node: &mut NetworkNode,
     energy_config: &EnergyConfig,
 ): HandleOrphanedAssemblies {
-    if (orphaned_assemblies.orphaned_assemblies_length() > 0) {
-        let assembly_id = object::id(assembly);
-        let found = orphaned_assemblies.remove_orphaned_assembly_id(assembly_id);
-        if (found) {
-            bring_offline_and_release_energy(assembly, assembly_id, network_node, energy_config);
-            assembly.energy_source_id = option::none();
-        }
+    let assembly_id = object::id(assembly);
+    if (orphaned_assemblies.remove_orphaned_assembly_id(network_node, assembly_id)) {
+        assembly.status.assert_anchored();
+        assert!(
+            assembly.energy_source_id.contains(&object::id(network_node)),
+            ENetworkNodeDoesNotExist,
+        );
+        bring_offline_and_release_energy(assembly, assembly_id, network_node, energy_config);
+        assembly.energy_source_id = option::none();
     };
     orphaned_assemblies
 }
@@ -333,7 +512,7 @@ public fun unanchor(
 ) {
     admin_acl.verify_sponsor(ctx);
     let Assembly {
-        id,
+        mut id,
         key,
         status,
         location,
@@ -365,6 +544,8 @@ public fun unanchor(
 
     // deleting doesnt mean the object id can be reclaimed.
     // however right now according to game design you cannot anchor after unanchor so its safe
+    storage_unit::remove_network_binding_state(&mut id, NetworkBindingKey {});
+    location::remove_relocation(&mut id);
     id.delete();
     // In future we can do
     // derived_object::reclaim(&mut registry, id);
@@ -373,7 +554,7 @@ public fun unanchor(
 public fun unanchor_orphan(assembly: Assembly, admin_acl: &AdminACL, ctx: &TxContext) {
     admin_acl.verify_sponsor(ctx);
     let Assembly {
-        id,
+        mut id,
         key,
         status,
         location,
@@ -392,10 +573,20 @@ public fun unanchor_orphan(assembly: Assembly, admin_acl: &AdminACL, ctx: &TxCon
     metadata.do!(|metadata| metadata.delete());
     option::destroy_none(energy_source_id);
 
+    storage_unit::remove_network_binding_state(&mut id, NetworkBindingKey {});
+    location::remove_relocation(&mut id);
     id.delete();
 }
 
 // === Private Functions ===
+fun binding_target(assembly: &Assembly): NetworkBindingTarget {
+    storage_unit::network_binding_target(
+        &assembly.id, assembly.key, assembly.type_id, assembly.owner_cap_id, &assembly.status,
+        assembly.energy_source_id, NetworkBindingKey {}, location::relocation_revision(&assembly.id),
+        is_network_binding_supported(),
+    )
+}
+
 /// Brings the assembly offline if online and releases energy to the network node
 fun bring_offline_and_release_energy(
     assembly: &mut Assembly,
@@ -448,6 +639,24 @@ fun release_energy_by_type(
             energy_config,
             type_id,
         );
+}
+
+#[test_only]
+public fun authorize_network_binding_change_for_testing(
+    grant: NetworkBindingGrant,
+    assembly: &Assembly,
+    node: &NetworkNode,
+    owner: &mut Character,
+    cap_ticket: Receiving<OwnerCap<NetworkNode>>,
+    proof: vector<u8>,
+    server_registry: &ServerAddressRegistry,
+    clock: &Clock,
+    ctx: &mut TxContext,
+): NetworkBindingAuthorization {
+    storage_unit::authorize_binding_change_for_testing(
+        grant, &binding_target(assembly), &assembly.id, NetworkBindingKey {},
+        &assembly.location, node, owner, cap_ticket, proof, server_registry, clock, ctx,
+    )
 }
 
 #[test_only]

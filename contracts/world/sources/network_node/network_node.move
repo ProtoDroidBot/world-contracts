@@ -9,7 +9,7 @@
 module world::network_node;
 
 use std::string::String;
-use sui::{clock::Clock, derived_object, event};
+use sui::{clock::Clock, derived_object, dynamic_field as df, event};
 use world::{
     access::{Self, OwnerCap, AdminACL},
     character::Character,
@@ -47,6 +47,12 @@ const EOrphanedAssembliesNotOfflined: vector<u8> =
     b"Orphaned assemblies must be offlined before destroying network node";
 #[error(code = 10)]
 const EMetadataNotSet: vector<u8> = b"Metadata not set on assembly";
+#[error(code = 11)]
+const EActiveEnergySource: vector<u8> = b"Network Node still burns fuel or has active power";
+#[error(code = 12)]
+const ERelocationDependenciesChanged: vector<u8> = b"Network Node dependencies changed during relocation";
+#[error(code = 70)]
+const EOrphanedNodeMismatch: vector<u8> = b"Orphan receipt does not belong to this Network Node";
 
 // === Structs ===
 /// Hot potato struct to enforce all connected assemblies are brought offline
@@ -55,6 +61,7 @@ public struct OfflineAssemblies {
 }
 
 public struct HandleOrphanedAssemblies {
+    // The final ID is always the issuing Network Node, including when there are no dependents.
     assembly_ids: vector<ID>,
 }
 
@@ -75,6 +82,8 @@ public struct NetworkNode has key {
     metadata: Option<Metadata>,
     connected_assembly_ids: vector<ID>,
 }
+
+public struct BindingOwnerKey has copy, drop, store {}
 
 // === Events ===
 public struct NetworkNodeCreatedEvent has copy, drop {
@@ -98,6 +107,7 @@ public fun deposit_fuel(
     clock: &Clock,
     ctx: &mut TxContext,
 ) {
+    nwn.status.assert_anchored();
     let nwn_id = object::id(nwn);
     let nwn_key = nwn.key;
     assert!(access::is_authorized(owner_cap, nwn_id), ENetworkNodeNotAuthorized);
@@ -113,6 +123,7 @@ public fun withdraw_fuel(
     quantity: u64,
     ctx: &mut TxContext,
 ) {
+    nwn.status.assert_anchored();
     let nwn_id = object::id(nwn);
     let nwn_key = nwn.key;
     assert!(access::is_authorized(owner_cap, nwn_id), ENetworkNodeNotAuthorized);
@@ -164,6 +175,7 @@ public fun update_metadata_name(
     name: String,
 ) {
     assert!(access::is_authorized(owner_cap, object::id(nwn)), ENetworkNodeNotAuthorized);
+    nwn.status.assert_anchored();
     assert!(option::is_some(&nwn.metadata), EMetadataNotSet);
     let metadata = option::borrow_mut(&mut nwn.metadata);
     metadata.update_name(nwn.key, name);
@@ -175,6 +187,7 @@ public fun update_metadata_description(
     description: String,
 ) {
     assert!(access::is_authorized(owner_cap, object::id(nwn)), ENetworkNodeNotAuthorized);
+    nwn.status.assert_anchored();
     assert!(option::is_some(&nwn.metadata), EMetadataNotSet);
     let metadata = option::borrow_mut(&mut nwn.metadata);
     metadata.update_description(nwn.key, description);
@@ -186,6 +199,7 @@ public fun update_metadata_url(
     url: String,
 ) {
     assert!(access::is_authorized(owner_cap, object::id(nwn)), ENetworkNodeNotAuthorized);
+    nwn.status.assert_anchored();
     assert!(option::is_some(&nwn.metadata), EMetadataNotSet);
     let metadata = option::borrow_mut(&mut nwn.metadata);
     metadata.update_url(nwn.key, url);
@@ -222,6 +236,32 @@ public fun owner_cap_id(nwn: &NetworkNode): ID {
     nwn.owner_cap_id
 }
 
+/// Nodes created before the owner identity was recorded are ineligible for owner-approved binding changes.
+public fun binding_owner(nwn: &NetworkNode): Option<ID> {
+    if (df::exists_(&nwn.id, BindingOwnerKey {})) {
+        option::some(*df::borrow<BindingOwnerKey, ID>(&nwn.id, BindingOwnerKey {}))
+    } else {
+        option::none()
+    }
+}
+
+public(package) fun binding_location_revision(nwn: &NetworkNode): u64 {
+    nwn.status.assert_anchored();
+    location::relocation_revision(&nwn.id)
+}
+
+public(package) fun binding_location(nwn: &NetworkNode): &Location {
+    &nwn.location
+}
+
+public(package) fun binding_tenant(nwn: &NetworkNode): String {
+    in_game_id::tenant(&nwn.key)
+}
+
+public(package) fun binding_capacity(nwn: &NetworkNode): u64 {
+    nwn.energy_source.max_energy_production()
+}
+
 public fun fuel_quantity(nwn: &NetworkNode): u64 {
     nwn.fuel.quantity()
 }
@@ -231,7 +271,7 @@ public fun ids_length(offline_assemblies: &OfflineAssemblies): u64 {
 }
 
 public fun orphaned_assemblies_length(orphaned_assemblies: &HandleOrphanedAssemblies): u64 {
-    orphaned_assemblies.assembly_ids.length()
+    orphaned_assemblies.assembly_ids.length() - 1
 }
 
 public fun update_energy_sources_ids_length(update_energy_sources: &UpdateEnergySources): u64 {
@@ -259,6 +299,18 @@ public fun reveal_location(
     ctx: &TxContext,
 ) {
     admin_acl.verify_sponsor(ctx);
+    nwn.status.assert_anchored();
+    publish_location(nwn, registry, solarsystem, x, y, z);
+}
+
+fun publish_location(
+    nwn: &NetworkNode,
+    registry: &mut LocationRegistry,
+    solarsystem: u64,
+    x: String,
+    y: String,
+    z: String,
+) {
     location::reveal_location(
         registry,
         object::id(nwn),
@@ -271,6 +323,52 @@ public fun reveal_location(
         y,
         z,
     );
+}
+
+/// Releases a finished assembly for movement while retaining its object and owned state.
+public fun release_for_relocation(
+    nwn: &mut NetworkNode,
+    registry: &mut LocationRegistry,
+    admin_acl: &AdminACL,
+    expected_revision: u64,
+    revision: u64,
+    expected_dependents: vector<ID>,
+    ctx: &TxContext,
+) {
+    admin_acl.verify_sponsor(ctx);
+    assert!(nwn.connected_assembly_ids == expected_dependents, ERelocationDependenciesChanged);
+    assert!(!nwn.fuel.is_burning() && nwn.energy_source.current_energy_production() == 0 &&
+        nwn.energy_source.total_reserved_energy() == 0, EActiveEnergySource);
+    nwn.status.release_for_relocation();
+    location::release_for_relocation(
+        &mut nwn.id, &mut nwn.location, registry, expected_revision, revision,
+    );
+}
+
+/// Commits the authorized destination and restores the assembly offline.
+public fun anchor_after_relocation(
+    nwn: &mut NetworkNode,
+    registry: &mut LocationRegistry,
+    admin_acl: &AdminACL,
+    expected_revision: u64,
+    revision: u64,
+    location_hash: vector<u8>,
+    solarsystem: u64,
+    x: String,
+    y: String,
+    z: String,
+    expected_dependents: vector<ID>,
+    ctx: &TxContext,
+) {
+    admin_acl.verify_sponsor(ctx);
+    assert!(nwn.connected_assembly_ids == expected_dependents, ERelocationDependenciesChanged);
+    assert!(!nwn.fuel.is_burning() && nwn.energy_source.current_energy_production() == 0 &&
+        nwn.energy_source.total_reserved_energy() == 0, EActiveEnergySource);
+    nwn.status.anchor_after_relocation();
+    location::anchor_after_relocation(
+        &mut nwn.id, &mut nwn.location, expected_revision, revision, location_hash,
+    );
+    publish_location(nwn, registry, solarsystem, x, y, z);
 }
 
 // === Admin Functions ===
@@ -299,7 +397,7 @@ public fun anchor(
     let owner_cap = access::create_owner_cap_by_id<NetworkNode>(nwn_id, admin_acl, ctx);
     let owner_cap_id = object::id(&owner_cap);
 
-    let nwn = NetworkNode {
+    let mut nwn = NetworkNode {
         id: nwn_uid,
         key: nwn_key,
         owner_cap_id,
@@ -320,6 +418,7 @@ public fun anchor(
         connected_assembly_ids: vector[],
     };
 
+    df::add(&mut nwn.id, BindingOwnerKey {}, character.id());
     access::transfer_owner_cap(owner_cap, object::id_address(character));
 
     event::emit(NetworkNodeCreatedEvent {
@@ -342,8 +441,8 @@ public fun share_network_node(nwn: NetworkNode, admin_acl: &AdminACL, ctx: &TxCo
 
 /// Connects assemblies to the network node and returns a hot potato that must be consumed
 /// by updating each assembly's energy source in the same transaction.
-/// For each assembly, call assembly::update_energy_source_connected_assembly or
-/// storage_unit::update_energy_source_connected_storage_unit, then destroy_update_energy_sources.
+/// Update each supported assembly's source and then call destroy_update_energy_sources.
+/// Assemblies with guarded power bindings use their owner-approved binding operations.
 /// Note: UpdateEnergySources hot potato enforces that all connected assemblies
 /// have their energy sources updated before the transaction completes.
 public fun connect_assemblies(
@@ -353,6 +452,7 @@ public fun connect_assemblies(
     ctx: &TxContext,
 ): UpdateEnergySources {
     admin_acl.verify_sponsor(ctx);
+    nwn.status.assert_anchored();
     let mut connected_ids = vector[];
     let mut i = 0;
     let len = assembly_ids.length();
@@ -367,46 +467,41 @@ public fun connect_assemblies(
     }
 }
 
-/// Unanchors the network node and returns HandleOrphanedAssemblies hot potato that must be consumed
-/// by processing each connected assembly in the same transaction.
-/// For each assembly call unanchor_connected_assembly or unanchor_connected_storage_unit
-/// (brings offline, releases energy, clears energy source).
-/// After all assemblies are processed, call destroy_network_node with the hot potato to destroy the network node.
+/// Starts retirement and returns a receipt scoped to this Network Node.
+/// Process each connected assembly with its offline orphan handler before destroying the node.
 public fun unanchor(
     nwn: &mut NetworkNode,
     admin_acl: &AdminACL,
     ctx: &TxContext,
 ): HandleOrphanedAssemblies {
     admin_acl.verify_sponsor(ctx);
+    nwn.status.assert_anchored();
     let nwn_id = object::id(nwn);
     if (nwn.energy_source.current_energy_production() > 0) {
         nwn.energy_source.stop_energy_production(nwn_id);
     };
 
-    HandleOrphanedAssemblies {
-        assembly_ids: copy_connected_assembly_ids(nwn),
-    }
+    let mut assembly_ids = copy_connected_assembly_ids(nwn);
+    assembly_ids.push_back(nwn_id);
+    HandleOrphanedAssemblies { assembly_ids }
 }
 
-/// Destroys the network node after all connected assemblies have been processed (offline + energy source cleared)
-/// Must be called after processing all assemblies from the hot potato returned by unanchor
+/// Destroys the Network Node after handling all dependents from its retirement receipt.
 public fun destroy_network_node(
-    mut nwn: NetworkNode,
-    orphaned_assemblies: HandleOrphanedAssemblies,
+    nwn: NetworkNode,
+    mut orphaned_assemblies: HandleOrphanedAssemblies,
     admin_acl: &AdminACL,
     ctx: &TxContext,
 ) {
     admin_acl.verify_sponsor(ctx);
     let nwn_id = object::id(&nwn);
+    assert_orphaned_assemblies_node(&orphaned_assemblies, &nwn);
+    orphaned_assemblies.assembly_ids.pop_back();
     orphaned_assemblies.destroy_orphaned_assemblies();
-    // Clean up connected assembliesd
-    let assembly_ids = copy_connected_assembly_ids(&nwn);
-    if (assembly_ids.length() > 0) {
-        disconnect_assemblies(&mut nwn, assembly_ids);
-    };
+    assert!(nwn.connected_assembly_ids.is_empty(), EAssembliesConnected);
 
     let NetworkNode {
-        id,
+        mut id,
         key,
         status,
         location,
@@ -427,6 +522,10 @@ public fun destroy_network_node(
     status.unanchor(nwn_id, key);
     metadata.do!(|metadata| metadata.delete());
 
+    if (df::exists_(&id, BindingOwnerKey {})) {
+        df::remove<BindingOwnerKey, ID>(&mut id, BindingOwnerKey {});
+    };
+    location::remove_relocation(&mut id);
     id.delete();
 }
 
@@ -441,6 +540,7 @@ public fun update_fuel(
     ctx: &TxContext,
 ): OfflineAssemblies {
     admin_acl.verify_sponsor(ctx);
+    nwn.status.assert_anchored();
     let nwn_id = object::id(nwn);
 
     if (nwn.status.is_online()) {
@@ -487,7 +587,7 @@ public fun destroy_update_energy_sources(update_energy_sources: UpdateEnergySour
     assembly_ids.destroy_empty();
 }
 
-/// Destroys the HandleOrphanedAssemblies hot potato; call after processing each assembly with unanchor_connected_assembly
+/// Consumes the receipt after node destruction removes its issuing ID.
 public fun destroy_orphaned_assemblies(orphaned_assemblies: HandleOrphanedAssemblies) {
     assert!(orphaned_assemblies.assembly_ids.length() == 0, EOrphanedAssembliesNotOfflined);
     let HandleOrphanedAssemblies {
@@ -497,12 +597,17 @@ public fun destroy_orphaned_assemblies(orphaned_assemblies: HandleOrphanedAssemb
 }
 
 // === Package Functions ===
-/// Removes an assembly ID from the HandleOrphanedAssemblies list
+/// Consumes one dependent from the issuing node's receipt and membership list.
 public(package) fun remove_orphaned_assembly_id(
     orphaned_assemblies: &mut HandleOrphanedAssemblies,
+    nwn: &mut NetworkNode,
     assembly_id: ID,
 ): bool {
-    remove_id_from_assembly_ids(&mut orphaned_assemblies.assembly_ids, assembly_id)
+    assert_orphaned_assemblies_node(orphaned_assemblies, nwn);
+    assert!(assembly_id != object::id(nwn), EOrphanedNodeMismatch);
+    let found = remove_id_from_assembly_ids(&mut orphaned_assemblies.assembly_ids, assembly_id);
+    if (found) disconnect_assembly(nwn, assembly_id);
+    found
 }
 
 /// Removes an assembly ID from the OfflineAssemblies list
@@ -522,16 +627,26 @@ public(package) fun remove_energy_sources_assembly_id(
 }
 
 public(package) fun connect_assembly(nwn: &mut NetworkNode, assembly_id: ID) {
+    nwn.status.assert_anchored();
     assert!(!is_assembly_connected(nwn, assembly_id), EAssemblyAlreadyConnected);
     vector::push_back(&mut nwn.connected_assembly_ids, assembly_id);
 }
 
 public(package) fun disconnect_assembly(nwn: &mut NetworkNode, assembly_id: ID) {
+    nwn.status.assert_anchored();
     let found = remove_id_from_assembly_ids(&mut nwn.connected_assembly_ids, assembly_id);
     assert!(found, EAssemblyNotConnected);
 }
 
 // === Private Functions ===
+fun assert_orphaned_assemblies_node(orphaned_assemblies: &HandleOrphanedAssemblies, nwn: &NetworkNode) {
+    let ids = &orphaned_assemblies.assembly_ids;
+    assert!(
+        !ids.is_empty() && *ids.borrow(ids.length() - 1) == object::id(nwn),
+        EOrphanedNodeMismatch,
+    );
+}
+
 /// Removes an assembly ID from a vector of assembly IDs; returns true if found and removed
 fun remove_id_from_assembly_ids(assembly_ids: &mut vector<ID>, assembly_id: ID): bool {
     let mut i = 0;
@@ -558,15 +673,6 @@ fun copy_connected_assembly_ids(nwn: &NetworkNode): vector<ID> {
     assembly_ids
 }
 
-fun disconnect_assemblies(nwn: &mut NetworkNode, assembly_ids: vector<ID>) {
-    let mut i = 0;
-    let len = assembly_ids.length();
-    while (i < len) {
-        let assembly_id = *vector::borrow(&assembly_ids, i);
-        disconnect_assembly(nwn, assembly_id);
-        i = i + 1;
-    };
-}
 // === Test Functions ===
 #[test_only]
 public fun fuel(network_node: &NetworkNode): &Fuel {

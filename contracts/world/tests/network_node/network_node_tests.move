@@ -2,17 +2,19 @@
 
 module world::network_node_tests;
 
-use std::{string::utf8, unit_test::assert_eq};
+use std::{bcs, string::utf8, unit_test::assert_eq};
 use sui::{clock, test_scenario as ts};
 use world::{
-    access::{AdminACL, OwnerCap},
+    access::{AdminACL, OwnerCap, ServerAddressRegistry},
     assembly::{Self, Assembly},
     character::{Self, Character},
     energy::EnergyConfig,
     fuel::{Self, FuelConfig},
+    location,
     network_node::{Self, NetworkNode},
     object_registry::ObjectRegistry,
-    test_helpers::{Self, governor, admin, in_game_id, tenant, user_a, user_b}
+    storage_unit::{Self, NetworkBindingGrant, StorageUnit},
+    test_helpers::{Self, governor, admin, in_game_id, server_admin, tenant, user_a, user_b}
 };
 
 const MS_PER_SECOND: u64 = 1000;
@@ -37,6 +39,7 @@ const ITEM_ID_1: u64 = 1001;
 const ITEM_ID_2: u64 = 1002;
 const ASSEMBLY_ENERGY_REQUIRED: u64 = 50; // Energy required for TYPE_ID 8888
 const CHARACTER_ITEM_ID_OFFSET: u32 = 10000;
+const ASSEMBLY_BINDING_OPERATION: vector<u8> = x"11111111111111111111111111111111";
 
 // Helper Functions
 fun setup(ts: &mut ts::Scenario) {
@@ -210,6 +213,142 @@ fun offline_assembly(
         ts::return_shared(energy_config);
         ts::return_shared(character);
     };
+}
+
+fun create_storage_binding_fixture(ts: &mut ts::Scenario): (ID, ID, ID) {
+    setup(ts);
+    let character_id = create_character(ts, user_a(), 1);
+    let source_id = create_network_node(ts, NWN_ITEM_ID, FUEL_BURN_RATE_IN_MS, character_id);
+    let destination_id = create_network_node(ts, NWN_ITEM_ID + 1, FUEL_BURN_RATE_IN_MS, character_id);
+    ts::next_tx(ts, admin());
+    let mut registry = ts::take_shared<ObjectRegistry>(ts);
+    let character = ts::take_shared_by_id<Character>(ts, character_id);
+    let admin_acl = ts::take_shared<AdminACL>(ts);
+    let mut source = ts::take_shared_by_id<NetworkNode>(ts, source_id);
+    let storage = storage_unit::anchor(
+        &mut registry, &mut source, &character, &admin_acl, ITEM_ID_1, TYPE_ID, 10,
+        LOCATION_HASH, ts.ctx(),
+    );
+    let storage_id = object::id(&storage);
+    storage.share_storage_unit(&admin_acl, ts.ctx());
+    ts::return_shared(source);
+    ts::return_shared(admin_acl);
+    ts::return_shared(character);
+    ts::return_shared(registry);
+    (storage_id, source_id, destination_id)
+}
+
+#[test, expected_failure(abort_code = storage_unit::EStorageUnitBindingApprovalRequired)]
+fun rejects_legacy_storage_source_update() {
+    let mut ts = ts::begin(governor());
+    let (storage_id, _, destination_id) = create_storage_binding_fixture(&mut ts);
+    ts::next_tx(&mut ts, admin());
+    let admin_acl = ts::take_shared<AdminACL>(&ts);
+    let mut storage = ts::take_shared_by_id<StorageUnit>(&ts, storage_id);
+    let mut destination = ts::take_shared_by_id<NetworkNode>(&ts, destination_id);
+    storage.update_energy_source(&mut destination, &admin_acl, ts.ctx());
+    ts::return_shared(destination);
+    ts::return_shared(storage);
+    ts::return_shared(admin_acl);
+    ts::end(ts);
+}
+
+#[test, expected_failure(abort_code = storage_unit::EStorageUnitBindingApprovalRequired)]
+fun rejects_legacy_storage_batch_source_update() {
+    let mut ts = ts::begin(governor());
+    let (storage_id, _, destination_id) = create_storage_binding_fixture(&mut ts);
+    ts::next_tx(&mut ts, admin());
+    let admin_acl = ts::take_shared<AdminACL>(&ts);
+    let mut storage = ts::take_shared_by_id<StorageUnit>(&ts, storage_id);
+    let mut destination = ts::take_shared_by_id<NetworkNode>(&ts, destination_id);
+    let receipt = destination.connect_assemblies(&admin_acl, vector[storage_id], ts.ctx());
+    storage.update_energy_source_connected_storage_unit(receipt, &destination).destroy_update_energy_sources();
+    ts::return_shared(destination);
+    ts::return_shared(storage);
+    ts::return_shared(admin_acl);
+    ts::end(ts);
+}
+
+#[test, expected_failure(abort_code = network_node::EOrphanedAssembliesNotOfflined)]
+fun rejects_disposing_storage_orphan_receipt_without_node_destruction() {
+    let mut ts = ts::begin(governor());
+    let (storage_id, source_id, _) = create_storage_binding_fixture(&mut ts);
+    ts::next_tx(&mut ts, admin());
+    let admin_acl = ts::take_shared<AdminACL>(&ts);
+    let energy_config = ts::take_shared<EnergyConfig>(&ts);
+    let mut storage = ts::take_shared_by_id<StorageUnit>(&ts, storage_id);
+    let mut source = ts::take_shared_by_id<NetworkNode>(&ts, source_id);
+    let receipt = source.unanchor(&admin_acl, ts.ctx());
+    assert_eq!(receipt.orphaned_assemblies_length(), 1);
+    let receipt = storage.offline_orphaned_storage_unit(receipt, &mut source, &energy_config);
+    assert_eq!(receipt.orphaned_assemblies_length(), 0);
+    receipt.destroy_orphaned_assemblies();
+    ts::return_shared(source);
+    ts::return_shared(storage);
+    ts::return_shared(energy_config);
+    ts::return_shared(admin_acl);
+    ts::end(ts);
+}
+
+#[test, expected_failure(abort_code = network_node::EOrphanedNodeMismatch)]
+fun rejects_orphan_receipt_with_wrong_network_node() {
+    let mut ts = ts::begin(governor());
+    let (storage_id, source_id, wrong_node_id) = create_storage_binding_fixture(&mut ts);
+    ts::next_tx(&mut ts, admin());
+    let admin_acl = ts::take_shared<AdminACL>(&ts);
+    let energy_config = ts::take_shared<EnergyConfig>(&ts);
+    let mut storage = ts::take_shared_by_id<StorageUnit>(&ts, storage_id);
+    let mut source = ts::take_shared_by_id<NetworkNode>(&ts, source_id);
+    let mut wrong_node = ts::take_shared_by_id<NetworkNode>(&ts, wrong_node_id);
+    let receipt = source.unanchor(&admin_acl, ts.ctx());
+    let receipt = storage.offline_orphaned_storage_unit(receipt, &mut wrong_node, &energy_config);
+    source.destroy_network_node(receipt, &admin_acl, ts.ctx());
+    ts::return_shared(wrong_node);
+    ts::return_shared(storage);
+    ts::return_shared(energy_config);
+    ts::return_shared(admin_acl);
+    ts::end(ts);
+}
+
+#[test, expected_failure(abort_code = network_node::EOrphanedNodeMismatch)]
+fun rejects_destroying_node_with_another_nodes_empty_orphan_receipt() {
+    let mut ts = ts::begin(governor());
+    let (_, source_id, empty_node_id) = create_storage_binding_fixture(&mut ts);
+    ts::next_tx(&mut ts, admin());
+    let admin_acl = ts::take_shared<AdminACL>(&ts);
+    let source = ts::take_shared_by_id<NetworkNode>(&ts, source_id);
+    let mut empty_node = ts::take_shared_by_id<NetworkNode>(&ts, empty_node_id);
+    let receipt = empty_node.unanchor(&admin_acl, ts.ctx());
+    assert_eq!(receipt.orphaned_assemblies_length(), 0);
+    source.destroy_network_node(receipt, &admin_acl, ts.ctx());
+    ts::return_shared(empty_node);
+    ts::return_shared(admin_acl);
+    ts::end(ts);
+}
+
+#[test, expected_failure(abort_code = network_node::EAssembliesConnected)]
+fun rejects_destroying_node_with_a_new_dependent_after_issuing_orphan_receipt() {
+    let mut ts = ts::begin(governor());
+    setup(&mut ts);
+    let character_id = create_character(&mut ts, user_a(), 1);
+    let node_id = create_network_node(&mut ts, NWN_ITEM_ID, FUEL_BURN_RATE_IN_MS, character_id);
+    ts::next_tx(&mut ts, admin());
+    let admin_acl = ts::take_shared<AdminACL>(&ts);
+    let mut registry = ts::take_shared<ObjectRegistry>(&ts);
+    let character = ts::take_shared_by_id<Character>(&ts, character_id);
+    let mut node = ts::take_shared_by_id<NetworkNode>(&ts, node_id);
+    let receipt = node.unanchor(&admin_acl, ts.ctx());
+    assert_eq!(receipt.orphaned_assemblies_length(), 0);
+    let storage = storage_unit::anchor(
+        &mut registry, &mut node, &character, &admin_acl, ITEM_ID_1, TYPE_ID, 10,
+        LOCATION_HASH, ts.ctx(),
+    );
+    storage.share_storage_unit(&admin_acl, ts.ctx());
+    node.destroy_network_node(receipt, &admin_acl, ts.ctx());
+    ts::return_shared(character);
+    ts::return_shared(registry);
+    ts::return_shared(admin_acl);
+    ts::end(ts);
 }
 
 #[test]
@@ -627,7 +766,7 @@ fun update_fuel_depletion_offline() {
 }
 
 #[test]
-fun update_energy_source_after_unanchor() {
+fun approved_assembly_attach_after_node_retirement_can_reserve_energy() {
     let mut ts = ts::begin(governor());
     setup(&mut ts);
     let character_id = create_character(&mut ts, user_a(), 1);
@@ -681,18 +820,55 @@ fun update_energy_source_after_unanchor() {
     // Create a new network node
     let nwn2_id = create_network_node(&mut ts, NWN_ITEM_ID + 1, FUEL_BURN_RATE_IN_MS, character_id);
 
-    // Update energy source for assembly to the new network node
-    ts::next_tx(&mut ts, admin());
-    {
-        let mut assembly = ts::take_shared_by_id<Assembly>(&ts, assembly_id);
-        let mut nwn2 = ts::take_shared_by_id<NetworkNode>(&ts, nwn2_id);
-        let admin_acl = ts::take_shared<AdminACL>(&ts);
-        assembly.update_energy_source(&mut nwn2, &admin_acl, ts.ctx());
-        assert!(nwn2.is_assembly_connected(assembly_id), 0);
-        ts::return_shared(assembly);
-        ts::return_shared(nwn2);
-        ts::return_shared(admin_acl);
-    };
+    test_helpers::register_server_address(&mut ts);
+    ts.next_tx(user_a());
+    let assembly = ts.take_shared_by_id<Assembly>(assembly_id);
+    let destination = ts.take_shared_by_id<NetworkNode>(nwn2_id);
+    let requester = ts.take_shared_by_id<Character>(assembly_character_id);
+    let change = assembly.new_network_binding_change(&requester, ASSEMBLY_BINDING_OPERATION, option::none(),
+        option::some(assembly::network_binding_endpoint(&destination)), 30000001);
+    ts::return_shared(requester);
+    ts::return_shared(destination);
+    ts::return_shared(assembly);
+
+    ts.next_tx(user_a());
+    let assembly = ts.take_shared_by_id<Assembly>(assembly_id);
+    let destination = ts.take_shared_by_id<NetworkNode>(nwn2_id);
+    let mut owner = ts.take_shared_by_id<Character>(character_id);
+    let ticket = ts::receiving_ticket_by_id<OwnerCap<NetworkNode>>(destination.owner_cap_id());
+    let grant = assembly.grant_network_binding_change(&destination, &mut owner, ticket, change, 10_000, &clock, ts.ctx());
+    ts::return_shared(owner);
+    ts::return_shared(destination);
+    ts::return_shared(assembly);
+
+    ts.next_tx(user_a());
+    let mut assembly = ts.take_shared_by_id<Assembly>(assembly_id);
+    let mut destination = ts.take_shared_by_id<NetworkNode>(nwn2_id);
+    let mut owner = ts.take_shared_by_id<Character>(character_id);
+    let mut requester = ts.take_shared_by_id<Character>(assembly_character_id);
+    let server = ts.take_shared<ServerAddressRegistry>();
+    let energy = ts.take_shared<EnergyConfig>();
+    let ticket = ts::receiving_ticket_by_id<OwnerCap<NetworkNode>>(destination.owner_cap_id());
+    let grant = ts.take_shared_by_id<NetworkBindingGrant>(grant);
+    let proof = bcs::to_bytes(&location::create_location_proof(
+        server_admin(), user_a(), assembly_id, LOCATION_HASH, nwn2_id, LOCATION_HASH,
+        80_000, assembly::network_binding_proof_data(&change), 20_000, x"00",
+    ));
+    let approval = assembly::authorize_network_binding_change_for_testing(
+        grant, &assembly, &destination, &mut owner, ticket, proof, &server, &clock, ts.ctx(),
+    );
+    let ticket = ts::receiving_ticket_by_id<OwnerCap<Assembly>>(assembly.owner_cap_id());
+    let (cap, receipt) = requester.borrow_owner_cap(ticket, ts.ctx());
+    assembly.link_network_node(&requester, &cap, &receipt, &mut destination, &owner, approval, &energy, ts.ctx());
+    requester.return_owner_cap(cap, receipt);
+    assert!(destination.is_assembly_connected(assembly_id), 0);
+    assert_eq!(assembly.network_binding_revision(), 1);
+    ts::return_shared(assembly);
+    ts::return_shared(destination);
+    ts::return_shared(owner);
+    ts::return_shared(requester);
+    ts::return_shared(server);
+    ts::return_shared(energy);
 
     // Deposit fuel to new network node and bring it online
     do_deposit_fuel(&mut ts, nwn2_id, 10, &clock, user_a(), character_id);
@@ -775,98 +951,44 @@ fun unanchor_orphaned_assembly_successfully() {
 }
 
 #[test]
-fun connect_assemblies_updates_energy_source() {
+#[expected_failure(abort_code = assembly::EAssemblyBindingApprovalRequired)]
+fun sponsor_cannot_bind_assembly_through_legacy_batch_setter() {
     let mut ts = ts::begin(governor());
     setup(&mut ts);
-    let character_id = create_character(&mut ts, user_a(), 1);
-    let nwn1_id = create_network_node(&mut ts, NWN_ITEM_ID, FUEL_BURN_RATE_IN_MS, character_id);
-    let clock = clock::create_for_testing(ts.ctx());
-    let (assembly_id, assembly_character_id) = create_assembly(&mut ts, nwn1_id, ITEM_ID_1);
+    let owner = create_character(&mut ts, user_a(), 1);
+    let source = create_network_node(&mut ts, NWN_ITEM_ID, FUEL_BURN_RATE_IN_MS, owner);
+    let destination = create_network_node(&mut ts, NWN_ITEM_ID + 1, FUEL_BURN_RATE_IN_MS, owner);
+    let (assembly_id, _) = create_assembly(&mut ts, source, ITEM_ID_1);
+    ts.next_tx(admin());
+    let mut destination = ts.take_shared_by_id<NetworkNode>(destination);
+    let admin_acl = ts.take_shared<AdminACL>();
+    let mut assembly = ts.take_shared_by_id<Assembly>(assembly_id);
+    let update = destination.connect_assemblies(&admin_acl, vector[assembly_id], ts.ctx());
+    assembly.update_energy_source_connected_assembly(update, &destination).destroy_update_energy_sources();
+    ts::return_shared(assembly);
+    ts::return_shared(destination);
+    ts::return_shared(admin_acl);
+    ts.end();
+}
 
-    // Unanchor nwn1 so assembly becomes orphaned (energy_source_id = None)
-    do_deposit_fuel(&mut ts, nwn1_id, 10, &clock, user_a(), character_id);
-    ts::next_tx(&mut ts, user_a());
-    {
-        let mut nwn = ts::take_shared_by_id<NetworkNode>(&ts, nwn1_id);
-        let mut character = ts::take_shared_by_id<Character>(&ts, character_id);
-        let (owner_cap, receipt) = character.borrow_owner_cap<NetworkNode>(
-            ts::most_recent_receiving_ticket<OwnerCap<NetworkNode>>(&character_id),
-            ts.ctx(),
-        );
-        nwn.online(&owner_cap, &clock);
-        character.return_owner_cap(owner_cap, receipt);
-        ts::return_shared(nwn);
-        ts::return_shared(character);
-    };
-    online_assembly(&mut ts, assembly_id, nwn1_id, assembly_character_id, user_a());
-
-    ts::next_tx(&mut ts, admin());
-    {
-        let mut nwn = ts::take_shared_by_id<NetworkNode>(&ts, nwn1_id);
-        let admin_acl = ts::take_shared<AdminACL>(&ts);
-        let orphaned_assemblies = nwn.unanchor(&admin_acl, ts.ctx());
-        let mut assembly = ts::take_shared_by_id<Assembly>(&ts, assembly_id);
-        let energy_config = ts::take_shared<EnergyConfig>(&ts);
-        let updated_unanchor_assemblies = assembly.offline_orphaned_assembly(
-            orphaned_assemblies,
-            &mut nwn,
-            &energy_config,
-        );
-        nwn.destroy_network_node(updated_unanchor_assemblies, &admin_acl, ts.ctx());
-        ts::return_shared(assembly);
-        ts::return_shared(energy_config);
-        ts::return_shared(admin_acl);
-    };
-
-    // Create new NWN and connect orphaned assembly using UpdateEnergySources hot potato
-    let nwn2_id = create_network_node(&mut ts, NWN_ITEM_ID + 1, FUEL_BURN_RATE_IN_MS, character_id);
-
-    ts::next_tx(&mut ts, admin());
-    {
-        let mut nwn2 = ts::take_shared_by_id<NetworkNode>(&ts, nwn2_id);
-        let admin_acl = ts::take_shared<AdminACL>(&ts);
-        let mut assembly_ids = vector[];
-        vector::push_back(&mut assembly_ids, assembly_id);
-        let update_energy_sources = nwn2.connect_assemblies(&admin_acl, assembly_ids, ts.ctx());
-
-        let mut assembly = ts::take_shared_by_id<Assembly>(&ts, assembly_id);
-        let updated_energy_sources = assembly.update_energy_source_connected_assembly(
-            update_energy_sources,
-            &nwn2,
-        );
-        updated_energy_sources.destroy_update_energy_sources();
-
-        assert!(nwn2.is_assembly_connected(assembly_id), 0);
-        ts::return_shared(assembly);
-        ts::return_shared(nwn2);
-        ts::return_shared(admin_acl);
-    };
-
-    // Assembly can go online with the new NWN
-    do_deposit_fuel(&mut ts, nwn2_id, 10, &clock, user_a(), character_id);
-    ts::next_tx(&mut ts, user_a());
-    {
-        let mut nwn = ts::take_shared_by_id<NetworkNode>(&ts, nwn2_id);
-        let mut character = ts::take_shared_by_id<Character>(&ts, character_id);
-        let (owner_cap, receipt) = character.borrow_owner_cap<NetworkNode>(
-            ts::most_recent_receiving_ticket<OwnerCap<NetworkNode>>(&character_id),
-            ts.ctx(),
-        );
-        nwn.online(&owner_cap, &clock);
-        character.return_owner_cap(owner_cap, receipt);
-        ts::return_shared(nwn);
-        ts::return_shared(character);
-    };
-    online_assembly(&mut ts, assembly_id, nwn2_id, assembly_character_id, user_a());
-    ts::next_tx(&mut ts, admin());
-    {
-        let nwn = ts::take_shared_by_id<NetworkNode>(&ts, nwn2_id);
-        assert_eq!(nwn.energy().total_reserved_energy(), ASSEMBLY_ENERGY_REQUIRED);
-        ts::return_shared(nwn);
-    };
-
-    clock.destroy_for_testing();
-    ts::end(ts);
+#[test]
+#[expected_failure(abort_code = assembly::EAssemblyBindingApprovalRequired)]
+fun sponsor_cannot_bind_assembly_through_legacy_direct_setter() {
+    let mut ts = ts::begin(governor());
+    setup(&mut ts);
+    let owner = create_character(&mut ts, user_a(), 1);
+    let source = create_network_node(&mut ts, NWN_ITEM_ID, FUEL_BURN_RATE_IN_MS, owner);
+    let destination = create_network_node(&mut ts, NWN_ITEM_ID + 1, FUEL_BURN_RATE_IN_MS, owner);
+    let (assembly_id, _) = create_assembly(&mut ts, source, ITEM_ID_1);
+    ts.next_tx(admin());
+    let mut destination = ts.take_shared_by_id<NetworkNode>(destination);
+    let admin_acl = ts.take_shared<AdminACL>();
+    let mut assembly = ts.take_shared_by_id<Assembly>(assembly_id);
+    assembly.update_energy_source(&mut destination, &admin_acl, ts.ctx());
+    ts::return_shared(assembly);
+    ts::return_shared(destination);
+    ts::return_shared(admin_acl);
+    ts.end();
 }
 
 #[test]
@@ -1159,8 +1281,8 @@ fun assembly_online_fails_without_updating_energy_source() {
 }
 
 #[test]
-#[expected_failure(abort_code = assembly::EAssemblyOnline)]
-fun update_energy_source_when_assembly_online() {
+#[expected_failure(abort_code = storage_unit::EStorageUnitInvalidState)]
+fun cannot_prepare_power_binding_for_online_assembly() {
     let mut ts = ts::begin(governor());
     setup(&mut ts);
     let character_id = create_character(&mut ts, user_a(), 1);
@@ -1184,21 +1306,17 @@ fun update_energy_source_when_assembly_online() {
     };
     online_assembly(&mut ts, assembly_id, nwn1_id, assembly_character_id, user_a());
 
-    // Try to update energy source while assembly is online - should fail
-    let nwn2_id = create_network_node(&mut ts, NWN_ITEM_ID + 1, FUEL_BURN_RATE_IN_MS, character_id);
-    ts::next_tx(&mut ts, admin());
-    {
-        let mut assembly = ts::take_shared_by_id<Assembly>(&ts, assembly_id);
-        let mut nwn2 = ts::take_shared_by_id<NetworkNode>(&ts, nwn2_id);
-        let admin_acl = ts::take_shared<AdminACL>(&ts);
-        assembly.update_energy_source(&mut nwn2, &admin_acl, ts.ctx());
-        ts::return_shared(assembly);
-        ts::return_shared(nwn2);
-        ts::return_shared(admin_acl);
-    };
-
+    ts.next_tx(user_a());
+    let assembly = ts.take_shared_by_id<Assembly>(assembly_id);
+    let node = ts.take_shared_by_id<NetworkNode>(nwn1_id);
+    let requester = ts.take_shared_by_id<Character>(assembly_character_id);
+    assembly.new_network_binding_change(&requester, ASSEMBLY_BINDING_OPERATION,
+        option::some(assembly::network_binding_endpoint(&node)), option::none(), 30000001);
+    ts::return_shared(assembly);
+    ts::return_shared(node);
+    ts::return_shared(requester);
     clock.destroy_for_testing();
-    ts::end(ts);
+    ts.end();
 }
 
 #[test]

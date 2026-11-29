@@ -12,6 +12,8 @@ Creation and route changes require an authorized sponsor through `AdminACL`. The
 
 Jump authorization requires the source Gate online and its stored route current. A successful one-way use emits `CatapultJumpEvent`; the contract never creates or looks up a far-side Gate.
 
+After relocation, use `sync_destination_at_gate_revision` to re-attest the retained destination against the new Gate revision. The destination can be re-attested while the Gate is online. Changing the destination still requires an offline Gate. `jump_at_travel_revisions` checks the current Catapult revision, Gate revision, route attestation, and configured distance limit. Historical jump calls cannot use a relocated Gate because its legacy status remains disabled.
+
 ## Deployment and testing
 
 This module is published from `contracts/world_catapult` and depends on the base `world` package. Use the `catapult` capability package for calls, its type origin for derived keys/types, and its registry ID for the shared registry. A fresh split deployment writes the complete record to `world-features.v1.json`; an upgrade changes only the call package.

@@ -2,14 +2,16 @@
 module world::turret_tests;
 
 use std::{bcs, string::utf8, unit_test::assert_eq};
-use sui::{clock, test_scenario as ts};
+use sui::{clock::{Self, Clock}, test_scenario as ts};
 use world::{
-    access::{AdminACL, OwnerCap},
+    access::{Self, AdminACL, OwnerCap, ServerAddressRegistry},
     character::{Self, Character},
     energy::EnergyConfig,
+    location,
     network_node::{Self, NetworkNode},
     object_registry::ObjectRegistry,
-    test_helpers::{Self, admin, governor, tenant, user_a, user_b},
+    storage_unit::{Self, NetworkBindingAuthorization, NetworkBindingChange, NetworkBindingGrant},
+    test_helpers::{Self, admin, governor, server_admin, tenant, user_a, user_b},
     turret::{Self, Turret, OnlineReceipt}
 };
 
@@ -28,6 +30,10 @@ const FUEL_BURN_RATE_IN_MS: u64 = 3600 * MS_PER_SECOND;
 const MAX_PRODUCTION: u64 = 100;
 const FUEL_TYPE_ID: u64 = 1;
 const FUEL_VOLUME: u64 = 10;
+const TURRET_OWNER: address = @0xe;
+const BINDING_APPROVAL_EXPIRES_MS: u64 = 10_000;
+const RELINK_OPERATION_ID: vector<u8> = x"11111111111111111111111111111111";
+const LINK_OPERATION_ID: vector<u8> = x"22222222222222222222222222222222";
 
 // BCS layout for TargetCandidate: (u64, u64, u64, u32, u32, u64, u64, u64, bool, u64, behaviour_change u8). behaviour_change: 0=UNSPECIFIED, 1=ENTERED, 2=STARTED_ATTACK, 3=STOPPED_ATTACK
 public struct TargetCandidateBcs has copy, drop {
@@ -934,7 +940,8 @@ fun unanchor_turret_with_energy_source() {
 }
 
 #[test]
-fun unanchor_then_anchor_with_new_network_node() {
+#[expected_failure(abort_code = turret::ETurretBindingApprovalRequired)]
+fun sponsor_cannot_reattach_orphan_through_legacy_setter() {
     let mut ts = ts::begin(governor());
     setup(&mut ts);
 
@@ -967,7 +974,7 @@ fun unanchor_then_anchor_with_new_network_node() {
     let nwn_2_id = create_network_node_with_item_id(&mut ts, character_id, NWN_ITEM_ID_2);
     bring_network_node_online(&mut ts, character_id, nwn_2_id);
 
-    // Re-anchor turret to the new network node (update_energy_source), then bring turret online
+    // A retired source does not waive the new Network Node owner's approval.
     ts::next_tx(&mut ts, admin());
     {
         let mut turret = ts::take_shared_by_id<Turret>(&ts, turret_id);
@@ -979,15 +986,249 @@ fun unanchor_then_anchor_with_new_network_node() {
         ts::return_shared(admin_acl);
     };
 
-    bring_turret_online(&mut ts, character_id, turret_id, nwn_2_id);
-
-    ts::next_tx(&mut ts, user_a());
-    {
-        let turret = ts::take_shared_by_id<Turret>(&ts, turret_id);
-        assert_eq!(turret.is_online(), true);
-        ts::return_shared(turret);
-    };
     ts::end(ts);
+}
+
+public struct BindingFixture has drop {
+    turret: ID,
+    requester: ID,
+    source: ID,
+    source_owner: ID,
+    destination: ID,
+    destination_owner: ID,
+}
+
+fun setup_binding(ts: &mut ts::Scenario): BindingFixture {
+    setup(ts);
+    let requester = create_character(ts, TURRET_OWNER, 121, 100);
+    let source_owner = create_character(ts, user_a(), 122, 100);
+    let destination_owner = create_character(ts, user_b(), 123, 100);
+    let source = create_network_node(ts, source_owner);
+    let destination = create_network_node_with_item_id(ts, destination_owner, NWN_ITEM_ID_2);
+    let turret = create_turret(ts, requester, source, TURRET_ITEM_ID_1);
+    BindingFixture { turret, requester, source, source_owner, destination, destination_owner }
+}
+
+fun binding_terms(
+    ts: &mut ts::Scenario, fixture: &BindingFixture, operation: vector<u8>, from: Option<ID>, to: Option<ID>,
+): NetworkBindingChange {
+    ts.next_tx(TURRET_OWNER);
+    let turret = ts.take_shared_by_id<Turret>(fixture.turret);
+    let requester = ts.take_shared_by_id<Character>(fixture.requester);
+    let source = from.map!(|id| {
+        let node = ts.take_shared_by_id<NetworkNode>(id);
+        let endpoint = turret::network_binding_endpoint(&node);
+        ts::return_shared(node);
+        endpoint
+    });
+    let destination = to.map!(|id| {
+        let node = ts.take_shared_by_id<NetworkNode>(id);
+        let endpoint = turret::network_binding_endpoint(&node);
+        ts::return_shared(node);
+        endpoint
+    });
+    let change = turret.new_network_binding_change(&requester, operation, source, destination, 30000001);
+    ts::return_shared(turret);
+    ts::return_shared(requester);
+    change
+}
+
+fun issue_binding_grant(
+    ts: &mut ts::Scenario, fixture: &BindingFixture, node_id: ID, change: NetworkBindingChange,
+    clock: &Clock, alternate_cap: Option<ID>,
+): ID {
+    let source = node_id == fixture.source;
+    ts.next_tx(if (source) user_a() else user_b());
+    let mut owner = ts.take_shared_by_id<Character>(if (source) fixture.source_owner else fixture.destination_owner);
+    let node = ts.take_shared_by_id<NetworkNode>(node_id);
+    let turret = ts.take_shared_by_id<Turret>(fixture.turret);
+    let ticket = ts::receiving_ticket_by_id<OwnerCap<NetworkNode>>(alternate_cap.destroy_with_default(node.owner_cap_id()));
+    let grant = turret.grant_network_binding_change(&node, &mut owner, ticket, change, BINDING_APPROVAL_EXPIRES_MS, clock, ts.ctx());
+    ts::return_shared(owner);
+    ts::return_shared(node);
+    ts::return_shared(turret);
+    grant
+}
+
+fun binding_approval(
+    ts: &mut ts::Scenario, turret: &Turret, node: &NetworkNode, owner_id: ID, grant_id: ID,
+    change: &NetworkBindingChange, registry: &ServerAddressRegistry, clock: &Clock,
+): (NetworkBindingAuthorization, Character) {
+    let mut owner = ts.take_shared_by_id<Character>(owner_id);
+    let cap = ts::receiving_ticket_by_id<OwnerCap<NetworkNode>>(node.owner_cap_id());
+    let grant = ts.take_shared_by_id<NetworkBindingGrant>(grant_id);
+    let proof = bcs::to_bytes(&location::create_location_proof(
+        server_admin(), TURRET_OWNER, turret.id(), turret.location().hash(), node.id(), node.binding_location().hash(),
+        80_000, turret::network_binding_proof_data(change), BINDING_APPROVAL_EXPIRES_MS * 2, x"00",
+    ));
+    let approval = turret::authorize_network_binding_change_for_testing(
+        grant, turret, node, &mut owner, cap, proof, registry, clock, ts.ctx(),
+    );
+    (approval, owner)
+}
+
+fun assert_turret_binding(ts: &mut ts::Scenario, fixture: &BindingFixture, expected: Option<ID>, revision: u64) {
+    ts.next_tx(TURRET_OWNER);
+    let turret = ts.take_shared_by_id<Turret>(fixture.turret);
+    let source = ts.take_shared_by_id<NetworkNode>(fixture.source);
+    let destination = ts.take_shared_by_id<NetworkNode>(fixture.destination);
+    assert_eq!(*turret.energy_source_id(), expected);
+    assert_eq!(turret.network_binding_revision(), revision);
+    assert_eq!(source.is_assembly_connected(fixture.turret), expected == option::some(fixture.source));
+    assert_eq!(destination.is_assembly_connected(fixture.turret), expected == option::some(fixture.destination));
+    turret.status().assert_anchored();
+    assert!(!turret.is_online());
+    ts::return_shared(turret);
+    ts::return_shared(source);
+    ts::return_shared(destination);
+}
+
+fun apply_turret_relink(
+    ts: &mut ts::Scenario, fixture: &BindingFixture, source_grant: ID, source_terms: &NetworkBindingChange,
+    destination_grant: ID, destination_terms: &NetworkBindingChange, clock: &Clock,
+) {
+    ts.next_tx(TURRET_OWNER);
+    let mut turret = ts.take_shared_by_id<Turret>(fixture.turret);
+    let mut requester = ts.take_shared_by_id<Character>(fixture.requester);
+    let mut source = ts.take_shared_by_id<NetworkNode>(fixture.source);
+    let mut destination = ts.take_shared_by_id<NetworkNode>(fixture.destination);
+    let registry = ts.take_shared<ServerAddressRegistry>();
+    let energy = ts.take_shared<EnergyConfig>();
+    let (from, source_owner) = binding_approval(ts, &turret, &source, fixture.source_owner, source_grant, source_terms, &registry, clock);
+    let (to, destination_owner) = binding_approval(ts, &turret, &destination, fixture.destination_owner, destination_grant, destination_terms, &registry, clock);
+    let ticket = ts::receiving_ticket_by_id<OwnerCap<Turret>>(turret.owner_cap_id());
+    let (cap, receipt) = requester.borrow_owner_cap(ticket, ts.ctx());
+    turret.relink_network_node(&requester, &cap, &receipt, &mut source, &mut destination,
+        &source_owner, &destination_owner, from, to, &energy, ts.ctx());
+    requester.return_owner_cap(cap, receipt);
+    ts::return_shared(turret);
+    ts::return_shared(requester);
+    ts::return_shared(source);
+    ts::return_shared(destination);
+    ts::return_shared(source_owner);
+    ts::return_shared(destination_owner);
+    ts::return_shared(registry);
+    ts::return_shared(energy);
+}
+
+#[test]
+fun relink_turret_requires_matching_grants_from_both_node_owners() {
+    let mut ts = ts::begin(governor());
+    let fixture = setup_binding(&mut ts);
+    let clock = clock::create_for_testing(ts.ctx());
+    assert!(turret::is_network_binding_supported());
+    let terms = binding_terms(&mut ts, &fixture, RELINK_OPERATION_ID, option::some(fixture.source), option::some(fixture.destination));
+    let from = issue_binding_grant(&mut ts, &fixture, fixture.source, terms, &clock, option::none());
+    assert_turret_binding(&mut ts, &fixture, option::some(fixture.source), 0);
+    let to = issue_binding_grant(&mut ts, &fixture, fixture.destination, terms, &clock, option::none());
+    assert_turret_binding(&mut ts, &fixture, option::some(fixture.source), 0);
+    apply_turret_relink(&mut ts, &fixture, from, &terms, to, &terms, &clock);
+    assert_turret_binding(&mut ts, &fixture, option::some(fixture.destination), 1);
+    clock.destroy_for_testing();
+    ts.end();
+}
+
+#[test]
+#[expected_failure(abort_code = storage_unit::ENetworkBindingGrantMismatch)]
+fun turret_relink_rejects_approvals_for_different_operations() {
+    let mut ts = ts::begin(governor());
+    let fixture = setup_binding(&mut ts);
+    let clock = clock::create_for_testing(ts.ctx());
+    let source = option::some(fixture.source);
+    let destination = option::some(fixture.destination);
+    let source_terms = binding_terms(&mut ts, &fixture, RELINK_OPERATION_ID, source, destination);
+    let destination_terms = binding_terms(&mut ts, &fixture, LINK_OPERATION_ID, source, destination);
+    let from = issue_binding_grant(&mut ts, &fixture, fixture.source, source_terms, &clock, option::none());
+    let to = issue_binding_grant(&mut ts, &fixture, fixture.destination, destination_terms, &clock, option::none());
+    apply_turret_relink(&mut ts, &fixture, from, &source_terms, to, &destination_terms, &clock);
+    clock.destroy_for_testing();
+    ts.end();
+}
+
+#[test]
+fun turret_delink_and_attach_use_separate_node_owner_grants() {
+    let mut ts = ts::begin(governor());
+    let fixture = setup_binding(&mut ts);
+    let clock = clock::create_for_testing(ts.ctx());
+    let terms = binding_terms(&mut ts, &fixture, RELINK_OPERATION_ID, option::some(fixture.source), option::none());
+    let grant = issue_binding_grant(&mut ts, &fixture, fixture.source, terms, &clock, option::none());
+    ts.next_tx(TURRET_OWNER);
+    let mut turret = ts.take_shared_by_id<Turret>(fixture.turret);
+    let mut source = ts.take_shared_by_id<NetworkNode>(fixture.source);
+    let mut requester = ts.take_shared_by_id<Character>(fixture.requester);
+    let registry = ts.take_shared<ServerAddressRegistry>();
+    let (approval, owner) = binding_approval(&mut ts, &turret, &source, fixture.source_owner, grant, &terms, &registry, &clock);
+    let turret_cap_id = turret.owner_cap_id();
+    let ticket = ts::receiving_ticket_by_id<OwnerCap<Turret>>(turret_cap_id);
+    let (cap, receipt) = requester.borrow_owner_cap(ticket, ts.ctx());
+    turret.delink_network_node(&requester, &cap, &receipt, &mut source, &owner, approval, ts.ctx());
+    requester.return_owner_cap(cap, receipt);
+    ts::return_shared(turret);
+    ts::return_shared(source);
+    ts::return_shared(requester);
+    ts::return_shared(owner);
+    ts::return_shared(registry);
+    assert_turret_binding(&mut ts, &fixture, option::none(), 1);
+
+    let terms = binding_terms(&mut ts, &fixture, LINK_OPERATION_ID, option::none(), option::some(fixture.destination));
+    let grant = issue_binding_grant(&mut ts, &fixture, fixture.destination, terms, &clock, option::none());
+    ts.next_tx(TURRET_OWNER);
+    let mut turret = ts.take_shared_by_id<Turret>(fixture.turret);
+    let mut destination = ts.take_shared_by_id<NetworkNode>(fixture.destination);
+    let mut requester = ts.take_shared_by_id<Character>(fixture.requester);
+    let registry = ts.take_shared<ServerAddressRegistry>();
+    let energy = ts.take_shared<EnergyConfig>();
+    let (approval, owner) = binding_approval(&mut ts, &turret, &destination, fixture.destination_owner, grant, &terms, &registry, &clock);
+    assert_eq!(turret.owner_cap_id(), turret_cap_id);
+    let ticket = ts::receiving_ticket_by_id<OwnerCap<Turret>>(turret_cap_id);
+    let (cap, receipt) = requester.borrow_owner_cap(ticket, ts.ctx());
+    turret.link_network_node(&requester, &cap, &receipt, &mut destination, &owner, approval, &energy, ts.ctx());
+    requester.return_owner_cap(cap, receipt);
+    ts::return_shared(turret);
+    ts::return_shared(destination);
+    ts::return_shared(requester);
+    ts::return_shared(owner);
+    ts::return_shared(registry);
+    ts::return_shared(energy);
+    assert_turret_binding(&mut ts, &fixture, option::some(fixture.destination), 2);
+    clock.destroy_for_testing();
+    ts.end();
+}
+
+#[test]
+#[expected_failure(abort_code = storage_unit::ENetworkBindingOwnerMismatch)]
+fun cannot_approve_turret_relink_with_duplicate_network_node_cap() {
+    let mut ts = ts::begin(governor());
+    let fixture = setup_binding(&mut ts);
+    ts.next_tx(admin());
+    let acl = ts.take_shared<AdminACL>();
+    let duplicate = access::create_owner_cap_by_id<NetworkNode>(fixture.destination, &acl, ts.ctx());
+    let duplicate_id = object::id(&duplicate);
+    access::transfer_owner_cap(duplicate, fixture.destination_owner.to_address());
+    ts::return_shared(acl);
+    let clock = clock::create_for_testing(ts.ctx());
+    let terms = binding_terms(&mut ts, &fixture, RELINK_OPERATION_ID, option::some(fixture.source), option::some(fixture.destination));
+    issue_binding_grant(&mut ts, &fixture, fixture.destination, terms, &clock, option::some(duplicate_id));
+    clock.destroy_for_testing();
+    ts.end();
+}
+
+#[test]
+#[expected_failure(abort_code = turret::ETurretBindingApprovalRequired)]
+fun sponsor_cannot_bind_turret_through_legacy_batch_setter() {
+    let mut ts = ts::begin(governor());
+    let fixture = setup_binding(&mut ts);
+    ts.next_tx(admin());
+    let mut turret = ts.take_shared_by_id<Turret>(fixture.turret);
+    let mut destination = ts.take_shared_by_id<NetworkNode>(fixture.destination);
+    let acl = ts.take_shared<AdminACL>();
+    let update = destination.connect_assemblies(&acl, vector[fixture.turret], ts.ctx());
+    let update = turret.update_energy_source_connected_turret(update, &destination);
+    network_node::destroy_update_energy_sources(update);
+    ts::return_shared(turret);
+    ts::return_shared(destination);
+    ts::return_shared(acl);
+    ts.end();
 }
 
 // === Negative tests ===

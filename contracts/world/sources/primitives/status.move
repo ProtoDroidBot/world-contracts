@@ -48,7 +48,34 @@ public fun is_online(assembly_status: &AssemblyStatus): bool {
     assembly_status.status == Status::ONLINE
 }
 
+public fun is_anchored(assembly_status: &AssemblyStatus): bool {
+    assembly_status.status != Status::NULL
+}
+
 // === Package Functions ===
+public(package) fun assert_anchored(assembly_status: &AssemblyStatus) {
+    assert!(is_anchored(assembly_status), EAssemblyInvalidStatus);
+}
+
+public(package) fun release_for_relocation(assembly_status: &mut AssemblyStatus) {
+    assert!(assembly_status.status == Status::OFFLINE, EAssemblyInvalidStatus);
+    assembly_status.status = Status::NULL;
+}
+
+public(package) fun anchor_after_relocation(assembly_status: &mut AssemblyStatus) {
+    assert!(assembly_status.status == Status::NULL, EAssemblyInvalidStatus);
+    assembly_status.status = Status::OFFLINE;
+}
+
+public(package) fun new_released(): AssemblyStatus {
+    AssemblyStatus { status: Status::NULL }
+}
+
+public(package) fun destroy_released(assembly_status: AssemblyStatus) {
+    let AssemblyStatus { status } = assembly_status;
+    assert!(status == Status::NULL, EAssemblyInvalidStatus);
+}
+
 /// Anchors an assembly and returns an instance of the status
 public(package) fun anchor(assembly_id: ID, assembly_key: TenantItemId): AssemblyStatus {
     let assembly_status = AssemblyStatus {
