@@ -32840,6 +32840,7 @@ class SolarSystemScene {
 }
 class SpaceRuntime {
     constructor() {
+        this._ensuringSceneIDs = new Set();
         this.scenes = new Map();
         this._cooledSolarSystemIDs = new Set();
         this.solarSystemGateActivationOverrides = new Map();
@@ -33193,6 +33194,19 @@ class SpaceRuntime {
         if (!numericSystemID) {
             return null;
         }
+        // Startup hooks can look up the same scene while it is being initialized.
+        if (this._ensuringSceneIDs.has(numericSystemID)) {
+            return this.scenes.get(numericSystemID) || null;
+        }
+        this._ensuringSceneIDs.add(numericSystemID);
+        try {
+            return this._ensureScene(numericSystemID, options);
+        }
+        finally {
+            this._ensuringSceneIDs.delete(numericSystemID);
+        }
+    }
+    _ensureScene(numericSystemID, options) {
         const bootstrapMetrics = options.startupBootstrapMetrics &&
             typeof options.startupBootstrapMetrics === "object"
             ? options.startupBootstrapMetrics

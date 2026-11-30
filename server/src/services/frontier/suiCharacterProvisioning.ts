@@ -349,6 +349,7 @@ function readSyncedSuiWorldConfig(
   const sourceWorkspace = typeof config.sourceWorkspace === "string"
     ? config.sourceWorkspace.trim()
     : "";
+  const artifactWorkspace = path.resolve(env.EVEJS_SUI_ARTIFACT_WORKSPACE?.trim() || sourceWorkspace);
   const artifacts = config.artifacts && typeof config.artifacts === "object"
     ? config.artifacts
     : null;
@@ -393,14 +394,14 @@ function readSyncedSuiWorldConfig(
   }
   if (hasArtifactSnapshot) {
     const deploymentPath = path.join(
-      path.resolve(sourceWorkspace),
+      artifactWorkspace,
       "world-contracts",
       "deployments",
       "localnet",
       "extracted-object-ids.json",
     );
     const publicationPath = path.join(
-      path.resolve(sourceWorkspace),
+      artifactWorkspace,
       "world-contracts",
       "contracts",
       "world",
@@ -437,7 +438,7 @@ function readSyncedSuiWorldConfig(
     }
     if (hasModularManifest) {
       const modularManifestPath = path.join(
-        sourceWorkspace, "world-contracts", "deployments", "localnet", "world.json",
+        artifactWorkspace, "world-contracts", "deployments", "localnet", "world.json",
       );
       let currentModularManifestSha256: string;
       let modularManifest: any;
@@ -461,7 +462,7 @@ function readSyncedSuiWorldConfig(
     }
     if (assemblyEnergySha256) {
       const assemblyEnergyPath = path.join(
-        path.resolve(sourceWorkspace),
+        artifactWorkspace,
         "world-contracts",
         "config",
         "assembly-energy.json",
@@ -526,7 +527,7 @@ function readSyncedSuiWorldConfig(
     adminPrivateKey,
     ...(hasArtifactSnapshot
       ? {
-          sourceWorkspace: path.resolve(sourceWorkspace),
+          sourceWorkspace: artifactWorkspace,
           deploymentSha256,
           publicationSha256,
           ...(assemblyEnergySha256 ? { assemblyEnergySha256 } : {}),

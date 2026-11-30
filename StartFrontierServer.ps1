@@ -716,9 +716,15 @@ function Build-Dapp {
     param([Parameter(Mandatory)] [string]$PnpmPath)
 
     Write-Host '[evejs-frontier] Building Smart Assembly dApp ...'
-    & $PnpmPath --dir $DappRoot run build
-    if ($LASTEXITCODE -ne 0) {
-        throw "Smart Assembly dApp build failed with exit code $LASTEXITCODE."
+    Push-Location -LiteralPath $DappRoot
+    try {
+        & $PnpmPath run build
+        if ($LASTEXITCODE -ne 0) {
+            throw "Smart Assembly dApp build failed with exit code $LASTEXITCODE."
+        }
+    }
+    finally {
+        Pop-Location
     }
 }
 

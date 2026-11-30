@@ -22,6 +22,7 @@ const fuel = require("../src/services/frontier/networkNodeFuelRuntime");
 const sync = require("../src/services/frontier/suiAssemblySync");
 const requests = require("../src/services/frontier/smartAssemblyRequestRuntime");
 const { STORAGE_NETWORK_BINDING_KEY } = require("../src/services/frontier/storageNetworkBindingState");
+const { ASSEMBLY_RELOCATION_KEY } = require("../src/services/frontier/smartAssemblyRelocationState");
 const NOW = 1700000000000;
 const OWNER = 140000003;
 const SYSTEM = 30000004;
@@ -33,7 +34,7 @@ let heldEnergy = 0;
 
 function assembly(itemID, typeID = 88092, options: Record<string, any> = {}) {
   const { ownerID = OWNER, systemID = SYSTEM, status = typeID === 88092 ? 2 : 1,
-    x = 0, y = 0, z = 0, quantity = 100, binding, industry, storageBinding, ...rest } = options;
+    x = 0, y = 0, z = 0, quantity = 100, binding, industry, storageBinding, relocation, ...rest } = options;
   const item = { itemID, typeID, itemName: `Assembly ${itemID}`, ownerID, locationID: systemID,
     spaceState: { position: { x, y, z } },
     customInfo: JSON.stringify({
@@ -41,6 +42,7 @@ function assembly(itemID, typeID = 88092, options: Record<string, any> = {}) {
       ...(typeID === 88092 ? { evejsFrontierNetworkNodeFuel: { typeID: 88335, quantity, burnUpdatedAtMs: NOW } } : {}),
       ...(binding ? { [energy.ENERGY_INFO_KEY]: binding } : {}),
       ...(storageBinding ? { [STORAGE_NETWORK_BINDING_KEY]: storageBinding } : {}),
+      ...(relocation ? { [ASSEMBLY_RELOCATION_KEY]: relocation } : {}),
       ...(industry ? { evejsFrontierIndustry: industry } : {}),
     }), ...rest };
   items.set(itemID, item);
@@ -64,6 +66,7 @@ test.beforeEach(t => {
   t.mock.method(Date, "now", () => NOW);
   t.mock.method(itemStore, "getAllItems", () => Object.fromEntries(items));
   t.mock.method(itemStore, "findItemById", id => items.get(Number(id)) || null);
+  t.mock.method(itemStore, "listSystemSpaceItems", id => [...items.values()].filter(item => item.locationID === Number(id)));
   t.mock.method(energyHolds, "getNetworkNodeHeldEnergy", () => heldEnergy);
   t.mock.method(itemStore, "updateInventoryItem", (id, updater) => {
     const previousData = items.get(Number(id));
@@ -95,6 +98,128 @@ function fittedResourcePreview(powerOutput: number, powerLoad: number, cpuOutput
 function anchored(x: number) {
   return { flagID: 0, spaceState: { systemID: SYSTEM, mode: "STOP", position: { x, y: 0, z: 0 } } };
 }
+
+function enableCreationResourcePilot(t) {
+  const clientConfig = require("../src/config");
+  t.mock.property(clientConfig, "clientBuild", 3712181);
+  t.mock.property(clientConfig, "clientCompatibilityProfile", "frontier");
+  const key = "EVEJS_FRONTIER_SMART_NETWORK_RESOURCE_PILOT";
+  const previous = process.env[key];
+  process.env[key] = "1";
+  t.after(() => {
+    if (previous === undefined) delete process.env[key];
+    else process.env[key] = previous;
+  });
+}
+
+test("smart network visualization shows valid, detached, and other-node links without changing grid state", t => {
+  enableCreationResourcePilot(t);
+  assembly(1, 88092, { ...anchored(100), status: 1 });
+  assembly(2, 88092, anchored(50_000));
+  assembly(3, 87119, { ...anchored(120), binding: { networkNodeID: 1, autoConnect: true } });
+  assembly(4, 87119, anchored(130));
+  assembly(5, 87119, { ...anchored(140), binding: { networkNodeID: 0, autoConnect: false } });
+  assembly(6, 87119, { ...anchored(51_000), binding: { networkNodeID: 2, autoConnect: false } });
+  assembly(7, 88082, { x: 100, z: 80_000, binding: { networkNodeID: 1, autoConnect: true } });
+  assembly(8, 88082, { x: 100, z: 80_000.01 });
+  assembly(9, 88082, { x: 110, ownerID: OWNER + 1 });
+  assembly(10, 88082, { x: 110, systemID: SYSTEM + 1 });
+  assembly(11, 88082, { x: 110, status: 5 });
+  assembly(12, 88082, { x: 135, relocation: { phase: "unanchored", revision: 1, retainedPowerNodeID: 1 } });
+  t.mock.method(itemStore, "updateInventoryItem", () => assert.fail("visualization must not write bindings"));
+  t.mock.method(fuel, "settleNetworkNodeFuel", () => assert.fail("visualization must not settle fuel"));
+  t.mock.method(requests, "publishAssemblyStatusSignal", () => assert.fail("visualization must not publish signals"));
+
+  const result = energy.getSmartNetworkLinks(OWNER, 1, SYSTEM);
+  assert.equal(result.success, true, result.errorMsg);
+  assert.equal(result.data.networkNodeID, 1);
+  assert.equal(result.data.radiusMeters, 80_000);
+  const assets = [...result.data.assets].sort((left, right) => left.itemID - right.itemID);
+  assert.deepEqual(assets.map(asset => [asset.itemID, asset.assemblyLink, asset.creationLink, asset.networkNodeID]), [
+    [3, "valid", "valid", 1],
+    [4, "valid", "disconnected", 1],
+    [5, "disconnected", "disconnected", null],
+    [6, "other_node", "other_node", 2],
+    [7, "valid", null, 1],
+    [12, "valid", null, 1],
+  ]);
+  assert.equal(assets[0].assemblyStatus, 1, "a valid link can be offline");
+  assert.equal(assets[4].distanceMeters, 80_000);
+  assert.deepEqual(assets[4].relativePosition, { x: 0, y: 0, z: 80_000 });
+  assert.equal("ownerID" in assets[4], false);
+  assert.equal("position" in assets[4], false);
+});
+
+test("smart network visualization requires the node owner in the current solar system", () => {
+  assembly(1);
+  assert.equal(energy.getSmartNetworkLinks(OWNER + 1, 1, SYSTEM).errorMsg, "ASSEMBLY_ACCESS_DENIED");
+  assert.equal(energy.getSmartNetworkLinks(OWNER, 1, SYSTEM + 1).errorMsg, "ASSEMBLY_NOT_IN_CURRENT_SYSTEM");
+});
+
+test("native smart network links marshal as a dictionary and use the active ship scene", () => {
+  const SmartAssemblyService = require("../src/services/frontier/smartAssemblyService");
+  const { unwrapMarshalValue } = require("../src/services/_shared/serviceHelpers");
+  const { marshalEncode, marshalDecodeExact } = require("../src/network/tcp/utils/marshal");
+  assembly(1);
+  assembly(2, 88082, { x: 150 });
+  const service = new SmartAssemblyService();
+  const session = { charid: OWNER, solarsystemid2: SYSTEM + 1, _space: { systemID: SYSTEM, shipID: 10 } };
+  const call = current => service.callMethod("get_smart_network_links", [1], current);
+  const profile = { compatibilityProfile: "frontier" };
+  const wire = marshalDecodeExact(marshalEncode(call(session), profile), profile);
+  assert.equal(wire.type, "dict");
+  const assets = wire.entries.find(([key]) => String(key) === "assets")[1];
+  assert.equal(assets.type, "list");
+  assert.equal(assets.items[0].type, "dict");
+  assert.deepEqual(unwrapMarshalValue(wire), {
+    networkNodeID: 1,
+    radiusMeters: 80_000,
+    assets: [{ itemID: 2, typeID: 88082, name: "Assembly 2", assemblyStatus: 1,
+      distanceMeters: 150, relativePosition: { x: 150, y: 0, z: 0 }, networkNodeID: 1,
+      assemblyLink: "valid", creationLink: null }],
+  });
+  for (const _space of [{ systemID: SYSTEM }, { systemID: SYSTEM + 1, shipID: 10 }]) {
+    assert.throws(() => call({ ...session, solarsystemid2: SYSTEM, _space }), { name: "MachoWrappedException" });
+  }
+});
+
+test("smart network visualization requires fresh reciprocal World evidence for a Creation link", t => {
+  enableCreationResourcePilot(t);
+  let now = NOW;
+  t.mock.method(Date, "now", () => now);
+  assembly(1, 88092, { ...anchored(0), status: 1 });
+  assembly(2, 87119, { ...anchored(100), binding: { networkNodeID: 1, autoConnect: true } });
+  assembly(3, 87119, anchored(200));
+  assembly(4, 87119, { ...anchored(300), binding: { networkNodeID: 0, autoConnect: false } });
+  t.mock.method(sync, "getTrackedSuiAssemblyNetworkNodeID", itemID => Number(itemID) === 2 ? "1" : null);
+  t.mock.method(fuel, "readSuiNetworkNodeFuel", item => item?.itemID === 1
+    ? { deploymentKey: BINDING_DEPLOYMENT, quantity: 100, observedAtMs: NOW } : null);
+  useChainEnergy(t, { maxEnergy: 1000, currentEnergyProduction: 0, energyUsed: 0, observedAtMs: NOW });
+
+  function readPrinter(itemID = 2) {
+    const result = energy.getSmartNetworkLinks(OWNER, 1, SYSTEM);
+    assert.equal(result.success, true, result.errorMsg);
+    return result.data.assets.find(asset => asset.itemID === itemID);
+  }
+  function projectNode(connected: string[]) {
+    energy.projectSuiCreationResourceObservation({ itemId: "1", kind: "network_node" },
+      { id: "0x1", online: false, fields: { connected_assembly_ids: connected } }, BINDING_DEPLOYMENT);
+  }
+
+  assert.equal(readPrinter().creationLink, "unverified");
+  assert.equal(readPrinter(3).assemblyLink, "unverified", "auto-attachment is awaiting World confirmation");
+  assert.equal(readPrinter(3).creationLink, "unverified");
+  assert.equal(readPrinter(4).assemblyLink, "disconnected", "explicit detach is not pending confirmation");
+  assert.equal(readPrinter(4).creationLink, "disconnected");
+  projectNode(["0x3"]);
+  energy.projectSuiCreationResourceObservation({ itemId: "2", kind: "assembly", networkNodeId: "1" },
+    { id: "0x2", online: false, networkNodeId: "0x1", fields: {} }, BINDING_DEPLOYMENT);
+  assert.notEqual(readPrinter().creationLink, "valid", "the child pointer must appear in the node's member list");
+  projectNode(["0x2"]);
+  assert.equal(readPrinter().creationLink, "valid", "a reciprocally confirmed link can be offline");
+  now += 30_001;
+  assert.equal(readPrinter().creationLink, "unverified");
+});
 
 test("projects local Creation resources for a Node and its eligible bound pilot fittings", t => {
   assembly(1);
@@ -523,13 +648,18 @@ test("power and topology read the verified foreign binding, preserve detach, and
   assembly(4, 77917, { storageBinding: { ...receipt, networkNodeID: null, networkNodeOwnerID: null },
     binding: { networkNodeID: 1, autoConnect: true } });
   t.mock.method(sync, "getSuiStorageNetworkBindingDeploymentKey", () => BINDING_DEPLOYMENT);
-  t.mock.method(sync, "getTrackedSuiAssemblyNetworkNodeID", id => Number(id) >= 3 ? "1" : null);
+  let trackedForeignNode = "1";
+  t.mock.method(sync, "getTrackedSuiAssemblyNetworkNodeID", id => Number(id) === 3 ? trackedForeignNode : Number(id) === 4 ? "1" : null);
   useChainEnergy(t);
   energy.projectSuiNetworkNodeEnergy(2, { maxEnergy: 1000, currentEnergyProduction: 1000, energyUsed: 0, observedAtMs: NOW });
 
   assert.equal(energy.getAssemblyEnergyState(3).networkNodeID, 2);
   assert.equal(energy.validateAssemblyOnline(items.get(3)).success, true);
   assert.equal(energy.getNetworkNodeEnergyStatus(OWNER + 1, 2).data.connectedAssemblies[0].itemID, 3);
+  assert.deepEqual(energy.getSmartNetworkLinks(OWNER + 1, 2, SYSTEM).data.assets, []);
+  trackedForeignNode = "2";
+  const visibleForeignAssets = energy.getSmartNetworkLinks(OWNER + 1, 2, SYSTEM).data.assets;
+  assert.deepEqual(visibleForeignAssets.map(asset => [asset.itemID, asset.assemblyLink]), [[3, "valid"]]);
   assert.equal(energy.getAssemblyEnergyState(4).networkNodeID, 0);
   assert.equal(energy.validateAssemblyOnline(items.get(4)).errorMsg, "NETWORK_NODE_CONNECTION_REQUIRED");
   assert.equal(status().connectedAssemblies.length, 0);
@@ -541,6 +671,7 @@ test("power and topology read the verified foreign binding, preserve detach, and
 
   assembly(2, 88092, { ownerID: OWNER + 2, x: 1000 });
   assert.equal(energy.getAssemblyEnergyState(3).networkNodeID, 0);
+  assert.deepEqual(energy.getSmartNetworkLinks(OWNER + 2, 2, SYSTEM).data.assets, []);
   assert.equal(energy.validateAssemblyOnline(items.get(3)).errorMsg, "NETWORK_NODE_CONNECTION_REQUIRED");
 });
 

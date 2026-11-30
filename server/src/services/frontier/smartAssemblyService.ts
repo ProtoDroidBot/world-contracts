@@ -357,6 +357,13 @@ class SmartAssemblyService extends BaseService {
     return readNativePowerBindingCandidate(args, session, "link");
   }
 
+  Handle_get_smart_network_links(args, session) {
+    const characterID = require("../chat/sessionRegistry").resolveSessionCharacterID(session);
+    const systemID = session?._space?.shipID ? Number(session._space.systemID) : 0;
+    const result = require("./networkNodeEnergyRuntime").getSmartNetworkLinks(characterID, Number(args?.[0]), systemID);
+    return buildAccessValue(requireRequestResult(result).data);
+  }
+
   Handle_get_assembly_relocation_protocol(_args, session) {
     return buildAccessValue(require("./smartAssemblyRelocationRuntime").getAssemblyRelocationProtocol(session));
   }

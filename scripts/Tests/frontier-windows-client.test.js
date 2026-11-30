@@ -118,7 +118,7 @@ test("launcher argument redaction never emits session credentials", {
 test("stage ownership accepts only its exact build-numbered contained path", {
     skip: !canRunPowerShell,
 }, (t) => {
-    const fixtureBase = fs.mkdtempSync(path.join(os.tmpdir(), "evejs frontier stage guards "));
+    const fixtureBase = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "evejs frontier stage guards ")));
     t.after(() => fs.rmSync(fixtureBase, { force: true, recursive: true }));
     const build = 9994408;
     const stageRoot = path.join(fixtureBase, String(build));
@@ -136,14 +136,30 @@ test("stage ownership accepts only its exact build-numbered contained path", {
     const command = [
         `Import-Module ${psLiteral(modulePath)} -Force;`,
         `Read-FrontierStageMarker -StageRoot ${psLiteral(stageRoot)} `,
-        `-ExpectedBase ${psLiteral(fixtureBase)} -ExpectedBuild ${build}|Out-Null`,
+        `-ExpectedBase ${psLiteral(fixtureBase)} -ExpectedBuild ${build}`,
     ].join("");
-    const valid = runPowerShell(command);
+    const valid = runPowerShell(`${command}|Out-Null`);
     assert.equal(valid.status, 0, valid.stderr || valid.stdout);
     marker.stagePath = path.join(fixtureBase, "somewhere-else");
     fs.writeFileSync(markerPath, `${JSON.stringify(marker)}\n`);
     const invalid = runPowerShell(command);
     assert.notEqual(invalid.status, 0);
+    fs.writeFileSync(markerPath, `${JSON.stringify({
+        ...marker,
+        pathBase: "stage",
+        stagePath: ".",
+        stagingBase: "..",
+        sourceRoot: "../Retail/stillness",
+        resFiles: { mode: "copy", path: "ResFiles", sourceTarget: "../Retail/ResFiles" },
+    })}\n`);
+    const portable = runPowerShell(`${command}|ConvertTo-Json -Compress`);
+    assert.equal(portable.status, 0, portable.stderr || portable.stdout);
+    const resolved = JSON.parse(portable.stdout);
+    assert.equal(resolved.stagePath, stageRoot);
+    assert.equal(resolved.stagingBase, fixtureBase);
+    assert.equal(resolved.sourceRoot, path.join(fixtureBase, "Retail", "stillness"));
+    assert.equal(resolved.resFiles.path, path.join(stageRoot, "ResFiles"));
+    assert.equal(resolved.resFiles.sourceTarget, path.join(fixtureBase, "Retail", "ResFiles"));
 });
 test("patch dry run validates a marker without mutating it", {
     skip: !canRunPowerShell,

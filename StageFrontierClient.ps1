@@ -22,6 +22,16 @@ $RepoRoot = [IO.Path]::GetFullPath($PSScriptRoot)
 Import-Module (Join-Path $RepoRoot 'tools\frontier-client\FrontierWindows.Common.psm1') -Force
 $StagingBase = [IO.Path]::GetFullPath($StagingBase)
 
+function Get-PortableSourcePath {
+    param([string]$Path, [string]$StageRoot)
+
+    if ((Test-FrontierContainedPath $StageRoot $RepoRoot) -and
+        ((Test-FrontierContainedPath $Path $RepoRoot) -or (Test-FrontierSamePath $Path $RepoRoot))) {
+        return [IO.Path]::GetRelativePath($StageRoot, $Path).Replace('\', '/')
+    }
+    return $Path
+}
+
 function Get-RetailHashes {
     param([string]$BuildRoot, [string]$NativeBlue)
     $relativeFiles = [Collections.Generic.List[string]]::new()
@@ -262,8 +272,13 @@ function Remove-OwnedStage {
 }
 
 if ($Build -eq 3712181 -and -not $SourceRoot) {
-    $workspaceClient = Join-Path $RepoRoot 'clientbuilds\EF-3712181\EVE Frontier\stillness'
-    if (Test-Path -LiteralPath $workspaceClient -PathType Container) { $SourceRoot = $workspaceClient }
+    foreach ($folder in @('EF-3712181', '3712181')) {
+        $workspaceClient = Join-Path $RepoRoot "clientbuilds\$folder\EVE Frontier\stillness"
+        if (Test-Path -LiteralPath $workspaceClient -PathType Container) {
+            $SourceRoot = $workspaceClient
+            break
+        }
+    }
 }
 $client = Invoke-FrontierDiscovery -RepoRoot $RepoRoot -SourceRoot $SourceRoot -Build $Build
 $Build = [int]$client.metadata.build
@@ -478,6 +493,15 @@ if ($existingMarker) {
             resFiles = $resFiles
             bootCryptoPack = 'Placebo'
             patchState = 'unpatched'
+        }
+        if ($Build -eq 3712181 -and $CopyResFiles) {
+            $marker.pathBase = 'stage'
+            $marker.stagePath = '.'
+            $marker.stagingBase = '..'
+            $marker.sourceRoot = Get-PortableSourcePath $SourceBuild $StageRoot
+            $marker.sourceClientRoot = Get-PortableSourcePath ([string]$client.clientRoot) $StageRoot
+            $marker.resFiles.path = 'ResFiles'
+            $marker.resFiles.sourceTarget = Get-PortableSourcePath $SourceResFiles $StageRoot
         }
         Write-FrontierJsonAtomic -Path (Join-Path $initializing '.evejs-frontier-stage.json') `
             -Value $marker

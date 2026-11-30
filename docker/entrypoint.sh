@@ -444,6 +444,10 @@ case "${1:-all}" in
   server)
     run_server
     ;;
+  frontier)
+    node /app/docker/frontier-runtime.js
+    run_server
+    ;;
   all)
     run_all
     ;;

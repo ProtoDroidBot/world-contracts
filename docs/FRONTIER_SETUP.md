@@ -25,6 +25,43 @@ Actual Windows/Wine gameplay acceptance remains build-specific and incomplete.
 Linux; their macOS implementations remain available. For macOS, use the
 [README's macOS quickstart](../README.md#frontier-macos-quickstart-build-3467658).
 
+## Run Frontier 3712181 in Docker
+
+Use Docker Desktop in Linux-container mode and PowerShell 7 from the checkout.
+Generate the 3712181 contracts, catalogs, composed world, static snapshot, and
+game-store seed following the [3712181 port plan](FRONTIER_BUILD_3712181_PORT_PLAN.md).
+With the host tools compiled, run `npm run frontier:setup -- --build 3712181
+--server-only --skip-dapp` to verify the server dependencies and prepare both
+TLS identities. In `smart-assembly-control`, run `pnpm install --frozen-lockfile`.
+See the [dApp TLS setup](#3-prepare-the-smart-assembly-dapp) to trust its public
+certificate for client use.
+For a fresh Sui localnet, run `./FrontierWorld.ps1 up -Build 3712181`.
+Use `sync` in place of `up` to keep an existing running deployment.
+
+If the EVE Online Compose stack is running, stop its game and market services
+with `docker compose stop server market` before switching. If the native
+Frontier server is running, stop it with
+`./StopFrontier.ps1 -Build 3712181 -ServerOnly` to release the game ports.
+
+```powershell
+$env:EVEJS_SUI_DOCKER_NETWORK = docker inspect sui-playground --format '{{range $name, $_ := .NetworkSettings.Networks}}{{$name}}{{end}}'
+docker compose -f compose.frontier.yaml up --build --detach --wait
+docker compose -f compose.frontier.yaml ps
+curl.exe --fail http://127.0.0.1:26102/health
+```
+
+The `evejs-frontier-local` image runs the Frontier game server on the efctl
+network. Compose initializes a dedicated Frontier game volume from the 3712181
+seed on first startup. Run the Smart Assembly dApp on Windows in a separate
+terminal. From `smart-assembly-control`, run `pnpm run build`, then
+`node scripts/serve.mjs`. The dApp serves HTTPS on port 443 and forwards game
+requests to the Compose server on port 26102.
+
+Stop the Frontier containers with `docker compose -f compose.frontier.yaml stop`
+and stop the dApp with Ctrl+C in its terminal. After recreating the Sui world,
+refresh `EVEJS_SUI_DOCKER_NETWORK` and add `--force-recreate` to the Compose
+`up` command to pick up the new deployment files.
+
 ## 1. Prepare the checkout and prerequisites
 
 Have these available before proceeding:

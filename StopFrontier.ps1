@@ -439,7 +439,7 @@ elseif ($DryRun) {
     Write-Output "[evejs-frontier] Dry run: would stop marker-owned pid=$($processState.Marker.pid)"
 }
 else {
-    Stop-Process -Id ([int]$processState.Marker.pid) -Force
+    (Get-Process -Id ([int]$processState.Marker.pid) -ErrorAction Stop).Kill($true)
     try {
         Wait-Process -Id ([int]$processState.Marker.pid) -Timeout $WaitSeconds -ErrorAction Stop
     }
@@ -472,7 +472,7 @@ elseif ($DryRun) {
     Write-Output "[evejs-frontier] Dry run: would stop marker-owned Smart Assembly dApp pid=$($dappProcessState.Marker.pid)"
 }
 else {
-    Stop-Process -Id ([int]$dappProcessState.Marker.pid) -Force
+    (Get-Process -Id ([int]$dappProcessState.Marker.pid) -ErrorAction Stop).Kill($true)
     try {
         Wait-Process -Id ([int]$dappProcessState.Marker.pid) -Timeout $WaitSeconds -ErrorAction Stop
     }

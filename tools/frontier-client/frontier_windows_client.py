@@ -18,6 +18,7 @@ import subprocess
 import sys
 import tempfile
 import uuid
+from frontier_stage_paths import resolve_marker_paths, store_marker_paths
 import prepare_frontier_xmpp_port_3693609 as xmpp_port_adapter
 import prepare_frontier_strafe_input_3693609 as strafe_input_adapter
 
@@ -42,6 +43,7 @@ CREATION_PRESETS_PATCHER = SCRIPT_DIR / "patch_3712181_creation_presets.py"
 LEGACY_SHIP_CREATION_PATCHER = SCRIPT_DIR / "patch_3712181_reflex_creation.py"
 ASSEMBLY_FITTING_PATCHER = SCRIPT_DIR / "patch_3712181_smart_assembly_fitting.py"
 ASSEMBLY_RELOCATION_PATCHER = SCRIPT_DIR / "patch_3712181_smart_assembly_relocation.py"
+SMART_NETWORK_LINKS_PATCHER = SCRIPT_DIR / "patch_3712181_smart_network_links.py"
 CHEMISTRY_LANES_PATCHER = SCRIPT_DIR / "patch_3712181_chemistry_lanes.py"
 CHEMISTRY_STORAGE_PATCHER = SCRIPT_DIR / "patch_3712181_chemistry_storage.py"
 LEGACY_CHEMISTRY_PATCHER = SCRIPT_DIR / "patch_3712181_legacy_chemistry.py"
@@ -97,6 +99,11 @@ def read_json(path: Path) -> dict:
 def write_json_atomic(path: Path, value: dict) -> None:
     payload = (json.dumps(value, indent=2) + "\n").encode("utf-8")
     write_bytes_atomic(path, payload)
+
+
+def write_stage_marker(path: Path, marker: dict) -> None:
+    previous = read_json(path) if marker.get("pathBase") == "stage" and path.is_file() else None
+    write_json_atomic(path, store_marker_paths(path.parent, marker, previous))
 
 
 def write_bytes_atomic(path: Path, data: bytes) -> None:
@@ -771,6 +778,8 @@ CODE_PATCH_ADAPTERS = {
         ("source", "patched", "outdated"), ("source", "outdated")),
     "assemblyRelocation": _code_patch_adapter("assemblyRelocation", ASSEMBLY_RELOCATION_PATCHER,
         "Smart Assembly context actions", ("source", "patched", "outdated"), ("source", "outdated")),
+    "smartNetworkLinks": _code_patch_adapter("smartNetworkLinks", SMART_NETWORK_LINKS_PATCHER,
+        "Smart Network tactical links", ("source", "patched", "outdated"), ("source", "outdated")),
     "chemistryLanes": _code_patch_adapter("chemistryLanes", CHEMISTRY_LANES_PATCHER, "Digital Chemistry lanes",
         ("source", "patched")),
     "chemistryStorage": _code_patch_adapter("chemistryStorage", CHEMISTRY_STORAGE_PATCHER, "Digital Chemistry storage",
@@ -811,7 +820,8 @@ CODE_PATCH_ADAPTERS = {
 _BASE_CODE_PATCHES = ("docking", "features")
 _3712181_UPGRADE_PATCHES = ("stationCache", "dappConfig", "creationPresets", "chemistryLanes",
                           "chemistryStorage", "storageTransfer", "storageSingletons", "assemblyFitting",
-                          "optionalProduction", "assemblyRelocation", "localShipyard", "legacyChemistry")
+                          "optionalProduction", "assemblyRelocation", "localShipyard", "legacyChemistry",
+                          "smartNetworkLinks")
 _3712181_CODE_PATCHES = (*_BASE_CODE_PATCHES, *_3712181_UPGRADE_PATCHES)
 _3502403_CHECK_PATCHES = (*_BASE_CODE_PATCHES, "industryStorage", "mapViewLifecycle", "fittingCompatibility",
     "inventoryView", "collisionVfx", "asteroidVisualScale", "creationTransform", "dungeonPropHologram", "physicsGun", "turretTracking")
@@ -881,6 +891,10 @@ def load_stage(stage_root: Path) -> tuple[Path, dict]:
     marker = read_json(marker_path)
     if marker.get("format") != STAGE_FORMAT or marker.get("platform") != "windows":
         raise FrontierWindowsError(f"Unrecognized Windows Frontier stage marker: {marker_path}")
+    try:
+        marker = resolve_marker_paths(stage_root, marker)
+    except ValueError as error:
+        raise FrontierWindowsError(str(error)) from error
     try:
         build = int(marker["build"])
     except (KeyError, TypeError, ValueError) as error:
@@ -1812,7 +1826,7 @@ def configure_strafe_input(stage_root: Path, disabled: bool = True, **check_opti
             "backup": str(backup), "preHashes": hashes}
         for key in ("code", "manifest"):
             marker["currentHashes"][paths[key].relative_to(stage_root).as_posix()] = sha256_file(paths[key])
-        write_json_atomic(marker_path, marker)
+        write_stage_marker(marker_path, marker)
         return check_stage(stage_root, **check_options)
     except Exception as error:
         if stage_write_started:
@@ -1917,7 +1931,7 @@ def configure_xmpp_port(stage_root: Path, port: int, **check_options) -> dict:
             "backup": str(backup), "preHashes": hashes}
         for key in ("code", "manifest"):
             marker["currentHashes"][paths[key].relative_to(stage_root).as_posix()] = sha256_file(paths[key])
-        write_json_atomic(marker_path, marker)
+        write_stage_marker(marker_path, marker)
         return check_stage(stage_root, **check_options)
     except Exception as error:
         if stage_write_started:
@@ -1971,7 +1985,7 @@ def upgrade_map_view_stage(stage_root: Path, profile_path: Path | None = None) -
         marker["mapViewLifecyclePatchState"] = "patched"
         marker["mapViewLifecyclePatchBackup"] = str(backup_root)
         marker["preMapViewLifecycleHashes"] = original_hashes
-        write_json_atomic(marker_path, marker)
+        write_stage_marker(marker_path, marker)
         if not manifest_hashes_match(paths["manifest"], stage_root, profile):
             raise FrontierWindowsError("Map-view manifest verification failed")
         if run_python_patcher(MAP_VIEW_PATCHER, paths["code"], 3502403, check=True) != "patched":
@@ -2139,7 +2153,7 @@ def upgrade_industry_storage_stage(stage_root: Path, **check_options) -> dict:
             marker["turretTrackingPatchState"] = "patched"
             marker["turretTrackingPatchBackup"] = str(backup_root)
             marker["preTurretTrackingHashes"] = original_hashes
-        write_json_atomic(marker_path, marker)
+        write_stage_marker(marker_path, marker)
         return check_stage(stage_root, **check_options)
     except BaseException as error:
         source_rollback_error = None
@@ -2215,7 +2229,7 @@ def upgrade_3712181_stage(stage_root: Path, *, adapter_keys: tuple[str, ...] | N
             marker["currentHashes"][path.relative_to(stage_root).as_posix()] = sha256_file(path)
         for key in upgrades:
             marker[f"{key}Upgrade"] = {"clientPatchBackup": str(backup_root), "prePatchHashes": hashes}
-        write_json_atomic(marker_path, marker)
+        write_stage_marker(marker_path, marker)
         return check_stage(stage_root, allow_3712181_upgrade_sources=adapter_keys is not None, **check_options)
     except Exception as error:
         if stage_write_started:
@@ -2304,7 +2318,7 @@ def configure_legacy_ship_creation_fitting(stage_root: Path, profile_path: Path 
         marker["legacyShipCreationFitting"] = receipt
         for path in touched[:-1]:
             current[path.relative_to(stage_root).as_posix()] = sha256_file(path)
-        write_json_atomic(marker_path, marker)
+        write_stage_marker(marker_path, marker)
         return {"stage": str(stage_root), "legacyShipCreationFitting": receipt, "updated": True}
     except Exception as error:
         if stage_write_started:
@@ -2419,7 +2433,7 @@ def patch_stage(
                 "stationDockingPatchState": code_states["docking"],
             }
         )
-        write_json_atomic(marker_path, marker)
+        write_stage_marker(marker_path, marker)
         report = check_stage(
             stage_root,
             profile_path=resolved_profile_path,
@@ -2506,7 +2520,7 @@ def sync_base_client(
             "timestamp": datetime.datetime.now(datetime.timezone.utc)
             .replace(microsecond=0).isoformat(),
         }
-        write_json_atomic(marker_path, marker)
+        write_stage_marker(marker_path, marker)
         report = check_stage(stage_root, **options)
         report["baseSync"] = "installed"
         report["baseSyncBackup"] = str(backup_root)
@@ -2553,7 +2567,7 @@ def restore_base_client(stage_root: Path) -> dict:
             if sha256_file(source) != originals[relative]:
                 raise FrontierWindowsError(f"Base restore hash mismatch: {relative}")
         del marker["sourceSync"]
-        write_json_atomic(marker_path, marker)
+        write_stage_marker(marker_path, marker)
         verify_retail_unchanged(marker, stage_root)
         return {"baseSync": "restored", "originalBackup": str(backup_root),
                 "sourceRoot": str(source_root)}

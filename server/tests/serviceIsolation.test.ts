@@ -7,26 +7,31 @@ const worldPlanningPool = require("../src/space/worldPlanningPool");
 const dungeonRuntime = require("../src/services/dungeon/dungeonRuntime");
 const npcService = require("../src/space/npc");
 
-test("skipping authored NPC startup still invokes recovery for sync and async scenes", async (t) => {
+test("skipping authored NPC startup recovers scenes without restarting a reentrant bootstrap", async (t) => {
   const systemIDs = [39_999_993, 39_999_994];
   const previousAsteroidsEnabled = config.asteroidFieldsEnabled;
   const previousMiningEnabled = config.miningEnabled;
   const previousSkipNpcStartup = process.env.EVEJS_SKIP_NPC_STARTUP;
   const recoveredSystems: number[] = [];
+  const synchronousOptions = {
+    reconcileUniverseSites: false,
+    materializeUniverseSites: false,
+    refreshStargates: false,
+  };
+  let reentrantScene;
   config.asteroidFieldsEnabled = false;
   config.miningEnabled = false;
   process.env.EVEJS_SKIP_NPC_STARTUP = "1";
   t.mock.method(npcService, "handleSceneCreated", (scene) => {
     recoveredSystems.push(scene.systemID);
+    if (scene.systemID === systemIDs[0] && recoveredSystems.length === 1) {
+      reentrantScene = spaceRuntime.ensureScene(scene.systemID, synchronousOptions);
+    }
     scene._npcStartupInitialized = true;
     return { success: true, data: { rehydrated: [], applied: [] } };
   });
   try {
-    const synchronous = spaceRuntime.ensureScene(systemIDs[0], {
-      reconcileUniverseSites: false,
-      materializeUniverseSites: false,
-      refreshStargates: false,
-    });
+    const synchronous = spaceRuntime.ensureScene(systemIDs[0], synchronousOptions);
     const asynchronous = await spaceRuntime.ensureSceneReady(systemIDs[1], {
       reconcileUniverseSites: false,
       materializeUniverseSites: false,
@@ -34,6 +39,7 @@ test("skipping authored NPC startup still invokes recovery for sync and async sc
     });
     assert.equal(synchronous._npcStartupInitialized, true);
     assert.equal(asynchronous._npcStartupInitialized, true);
+    assert.equal(reentrantScene, synchronous);
     assert.deepEqual(recoveredSystems, systemIDs);
   } finally {
     for (const systemID of systemIDs) spaceRuntime.scenes.delete(systemID);

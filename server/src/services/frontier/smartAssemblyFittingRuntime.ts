@@ -13,6 +13,7 @@ import { isSmartNetworkResourcePilotEnabled, isSmartNetworkResourceRecipient } f
 import { getAssemblyRelocationState, isAssemblyRelocationSuspended } from "./smartAssemblyRelocationState";
 import { getOptionalInputUpgrade3712181 } from "./optionalInputUpgrade3712181";
 import { isSuiAssemblyStateAuthoritative, readSuiAssemblyStatusIntent, runWithSuiAssemblyState } from "./suiAssemblyState";
+import { NETWORK_NODE_TYPE_ID } from "./networkNodeEnergyConfig";
 
 export { supportsSmartAssemblyMobilityFitting } from "./smartAssemblyLayouts";
 
@@ -468,9 +469,10 @@ function commitFitting(session, assemblyID: number, changes, expectedRevision,
     options: {
       allowAssemblyFittingMutation: true,
       affectsFitting: true,
-      ...(action.fitToCreation ? { treatDestinationAsFitting: true, preserveMovedItemID: true,
-        updateMovedItem: module => layout.modules[module.typeID].online_effect_id === CREATION_ONLINE_EFFECT_ID
-          ? { ...module, moduleState: { ...module.moduleState, online: false } } : module } : {}),
+      ...(action.fitToCreation ? { treatDestinationAsFitting: true, preserveMovedItemID: true } : {}),
+      updateMovedItem: module => layout.modules[module.typeID].online_effect_id === CREATION_ONLINE_EFFECT_ID
+        ? { ...module, moduleState: { ...module.moduleState, online: false, smartNetworkResourceClaim: undefined } }
+        : module,
     },
   }));
   let committedState;
@@ -503,53 +505,102 @@ function commitFitting(session, assemblyID: number, changes, expectedRevision,
     state: committedState, changes: result.data.changes } };
 }
 
+function readResourceBinding(assemblyID: number): ReturnType<typeof import("./networkNodeEnergyRuntime").getCreationResourceNodeBinding> {
+  return require("./networkNodeEnergyRuntime").getCreationResourceNodeBinding(assemblyID);
+}
+
+function resourceAdmissionNodeIDs(assemblyID: number): number[] {
+  if (!isSmartNetworkResourcePilotEnabled()) return [];
+  const item = inventory.findItemById(assemblyID);
+  if (item?.typeID === NETWORK_NODE_TYPE_ID) return [assemblyID];
+  if (!isSmartNetworkResourceRecipient(item)) return [];
+  const binding = readResourceBinding(assemblyID);
+  return binding ? [binding.networkNodeID] : [];
+}
+
 export function commitSmartAssemblyFittingDraft(session, assemblyID: number, changes, expectedRevision,
     expectedRelocationRevision?: unknown, validateBeforeCommit?: ValidateFittingCommit) {
   const ownerID = resolveSessionCharacterID(session);
   if (!ownerID || inventory.findItemById(assemblyID)?.ownerID !== ownerID) return rejected("ASSEMBLY_ACCESS_DENIED");
-  const result = runWithSmartAssemblyFittingState(assemblyID, () => commitFitting(
+  const commit = () => commitFitting(
     session, assemblyID, changes, expectedRevision, expectedRelocationRevision, validateBeforeCommit,
-  ));
+  );
+  const result = runWithSmartAssemblyFittingState(assemblyID, () => {
+    const nodes = resourceAdmissionNodeIDs(assemblyID);
+    return nodes.length ? require("./smartAssemblyResourceSharing").runWithSmartNetworkResourceAdmission(
+      nodes, commit, () => rejected("SMART_NETWORK_RESOURCE_STATE_UNAVAILABLE"),
+    ) : commit();
+  });
   return result instanceof Promise ? result.catch(error => rejected(error.code || "ASSEMBLY_STATE_UNAVAILABLE")) : result;
 }
 
 export function setSmartAssemblyModuleOnlineState(session, assemblyID: number, moduleItemID: number, online: boolean) {
+  const assembly = isSuiAssemblyStateAuthoritative() && inventory.findItemById(assemblyID);
+  // A power request queued against one fit/binding must not be applied to its replacement.
+  const queued = isSmartNetworkResourceRecipient(assembly) && {
+    binding: readResourceBinding(assemblyID), revision: readSmartAssemblyFittingState(assembly)?.revision,
+  };
   const result = runWithSmartAssemblyFittingState(assemblyID, () => {
-    const target = resolveSmartAssemblyFittingHost(session, assemblyID);
-    if (target.success === false) return target;
-    const module = findSmartAssemblyFittedModule(target.data.item, moduleItemID);
-    if (!module || target.data.layout.modules[module.typeID]?.online_effect_id !== CREATION_ONLINE_EFFECT_ID) {
-      return failure("MODULE_NOT_IN_CREATION");
-    }
     const serverTime = typeof session?._space?.simFileTime === "bigint" ? session._space.simFileTime : currentFileTime();
-    const networkHost = isSmartNetworkResourceRecipient(target.data.item);
-    const sharing: typeof import("./smartAssemblyResourceSharing") = networkHost ? require("./smartAssemblyResourceSharing") : null;
-    const admission = online && sharing?.isSmartNetworkResourceModule(module)
-      ? sharing.admitSmartNetworkResourceModule(target.data.item, module) : null;
-    if (admission?.success === false) return admission;
-    if (module.moduleState?.online === online && (!admission || admission.alreadyAllocated)) {
-      return { success: true as const, data: { serverTime } };
-    }
-    const grid = online && !networkHost ? optionalInputAssemblyGrid(target.data.item, moduleItemID) : null;
-    if (grid?.exceedsBudget) {
-      return { ...failure("ASSEMBLY_FITTING_RESOURCE_BUDGET_EXCEEDED"), data: grid.resources };
-    }
-    if (!online && require("./digitalChemistry3712181Hardpoints").cycleControllerHasExecutingJob(module)) {
-      return failure("CHEMISTRY_HARDPOINT_JOB_ACTIVE");
-    }
-    const powerOnPatch = online
-      ? require("./digitalChemistry3712181EmSignature").cycleControllerModulePowerOnPatch(module) : {};
-    const saved = inventory.moveItemsToLocationsAndUpdateItem([], moduleItemID, current => ({
-      ...current, moduleState: { ...current.moduleState, ...powerOnPatch, online,
-        smartNetworkResourceClaim: admission?.claim },
-    }), { expectedCategoryID: 7, flush: true });
-    if (!saved.success) return failure(saved.errorMsg || "ONLINE_STATE_FAILED");
-    if (target.data.construction.assemblyStatus === deployment.ASSEMBLY_STATUS_ONLINE) {
-      const characterID = target.data.characterID;
+    const commit = () => {
+      const target = resolveSmartAssemblyFittingHost(session, assemblyID);
+      if (target.success === false) return target;
+      const { item, layout, construction, characterID, state } = target.data;
+      const module = findSmartAssemblyFittedModule(item, moduleItemID);
+      if (!module || layout.modules[module.typeID]?.online_effect_id !== CREATION_ONLINE_EFFECT_ID) {
+        return failure("MODULE_NOT_IN_CREATION");
+      }
+      const networkHost = isSmartNetworkResourceRecipient(item);
+      const sharing: typeof import("./smartAssemblyResourceSharing") = networkHost ? require("./smartAssemblyResourceSharing") : null;
+      const resourceModule = sharing?.isSmartNetworkResourceModule(module);
+      const binding = resourceModule ? readResourceBinding(assemblyID) : null;
+      if (resourceModule && queued && (queued.revision !== state.revision ||
+          queued.binding?.identityKey !== binding?.identityKey ||
+          (queued.binding?.bindingKey && queued.binding.bindingKey !== binding?.bindingKey))) {
+        return failure("SMART_NETWORK_RESOURCE_STATE_UNAVAILABLE");
+      }
+      const claimUnchanged = !resourceModule || (online
+        ? sharing.isCurrentSmartNetworkResourceClaim(module, binding) : !module.moduleState?.smartNetworkResourceClaim);
+      if (module.moduleState?.online === online && claimUnchanged) {
+        return { success: true as const };
+      }
+      const admission = online && resourceModule ? sharing.admitSmartNetworkResourceModule(item, module, binding) : null;
+      if (admission?.success === false) return admission;
+      const grid = online && !networkHost ? optionalInputAssemblyGrid(item, moduleItemID) : null;
+      if (grid?.exceedsBudget) {
+        return { ...failure("ASSEMBLY_FITTING_RESOURCE_BUDGET_EXCEEDED"), data: grid.resources };
+      }
+      if (!online && require("./digitalChemistry3712181Hardpoints").cycleControllerHasExecutingJob(module)) {
+        return failure("CHEMISTRY_HARDPOINT_JOB_ACTIVE");
+      }
+      const powerOnPatch = online
+        ? require("./digitalChemistry3712181EmSignature").cycleControllerModulePowerOnPatch(module) : {};
+      const update = current => ({
+        ...current, moduleState: { ...current.moduleState, ...powerOnPatch, online,
+          smartNetworkResourceClaim: admission?.claim },
+      });
+      const saved = resourceModule ? inventory.updateInventoryItem(moduleItemID, update, { durable: true })
+        : inventory.moveItemsToLocationsAndUpdateItem([], moduleItemID, update, { expectedCategoryID: 7, flush: true });
+      if (!saved.success) return failure(saved.errorMsg || "ONLINE_STATE_FAILED");
+      const notification = construction.assemblyStatus === deployment.ASSEMBLY_STATUS_ONLINE &&
+        { characterID, wasOnline: module.moduleState?.online === true };
+      return { success: true as const, notification };
+    };
+    const nodes = resourceAdmissionNodeIDs(assemblyID);
+    const previousClaim = isSmartNetworkResourcePilotEnabled() && !online &&
+      inventory.findItemById(moduleItemID)?.moduleState?.smartNetworkResourceClaim;
+    if (previousClaim && !nodes.includes(previousClaim.nodeID)) nodes.push(previousClaim.nodeID);
+    const transition: ReturnType<typeof commit> = nodes.length
+      ? require("./smartAssemblyResourceSharing").runWithSmartNetworkResourceAdmission(
+        nodes, commit, () => failure("SMART_NETWORK_RESOURCE_STATE_UNAVAILABLE"),
+      ) : commit();
+    if (transition.success === false) return transition;
+    if (transition.notification) {
+      const { characterID, wasOnline } = transition.notification;
       try {
         sendOnMultiEvent(session, [
           buildModuleAttributeChangeEvent(characterID, moduleItemID, ATTRIBUTE_IS_ONLINE,
-            Number(online), Number(module.moduleState?.online === true), serverTime),
+            Number(online), Number(wasOnline), serverTime),
           buildGodmaShipEffectEvent(moduleItemID, characterID, assemblyID, CREATION_ONLINE_EFFECT_ID, serverTime,
             { isStart: online, shouldStart: online }),
         ], serverTime);

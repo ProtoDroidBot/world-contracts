@@ -1,6 +1,8 @@
 # EVE.js
 
-EVE.js is a local EVE Online server emulator. This release targets **EVE 24.01 build 3396210**, validated against the client and static-data export from June 16, 2026.
+EVE.js is a local server emulator with support for EVE Online and EVE Frontier.
+For Frontier Stillness build **3712181**, see the [Frontier Docker setup](docs/FRONTIER_SETUP.md#run-frontier-3712181-in-docker).
+The EVE Online setup targets **EVE 24.01 build 3396210**, validated against the client and static-data export from June 16, 2026.
 
 Join the project Discord: [https://discord.gg/KMuJrMDEBa](https://discord.gg/KMuJrMDEBa)
 
@@ -488,7 +490,7 @@ world transaction shapes and game API request/response interfaces.
 
 The supported address is `127.0.0.1`. The Docker configuration publishes every required port specifically on `127.0.0.1`, and native listener defaults are also loopback-only. Do not remove the `127.0.0.1:` prefixes from `compose.yaml`, change bind settings to `0.0.0.0` on the host, or forward these ports through your router.
 
-## Recommended setup: Docker
+## EVE Online Docker setup
 
 Docker is the easiest backend setup. It builds a Linux image containing:
 

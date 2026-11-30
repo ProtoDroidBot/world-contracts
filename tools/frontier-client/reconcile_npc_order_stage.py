@@ -107,7 +107,7 @@ def reconcile(stage_root, expected_code_sha256):
         current_hashes[paths["manifest"].relative_to(stage_root).as_posix()] = (
             stage.sha256_file(paths["manifest"])
         )
-        stage.write_json_atomic(marker_path, marker)
+        stage.write_stage_marker(marker_path, marker)
         stage.check_stage(stage_root, allow_fitting_compatibility_outdated=True)
 
         fitting.patch_archive(paths["code"], 3502403)
@@ -124,7 +124,7 @@ def reconcile(stage_root, expected_code_sha256):
         marker["fittingCompatibilityPatchState"] = "patched"
         marker["fittingCompatibilityPatchBackup"] = str(backup_root)
         marker["preFittingCompatibilityHashes"] = original_hashes
-        stage.write_json_atomic(marker_path, marker)
+        stage.write_stage_marker(marker_path, marker)
         report = stage.check_stage(stage_root)
         return {
             "backup": str(backup_root),

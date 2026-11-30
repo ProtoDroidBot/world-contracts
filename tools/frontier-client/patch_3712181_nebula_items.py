@@ -523,7 +523,7 @@ def apply(stage_root, catalog_path, selected, recipes_path=None, *, check=False)
         for path in touched[:-1]:
             marker["currentHashes"][path.relative_to(stage_root).as_posix()] = stage.sha256_file(path)
         marker[RECEIPT] = receipt
-        stage.write_json_atomic(marker_path, marker)
+        stage.write_stage_marker(marker_path, marker)
         stage.check_stage(stage_root)
         if archive_members(paths["code"]) != expected:
             raise ValueError("Staged Nebula archive member validation failed")

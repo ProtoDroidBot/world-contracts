@@ -12,7 +12,22 @@ const ATTRIBUTE_CPU_LOAD = 50;
 
 type Resources = { power: number; cpu: number };
 type GridStatus = "available" | "offline" | "unavailable" | "unlinked";
+type Binding = ReturnType<typeof import("./networkNodeEnergyRuntime").getCreationResourceNodeBinding>;
 type Claim = { version: 1; nodeID: number; bindingKey: string };
+
+const committingNodes = new Set<number>();
+
+// Enter after any Sui refresh. All reads and the durable write finish without
+// yielding; the guard also fences synchronous reentry during an inventory commit.
+export function runWithSmartNetworkResourceAdmission<T, B>(nodeIDs: readonly number[], operation: () => T, busy: () => B) {
+  if (nodeIDs.some(nodeID => committingNodes.has(nodeID))) return busy();
+  for (const nodeID of nodeIDs) committingNodes.add(nodeID);
+  try {
+    return operation();
+  } finally {
+    for (const nodeID of nodeIDs) committingNodes.delete(nodeID);
+  }
+}
 
 function energy(): typeof import("./networkNodeEnergyRuntime") {
   return require("./networkNodeEnergyRuntime");
@@ -43,6 +58,11 @@ function claimMatches(module, nodeID: number, bindingKey: string) {
   return claim?.version === 1 && claim.nodeID === nodeID && claim.bindingKey === bindingKey;
 }
 
+export function isCurrentSmartNetworkResourceClaim(module, binding: Binding) {
+  return module.moduleState?.online === true && Boolean(binding?.bindingKey &&
+    claimMatches(module, binding.networkNodeID, binding.bindingKey));
+}
+
 function fits(available: Resources, required: Resources) {
   return required.power <= available.power && required.cpu <= available.cpu;
 }
@@ -66,7 +86,9 @@ function readGrid(nodeID: number) {
     if (!isSmartNetworkResourceRecipient(member.item)) continue;
     members.set(member.item.itemID, member);
     if (member.online === false) continue;
-    for (const module of readCompleteSmartAssemblyFittedItems(member.item) ?? []) {
+    const fitted = readCompleteSmartAssemblyFittedItems(member.item);
+    if (!fitted) return { status: "unavailable" as const };
+    for (const module of fitted) {
       if (!isSmartNetworkResourceModule(module) || module.moduleState?.online !== true ||
           !claimMatches(module, nodeID, member.bindingKey) || !isOperationalModule(module)) continue;
       const demand = fittedDemand(module);
@@ -85,10 +107,10 @@ function readGrid(nodeID: number) {
   return { status: "available" as const, available, members, allocations };
 }
 
-function readAssemblyGrid(assembly) {
-  const binding = energy().getCreationResourceNodeBinding(assembly.itemID);
+function readAssemblyGrid(assembly, binding = energy().getCreationResourceNodeBinding(assembly.itemID)) {
   if (!binding) return { status: "unlinked" as const };
   const { networkNodeID, bindingKey } = binding;
+  if (!bindingKey) return { status: "unavailable" as const, nodeID: networkNodeID };
   const grid = readGrid(networkNodeID);
   if (grid.status !== "available") return { status: grid.status, nodeID: networkNodeID };
   const member = grid.members.get(assembly.itemID);
@@ -98,11 +120,11 @@ function readAssemblyGrid(assembly) {
   return { ...grid, nodeID: networkNodeID, bindingKey, hostOnline: member.online };
 }
 
-export function admitSmartNetworkResourceModule(assembly, module) {
+export function admitSmartNetworkResourceModule(assembly, module, binding?: Binding) {
   if (deployment.readConstructionState(assembly)?.assemblyStatus !== deployment.ASSEMBLY_STATUS_ONLINE) {
     return { success: false as const, errorMsg: "SMART_NETWORK_RESOURCE_HOST_OFFLINE" };
   }
-  const grid = readAssemblyGrid(assembly);
+  const grid = readAssemblyGrid(assembly, binding);
   if (grid.status === "unlinked") return { success: false as const, errorMsg: "SMART_NETWORK_RESOURCE_LINK_REQUIRED" };
   if (grid.status === "offline") return { success: false as const, errorMsg: "SMART_NETWORK_RESOURCE_NODE_OFFLINE" };
   if (grid.status !== "available" || !isOperationalModule(module)) {
@@ -112,12 +134,11 @@ export function admitSmartNetworkResourceModule(assembly, module) {
   const required = fittedDemand(module);
   if (!required) return { success: false as const, errorMsg: "SMART_NETWORK_RESOURCE_STATE_UNAVAILABLE" };
   const claim: Claim = { version: 1, nodeID: grid.nodeID, bindingKey: grid.bindingKey };
-  if (grid.allocations.has(module.itemID)) return { success: true as const, claim, alreadyAllocated: true };
   if (!fits(grid.available, required)) return { success: false as const, errorMsg: "SMART_NETWORK_RESOURCE_BUDGET_EXCEEDED", data: {
     powerRequired: required.power / UNITS_PER_RESOURCE, cpuRequired: required.cpu / UNITS_PER_RESOURCE,
     powerAvailable: grid.available.power / UNITS_PER_RESOURCE, cpuAvailable: grid.available.cpu / UNITS_PER_RESOURCE,
   } };
-  return { success: true as const, claim, alreadyAllocated: false };
+  return { success: true as const, claim };
 }
 
 export function readSmartNetworkResourceAllocation(assembly) {

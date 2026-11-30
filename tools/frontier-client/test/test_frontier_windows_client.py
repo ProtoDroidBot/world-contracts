@@ -16,6 +16,7 @@ CLIENT_DIR = SCRIPT_DIR.parent
 sys.path.insert(0, str(CLIENT_DIR))
 
 import frontier_windows_client as windows_client  # noqa: E402
+import frontier_stage_paths  # noqa: E402
 
 
 PATCH_OFFSET = 0x450
@@ -379,6 +380,65 @@ class CertificateAndTransactionTests(unittest.TestCase):
             marker_path.write_text(json.dumps(marker), encoding="utf-8")
             with self.assertRaises(windows_client.FrontierWindowsError):
                 windows_client.load_stage(stage)
+
+    def test_stage_relative_marker_round_trips_and_follows_its_moved_tree(self):
+        with tempfile.TemporaryDirectory(prefix="frontier marker move ") as raw:
+            root = Path(raw).resolve()
+            original_stage = root / "original" / "EF-Staging-3712181"
+            original_stage.mkdir(parents=True)
+            original_source = original_stage.parent / "EVE Frontier" / "stillness"
+            external_cache = root / "external retail" / "ResFiles"
+            backup = original_stage / ".evejs-backups" / "snapshot"
+            marker = {
+                "format": windows_client.STAGE_FORMAT,
+                "platform": "windows",
+                "build": 3712181,
+                "pathBase": "stage",
+                "stagePath": str(original_stage),
+                "stagingBase": str(original_stage.parent),
+                "sourceRoot": str(original_source),
+                "sourceClientRoot": str(original_source.parent),
+                "nativeBlue": "blue.pyd",
+                "nativeBluePatchProfile": str(original_stage.parent / "blue.patch.json"),
+                "resFiles": {"mode": "copy", "path": str(original_stage / "ResFiles"),
+                             "sourceTarget": str(external_cache)},
+                "certificateChains": {"bundles": {str(original_stage / "bin64/cacert.pem"): {}}},
+                "clientPatchBackup": str(backup),
+                "mapViewLifecyclePatchBackup": str(backup),
+                "fittingUpgrade": {"clientPatchBackup": str(backup)},
+                "resourceKey": "root:/bin64/cacert.pem",
+            }
+            marker_path = original_stage / windows_client.STAGE_MARKER_NAME
+            with mock.patch.object(frontier_stage_paths, "_REPOSITORY", original_stage.parent):
+                windows_client.write_stage_marker(marker_path, marker)
+            stored = json.loads(marker_path.read_bytes())
+            self.assertEqual(stored["stagePath"], ".")
+            self.assertEqual(stored["stagingBase"], "..")
+            self.assertEqual(stored["sourceRoot"], "../EVE Frontier/stillness")
+            self.assertEqual(stored["clientPatchBackup"], ".evejs-backups/snapshot")
+            self.assertEqual(stored["mapViewLifecyclePatchBackup"], ".evejs-backups/snapshot")
+            self.assertEqual(stored["resFiles"]["path"], "ResFiles")
+            self.assertEqual(Path(stored["resFiles"]["sourceTarget"]), external_cache)
+            self.assertEqual(stored["certificateChains"]["bundles"], {"bin64/cacert.pem": {}})
+
+            moved_stage = root / "copied" / original_stage.name
+            moved_source = moved_stage.parent / original_source.relative_to(original_stage.parent)
+            moved_stage.mkdir(parents=True)
+            moved_source.mkdir(parents=True)
+            moved_path = moved_stage / marker_path.name
+            moved_path.write_bytes(marker_path.read_bytes())
+            _, resolved = windows_client.load_stage(moved_stage)
+            self.assertEqual(Path(resolved["sourceRoot"]), moved_source)
+            self.assertEqual(Path(resolved["fittingUpgrade"]["clientPatchBackup"]),
+                             moved_stage / backup.relative_to(original_stage))
+            self.assertEqual(resolved["resourceKey"], marker["resourceKey"])
+            windows_client.write_stage_marker(moved_path, resolved)
+            self.assertEqual(moved_path.read_bytes(), marker_path.read_bytes())
+
+            stored["stagePath"] = "../wrong-stage"
+            windows_client.write_json_atomic(moved_path, stored)
+            with self.assertRaisesRegex(windows_client.FrontierWindowsError, "path does not match"):
+                windows_client.load_stage(moved_stage)
 
     def test_protected_file_rejects_a_reparse_ancestor(self):
         with tempfile.TemporaryDirectory(prefix="frontier reparse guard ") as raw:

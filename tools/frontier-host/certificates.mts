@@ -56,6 +56,11 @@ export function protectPrivateKey(keyPath: string) {
   const result = spawnSync("pwsh", ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", `
     $ErrorActionPreference = 'Stop'
     $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User
+    $current = Get-Acl -LiteralPath $env:EVEJS_TLS_PRIVATE_FILE
+    $rules = $current.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])
+    if ($current.AreAccessRulesProtected -and $current.GetOwner([Security.Principal.SecurityIdentifier]).Equals($sid) -and
+        $rules.Count -eq 1 -and $rules[0].IdentityReference.Equals($sid) -and
+        $rules[0].AccessControlType -eq 'Allow' -and $rules[0].FileSystemRights -eq 'FullControl') { return }
     $acl = [Security.AccessControl.FileSecurity]::new()
     $acl.SetOwner($sid)
     $acl.SetAccessRuleProtection($true, $false)

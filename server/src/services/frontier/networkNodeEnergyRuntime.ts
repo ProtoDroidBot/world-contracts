@@ -4,6 +4,7 @@ import { normalizeSuiAddress } from "@mysten/sui/utils";
 import type { SuiAssemblyChainObject, SuiAssemblyEnergyState } from "./suiAssemblyChain";
 import type { AssemblySnapshot } from "./suiAssemblySnapshot";
 import { getSuiAssemblyStateGeneration, isSuiAssemblyStateAuthoritative, readSuiAssemblyStatusIntent } from "./suiAssemblyState";
+import { isSmartNetworkResourceRecipient } from "./smartAssemblyResourcePilot3712181";
 import { readStorageNetworkBinding, type StorageNetworkBinding } from "./storageNetworkBindingState";
 import { isSlingshotGateType } from "./suiGateSync";
 
@@ -159,9 +160,10 @@ function retainedNodeID(item) {
   if (relocation.phase !== "anchored") return nodeID;
   return require("./suiAssemblyState").readSuiAssemblyStatusIntent(item)?.targetStatus === 2 ? nodeID : 0;
 }
-function snapshot() {
+function snapshot(systemID?: number) {
   const costs = new Map<number, number>(getAssemblyEnergyRequirements(components()).map(row => [row.typeID, row.energyRequired]));
-  const deployed = Object.values<any>(itemStore.getAllItems()).filter(completed);
+  const deployed = (systemID === undefined ? Object.values<any>(itemStore.getAllItems()) :
+    itemStore.listSystemSpaceItems(systemID)).filter(completed);
   const items = deployed.filter(item => !isAssemblyRelocationSuspended(item) && costs.has(Number(item.typeID)))
     .sort((a, b) => Number(a.itemID) - Number(b.itemID));
   const retained = deployed.flatMap(item => {
@@ -194,7 +196,7 @@ function snapshot() {
       .sort((a, b) => distance(item, a) - distance(item, b) || Number(a.itemID) - Number(b.itemID))[0]);
     if (selected) bindings.set(Number(item.itemID), Number(selected.itemID));
   }
-  return { items, nodes, bindings, costs, retained };
+  return { deployed, items, nodes, bindings, costs, retained };
 }
 function nodeOnline(node) {
   if (!node || isAssemblyRelocationSuspended(node)) return false;
@@ -262,7 +264,7 @@ function isAnchoredCreationResourceAssembly(item) {
     state.assemblyTypeID === item.typeID && state.solarSystemID === item.locationID;
 }
 
-function creationResourceLifecyclePending(item) {
+function assemblyNetworkStatePending(item) {
   return deployment().hasPendingAssemblyStateTransition(item.itemID) ||
     Boolean(readSuiAssemblyStatusIntent(item)) ||
     require("./storageNetworkBindingRuntime").isStorageNetworkBindingFenced(item.itemID);
@@ -291,15 +293,26 @@ function resolveCreationResourceNodeBinding(item) {
   const node = networkNodeID ? itemStore.findItemById(networkNodeID) : null;
   if (!isAnchoredCreationResourceAssembly(node) || Number(node.typeID) !== NETWORK_NODE_TYPE_ID ||
       !eligible(item, node) || !boundGridEligible(item, node, approved)) return null;
-  const deploymentKey = chain ? require("./networkNodeFuelRuntime").readSuiNetworkNodeFuel(node)?.deploymentKey : "local";
-  if (!deploymentKey) return null;
+  const deploymentKey = chain ? require("./networkNodeFuelRuntime").readSuiNetworkNodeFuel(node)?.deploymentKey ?? null : "local";
+  const identity = [approved.kind === "confirmed" ? approved.state.deploymentKey : null,
+    bindingRevision, energyIdentity(item), energyIdentity(node)];
   return { networkNodeID, bindingRevision, deploymentKey,
-    bindingKey: JSON.stringify([deploymentKey, approved.kind === "confirmed" ? approved.state.deploymentKey : null,
-      bindingRevision, energyIdentity(item), energyIdentity(node)]) };
+    identityKey: JSON.stringify([chain, ...identity]),
+    bindingKey: deploymentKey ? JSON.stringify([deploymentKey, ...identity]) : null };
 }
 
 export function getCreationResourceNodeBinding(assemblyID: number) {
   return resolveCreationResourceNodeBinding(itemStore.findItemById(assemblyID));
+}
+
+function readVerifiedCreationMemberOnline(item, binding: NonNullable<ReturnType<typeof resolveCreationResourceNodeBinding>>,
+    nodeObservation: CreationResourceObservation | undefined) {
+  const observation = readSuiCreationResourceObservation(item);
+  if (observation?.networkNodeID === binding.networkNodeID && observation.bindingRevision === binding.bindingRevision &&
+      observation.deploymentKey === binding.deploymentKey && nodeObservation?.deploymentKey === binding.deploymentKey &&
+      observation.nodeObjectID === nodeObservation.objectID && nodeObservation.connectedObjects?.has(observation.objectID)) {
+    return observation.online;
+  }
 }
 
 export function getCreationResourceGrid(networkNodeID: number) {
@@ -311,7 +324,7 @@ export function getCreationResourceGrid(networkNodeID: number) {
   const nodeObservation = chain ? readSuiCreationResourceObservation(node) : undefined;
   const chainEnergyState = chain && readSuiNetworkNodeEnergy(node);
   let online: boolean | undefined;
-  if (!creationResourceLifecyclePending(node)) {
+  if (!assemblyNetworkStatePending(node)) {
     if (chain) {
       if (nodeObservation && chainEnergyState && chainFuel && !chainFuel.pending &&
           chainFuel.deploymentKey === nodeObservation.deploymentKey && freshResourceObservation(chainFuel.observedAtMs) &&
@@ -323,17 +336,11 @@ export function getCreationResourceGrid(networkNodeID: number) {
   const members = itemStore.listSystemSpaceItems(node.locationID).flatMap(item => {
     if (item.ownerID !== node.ownerID || item.itemID === node.itemID) return [];
     const binding = resolveCreationResourceNodeBinding(item);
-    if (binding?.networkNodeID !== networkNodeID) return [];
+    if (binding?.networkNodeID !== networkNodeID || !binding.bindingKey) return [];
     let memberOnline: boolean | undefined;
-    if (!creationResourceLifecyclePending(item)) {
-      if (chain) {
-        const observation = readSuiCreationResourceObservation(item);
-        if (observation?.networkNodeID === networkNodeID && observation.bindingRevision === binding.bindingRevision &&
-            observation.deploymentKey === binding.deploymentKey && nodeObservation?.deploymentKey === binding.deploymentKey &&
-            observation.nodeObjectID === nodeObservation.objectID && nodeObservation.connectedObjects?.has(observation.objectID)) {
-          memberOnline = observation.online;
-        }
-      } else memberOnline = deployment().readConstructionState(item).assemblyStatus === 2;
+    if (!assemblyNetworkStatePending(item)) {
+      memberOnline = chain ? readVerifiedCreationMemberOnline(item, binding, nodeObservation) :
+        deployment().readConstructionState(item).assemblyStatus === 2;
     }
     return [{ item, bindingKey: binding.bindingKey, online: memberOnline }];
   }).sort((a, b) => a.item.itemID - b.item.itemID);
@@ -584,8 +591,9 @@ function writeBinding(item, networkNodeID, autoConnect) {
   if (previous?.networkNodeID === networkNodeID && previous?.autoConnect === autoConnect) return { success: true, data: item };
   const previousNodeID = positiveID(previous?.networkNodeID);
   // A detached or replaced binding must not revive old fitted claims after a restart.
-  const durable = previousNodeID > 0 && previousNodeID !== networkNodeID;
-  return itemStore.updateInventoryItem(item.itemID, current => {
+  const pilot = isSmartNetworkResourceRecipient(item);
+  const durable = previousNodeID !== networkNodeID && (previousNodeID > 0 || pilot);
+  const write = () => itemStore.updateInventoryItem(item.itemID, current => {
     const latest = info(current);
     const currentBinding = latest[ENERGY_INFO_KEY];
     const revision = positiveID(currentBinding?.revision) + Number(positiveID(currentBinding?.networkNodeID) !== networkNodeID);
@@ -594,6 +602,11 @@ function writeBinding(item, networkNodeID, autoConnect) {
       [ENERGY_INFO_KEY]: { networkNodeID, autoConnect, ...(revision ? { revision } : {}) },
     }) };
   }, { durable });
+  if (!pilot) return write();
+  return require("./smartAssemblyResourceSharing").runWithSmartNetworkResourceAdmission(
+    [previousNodeID, networkNodeID].filter(Boolean), write,
+    () => ({ success: false as const, errorMsg: "SMART_NETWORK_RESOURCE_STATE_UNAVAILABLE" }),
+  );
 }
 
 /** Local-only fallback; the chain worker owns projection and explicit power-loss requests. */
@@ -706,6 +719,68 @@ function validateNode(characterID, nodeID) {
   if (isAssemblyRelocationSuspended(node)) return { success: false as const, errorMsg: "ASSEMBLY_OFFLINE" };
   if (deployment().isAssemblyActivationPending(node)) return { success: false as const, errorMsg: "ASSEMBLY_ACTIVATING" };
   return { success: true as const, node };
+}
+
+type SmartNetworkLink = "valid" | "other_node" | "disconnected" | "unverified";
+
+function linkToNode(boundID: number | undefined, nodeID: number): SmartNetworkLink {
+  return boundID === nodeID ? "valid" : boundID ? "other_node" : "disconnected";
+}
+
+function creationLinkToNode(item, nodeID: number, chain: boolean, assemblyLink: SmartNetworkLink): SmartNetworkLink | null {
+  if (!isSmartNetworkResourceRecipient(item)) return null;
+  if (assemblyNetworkStatePending(item)) return "unverified";
+  const binding = resolveCreationResourceNodeBinding(item);
+  if (!binding) return assemblyLink === "unverified" ? "unverified" : "disconnected";
+  if (chain) {
+    const source = itemStore.findItemById(binding.networkNodeID);
+    if (!source || !binding.bindingKey || assemblyNetworkStatePending(source) ||
+        readVerifiedCreationMemberOnline(item, binding, readSuiCreationResourceObservation(source)) === undefined) {
+      return "unverified";
+    }
+  }
+  return linkToNode(binding.networkNodeID, nodeID);
+}
+
+/** Read the tactical topology without settling fuel, reconciling bindings or publishing status. */
+export function getSmartNetworkLinks(characterID: number, nodeID: number, systemID: number) {
+  const access = validateNode(characterID, nodeID);
+  if (!access.success) return access.errorMsg === "ASSEMBLY_OFFLINE" ?
+    { success: false as const, errorMsg: "ASSEMBLY_RELOCATION_NOT_ANCHORED" } : access;
+  const node = access.node;
+  if (positiveID(systemID) !== Number(node.locationID)) {
+    return { success: false as const, errorMsg: "ASSEMBLY_NOT_IN_CURRENT_SYSTEM" };
+  }
+  const view = snapshot(systemID);
+  const chain = isSuiAssemblyStateAuthoritative();
+  const nodes = new Map<number, any>(view.nodes.map(item => [Number(item.itemID), item]));
+  const retained = new Map<number, number>(view.retained.map(({ item, nodeID: retainedID }) => [Number(item.itemID), retainedID]));
+  const assets = view.deployed.flatMap(item => {
+    const itemID = Number(item.itemID), typeID = Number(item.typeID);
+    if (typeID === NETWORK_NODE_TYPE_ID || !view.costs.has(typeID) || !radarEligible(item, node)) return [];
+    const binding = storageNetworkBinding(item);
+    const retainedSource = nodes.get(retained.get(itemID));
+    const keepingPower = retainedSource && boundGridEligible(item, retainedSource, binding);
+    const boundID = keepingPower ? Number(retainedSource.itemID) : view.bindings.get(itemID);
+    const trackedID = chain ? trackedNodeID(itemID) : 0;
+    const local = info(item)[ENERGY_INFO_KEY];
+    const detached = binding.kind === "confirmed" ? binding.state.networkNodeID === null :
+      !positiveID(local?.networkNodeID) && local?.autoConnect === false;
+    const awaitingWorldBinding = chain && (boundID ? trackedID !== boundID :
+      !trackedID && !detached && !isAssemblyRelocationSuspended(item));
+    const assemblyLink = !keepingPower && (binding.kind === "invalid" || awaitingWorldBinding ||
+      deployment().isAssemblyActivationPending(item) || (chain && assemblyNetworkStatePending(item)))
+      ? "unverified" : linkToNode(boundID, nodeID);
+    if (item.ownerID !== node.ownerID && assemblyLink !== "valid") return [];
+    return [{ itemID, typeID,
+      name: item.itemName || itemStore.getItemMetadata(typeID)?.name || `Assembly ${itemID}`,
+      assemblyStatus: deployment().readConstructionState(item).assemblyStatus,
+      distanceMeters: distance(item, node), relativePosition: relativePosition(item, node),
+      networkNodeID: assemblyLink === "valid" || assemblyLink === "other_node" ? boundID : null,
+      assemblyLink, creationLink: creationLinkToNode(item, nodeID, chain, assemblyLink),
+    }];
+  }).sort((left, right) => left.distanceMeters - right.distanceMeters || left.itemID - right.itemID);
+  return { success: true as const, data: { networkNodeID: nodeID, radiusMeters: NETWORK_NODE_RADIUS_METERS, assets } };
 }
 
 function buildCreationResourcePreview(node, connected: any[], online: boolean, chainVerified: boolean) {
@@ -860,7 +935,7 @@ module.exports = { ENERGY_INFO_KEY, getAssemblyEnergyConfig, getNetworkNodeEnerg
   getNetworkNodeRelocationBlocker, canRestoreLocalAssemblyPower,
   getRelocationPowerNodeID, getNetworkNodeRelocationReservedEnergy, reconcileRelocationPower,
   projectSuiNetworkNodeEnergy, clearSuiNetworkNodeEnergy,
-  getCreationResourceGrid, getCreationResourceNodeBinding,
+  getCreationResourceGrid, getCreationResourceNodeBinding, getSmartNetworkLinks,
   projectSuiCreationResourceObservation, clearSuiCreationResourceObservation,
   getAssemblyEnergyState, getNetworkNodeEnergyStatus, validateAssemblyOnline, reconcileNetworkNodeEnergy,
   buildNetworkNodeOperationalStatus, publishNetworkNodeOperationalStatus,

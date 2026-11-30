@@ -131,6 +131,7 @@ class StageUpgradeTest(unittest.TestCase):
                     "assemblyRelocation": "source",
                     "localShipyard": "source",
                     "legacyChemistry": "source",
+                    "smartNetworkLinks": "source",
                 }
                 expected_writers = {
                     key: script for key, script in [
@@ -146,6 +147,7 @@ class StageUpgradeTest(unittest.TestCase):
                         ("assemblyRelocation", windows.ASSEMBLY_RELOCATION_PATCHER),
                         ("localShipyard", windows.LOCAL_SHIPYARD_PATCHER),
                         ("legacyChemistry", windows.LEGACY_CHEMISTRY_PATCHER),
+                        ("smartNetworkLinks", windows.SMART_NETWORK_LINKS_PATCHER),
                     ] if initial_states[key] != "patched"
                 }
                 writes = []

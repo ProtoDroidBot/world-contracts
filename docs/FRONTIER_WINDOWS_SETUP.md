@@ -198,6 +198,11 @@ build-numbered path inside the configured staging base and refuses unexpected
 junctions, malformed metadata, reparse-point path escapes, or an active exact
 staged-client process (with or without its PID marker).
 
+Windows 3712181 stages created with `-CopyResFiles` resolve relative marker
+paths from the stage folder. When the retail client and stage are both inside
+the checkout, moving the checkout with that directory layout preserves their
+path bindings.
+
 ## Exact `blue.pyd` policy
 
 The profile `tools\frontier-client\blue-pyd.3474408.patch.json` accepts only

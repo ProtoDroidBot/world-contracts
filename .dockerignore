@@ -44,6 +44,16 @@ tools/PlayerConnect
 tools/PlayerConnect/**
 tools/PlayerConnect-v2
 tools/PlayerConnect-v2/**
+# Local Windows tool installs, imported client caches, and workbench output.
+tools/.elysian*
+tools/ElysianFSD
+tools/ElysianItemForge
+tools/ElysianMergeImport
+tools/ElysianToolSuite
+tools/ElysianNpcDogma/projects
+tools/ElysianNpcDogma/runtime
+tools/ElysianNpcDogma/*.egg-info
+tools/EveOnlineImporter*
 # JavaScript is generated from the TypeScript sources inside the builder.
 **/*.js
 **/*.mjs

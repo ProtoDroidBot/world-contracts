@@ -97,7 +97,7 @@ def patch(stage_root, expected_code_sha256):
             )
         marker["npcPrimaryActionPatchBackup"] = str(backup_root)
         marker["preNpcPrimaryActionHashes"] = original_hashes
-        stage.write_json_atomic(marker_path, marker)
+        stage.write_stage_marker(marker_path, marker)
         if not stage.manifest_hashes_match(paths["manifest"], stage_root, profile):
             raise stage.FrontierWindowsError("Updated stage manifest does not verify")
         if fitting.inspect_archive(paths["code"], 3502403)[0] != "patched":

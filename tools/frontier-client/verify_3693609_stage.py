@@ -663,7 +663,11 @@ def verify(client_root, stage, evidence_path, node, ca, xmpp, gateway, exercise=
         require(digest(original) == receipt["sha256"] and original.stat().st_size == receipt["bytes"],
                 f"Retail file differs from pinned evidence: {relative}")
         before[relative] = digest(original)
-    marker = json.loads((stage / ".evejs-frontier-stage.json").read_text(encoding="utf-8"))
+    from frontier_stage_paths import resolve_marker_paths
+
+    marker = resolve_marker_paths(
+        stage, json.loads((stage / ".evejs-frontier-stage.json").read_text(encoding="utf-8"))
+    )
     stage_names = {str(build), f"EF-Staging-{build}"} if build == 3712181 else {str(build)}
     require(marker["format"] == "evejs-frontier-stage-v2" and marker["platform"] == "windows"
             and int(marker["build"]) == build and stage.name in stage_names, "Wrong stage identity")

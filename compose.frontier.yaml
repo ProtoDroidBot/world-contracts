@@ -1,0 +1,97 @@
+name: evejs-frontier
+
+x-frontier-input: &frontier-input
+  type: bind
+  read_only: true
+  bind:
+    create_host_path: false
+
+services:
+  server:
+    image: evejs-frontier-local
+    build:
+      context: .
+      target: frontier
+    environment:
+      EVEJS_FRONTIER_SEED_ROOT: /frontier/seed
+      EVEJS_STATIC_JSONL_ROOT: /frontier/sde
+      EVEJS_EXPLORATION_WORLD_PATH: /frontier/world.json
+      EVEJS_FRONTIER_CONTRACT_INDEX: /frontier/contract-index.json
+      EVEJS_SUI_WORLD_CONFIG_PATH: /frontier/sui/world.private.json
+      EVEJS_SUI_ARTIFACT_WORKSPACE: /frontier/artifacts
+      EVEJS_SUI_RPC_URL: http://sui-playground:9000
+      EVEJS_COLLISION_BUNDLE_REQUIRED: "1"
+      EVEJS_PERSISTENCE_WORKER: "1"
+      EVEJS_CHAT_DATA_ROOT: /var/lib/evejs/chat
+      EVEJS_GAME_SERVER_HOST: 127.0.0.1
+      EVEJS_SERVER_PORT: "26000"
+      EVEJS_IMAGE_SERVER_URL: http://127.0.0.1:26101/
+      EVEJS_MICROSERVICES_REDIRECT_URL: http://127.0.0.1:26102/
+      EVEJS_MICROSERVICES_PUBLIC_BASE_URL: http://127.0.0.1:26102/
+      EVEJS_PROXY_LOOPBACK_CDN_LISTEN_PORT: "0"
+      EVEJS_REDSHIFT_MONITOR_PORT: "26401"
+      EVEJS_XMPP_SERVER_PORT: "5222"
+      EVEJS_XMPP_CONNECT_HOST: 127.0.0.1
+      EVEJS_XMPP_DOMAIN: frontier.localhost
+      EVEJS_XMPP_CONFERENCE_DOMAIN: conference.frontier.localhost
+      EVEJS_DEV_AUTO_CREATE_ACCOUNTS: "true"
+      EVEJS_DEV_SKIP_PASSWORD_VALIDATION: "true"
+      EVEJS_WORMHOLES_ENABLED: "false"
+      EVEJS_SKIP_NPC_STARTUP: "1"
+      EVEJS_SMART_ASSEMBLY_BASE_DAPP_URL: https://localhost
+    volumes:
+      - frontier-data:/var/lib/evejs
+      - <<: *frontier-input
+        source: ./_local/frontier-gameStore/3712181
+        target: /frontier/seed
+      - <<: *frontier-input
+        source: ./_local/frontier-sde/3712181
+        target: /frontier/sde
+      - <<: *frontier-input
+        source: ./_local/frontier-worlds/3551616-for-3712181/candidate/world.json
+        target: /frontier/world.json
+      - <<: *frontier-input
+        source: ./_local/frontier-contracts/3712181/frontier-contract-index.json
+        target: /frontier/contract-index.json
+      - <<: *frontier-input
+        source: ./_local/frontier-world/3712181
+        target: /frontier/sui
+      - <<: *frontier-input
+        source: ./world-contracts/deployments/localnet
+        target: /frontier/artifacts/world-contracts/deployments/localnet
+      - <<: *frontier-input
+        source: ./world-contracts/contracts/world/Pub.localnet.toml
+        target: /frontier/artifacts/world-contracts/contracts/world/Pub.localnet.toml
+      - <<: *frontier-input
+        source: ./world-contracts/config/assembly-energy.json
+        target: /frontier/artifacts/world-contracts/config/assembly-energy.json
+      - <<: *frontier-input
+        source: ./server/certs
+        target: /app/server/certs
+      - <<: *frontier-input
+        source: ./server/src/_secondary/express/certs
+        target: /app/server/src/_secondary/express/certs
+    ports:
+      - "127.0.0.1:5222:5222"
+      - "127.0.0.1:26000:26000"
+      - "127.0.0.1:26101:26101"
+      - "127.0.0.1:26102:26102"
+      - "127.0.0.1:26103:26103"
+      - "127.0.0.1:26401:26401"
+    networks:
+      - sui
+    healthcheck:
+      test: ["CMD-SHELL", "curl --fail --silent --show-error http://127.0.0.1:26102/health >/dev/null && grep -q ':6590 .* 0A ' /proc/net/tcp"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 2m
+    stop_grace_period: 45s
+
+networks:
+  sui:
+    external: true
+    name: ${EVEJS_SUI_DOCKER_NETWORK:?Set the Docker network attached to sui-playground}
+
+volumes:
+  frontier-data:

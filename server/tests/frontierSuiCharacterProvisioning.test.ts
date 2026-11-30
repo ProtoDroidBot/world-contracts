@@ -271,9 +271,15 @@ test("Frontier rejects a world-sync config after its deployment artifacts change
   assert.equal(current?.sourceWorkspace, path.resolve(sourceWorkspace));
   assert.equal(current?.deploymentSha256, sha256(deployment));
 
-  fs.writeFileSync(deploymentPath, '{"world":"second"}\n', "utf8");
+  const mountedWorkspace = path.join(path.dirname(configPath), "mounted-source");
+  fs.renameSync(sourceWorkspace, mountedWorkspace);
+  const mountedEnv = { ...env, EVEJS_SUI_ARTIFACT_WORKSPACE: mountedWorkspace };
+  assert.equal(readSyncedSuiWorldConfig(mountedEnv)?.sourceWorkspace, mountedWorkspace);
+
+  const mountedDeploymentPath = path.join(mountedWorkspace, path.relative(sourceWorkspace, deploymentPath));
+  fs.writeFileSync(mountedDeploymentPath, '{"world":"second"}\n', "utf8");
   assert.throws(
-    () => readSyncedSuiWorldConfig(env),
+    () => readSyncedSuiWorldConfig(mountedEnv),
     (error: any) =>
       error instanceof SuiCharacterProvisioningError &&
       error.code === "INVALID_WORLD_CONFIGURATION" &&

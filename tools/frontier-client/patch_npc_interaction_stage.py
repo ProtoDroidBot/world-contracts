@@ -123,7 +123,7 @@ def patch(stage_root, expected_code_sha256):
             )
         marker["npcInteractionPatchBackup"] = str(backup_root)
         marker["preNpcInteractionHashes"] = original_hashes
-        stage.write_json_atomic(marker_path, marker)
+        stage.write_stage_marker(marker_path, marker)
         verify_patched_menu_member(paths["code"], original_menu)
         if not stage.manifest_hashes_match(paths["manifest"], stage_root, profile):
             raise stage.FrontierWindowsError("Updated stage manifest does not verify")

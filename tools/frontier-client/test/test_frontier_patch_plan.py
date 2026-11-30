@@ -39,6 +39,7 @@ SCRIPT_KEYS[core.OPTIONAL_PRODUCTION_PATCHER] = "optionalProduction"
 SCRIPT_KEYS[core.ASSEMBLY_RELOCATION_PATCHER] = "assemblyRelocation"
 SCRIPT_KEYS[core.LOCAL_SHIPYARD_PATCHER] = "localShipyard"
 SCRIPT_KEYS[core.LEGACY_CHEMISTRY_PATCHER] = "legacyChemistry"
+SCRIPT_KEYS[core.SMART_NETWORK_LINKS_PATCHER] = "smartNetworkLinks"
 
 
 class PatchPlanTests(unittest.TestCase):
@@ -73,7 +74,7 @@ class PatchPlanTests(unittest.TestCase):
         states = dict.fromkeys(["docking", "features", "stationCache", "dappConfig",
                                 "creationPresets", "chemistryLanes", "chemistryStorage",
                                 "storageTransfer", "storageSingletons", "assemblyFitting", "optionalProduction",
-                                "assemblyRelocation", "localShipyard", "legacyChemistry"], "source")
+                                "assemblyRelocation", "localShipyard", "legacyChemistry", "smartNetworkLinks"], "source")
         writes = []
         with mock.patch.object(core, "run_python_patcher", side_effect=self.dispatch(states, writes)) as run:
             self.assertEqual(core.patch_code_archive(ARCHIVE, 3712181), dict.fromkeys(states, "patched"))
@@ -82,7 +83,8 @@ class PatchPlanTests(unittest.TestCase):
                                   core.CHEMISTRY_STORAGE_PATCHER, core.STORAGE_TRANSFER_PATCHER,
                                   core.STORAGE_SINGLETONS_PATCHER, core.ASSEMBLY_FITTING_PATCHER,
                                   core.OPTIONAL_PRODUCTION_PATCHER, core.ASSEMBLY_RELOCATION_PATCHER,
-                                  core.LOCAL_SHIPYARD_PATCHER, core.LEGACY_CHEMISTRY_PATCHER])
+                                  core.LOCAL_SHIPYARD_PATCHER, core.LEGACY_CHEMISTRY_PATCHER,
+                                  core.SMART_NETWORK_LINKS_PATCHER])
         self.assertEqual([call.args[0] for call in run.call_args_list if call.kwargs["check"]], writes + writes)
 
     def test_3712181_refuses_unrecognized_chemistry_state_before_any_writers(self):

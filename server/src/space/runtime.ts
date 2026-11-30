@@ -45899,6 +45899,7 @@ class SolarSystemScene {
 }
 
 class SpaceRuntime {
+  private readonly _ensuringSceneIDs = new Set<number>();
   declare _adaptiveTickRateController: any;
   declare _cooledSolarSystemIDs: any;
   declare _lastTickStartedAtMonotonicMs: any;
@@ -46358,7 +46359,19 @@ class SpaceRuntime {
     if (!numericSystemID) {
       return null;
     }
+    // Startup hooks can look up the same scene while it is being initialized.
+    if (this._ensuringSceneIDs.has(numericSystemID)) {
+      return this.scenes.get(numericSystemID) || null;
+    }
+    this._ensuringSceneIDs.add(numericSystemID);
+    try {
+      return this._ensureScene(numericSystemID, options);
+    } finally {
+      this._ensuringSceneIDs.delete(numericSystemID);
+    }
+  }
 
+  private _ensureScene(numericSystemID: number, options: Record<string, any>) {
     const bootstrapMetrics =
       options.startupBootstrapMetrics &&
       typeof options.startupBootstrapMetrics === "object"

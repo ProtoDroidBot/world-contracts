@@ -41,12 +41,12 @@ COPY package.json package-lock.json ./
 # Source is copied next, so skip postinstall and build the production targets explicitly.
 RUN --mount=type=cache,target=/root/.npm,sharing=locked npm ci --include=dev --ignore-scripts
 COPY . .
-RUN --mount=type=cache,target=/app/node_modules/.cache/typescript,sharing=locked \
-    npm run build:production \
+# Keep TypeScript's incremental metadata in the same layer as its output.
+RUN npm run build:production \
  && npm prune --omit=dev --ignore-scripts
 
 
-FROM node:24-bookworm-slim AS runtime
+FROM node:24-bookworm-slim AS server-runtime
 
 RUN apt-get update \
  && apt-get install --yes --no-install-recommends ca-certificates curl tini unzip \
@@ -55,10 +55,6 @@ RUN apt-get update \
 WORKDIR /app
 COPY --from=typescript-builder --chown=node:node /app/ ./
 COPY --from=node-dependencies --chown=node:node /app/server/node_modules ./server/node_modules
-COPY --from=rust-builder /opt/artifacts/market-server /usr/local/bin/market-server
-COPY --from=rust-builder /opt/artifacts/market-seed /usr/local/bin/market-seed
-COPY --from=rust-builder /opt/artifacts/market-seederv2 /usr/local/bin/market-seederv2
-
 RUN mkdir -p /var/lib/evejs \
  && chmod +x /app/docker/entrypoint.sh \
  && chown -R node:node /var/lib/evejs
@@ -76,9 +72,31 @@ ENV NODE_ENV=production \
 
 VOLUME ["/var/lib/evejs"]
 
-EXPOSE 5222 26000 26001 26002 26003 26400 40110 40111
-
 USER node
 
 ENTRYPOINT ["/usr/bin/tini", "-g", "--", "/app/docker/entrypoint.sh"]
+
+FROM server-runtime AS frontier
+
+ENV EVEJS_CLIENT_BUILD_PROFILE=frontier-3712181 \
+    EVEJS_CLIENT_COMPATIBILITY_PROFILE=frontier \
+    EVEJS_CLIENT_BUILD=3712181 \
+    EVEJS_CLIENT_VERSION=20.04 \
+    EVEJS_MACHO_VERSION=489 \
+    EVEJS_EVE_BIRTHDAY=170472 \
+    EVEJS_PROJECT_CODENAME=cycle-7 \
+    EVEJS_PROJECT_REGION=ccp \
+    EVEJS_PROJECT_VERSION=V20.04@ccp \
+    EVEJS_MARKET_DAEMON_ENABLED=false
+
+EXPOSE 5222 26000 26101 26102 26103 26401
+CMD ["frontier"]
+
+FROM server-runtime AS runtime
+
+COPY --from=rust-builder /opt/artifacts/market-server /usr/local/bin/market-server
+COPY --from=rust-builder /opt/artifacts/market-seed /usr/local/bin/market-seed
+COPY --from=rust-builder /opt/artifacts/market-seederv2 /usr/local/bin/market-seederv2
+
+EXPOSE 5222 26000 26001 26002 26003 26400 40110 40111
 CMD ["all"]

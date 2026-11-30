@@ -189,6 +189,16 @@ function Test-FrontierContainedPath {
     )
 }
 
+function Resolve-FrontierStageMarkerPath {
+    param([string]$Path, [string]$StageRoot)
+
+    if ([string]::IsNullOrWhiteSpace($Path) -or
+        ([IO.Path]::IsPathRooted($Path) -and -not [IO.Path]::IsPathFullyQualified($Path))) {
+        throw 'Frontier stage marker contains an invalid path.'
+    }
+    return [IO.Path]::GetFullPath($Path, $StageRoot)
+}
+
 function Read-FrontierStageMarker {
     param(
         [Parameter(Mandatory)] [string]$StageRoot,
@@ -212,6 +222,23 @@ function Read-FrontierStageMarker {
     $build = [int]$marker.build
     if ($build -le 0 -or -not (Test-FrontierStageName $resolvedStage $build)) {
         throw 'Frontier stage is not a marker-owned, build-numbered path.'
+    }
+    if ($marker.PSObject.Properties['pathBase']) {
+        if ($marker.pathBase -cne 'stage') {
+            throw "Unsupported Frontier stage marker path base: $markerPath"
+        }
+        foreach ($name in @('stagePath', 'stagingBase', 'sourceRoot', 'sourceClientRoot')) {
+            if ($marker.PSObject.Properties[$name]) {
+                $marker.$name = Resolve-FrontierStageMarkerPath $marker.$name $resolvedStage
+            }
+        }
+        if ($marker.PSObject.Properties['resFiles'] -and $marker.resFiles) {
+            foreach ($name in @('path', 'sourceTarget', 'target', 'linkPath')) {
+                if ($marker.resFiles.PSObject.Properties[$name]) {
+                    $marker.resFiles.$name = Resolve-FrontierStageMarkerPath $marker.resFiles.$name $resolvedStage
+                }
+            }
+        }
     }
     $base = [IO.Path]::GetFullPath([string]$marker.stagingBase)
     if (-not (Test-FrontierSamePath $marker.stagePath $resolvedStage) -or
