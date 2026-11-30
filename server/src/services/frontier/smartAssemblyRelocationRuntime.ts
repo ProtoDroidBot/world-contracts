@@ -456,6 +456,17 @@ export function getAssemblyRelocation(session, itemID) {
   return { success: true as const, data: describe(assembly.item, false, session) };
 }
 
+export function getAssemblyRelocationAvailability(session, itemID) {
+  const assembly = resolveOwnedAssembly(session, itemID);
+  if (!assembly.success || !session?._space?.shipID ||
+      Number(session._space.systemID ?? session.solarsystemid2 ?? session.solarsystemid) !== assembly.construction.solarSystemID) {
+    return null;
+  }
+  const { phase, revision } = getAssemblyRelocationState(assembly.item);
+  // An in-flight relocation can still recover after an operator disables new moves.
+  return phase !== "anchored" || isRelocationEnabled(assembly.definition) ? { phase, revision } : null;
+}
+
 export function previewAssemblyMove(session, itemID, rawPosition, rawRotation?) {
   const assembly = resolveOwnedAssembly(session, itemID);
   if (!assembly.success) return assembly;

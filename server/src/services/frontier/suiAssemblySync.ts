@@ -381,6 +381,103 @@ export function buildSuiAssemblyIdentitySnapshot(input: SuiAssemblySnapshotInput
   return buildSuiAssemblySnapshot({ ...input, items }, { includeStorageInventory: false });
 }
 
+export async function restoreSuiAssemblyTemporaryStatuses(
+  context: any,
+  input: SuiAssemblySnapshotInput,
+  findItem: (itemID: number) => any,
+  requestedIDs?: readonly number[],
+): Promise<void> {
+  const temporary = context.state.temporaryStatuses;
+  const entries = Object.entries<number>(temporary || {});
+  if (!entries.length) return;
+  const identities = new Map(buildSuiAssemblyIdentitySnapshot(input).assemblies.map(assembly => [assembly.itemId, assembly]));
+  const findAssembly = (id: string): AssemblySnapshot | undefined => identities.get(id) ?? context.state.assemblies[id];
+  const relevant = requestedIDs && new Set(requestedIDs.flatMap(itemID => {
+    const id = String(itemID);
+    const nodeID = findAssembly(id)?.networkNodeId;
+    return nodeID ? [id, nodeID] : [id];
+  }));
+  const restores = entries.filter(([id]) => !relevant || relevant.has(id)).map(([id, status]) => {
+    const assembly = findAssembly(id);
+    if (!assembly) throw new Error(`Cannot recover temporary assembly status ${id}`);
+    const intent = context.getStatusIntent(assembly);
+    return { assembly: { ...assembly, status: intent?.targetStatus ?? status }, intent };
+  });
+  if (!restores.length) return;
+
+  context.setSnapshotItemIds(new Set(Object.values<any>(input.items).map(item => String(item.itemID))),
+    buildSuiAssemblySnapshot(input).assemblies);
+  // Restore producing nodes before consumers, then handle node shutdowns that can cascade.
+  const priority = ({ assembly }) => assembly.kind === "network_node" ? (assembly.status === 2 ? 0 : 2) : 1;
+  for (const restoration of restores.sort((a, b) => priority(a) - priority(b))) {
+    const { intent } = restoration;
+    let assembly = restoration.assembly;
+    const { itemId, networkNodeId } = assembly;
+    const item = findItem(Number(itemId));
+    const node = networkNodeId ? findItem(Number(networkNodeId)) : null;
+    if ((!item && context.state.relocationReleased?.[itemId]) ||
+        (!node && networkNodeId && context.state.relocationReleased?.[networkNodeId])) continue;
+    const phase = getAssemblyRelocationState(item).phase;
+    const nodePhase = getAssemblyRelocationState(node).phase;
+    if (phase !== "anchored" || nodePhase !== "anchored") {
+      // Pending release settles any temporary draw atomically. A confirmed
+      // release has already settled it, including a released Node's children.
+      if (phase === "unanchored" || nodePhase === "unanchored") {
+        delete temporary[itemId];
+        context.save();
+      }
+      continue;
+    }
+    if (assembly.kind === "network_node" && !item) {
+      const state = await context.chain.readAssembly(assembly);
+      if (!state) {
+        delete temporary[itemId];
+        context.save();
+        continue;
+      }
+      const fuel = await context.chain.readFuelState(assembly, state);
+      assembly = { ...assembly, fuel: { quantity: fuel.quantity, typeId: fuel.typeID, unitVolume: fuel.unitVolume } };
+    }
+    const assertIntentCurrent = () => {
+      if ((context.getStatusIntent(assembly)?.id ?? null) !== (intent?.id ?? null)) {
+        throw new Error("Assembly status request changed during recovery");
+      }
+    };
+    const confirmedBefore = assembly.status === 2 ? await context.chain.readAssembly(assembly) : null;
+    if (confirmedBefore?.online === false) {
+      let outOfPower = false;
+      if (assembly.kind === "network_node") {
+        outOfPower = (await context.chain.readFuelState(assembly, confirmedBefore)).quantity === 0;
+      } else if (networkNodeId) {
+        const source = findAssembly(networkNodeId);
+        const sourceState = source?.kind === "network_node" ? await context.chain.readAssembly(source) : null;
+        outOfPower = !!sourceState && (await context.chain.readEnergyState(source, sourceState)).currentEnergyProduction === 0;
+      }
+      if (outOfPower) {
+        // Nothing is drawing temporary power once chain state confirms the
+        // target offline. Leave a newer player intent to normal reconciliation.
+        await context.assertCurrent();
+        assertIntentCurrent();
+        if (!intent && item && !context.projectStatus(assembly, 1, null)) {
+          throw new Error("Assembly status request changed before recovery was saved");
+        }
+        delete temporary[itemId];
+        context.save();
+        continue;
+      }
+    }
+    await context.chain.syncStatus(assembly, assertIntentCurrent);
+    const confirmed = await context.chain.readAssembly(assembly);
+    if (!confirmed || confirmed.online !== (assembly.status === 2)) throw new Error("Temporary assembly status recovery was not confirmed");
+    await context.assertCurrent();
+    if (findItem(Number(itemId)) && !context.projectStatus(assembly, assembly.status, intent?.id ?? null)) {
+      throw new Error("Assembly status request changed before recovery was saved");
+    }
+    delete temporary[itemId];
+    context.save();
+  }
+}
+
 /** Import confirmed counters with status, using the same verified node object. */
 export async function refreshSuiAssemblyChainStates(
   context: any, currentSnapshotInput: () => SuiAssemblySnapshotInput, assemblyID?: number,
@@ -1398,64 +1495,9 @@ export function startSuiAssemblySync() {
     };
   }
 
-  async function restoreTemporaryStatuses() {
-    const entries = Object.entries<number>(context.state.temporaryStatuses || {});
-    if (!entries.length) return;
-    const input = currentSnapshotInput();
-    const identities = buildSuiAssemblyIdentitySnapshot(input);
-    context.setSnapshotItemIds(new Set(Object.values<any>(input.items).map(item => String(item.itemID))),
-      buildSuiAssemblySnapshot(input).assemblies);
-    // Children first; restoring an offline node cascades to its children atomically.
-    const restores = entries.map(([itemId, status]) => {
-      const assembly = identities.assemblies.find(a => a.itemId === itemId) || context.state.assemblies[itemId];
-      if (!assembly) throw new Error(`Cannot recover temporary assembly status ${itemId}`);
-      const intent = context.getStatusIntent(assembly);
-      return { assembly: { ...assembly, status: intent?.targetStatus ?? status }, intent };
-    }).sort((a, b) => Number(a.assembly.kind === "network_node") - Number(b.assembly.kind === "network_node"));
-    for (const restoration of restores) {
-      const { intent } = restoration;
-      let assembly = restoration.assembly;
-      const item = itemStore.findItemById(Number(assembly.itemId));
-      const node = assembly.networkNodeId ? itemStore.findItemById(Number(assembly.networkNodeId)) : null;
-      if ((!item && context.state.relocationReleased?.[assembly.itemId]) ||
-          (!node && assembly.networkNodeId && context.state.relocationReleased?.[assembly.networkNodeId])) continue;
-      const phase = getAssemblyRelocationState(item).phase;
-      const nodePhase = getAssemblyRelocationState(node).phase;
-      if (phase !== "anchored" || nodePhase !== "anchored") {
-        // Pending release settles any temporary draw atomically. A confirmed
-        // release has already settled it, including a released Node's children.
-        if (phase === "unanchored" || nodePhase === "unanchored") {
-          delete context.state.temporaryStatuses[assembly.itemId];
-          context.save();
-        }
-        continue;
-      }
-      if (assembly.kind === "network_node" && !item) {
-        const state = await context.chain.readAssembly(assembly);
-        if (!state) {
-          delete context.state.temporaryStatuses[assembly.itemId];
-          context.save();
-          continue;
-        }
-        const fuel = suiAssemblyFields(state.fields.fuel);
-        const quantity = Number(fuel.quantity);
-        if (!Number.isSafeInteger(quantity) || quantity < 0) throw new Error("Retired node fuel quantity is outside the local range");
-        assembly = { ...assembly, fuel: { quantity, typeId: Number(suiAssemblyOption(fuel.type_id) ?? 0),
-          unitVolume: String(suiAssemblyOption(fuel.unit_volume) ?? 0) } };
-      }
-      const assertCurrent = () => {
-        if ((context.getStatusIntent(assembly)?.id ?? null) !== (intent?.id ?? null)) throw new Error("Assembly status request changed during recovery");
-      };
-      await context.chain.syncStatus(assembly, assertCurrent);
-      const confirmed = await context.chain.readAssembly(assembly);
-      if (!confirmed || confirmed.online !== (assembly.status === 2)) throw new Error("Temporary assembly status recovery was not confirmed");
-      await context.assertCurrent();
-      if (itemStore.findItemById(Number(assembly.itemId)) && !context.projectStatus(assembly, assembly.status, intent?.id ?? null)) {
-        throw new Error("Assembly status request changed before recovery was saved");
-      }
-      delete context.state.temporaryStatuses[assembly.itemId];
-      context.save();
-    }
+  async function restoreTemporaryStatuses(requestedIDs?: readonly number[]) {
+    if (!Object.keys(context.state.temporaryStatuses || {}).length) return;
+    await restoreSuiAssemblyTemporaryStatuses(context, currentSnapshotInput(), itemStore.findItemById, requestedIDs);
   }
 
   async function refreshChainStates(assemblyID?: number, settleFuel = false) {
@@ -1827,7 +1869,7 @@ export function startSuiAssemblySync() {
       await context.assertCurrent();
       await context.executor.recover();
       if (context.executor.hasPending()) throw Object.assign(new Error("Assembly transaction is pending"), { code: "ASSEMBLY_STATE_PENDING" });
-      await restoreTemporaryStatuses();
+      await restoreTemporaryStatuses(assemblyIDs);
       for (const assemblyID of assemblyIDs) {
         if (isAssemblyRelocationSuspended(itemStore.findItemById(assemblyID))) {
           throw Object.assign(new Error("Assembly relocation is pending"), { code: "ASSEMBLY_STATE_PENDING" });

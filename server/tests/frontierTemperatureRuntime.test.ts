@@ -113,6 +113,36 @@ test("hull temperature exponentially approaches sunlight and shadow ambient", ()
   );
 });
 
+test("powered Overclocker jobs build thermal signature and the hull cools after work", t => {
+  const jobs = require("../src/services/frontier/digitalChemistry3712181Runtime");
+  const { heatPerSecond } = require("../src/services/frontier/data/creationOverclocker3712181.json");
+  let working = false;
+  t.mock.method(jobs, "hasPoweredOverclockedChemistryWork", id => id === 901 && working);
+  const ship = buildThermalShip({
+    conditionState: { temperature: 150, externalTemperature: 150 },
+    creationPowerState: { overclockerModuleIDs: [901, 902] },
+  });
+  const scene = buildScene(ship);
+  const sample = time => temperatureRuntime.advanceShipTemperature(scene, ship, time);
+  const baseline = sample(1000);
+  assert.equal(baseline.targetTemperature, 150);
+  working = true;
+  const starting = sample(2000);
+  assert.equal(starting.temperature, 150);
+  assert.equal(starting.overclockerHeat, heatPerSecond);
+  assert.ok(starting.targetTemperature > baseline.targetTemperature);
+  const warmed = sample(17000);
+  const hotSignature = temperatureRuntime.resolveEntityThermalSignatureMultiplier(ship, 17000);
+  assert.ok(warmed.temperature > starting.temperature);
+  working = false;
+  const stopped = sample(18000);
+  assert.equal(stopped.targetTemperature, 150);
+  assert.equal(stopped.overclockerHeat, undefined);
+  const cooled = sample(33000);
+  assert.ok(cooled.temperature > baseline.temperature && cooled.temperature < stopped.temperature);
+  assert.ok(temperatureRuntime.resolveEntityThermalSignatureMultiplier(ship, 33000) < hotSignature);
+});
+
 test("a physical celestial between the star and ship creates a thermal shadow", () => {
   const ship = buildThermalShip({
     position: { x: 1000, y: 0, z: 0 },

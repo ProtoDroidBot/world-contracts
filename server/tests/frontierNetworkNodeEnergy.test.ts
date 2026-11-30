@@ -16,6 +16,7 @@ const itemStore = require("../src/services/inventory/itemStore");
 const config = require("../src/services/frontier/networkNodeEnergyConfig");
 const energy = require("../src/services/frontier/networkNodeEnergyRuntime");
 const energyHolds = require("../src/services/frontier/networkNodeEnergyHoldRuntime");
+const resourcePreview = require("../src/services/frontier/smartAssemblyResourcePreview");
 const deployment = require("../src/services/frontier/deploymentRuntime");
 const fuel = require("../src/services/frontier/networkNodeFuelRuntime");
 const sync = require("../src/services/frontier/suiAssemblySync");
@@ -52,8 +53,8 @@ function updateStatus(id, status) {
   info.evejsFrontierConstruction.assemblyStatus = status;
   items.set(id, { ...item, customInfo: JSON.stringify(info) });
 }
-function status(id = 1) {
-  const result = energy.getNetworkNodeEnergyStatus(OWNER, id);
+function status(id = 1, includeCreationResourcePreview = false) {
+  const result = energy.getNetworkNodeEnergyStatus(OWNER, id, { includeCreationResourcePreview });
   assert.equal(result.success, true, result.errorMsg);
   return result.data;
 }
@@ -83,6 +84,60 @@ function useChainEnergy(t, observation = { maxEnergy: 1000, currentEnergyProduct
   t.mock.method(fuel, "settleNetworkNodeFuel", () => {});
   energy.projectSuiNetworkNodeEnergy(1, observation);
 }
+
+function fittedResourcePreview(powerOutput: number, powerLoad: number, cpuOutput: number, cpuLoad: number,
+    liveAvailable = true) {
+  const resources = { power_output_mw: powerOutput, power_load_mw: powerLoad, cpu_output_tf: cpuOutput, cpu_load_tf: cpuLoad };
+  return { status: "available", mode: "fitted", ...resources,
+    live: liveAvailable ? { status: "available", ...resources } : { status: "unavailable" } };
+}
+
+test("projects local Creation resources for a Node and its eligible bound pilot fittings", t => {
+  assembly(1);
+  assembly(2, 88092, { x: 50_000 });
+  assembly(3, 87119, { x: 1, status: 2 });
+  assembly(4, 87119, { x: 50_000, status: 2 });
+  assembly(5, 87119, { binding: { autoConnect: false } });
+  assembly(6, 77917, { x: 1 });
+  const node = fittedResourcePreview(15, 0, 20, 0);
+  const printer = fittedResourcePreview(0, 1, 0, 5);
+  t.mock.method(resourcePreview, "readSmartAssemblyResourcePreview", item => {
+    if (item.typeID === 88092) return node;
+    if (item.typeID === 87119) return printer;
+  });
+
+  assert.equal(Object.hasOwn(status(), "creationResourcePreview"), false);
+  const grid = status(1, true);
+  assert.equal(grid.energyUsed, 100);
+  assert.equal(grid.energyAvailable, 900);
+  assert.deepEqual(grid.creationResourcePreview, {
+    node,
+    members: [{ itemID: 3, preview: printer }],
+    live: { status: "available", power_output_mw: 15, power_load_mw: 1, cpu_output_tf: 20, cpu_load_tf: 5 },
+  });
+});
+
+test("withholds shared live Creation totals when only the Node has fresh World status", t => {
+  assembly(1);
+  assembly(2, 87119, { status: 2 });
+  assembly(3, 87119, { status: 2 });
+  useChainEnergy(t);
+  t.mock.method(sync, "getTrackedSuiAssemblyNetworkNodeID", itemID => Number(itemID) === 2 ? "1" : null);
+  const node = fittedResourcePreview(15, 0, 20, 0);
+  const printer = fittedResourcePreview(0, 1, 0, 5, false);
+  const observations: [number, boolean | undefined][] = [];
+  t.mock.method(resourcePreview, "readSmartAssemblyResourcePreview", (item, observedOnline) => {
+    observations.push([item.itemID, observedOnline]);
+    return item.typeID === 88092 ? node : printer;
+  });
+
+  const grid = status(1, true);
+  assert.equal(grid.energyUsed, 750);
+  assert.deepEqual(observations, [[1, true], [2, undefined]]);
+  assert.deepEqual(grid.creationResourcePreview, {
+    node, members: [{ itemID: 2, preview: printer }], live: { status: "unavailable" },
+  });
+});
 
 test("confirmed node reservations override local assembly sums and later type-cost changes", t => {
   assembly(1); assembly(2, 77917, { status: 2 }); assembly(3, 88082);

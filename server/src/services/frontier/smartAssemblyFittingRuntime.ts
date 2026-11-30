@@ -1,5 +1,6 @@
 import {
   getPlayerSmartAssemblyLayout,
+  isSmartNetworkNodePilotProvider,
   SMART_ASSEMBLY_MOBILITY_BOOSTER_LOCATOR_SET,
   SMART_ASSEMBLY_MOBILITY_ENGINE_TYPE_ID,
   SMART_ASSEMBLY_MOBILITY_FUEL_BAY_TYPE_ID,
@@ -8,6 +9,7 @@ import {
   STRUCTURAL_BRACE_TYPE_ID,
   validateAuthoredSmartAssemblyLayout,
 } from "./smartAssemblyLayouts";
+import { isSmartNetworkResourcePilotEnabled } from "./smartAssemblyResourcePilot3712181";
 import { getAssemblyRelocationState, isAssemblyRelocationSuspended } from "./smartAssemblyRelocationState";
 import { getOptionalInputUpgrade3712181 } from "./optionalInputUpgrade3712181";
 import { isSuiAssemblyStateAuthoritative, readSuiAssemblyStatusIntent, runWithSuiAssemblyState } from "./suiAssemblyState";
@@ -128,6 +130,15 @@ function fittedChildMatches(child, assembly, typeID) {
   return child?.typeID === typeID && child.ownerID === assembly.ownerID && child.locationID === assembly.itemID &&
     child.flagID === CREATION_FITTING_FLAG_ID && child.categoryID === 7 && child.singleton === 1 && child.stacksize === 1 &&
     (child.chemistryVariant == null || child.chemistryVariant.quantity === 1);
+}
+
+export function readCompleteSmartAssemblyFittedItems(assembly, state = readSmartAssemblyFittingState(assembly)) {
+  if (!state || validateAuthoredSmartAssemblyLayout(state).length > 0) return null;
+  const children = inventory.listContainerItems(null, assembly.itemID, CREATION_FITTING_FLAG_ID);
+  const childrenByID = new Map<number, any>(children.map(child => [child.itemID, child]));
+  if (childrenByID.size !== state.modules.length || state.modules.some(module =>
+    !fittedChildMatches(childrenByID.get(module.itemID), assembly, module.typeID))) return null;
+  return state.modules.map(module => childrenByID.get(module.itemID));
 }
 
 export function readRealizedSmartAssemblyFittedItems(assembly) {
@@ -260,12 +271,7 @@ export function resolveSmartAssemblyFittingHost(session, assemblyID: number, { r
   if (!access.success) return failure(access.errorMsg.replace(/^FACILITY_/, "ASSEMBLY_"));
   if (access.data.ship.categoryID !== 6) return failure("INVALID_SHIP");
   const state = readSmartAssemblyFittingState(item, layout);
-  if (!state || validateAuthoredSmartAssemblyLayout(state).length > 0) return failure("ASSEMBLY_LAYOUT_INVALID");
-  const children = inventory.listContainerItems(null, assemblyID, CREATION_FITTING_FLAG_ID);
-  if (children.length !== state.modules.length || state.modules.some(module =>
-    !children.some(child => child.itemID === module.itemID && fittedChildMatches(child, item, module.typeID)))) {
-    return failure("ASSEMBLY_LAYOUT_INVALID");
-  }
+  if (!readCompleteSmartAssemblyFittedItems(item, state)) return failure("ASSEMBLY_LAYOUT_INVALID");
   return { success: true as const, data: { item, ship: access.data.ship, state, layout, characterID, construction } };
 }
 
@@ -383,6 +389,7 @@ export function planSmartAssemblyFittingDraft(host: FittingHost, changes, expect
     transferred.add(change.itemID);
     if (change.op === "add") {
       if (!Number.isSafeInteger(change.typeID) || !Object.hasOwn(layout.modules, change.typeID) ||
+          (isSmartNetworkNodePilotProvider(item.typeID, change.typeID) && !isSmartNetworkResourcePilotEnabled()) ||
           !ownedCargoModule(change.itemID, change.typeID, characterID, ship.itemID)) {
         return rejected("ASSEMBLY_MODULE_SOURCE_INVALID", change, "item_unavailable");
       }

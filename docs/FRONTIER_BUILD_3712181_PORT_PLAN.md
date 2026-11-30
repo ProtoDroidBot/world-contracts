@@ -12,6 +12,8 @@ The [unpublished ships and Berths plan](FRONTIER_UNPUBLISHED_SHIPS_AND_BERTHS_PL
 
 The [legacy ship conversion plan](FRONTIER_LEGACY_SHIP_CREATION_CONVERSION_PLAN.md) covers the 14 published slot-fitting hulls, their Creation layouts and the migration of existing ships.
 
+The [remote control plan](FRONTIER_REMOTE_CONTROL_PLAN.md) proposes browser control of ships and Smart Assemblies, with an optional RTS-style map.
+
 ## Starting point
 
 The 3693609 port is the immediate implementation baseline. Its recorded Windows run reached human login, the imported space scene, Reiver construction, restoration and boarding, ordinary acceleration and stop, 216 m³ cargo display and Weapon Receiver power toggling. Warp, structural INSTALL and native partial-stack moves remained open. Custom strafe was disabled following a movement jump. In the server registry, 3693609 enables the shared public gateway. Economy, voxel mining and progression still select 3640684 only. These give the new port specific regressions to reproduce and a separate backlog of unfinished features. [Native validation](FRONTIER_3693609_NATIVE_VALIDATION.md) · [Flight, inventory and fitting](FRONTIER_3693609_FLIGHT_INVENTORY_FITTING.md) · [Capability registry](../server/src/config/clientBuildProfiles.ts)

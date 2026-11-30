@@ -11,19 +11,23 @@ _EVEJS_MODULE_CHANGE_STYLES = {
 
 
 _EVEJS_HARDPOINT_ERRORS = {
-    "CHEMISTRY_HARDPOINT_MODULE_ONLINE": "Switch the Emergency Printer off before changing its controller.",
+    "CHEMISTRY_HARDPOINT_MODULE_ONLINE": "Switch the production module off before changing its controller.",
     "CHEMISTRY_HARDPOINT_JOB_PENDING": "Withdraw the paid Chemistry job before changing the controller.",
     "CHEMISTRY_HARDPOINT_REVISION_CHANGED": "The controller changed. Refresh and try again.",
-    "CHEMISTRY_HARDPOINT_DISABLED": "The Cycle Controller pilot is disabled.",
+    "CHEMISTRY_HARDPOINT_DISABLED": "The production controller pilot is disabled.",
     "CHEMISTRY_HARDPOINT_INVALID": "The installed controller needs repair.",
     "CHEMISTRY_HARDPOINT_SOURCE_UNAVAILABLE": "The selected controller is no longer available in ship cargo.",
     "CHEMISTRY_HARDPOINT_CARGO_FULL": "Free cargo space for the returned controller.",
     "NOT_ENOUGH_CARGO_SPACE": "Free cargo space for the returned controller.",
 }
+_EVEJS_HARDPOINT_PRODUCTION_TYPES = {
+    95302: "Emergency Printer", 95486: "Emergency Processor", 97517: "Printer", 97518: "Refinery",
+    190000002: "Heavy Printer", 190000003: "Heavy Processor",
+}
 
 
 def _evejs_hardpoint_error(code):
-    return _EVEJS_HARDPOINT_ERRORS.get(code, str(code or "Cycle Controller service is unavailable."))
+    return _EVEJS_HARDPOINT_ERRORS.get(code, str(code or "Production controllers are unavailable."))
 
 
 def _evejs_3712181_cpu_blocker(diagnostics):
@@ -232,20 +236,20 @@ def _evejs_install_3712181_creation_preset_view(namespace):
         service = _evejs_runtime_global(namespace, "sm").GetService("creation")
         creation = service.get_active_creation()
         if ship_id is None or getattr(creation, "item_id", None) != ship_id:
-            return service, None, ()
+            return service, None, {}
         modules = getattr(creation, "modules", {})
-        printers = []
+        production_modules = {}
         for module in modules.values():
             try:
-                if module.type_id == 95302:
-                    printers.append(module.item_id)
+                if module.type_id in _EVEJS_HARDPOINT_PRODUCTION_TYPES:
+                    production_modules[module.item_id] = module.type_id
             except AttributeError:
                 logger.debug("Skipped an unavailable module while checking for hardpoints", exc_info=True)
-        return service, ship_id, tuple(sorted(printers))
+        return service, ship_id, production_modules
 
-    def hardpoint_rows(service, ship_id, printers):
+    def hardpoint_rows(service, ship_id, production_modules):
         rows = {}
-        for module_id in printers:
+        for module_id in sorted(production_modules):
             try:
                 response = service._remote.get_chemistry_hardpoint(ship_id, module_id)
                 if _evejs_value(response, "success"):
@@ -254,7 +258,7 @@ def _evejs_install_3712181_creation_preset_view(namespace):
                             _evejs_value(data, "module_item_id") == module_id):
                         rows[module_id] = data
             except Exception:
-                logger.debug("Could not read an Emergency Printer hardpoint", exc_info=True)
+                logger.debug("Could not read a production module hardpoint", exc_info=True)
         return rows
 
     class PresetButton(Button):
@@ -332,11 +336,11 @@ def _evejs_install_3712181_creation_preset_view(namespace):
 
         def refresh(self, *_args):
             try:
-                service, ship_id, printers = hardpoint_context()
-                scope = (ship_id, printers)
+                service, ship_id, production_modules = hardpoint_context()
+                scope = (ship_id, tuple(sorted(production_modules.items())))
                 if scope != self._scope:
                     self._scope = scope
-                    rows = hardpoint_rows(service, ship_id, printers)
+                    rows = hardpoint_rows(service, ship_id, production_modules)
                     if not self.destroyed and self._scope == scope and current_ship_id() == ship_id:
                         self.display = bool(rows)
             except Exception:
@@ -358,6 +362,7 @@ def _evejs_install_3712181_creation_preset_view(namespace):
             self._selected = None
             self._ship_id = None
             self._rows = {}
+            self._module_types = {}
             self._busy = False
             Fill(bgParent=self, color=(0.06, 0.06, 0.06, 0.96))
             controls = ContainerAutoSize(parent=self, align=Align.TOTOP, padding=(12, 12, 12, 0))
@@ -373,6 +378,7 @@ def _evejs_install_3712181_creation_preset_view(namespace):
         def _hide(self, *_args):
             self.display = False
             self._rows = {}
+            self._module_types = {}
             self._selected = None
             try:
                 registry = namespace["uicore"].registry
@@ -387,13 +393,13 @@ def _evejs_install_3712181_creation_preset_view(namespace):
                 return
             self._busy = True
             try:
-                service, ship_id, printers = hardpoint_context()
-                rows = hardpoint_rows(service, ship_id, printers)
+                service, ship_id, production_modules = hardpoint_context()
+                rows = hardpoint_rows(service, ship_id, production_modules)
                 if not self.display or self.destroyed or current_ship_id() != ship_id:
                     return
                 if ship_id != self._ship_id or self._selected not in rows:
                     self._selected = next(iter(rows), None)
-                self._ship_id, self._rows = ship_id, rows
+                self._ship_id, self._rows, self._module_types = ship_id, rows, production_modules
                 self._render(status)
             except Exception:
                 if not self.destroyed:
@@ -409,14 +415,15 @@ def _evejs_install_3712181_creation_preset_view(namespace):
             self._status.text = status
             for module_id in self._rows:
                 try:
+                    name = _EVEJS_HARDPOINT_PRODUCTION_TYPES[self._module_types[module_id]]
                     Button(parent=self._modules, align=Align.TOTOP, height=24,
-                           label="Emergency Printer #{}".format(module_id),
+                           label="{} #{}".format(name, module_id),
                            func=lambda *_, module_id=module_id: self._select(module_id))
                 except Exception:
-                    logger.debug("Failed to show an Emergency Printer hardpoint row", exc_info=True)
+                    logger.debug("Failed to show a production module hardpoint row", exc_info=True)
             row = self._rows.get(self._selected)
             if row is None:
-                self._details.text = "No Emergency Printer hardpoints are available."
+                self._details.text = "No production module hardpoints are available."
                 return
             installed = _evejs_value(row, "installed")
             self._details.text = "Controller slot is empty."
@@ -425,7 +432,12 @@ def _evejs_install_3712181_creation_preset_view(namespace):
                 self._details.text = "Installed: {}".format(name)
                 effect = _evejs_value(installed, "duration_factor_bps")
                 if _evejs_value(installed, "active") and effect is not None:
-                    self._details.text += " · {:g}% run time on eligible recipes".format(effect / 100)
+                    grid = _evejs_value(installed, "power_grid_mw", 0)
+                    self._details.text += " · {:g}% run time{}".format(
+                        effect / 100, "" if grid else " on eligible recipes",
+                    )
+                    if grid:
+                        self._details.text += "<br>+{:g} MW · Builds thermal signature during jobs".format(grid)
                 elif not _evejs_value(installed, "active"):
                     self._details.text += " · effect inactive"
             blocker = _evejs_value(row, "blocker")
@@ -441,16 +453,17 @@ def _evejs_install_3712181_creation_preset_view(namespace):
             operation = "replace" if installed is not None else "install"
             items = _evejs_list(_evejs_value(row, "eligible_items"))
             if not items and not status:
-                self._status.text = "There is no compatible Cycle Controller in ship cargo."
+                self._status.text = "There is no compatible controller in ship cargo."
             for item in items:
                 try:
                     item_id = int(_evejs_value(item, "item_id"))
                     quantity = _evejs_value(item, "quantity", 1)
+                    name = _evejs_value(item, "name") or "controller"
                     Button(parent=self._actions, align=Align.TOTOP, height=24,
-                           label="{} controller #{} ({:g} in cargo)".format(operation.title(), item_id, quantity),
+                           label="{} {} #{} ({:g} in cargo)".format(operation.title(), name, item_id, quantity),
                            func=lambda *_, item_id=item_id: self._edit(operation, item_id))
                 except Exception:
-                    logger.debug("Failed to show a Cycle Controller cargo row", exc_info=True)
+                    logger.debug("Failed to show a controller cargo row", exc_info=True)
 
         def _select(self, module_id):
             if not self._busy:
@@ -463,9 +476,9 @@ def _evejs_install_3712181_creation_preset_view(namespace):
                 return
             self._busy = True
             try:
-                service, ship_id, printers = hardpoint_context()
-                if ship_id != self._ship_id or self._selected not in printers:
-                    status = "The active Emergency Printer changed. Refresh and try again."
+                service, ship_id, production_modules = hardpoint_context()
+                if ship_id != self._ship_id or self._selected not in production_modules:
+                    status = "The production module changed. Refresh and try again."
                 else:
                     response = service._remote.edit_chemistry_hardpoint(
                         ship_id, self._selected, _evejs_value(row, "slot_id"), operation,
@@ -478,7 +491,7 @@ def _evejs_install_3712181_creation_preset_view(namespace):
                         status = _evejs_hardpoint_error(_evejs_value(response, "error"))
             except Exception:
                 status = "Could not change the controller. Refresh and try again."
-                logger.debug("Cycle Controller change failed", exc_info=True)
+                logger.debug("Production controller change failed", exc_info=True)
             finally:
                 self._busy = False
             self.refresh(status=status)

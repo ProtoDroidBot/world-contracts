@@ -276,22 +276,23 @@ window, use `npm run frontier:server -- start --build 3502403 --background` and 
 recorded processes with `npm run frontier:server -- stop --build 3502403`.
 
 Stopping EveJS leaves the chain running. For the next session, check
-`npm run frontier:world -- status --build 3502403`, run `sync` if needed, then repeat
-steps 5 and 6. Skip the one-time installs, extraction, and staging when their
-inputs have not changed.
+`npm run frontier:world -- status --build 3502403`, run `sync` if the existing
+deployment needs it, then repeat steps 5 and 6. Skip the one-time installs,
+extraction, and staging when their inputs have not changed. See
+[Preserving the Sui world](FRONTIER_WORLD_SYNC.md#preserving-the-sui-world)
+for native and Docker persistence plans and the build `3712181` restart commands.
 
-To stop the chain too, stop the client/server first, then run:
+To discard the disposable chain, stop the client/server first, then run:
 
 ```powershell
 npm run frontier:world -- down --build 3502403
 ```
 
 The next `up`, or `restart`, redeploys a disposable chain with new package and
-object IDs. EveJS's SQLite runtime is separate and is not erased by world
-commands. Retained characters/assemblies may need identity reconciliation after
-a chain reset; synchronization of deployment IDs alone does not migrate their
-old on-chain objects. Preserve any existing runtime before intentional resets.
-`-ResetRuntime` discards mutable game state and is not a routine startup fix.
+object IDs. EveJS keeps its SQLite runtime separately. Retained characters and
+assemblies may need identity reconciliation after a chain reset. Preserve the
+runtime before intentional resets. Use `-ResetRuntime` only when intentionally
+discarding mutable game state.
 
 | Symptom | Next action |
 | --- | --- |
@@ -299,7 +300,7 @@ old on-chain objects. Preserve any existing runtime before intentional resets.
 | Missing dApp modules, deployment config, or TLS files | Finish steps 3 and 4. HTTPS setup alone does not sync the deployment. |
 | dApp name resolves elsewhere or HTTPS is untrusted | Recheck the hosts entry and current public certificate in step 3. |
 | World config stale or not `ready` | Restore the running localnet and run `sync`; use `up` only when a fresh deployment is intended. |
-| `sui-playground` unavailable or chain check fails | Check Docker/efctl status; a retired JSON-RPC HTTP 404 alone is not the gRPC chain check. |
+| `sui-playground` unavailable or chain check fails | Check Docker/efctl status and use the gRPC chain check. If the container stopped and its state matters, follow the [recovery plan](FRONTIER_WORLD_SYNC.md#preserve-or-recover-the-current-deployment) before restarting it. |
 | Another workspace owns efctl containers | Use the owning workspace to stop them, or intentionally select the correct workspace as described in the world guide. |
 | Port already occupied | Stop the owning service or an earlier marker-owned Frontier launch, then retry. |
 
@@ -447,8 +448,11 @@ process boot/start/command identity. Stop only its owned processes:
 npm run frontier:host -- client stop --build "$build" \
   --staged-root "/path/to/evejs-staged-client/$build"
 npm run frontier:server -- stop --build "$build"
-npm run frontier:world -- down --build "$build"
 ```
+
+These commands leave Sui running for the next session. Use
+`npm run frontier:world -- down --build "$build"` only when intentionally
+tearing down the disposable chain.
 
 Client stop requests termination and retains its marker until exit; repeat
 status/stop if needed. Runtime reset refuses retained PID markers, exact active

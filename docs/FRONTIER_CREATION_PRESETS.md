@@ -236,14 +236,11 @@ upgrade a stopped 3712181 client. [Windows staging](FRONTIER_BUILD_3712181_PORT_
 ### Mini Printer fittings
 
 Open your Mini Printer's Smart Assembly panel within interaction range and choose
-**Fit Modules**. With the completed assembly offline, pick an Emergency Printer
-from your ship cargo, set its local position and rotation, and apply the draft.
-Move or remove a fitted module through the same draft. A **Refresh** reloads the
-committed fitting if another session has saved a newer revision.
-
-Use **3D preview** to see the fitting bay inside the stock Mini Printer model.
-Use the fitting grid to place and rotate modules. Existing fits and presets
-retain their saved positions and rotations.
+**Fit Modules**. The Creation editor shows the fitting bay in 3D. With the
+completed assembly offline, select an Emergency Printer from ship cargo, pick
+its position in the scene, and select **Apply**. To move a fitted module, select
+it in the scene or in the module list. Use **Fitting grid** for coordinate and
+rotation controls. **Refresh** reloads the committed fitting.
 
 Save a committed assembly fitting under **Presets**. A preview shows the changes
 and checks that the required modules are available. Apply the preview while the
@@ -262,7 +259,7 @@ the module that provides its lane.
 
 ### Printer, Refinery, Field Storage, and Relay fittings
 
-Use **Fit Modules** and **3D preview** on the Printer, Heavy Printer, Refinery,
+Use **Fit Modules** on the Printer, Heavy Printer, Refinery,
 Heavy Refinery, Field Storage, or Relay. Each production bay accepts one module.
 A Heavy Printer assembly takes a Printer or a Heavy Printer module. A Heavy
 Refinery takes a Refinery or a Heavy Processor. Field Storage and Relay accept
@@ -290,7 +287,7 @@ that module's own jobs. A paid job must settle before its module can be removed.
 ### Smart Storage, Refuge, Nest, and Network Node fittings
 
 Mini Storage, Storage, Heavy Storage, Refuge, Nest, and Network Node each
-accept one Emergency Printer. Use **Fit Modules** and **3D preview** to inspect
+accept one Emergency Printer. Use **Fit Modules** to inspect
 each bay. Fit or apply a preset with the anchored assembly offline, then bring
 the assembly and module online to open the fitted recipes.
 
@@ -308,8 +305,8 @@ assembly. [Wave 3 layouts](FRONTIER_SMART_ASSEMBLY_FITTING_PLAN.md#wave-3-storag
 
 Mini Gate, Heavy Gate, Mini Catapult, Heavy Catapult, Mini Turret, Turret, and
 Heavy Turret each accept one Structural Brace. Open the assembly panel and
-choose **Fit Modules**. Use **3D preview** to inspect the bay in the stock
-model. With the assembly anchored and offline, fit, move, or remove the brace,
+choose **Fit Modules** to inspect the bay in the stock model. With the
+assembly anchored and offline, fit, move, or remove the brace,
 or apply a preset from the same exact assembly type.
 
 The brace adds 375 hull HP as soon as the fit is applied and has no separate
@@ -322,8 +319,7 @@ targeting use their existing controls and rules.
 
 After your assembly finishes activating, open **Fit Modules** from its
 in-space context menu. The editor is available for both variants of each
-of the five assembly families. Use **3D preview** to inspect the bay in
-its stock model.
+of the five assembly families and shows each fitting bay in its stock model.
 
 Choose **Take assembly offline** to fit, move, or remove one Structural
 Brace while the assembly is anchored. The brace adds 375 hull HP as soon

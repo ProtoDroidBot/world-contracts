@@ -64,6 +64,9 @@ const scanningRuntime = require(path.join(__dirname, "./scanningRuntime"));
 const assemblyFitting = require("./smartAssemblyFittingRuntime");
 const { getAssemblyRelocationState } = require("./smartAssemblyRelocationState");
 const assemblyPresets = require("./smartAssemblyPresetRuntime");
+const { isSmartNetworkNodePilotProvider } = require("./smartAssemblyLayouts");
+const { isSmartNetworkResourcePilotEnabled } = require("./smartAssemblyResourcePilot3712181");
+const { readSmartAssemblyResourcePreview } = require("./smartAssemblyResourcePreview");
 const { getCapsuleCreation3712181 } = require("./creationStaticData");
 const { formatCreationCpuBudgetError } = require("./exotronicProcessor3712181");
 
@@ -409,15 +412,21 @@ function buildAssemblyFittingSnapshot({ item, state, layout, characterID, constr
   const { readSmartAssemblyChemistryCargoBay } = require("./digitalChemistry3712181Access");
   const moduleOnline = state.modules.map(({ itemID }) => [itemID,
     assemblyFitting.findSmartAssemblyFittedModule(item, itemID)?.moduleState?.online === true]);
+  const fittedTypes = new Set(state.modules.map(module => module.typeID));
+  const pilotEnabled = isSmartNetworkResourcePilotEnabled();
+  const moduleDefinitions = Object.fromEntries(Object.entries(layout.modules).filter(([typeID]) =>
+    pilotEnabled || !isSmartNetworkNodePilotProvider(item.typeID, Number(typeID)) || fittedTypes.has(Number(typeID))));
+  const resourcePreview = readSmartAssemblyResourcePreview(item);
   return buildDict([...snapshot.entries,
     ["revision", state.revision],
     ["relocation_revision", getAssemblyRelocationState(item).revision],
     ["layout_fingerprint", layout.fingerprint],
     ["part_definitions", marshalPresetValue(layout.parts)],
-    ["module_definitions", marshalPresetValue(layout.modules)],
+    ["module_definitions", marshalPresetValue(moduleDefinitions)],
     ["assembly_status", construction.assemblyStatus],
     ["onboard_cargo", marshalPresetValue(readSmartAssemblyChemistryCargoBay(item))],
     ["module_online", buildDict(moduleOnline)],
+    ...(resourcePreview ? [["resource_preview", marshalPresetValue(resourcePreview)]] : []),
   ]);
 }
 

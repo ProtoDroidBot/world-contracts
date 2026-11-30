@@ -3,6 +3,7 @@
 const inventory = require("../inventory/itemStore");
 const logger = require("../../utils/logger");
 const controllerType = require("./data/chemistryCycleController3712181.json");
+const overclocker = require("./data/creationOverclocker3712181.json");
 
 export const CHEMISTRY_CYCLE_CONTROLLER_TYPE_ID = controllerType.typeID;
 export const CHEMISTRY_HARDPOINT_SLOT = "controller";
@@ -12,6 +13,7 @@ const CONTROLLER_DEFINITION_REVISION = 1;
 const DURATION_FACTOR_BPS = 9000;
 const CONTROLLER_RECIPES = [80, 82];
 const ATTACHMENT_TAG = "evejs:chemistry-hardpoint:controller:1";
+const OVERCLOCKER_TAG = "evejs:chemistry-hardpoint:overclocker:1";
 const { CARGO_HOLD, CREATION_FITTING, CHEMISTRY_HARDPOINT } = inventory.ITEM_FLAGS;
 
 export function usesChemistryHardpointProfile() {
@@ -27,6 +29,16 @@ function fail(code: string): never {
   throw Object.assign(new Error(code), { code });
 }
 
+function attachmentTag(typeID: number) {
+  return typeID === overclocker.typeID ? OVERCLOCKER_TAG : ATTACHMENT_TAG;
+}
+
+function acceptsAttachment(moduleTypeID: number, attachmentTypeID: number, assembly = false) {
+  return attachmentTypeID === CHEMISTRY_CYCLE_CONTROLLER_TYPE_ID
+    ? moduleTypeID === EMERGENCY_PRINTER_TYPE_ID
+    : !assembly && attachmentTypeID === overclocker.typeID && overclocker.moduleTypeIDs.includes(moduleTypeID);
+}
+
 function readSlot(moduleItem) {
   const saved = moduleItem.moduleState?.chemistryHardpoint;
   const revision = saved === undefined ? 0 : saved?.revision;
@@ -35,13 +47,13 @@ function readSlot(moduleItem) {
   const valid = (saved === undefined || (saved?.version === HARDPOINT_VERSION &&
     Number.isSafeInteger(revision) && revision > 0)) && children.length <= 1 &&
     (!installed || (revision > 0 && installed.ownerID === moduleItem.ownerID &&
-      installed.typeID === CHEMISTRY_CYCLE_CONTROLLER_TYPE_ID &&
-      installed.singleton === 1 && installed.customInfo === ATTACHMENT_TAG));
+      acceptsAttachment(moduleItem.typeID, installed.typeID) &&
+      installed.singleton === 1 && installed.customInfo === attachmentTag(installed.typeID)));
   return { revision, installed, valid };
 }
 
 export function hasChemistryHardpointAttachment(moduleItem) {
-  return moduleItem?.typeID === EMERGENCY_PRINTER_TYPE_ID &&
+  return overclocker.moduleTypeIDs.includes(moduleItem?.typeID) &&
     inventory.listContainerItems(null, moduleItem.itemID, CHEMISTRY_HARDPOINT).length > 0;
 }
 
@@ -49,11 +61,19 @@ export function readInstalledCycleController(moduleItem) {
   if (moduleItem?.typeID !== EMERGENCY_PRINTER_TYPE_ID || moduleItem.singleton !== 1 ||
       !moduleItem.moduleState?.chemistryHardpoint) return null;
   const slot = readSlot(moduleItem);
-  return slot.valid ? slot.installed : null;
+  return slot.valid && slot.installed?.typeID === CHEMISTRY_CYCLE_CONTROLLER_TYPE_ID ? slot.installed : null;
 }
 
 export function hasInstalledCycleController(moduleItem) {
   return readInstalledCycleController(moduleItem) !== null;
+}
+
+export function readInstalledOverclocker(moduleItem) {
+  if (!overclocker.moduleTypeIDs.includes(moduleItem?.typeID) || moduleItem.singleton !== 1 ||
+      moduleItem.flagID !== CREATION_FITTING || !moduleItem.moduleState?.chemistryHardpoint ||
+      !usesChemistryHardpointProfile()) return null;
+  const slot = readSlot(moduleItem);
+  return slot.valid && slot.installed?.typeID === overclocker.typeID ? slot.installed : null;
 }
 
 export function cycleControllerHasExecutingJob(moduleItem, nowMs = Date.now()) {
@@ -68,8 +88,9 @@ export function cycleControllerHasExecutingJob(moduleItem, nowMs = Date.now()) {
   return !clock.paused && (!clock.suspended || clock.retainedPower);
 }
 
-function fittedPrinter(moduleItem, hostID: number, characterID: number) {
-  return moduleItem?.typeID === EMERGENCY_PRINTER_TYPE_ID && moduleItem.categoryID === 7 &&
+function fittedProductionModule(moduleItem, hostID: number, characterID: number, assembly = false) {
+  return overclocker.moduleTypeIDs.includes(moduleItem?.typeID) &&
+    (!assembly || moduleItem.typeID === EMERGENCY_PRINTER_TYPE_ID) && moduleItem.categoryID === 7 &&
     moduleItem.ownerID === characterID && moduleItem.locationID === hostID &&
     moduleItem.flagID === CREATION_FITTING && moduleItem.singleton === 1;
 }
@@ -82,16 +103,16 @@ export function readChemistryHardpointForJob(
 ) {
   if (!usesChemistryHardpointProfile()) return null;
   const moduleItem = inventory.findItemById(moduleItemID);
-  if (!fittedPrinter(moduleItem, shipID, characterID)) return null;
+  if (!fittedProductionModule(moduleItem, shipID, characterID)) return null;
   const slot = readSlot(moduleItem);
   if (!slot.valid) fail("DigitalChemistryFacilityError_HardpointInvalid");
-  if (!slot.installed || !chemistryHardpointPilotEnabled() || !CONTROLLER_RECIPES.includes(recipeID)) return null;
-  return {
-    revision: slot.revision,
-    typeID: slot.installed.typeID,
-    definitionRevision: CONTROLLER_DEFINITION_REVISION,
-    durationFactorBps: DURATION_FACTOR_BPS,
-  };
+  if (!slot.installed || !chemistryHardpointPilotEnabled()) return null;
+  const common = { revision: slot.revision, typeID: slot.installed.typeID, definitionRevision: CONTROLLER_DEFINITION_REVISION };
+  if (slot.installed.typeID === overclocker.typeID) {
+    return { ...common, kind: "overclocker", name: overclocker.name, powerGridMw: overclocker.powerGridMw,
+      durationFactorBps: overclocker.durationFactorBps };
+  }
+  return CONTROLLER_RECIPES.includes(recipeID) ? { ...common, durationFactorBps: DURATION_FACTOR_BPS } : null;
 }
 
 function resolveTarget(session, hostID: number, moduleItemID: number, requireOffline = false) {
@@ -112,14 +133,17 @@ function resolveTarget(session, hostID: number, moduleItemID: number, requireOff
     assemblyOnline = resolved.data.construction.assemblyStatus === require("./deploymentRuntime").ASSEMBLY_STATUS_ONLINE;
   } else if (activeShipID === hostID && host?.categoryID === 6 && host.ownerID === characterID) {
     const state = require("./creationRuntime").readCreationState(host);
-    if (state?.modules.some(module => module.itemID === moduleItemID && module.typeID === EMERGENCY_PRINTER_TYPE_ID)) {
-      moduleItem = inventory.findItemById(moduleItemID);
+    const entry = state?.modules.find(module => module.itemID === moduleItemID);
+    const fitted = entry && inventory.findItemById(moduleItemID);
+    if (entry && fitted?.typeID === entry.typeID) {
+      moduleItem = fitted;
     }
   }
-  if (!fittedPrinter(moduleItem, hostID, characterID)) {
+  if (!fittedProductionModule(moduleItem, hostID, characterID, assembly)) {
     fail("CHEMISTRY_HARDPOINT_MODULE_UNAVAILABLE");
   }
   const slot = readSlot(moduleItem);
+  if (slot.installed && !acceptsAttachment(moduleItem.typeID, slot.installed.typeID, assembly)) slot.valid = false;
   const enabled = chemistryHardpointPilotEnabled();
   if (!enabled && !slot.installed && slot.valid) fail("CHEMISTRY_HARDPOINT_DISABLED");
   return { characterID, host, ship, moduleItem, slot, enabled, assembly, assemblyOnline };
@@ -139,8 +163,8 @@ function sourceQuantity(item) {
   return item.singleton === 1 ? 1 : item.stacksize;
 }
 
-function isEligibleSource(item) {
-  return item.typeID === CHEMISTRY_CYCLE_CONTROLLER_TYPE_ID && !item.chemistryVariant &&
+function isEligibleSource(item, target: ReturnType<typeof resolveTarget>) {
+  return acceptsAttachment(target.moduleItem.typeID, item.typeID, target.assembly) && !item.chemistryVariant &&
     (item.singleton === 0 || item.singleton === 1) && sourceQuantity(item) > 0;
 }
 
@@ -149,6 +173,9 @@ export function getChemistryHardpointSnapshot(session, hostItem, moduleItemID: n
   const { host, ship, moduleItem, slot, enabled, characterID, assembly } = target;
   const blocker = getEditBlocker(target);
   const installed = slot.installed;
+  const effect = installed?.typeID === overclocker.typeID
+    ? { duration_factor_bps: overclocker.durationFactorBps, recipe_ids: [], power_grid_mw: overclocker.powerGridMw }
+    : assembly ? {} : { duration_factor_bps: DURATION_FACTOR_BPS, recipe_ids: CONTROLLER_RECIPES };
   return {
     host_id: host.itemID,
     module_item_id: moduleItem.itemID,
@@ -162,17 +189,19 @@ export function getChemistryHardpointSnapshot(session, hostItem, moduleItemID: n
       type_id: installed.typeID,
       name: installed.itemName,
       definition_revision: CONTROLLER_DEFINITION_REVISION,
-      ...(assembly ? {} : { duration_factor_bps: DURATION_FACTOR_BPS, recipe_ids: CONTROLLER_RECIPES }),
+      ...effect,
       active: enabled && slot.valid,
     } : null,
     eligible_items: !enabled ? [] : inventory.listContainerItems(characterID, ship.itemID, CARGO_HOLD)
-      .filter(isEligibleSource).map(item => ({ item_id: item.itemID, quantity: sourceQuantity(item) })),
+      .filter(item => isEligibleSource(item, target)).map(item => ({
+        item_id: item.itemID, quantity: sourceQuantity(item), type_id: item.typeID, name: item.itemName,
+      })),
   };
 }
 
 export function editChemistryHardpoint(session, hostItem, moduleItemID: number, request) {
   const target = resolveTarget(session, hostItem.itemID, moduleItemID, true);
-  const { characterID, host, ship, moduleItem, slot, enabled } = target;
+  const { characterID, host, ship, moduleItem, slot, enabled, assembly } = target;
   const operation = request?.operation;
   if (request?.slot_id !== CHEMISTRY_HARDPOINT_SLOT || !["install", "replace", "remove"].includes(operation)) {
     fail("CHEMISTRY_HARDPOINT_INVALID_EDIT");
@@ -191,7 +220,7 @@ export function editChemistryHardpoint(session, hostItem, moduleItemID: number, 
   const source = removing || !["number", "bigint"].includes(typeof sourceID) ||
     !Number.isSafeInteger(Number(sourceID)) ? null : inventory.findItemById(Number(sourceID));
   if (!removing && (!source || source.ownerID !== characterID || source.locationID !== ship.itemID ||
-    source.flagID !== CARGO_HOLD || !isEligibleSource(source))) {
+    source.flagID !== CARGO_HOLD || !isEligibleSource(source, target))) {
     fail("CHEMISTRY_HARDPOINT_SOURCE_UNAVAILABLE");
   }
   const netVolume = (slot.installed ? inventory.getInventoryItemUnitVolume(slot.installed) : 0) -
@@ -215,11 +244,11 @@ export function editChemistryHardpoint(session, hostItem, moduleItemID: number, 
     destinationFlagID: CHEMISTRY_HARDPOINT,
     quantity: 1,
     options: {
-      updateMovedItem: moved => ({ ...moved, singleton: 1, quantity: -1, stacksize: 1, customInfo: ATTACHMENT_TAG }),
+      updateMovedItem: moved => ({ ...moved, singleton: 1, quantity: -1, stacksize: 1, customInfo: attachmentTag(moved.typeID) }),
     },
   });
   const result = inventory.moveItemsToLocationsAndUpdateItem(moves, moduleItem.itemID, current => {
-    if (!fittedPrinter(current, host.itemID, characterID) || current.moduleState?.online !== false ||
+    if (!fittedProductionModule(current, host.itemID, characterID, assembly) || current.moduleState?.online !== false ||
       (current.moduleState.chemistryHardpoint?.revision ?? 0) !== slot.revision) return null;
     return { ...current, moduleState: { ...current.moduleState,
       chemistryHardpoint: { version: HARDPOINT_VERSION, revision: slot.revision + 1 } } };

@@ -29,6 +29,10 @@ class Remote:
         self.calls = []
         self.relocation_reads = []
         self.relocation_read_error = None
+        self.capability_reads = []
+        self.capability_error = None
+        self.can_relocate = True
+        self.can_fit = True
         self.failure = None
         self.power_candidate = {"success": False}
         self.link_candidate = {"success": False}
@@ -42,6 +46,13 @@ class Remote:
 
     def get_assembly_relocation_protocol(self):
         return {"version": 1, "position_frame": "world"}
+
+    def get_assembly_action_capabilities(self, item_id):
+        self.capability_reads.append(item_id)
+        if self.capability_error is not None:
+            raise self.capability_error
+        return {"itemID": item_id, "canRelocate": self.can_relocate, "canFit": self.can_fit,
+                "relocationPhase": self.state["phase"], "relocationRevision": self.state["revision"]}
 
     def GetAssemblyPowerDelinkCandidate(self, item_id):
         self.calls.append(("read_power_candidate", item_id))
@@ -131,7 +142,7 @@ class RelocationTests(unittest.TestCase):
     def setUp(self):
         self.session = SimpleNamespace(charid=OWNER_ID, solarsystemid=30000001, shipid=8500)
         self.remote = Remote()
-        self.data = SimpleNamespace(typeID=REFUGE, ownerID=OWNER_ID)
+        self.data = SimpleNamespace(typeID=REFUGE, ownerID=OWNER_ID, assembly_status=2, component_activate=(True, None))
         self.scene = SimpleNamespace(objects=SceneObjects())
         self.ballpark = SimpleNamespace(GetBallPosition=lambda _item_id: (20, -10, 100))
         self.manager = SimpleNamespace(
@@ -232,7 +243,7 @@ class RelocationTests(unittest.TestCase):
         self.data.assembly_status = 1
         self.enterContext(patch.dict(sys.modules, {
             "frontier.smart_assemblies.client.window.window": SimpleNamespace(
-                _evejs_assembly_fitting_context_entry=lambda item_id, _: ["Fit Modules", item_id],
+                _evejs_assembly_fitting_context_entry=lambda item_id, _, **_kwargs: ["Fit Modules", item_id],
             ),
         }))
         return self.namespace["_evejs_assembly_relocation_menu_state"]
@@ -244,6 +255,9 @@ class RelocationTests(unittest.TestCase):
     def power_entry(self, action="delink"):
         self.data.typeID = STORAGE_UNIT
         self.data.assembly_status = 1
+        self.remote.can_relocate = False
+        self.remote.can_fit = False
+        self.namespace["_evejs_assembly_relocation_menu_state"].DoBallsRemove([], True)
         approved = {"success": True, "data": {"assemblyID": ASSEMBLY_ID}}
         self.remote.power_candidate = approved if action == "delink" else {"success": False}
         self.remote.link_candidate = approved if action == "link" else {"success": False}
@@ -446,6 +460,9 @@ class RelocationTests(unittest.TestCase):
         self.assertEqual(self.menu.CelestialMenu(ASSEMBLY_ID), [["Dismantle", ASSEMBLY_ID]])
         self.data.ownerID = OWNER_ID
         self.data.typeID = 88092
+        self.remote.can_relocate = False
+        self.remote.can_fit = False
+        self.namespace["_evejs_assembly_relocation_menu_state"].DoBallsRemove([], True)
         self.assertEqual(len(self.menu.CelestialMenu(ASSEMBLY_ID)), 1)
         self.data.typeID = REFUGE
         self.session.solarsystemid = None
@@ -457,6 +474,43 @@ class RelocationTests(unittest.TestCase):
         with self.assertLogs(adapter._relocation_log, "ERROR"):
             self.assertEqual(self.menu.CelestialMenu(ASSEMBLY_ID), [["Dismantle", ASSEMBLY_ID]])
 
+    def test_construction_and_activation_hide_both_actions_until_the_next_authorized_menu(self):
+        self.interactive_menu()
+        self.data.typeID = FIELD_STORAGE
+        for status, activation in ((5, None), (0, None), (1, (False, 100)), (2, False)):
+            with self.subTest(status=status, activation=activation):
+                self.data.assembly_status, self.data.component_activate = status, activation
+                labels = [row[0] for row in self.menu.CelestialMenu(ASSEMBLY_ID)]
+                self.assertEqual(labels, ["Dismantle", "UI/SmartDeployable/Interact"])
+        self.assertEqual(self.remote.capability_reads, [])
+
+        del self.data.ownerID
+        self.data.assembly_status, self.data.component_activate = 1, (1, None)
+        self.remote.can_relocate = self.remote.can_fit = False
+        self.assertEqual([row[0] for row in self.menu.CelestialMenu(ASSEMBLY_ID)],
+                         ["Dismantle", "UI/SmartDeployable/Interact"])
+        self.remote.can_relocate = self.remote.can_fit = True
+        self.assertEqual([row[0] for row in self.menu.CelestialMenu(ASSEMBLY_ID)],
+                         ["Dismantle", "UI/SmartDeployable/Interact", "Relocate Assembly", "Fit Modules"])
+
+    def test_fitting_capability_remains_available_without_relocation_state(self):
+        state = self.interactive_menu()
+        result = {"itemID": ASSEMBLY_ID, "canFit": True, "canRelocate": False,
+                  "relocationPhase": None, "relocationRevision": None}
+        with patch.object(self.remote, "get_assembly_action_capabilities", return_value=result):
+            self.assertEqual([row[0] for row in self.menu.CelestialMenu(ASSEMBLY_ID)],
+                             ["Dismantle", "UI/SmartDeployable/Interact", "Fit Modules"])
+            state.OnSmartAssemblyRelocationChanged(ASSEMBLY_ID, "unanchoring", 1)
+            self.assertEqual([row[0] for row in self.menu.CelestialMenu(ASSEMBLY_ID)], ["Dismantle"])
+
+    def test_relocation_open_rechecks_the_selected_assembly_after_menu_offer(self):
+        entry = self.menu.CelestialMenu(ASSEMBLY_ID)[-1]
+        self.assertEqual(entry[0], "Relocate Assembly")
+        self.remote.can_relocate = False
+        entry[1](*entry[2])
+        self.assertNotIn("_evejs_assembly_relocation_window", self.namespace)
+        self.assertEqual(self.remote.capability_reads, [ASSEMBLY_ID, ASSEMBLY_ID])
+
     def test_owner_notification_gates_interact_and_fitting_until_current_anchor(self):
         state = self.interactive_menu()
         anchored = ["Dismantle", "UI/SmartDeployable/Interact", "Relocate Assembly", "Fit Modules"]
@@ -466,14 +520,16 @@ class RelocationTests(unittest.TestCase):
         state.OnSmartAssemblyRelocationChanged(ASSEMBLY_ID + 1, "unanchored", 1)
         self.assertEqual([row[0] for row in self.menu.CelestialMenu(ASSEMBLY_ID)], anchored)
         for revision, phase in enumerate(("unanchoring", "unanchored", "anchoring"), 1):
+            self.remote.state.update(phase=phase, revision=revision)
             state.OnSmartAssemblyRelocationChanged(ASSEMBLY_ID, phase, revision)
             self.assertEqual([row[0] for row in self.menu.CelestialMenu(ASSEMBLY_ID)], recovering)
         state.OnSmartAssemblyRelocationChanged(ASSEMBLY_ID, "anchored", 2)
         state.OnSmartAssemblyRelocationChanged(ASSEMBLY_ID, "anchored", 3)
         self.assertEqual([row[0] for row in self.menu.CelestialMenu(ASSEMBLY_ID)], recovering)
+        self.remote.state.update(phase="anchored", revision=4)
         state.OnSmartAssemblyRelocationChanged(ASSEMBLY_ID, "anchored", 4)
         self.assertEqual([row[0] for row in self.menu.CelestialMenu(ASSEMBLY_ID)], anchored)
-        self.assertEqual(self.remote.relocation_reads, [ASSEMBLY_ID])
+        self.assertEqual(self.remote.capability_reads, [ASSEMBLY_ID] * 5)
 
     def test_reconnect_recovers_a_released_assembly_from_the_saved_snapshot(self):
         state = self.interactive_menu()
@@ -483,18 +539,20 @@ class RelocationTests(unittest.TestCase):
         state.DoBallsRemove([], True)
         self.assertEqual([row[0] for row in self.menu.CelestialMenu(ASSEMBLY_ID)],
                          ["Dismantle", "UI/SmartDeployable/Interact", "Relocate Assembly", "Fit Modules"])
-        self.assertEqual(self.remote.relocation_reads, [ASSEMBLY_ID, ASSEMBLY_ID])
+        self.assertEqual(self.remote.capability_reads, [ASSEMBLY_ID, ASSEMBLY_ID])
 
     def test_notification_before_a_late_snapshot_takes_precedence(self):
         state = self.interactive_menu()
-        read = self.remote.get_assembly_relocation
+        read = self.remote.get_assembly_action_capabilities
 
         def late_snapshot(item_id):
             state.OnSmartAssemblyRelocationChanged(item_id, "unanchoring", 1)
             return read(item_id)
 
-        with patch.object(self.remote, "get_assembly_relocation", side_effect=late_snapshot):
-            self.assertEqual([row[0] for row in self.menu.CelestialMenu(ASSEMBLY_ID)], ["Dismantle", "Relocate Assembly"])
+        with patch.object(self.remote, "get_assembly_action_capabilities", side_effect=late_snapshot):
+            self.assertEqual([row[0] for row in self.menu.CelestialMenu(ASSEMBLY_ID)], ["Dismantle"])
+        self.remote.state.update(phase="unanchoring", revision=1)
+        self.assertEqual([row[0] for row in self.menu.CelestialMenu(ASSEMBLY_ID)], ["Dismantle", "Relocate Assembly"])
 
     def test_missing_notifications_recover_through_bounded_authoritative_refresh(self):
         state = self.interactive_menu()
@@ -511,19 +569,23 @@ class RelocationTests(unittest.TestCase):
             self.remote.state.update(phase="anchored", revision=3)
             clock.return_value = 112
             self.assertEqual([row[0] for row in self.menu.CelestialMenu(ASSEMBLY_ID)], anchored)
-        self.assertEqual(self.remote.relocation_reads, [ASSEMBLY_ID] * 3)
+        self.assertEqual(self.remote.capability_reads, [ASSEMBLY_ID] * 3)
 
     def test_missing_owner_state_preserves_stock_interact_when_relocation_is_unavailable(self):
         self.interactive_menu()
         self.data.typeID = 88098
-        self.remote.relocation_read_error = RuntimeError("This assembly does not support relocation")
+        self.remote.can_relocate = False
+        self.assertEqual([row[0] for row in self.menu.CelestialMenu(ASSEMBLY_ID)],
+                         ["Dismantle", "UI/SmartDeployable/Interact", "Fit Modules"])
+        self.namespace["_evejs_assembly_relocation_menu_state"].DoBallsRemove([], True)
+        self.remote.capability_error = RuntimeError("Assembly action capability is unavailable")
         with self.assertLogs(adapter._relocation_log, "DEBUG"):
             self.assertEqual([row[0] for row in self.menu.CelestialMenu(ASSEMBLY_ID)],
-                             ["Dismantle", "UI/SmartDeployable/Interact", "Fit Modules"])
+                             ["Dismantle", "UI/SmartDeployable/Interact"])
         self.data.ownerID = 1
-        self.remote.relocation_reads.clear()
+        self.remote.capability_reads.clear()
         self.assertIn("UI/SmartDeployable/Interact", [row[0] for row in self.menu.CelestialMenu(ASSEMBLY_ID)])
-        self.assertEqual(self.remote.relocation_reads, [])
+        self.assertEqual(self.remote.capability_reads, [])
 
     def test_unanchor_render_move_and_anchor_through_the_menu_window(self):
         window = self.open()

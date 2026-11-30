@@ -4,6 +4,7 @@ const path = require("path");
 const log = require(path.join(__dirname, "../../utils/logger"));
 const { TABLE, readStaticRows, } = require(path.join(__dirname, "../../services/_shared/referenceData"));
 const { FRONTIER_RESOURCE_FIELD_POLICY_VERSION, FRONTIER_RESOURCE_FIELD_STYLES, FRONTIER_SYNTHETIC_RESOURCE_FIELDS_ENABLED, buildFrontierResourceFieldDefinition, } = require(path.join(__dirname, "./frontierResourceFields"));
+const { stageVisibleAsteroidBelts } = require("./nebulaStage1AsteroidBelt");
 let cache = null;
 function buildCacheFromRows(authoredBelts = [], authoredFieldStyles = [], landscapeSites = []) {
     const frontierLandscapeBelts = FRONTIER_SYNTHETIC_RESOURCE_FIELDS_ENABLED
@@ -50,7 +51,7 @@ function buildCacheFromRows(authoredBelts = [], authoredFieldStyles = [], landsc
     };
 }
 function buildCache() {
-    return buildCacheFromRows(readStaticRows(TABLE.ASTEROID_BELTS), readStaticRows(TABLE.ASTEROID_FIELD_STYLES), readStaticRows(TABLE.LANDSCAPE_SITES));
+    return buildCacheFromRows(stageVisibleAsteroidBelts(readStaticRows(TABLE.ASTEROID_BELTS)), readStaticRows(TABLE.ASTEROID_FIELD_STYLES), readStaticRows(TABLE.LANDSCAPE_SITES));
 }
 function ensureLoaded() {
     if (!cache) {

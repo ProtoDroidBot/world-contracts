@@ -6,6 +6,8 @@ const {
   readStaticRows,
 } = require(path.join(__dirname, "../_shared/referenceData"));
 const cycleController = require("../frontier/data/chemistryCycleController3712181.json");
+const overclocker = require("../frontier/data/creationOverclocker3712181.json");
+const chemistryHardpointTypes = [cycleController, overclocker];
 
 const FALLBACK_ITEMS = [
   {
@@ -344,10 +346,12 @@ function resolveItemByTypeID(typeID) {
 
   const registry = loadRegistry();
   const entry = registry.byTypeID.get(numericTypeID);
-  if (entry || numericTypeID !== cycleController.typeID) return entry || null;
+  if (entry) return entry;
+  const hardpointType = chemistryHardpointTypes.find(type => type.typeID === numericTypeID);
+  if (!hardpointType) return null;
   const config = require("../../config");
   return config.clientCompatibilityProfile === "frontier" && Number(config.clientBuild) === 3712181
-    ? normalizeEntry(cycleController) : null;
+    ? normalizeEntry(hardpointType) : null;
 }
 
 const CATEGORY_SHIP = 6;
@@ -386,9 +390,11 @@ function resolveItemByName(query) {
   }
 
   const registry = loadRegistry();
-  if ((normalizedQuery === String(cycleController.typeID) || normalizedQuery === normalizeItemName(cycleController.name)) &&
+  const hardpointType = chemistryHardpointTypes.find(type =>
+    normalizedQuery === String(type.typeID) || normalizedQuery === normalizeItemName(type.name));
+  if (hardpointType &&
       require("../frontier/digitalChemistry3712181Hardpoints").chemistryHardpointPilotEnabled()) {
-    const match = resolveItemByTypeID(cycleController.typeID);
+    const match = resolveItemByTypeID(hardpointType.typeID);
     if (match) return { success: true as const, match, suggestions: [] };
   }
   if (/^\d+$/.test(normalizedQuery)) {

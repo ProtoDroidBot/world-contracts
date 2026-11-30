@@ -2,6 +2,7 @@ const path = require("path");
 
 const config = require(path.join(__dirname, "../../config"));
 const asteroidData = require(path.join(__dirname, "./asteroidData"));
+const { isNebulaStage1AsteroidBelt } = require("./nebulaStage1AsteroidBelt");
 const {
   resolveItemByTypeID,
 } = require(path.join(__dirname, "../../services/inventory/itemTypeRegistry"));
@@ -1241,7 +1242,10 @@ function buildSystemOreAsteroidEntity(
   pool,
   dungeonObjectAnchors: any[] = [],
 ) {
-  const typeRow = selectSystemOreType(pool, rng);
+  const stageBody = isNebulaStage1AsteroidBelt(belt) ? belt.nebulaStage1MiningBodies?.[asteroidIndex] : null;
+  const typeRow = stageBody
+    ? pool.find(entry => entry.resourceCarrierTypeID === stageBody.carrierTypeID)
+    : selectSystemOreType(pool, rng);
   if (!typeRow) {
     return null;
   }
@@ -1271,9 +1275,11 @@ function buildSystemOreAsteroidEntity(
   );
   const visualRecord =
     resolveItemByTypeID(visualTypeID) || shellTypeRecord || typeRow;
-  const radius = resolveGeneratedOreAsteroidRadius(visualRecord);
+  const radius = stageBody?.radius ?? resolveGeneratedOreAsteroidRadius(visualRecord);
 
-  const name = carrierTypeRecord.name || `${belt.itemName} Asteroid ${asteroidIndex + 1}`;
+  const name = stageBody
+    ? `${carrierTypeRecord.name} Survey Asteroid ${asteroidIndex + 1}`
+    : carrierTypeRecord.name || `${belt.itemName} Asteroid ${asteroidIndex + 1}`;
   const resourceFieldSource = String(
     belt.resourceFieldSource || "systemID",
   );
@@ -1293,7 +1299,7 @@ function buildSystemOreAsteroidEntity(
     miningPresentationTypeID: carrierTypeRecord.typeID,
     miningYieldTypeID: yieldTypeRecord.typeID,
     miningYieldKind: "ore",
-    skipMiningTemplateResolution: belt.frontierLandscapeSite === true,
+    skipMiningTemplateResolution: belt.frontierLandscapeSite === true || Boolean(stageBody),
     itemName: name,
     slimName: name,
     ownerID: 1,
@@ -1313,6 +1319,7 @@ function buildSystemOreAsteroidEntity(
     sourceLandscapeSiteID: toPositiveInt(belt.sourceLandscapeSiteID, 0) || null,
     fieldStyleID: belt.fieldStyleID,
     staticVisibilityScope: "bubble",
+    ...(stageBody && { nebulaStage1MiningZone: stageBody.zone, nebulaStage1MiningDemo: stageBody.demo === true }),
   };
 }
 

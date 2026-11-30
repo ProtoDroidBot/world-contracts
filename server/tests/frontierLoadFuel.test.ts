@@ -1359,6 +1359,76 @@ test("3712181 publishes continuous fuel burn and resets the rate when power draw
   assert.deepEqual(fuelRateChanges.map(change => [change[5], change[6]]), [[-0.625, 0], [0, -0.625]]);
 });
 
+test("an online Creation Overclocker draws generator fuel and records only supplied work", t => {
+  const config = require("../src/config");
+  const previousProfile = { clientBuild: config.clientBuild, clientCompatibilityProfile: config.clientCompatibilityProfile };
+  Object.assign(config, { clientBuild: 3712181, clientCompatibilityProfile: "frontier" });
+  t.after(() => Object.assign(config, previousProfile));
+
+  const { ship } = grantTestItems();
+  const printer = {
+    itemID: 299971961, typeID: 95302, ownerID: OWNER_ID, locationID: ship.itemID,
+    singleton: 1, flagID: itemStore.ITEM_FLAGS.CREATION_FITTING,
+    moduleState: { online: true, chemistryHardpoint: { version: 1, revision: 1 } },
+  };
+  const overclockerType = require("../src/services/frontier/data/creationOverclocker3712181.json");
+  const overclocker = itemStore.buildInventoryItem({
+    itemID: printer.itemID + 1, typeID: overclockerType.typeID, ownerID: OWNER_ID,
+    locationID: printer.itemID, flagID: itemStore.ITEM_FLAGS.CHEMISTRY_HARDPOINT,
+    singleton: 1, customInfo: "evejs:chemistry-hardpoint:overclocker:1",
+  });
+  const db = require("../src/gameStore");
+  assert.equal(db.write("items", `/${overclocker.itemID}`, overclocker).success, true);
+  itemStore.resetInventoryStoreForTests();
+
+  const generator = { itemID: printer.itemID + 2, typeID: 95318, moduleState: { online: true } };
+  const powerState = (printerOnline, output) => calculateCreationPowerStateForTesting({
+    item: ship,
+    moduleItems: [generator, { ...printer, moduleState: { ...printer.moduleState, online: printerOnline } }],
+  }, {
+    buildEffectiveItemAttributeMap: item => item === generator ? { 11: output } : { 30: 0.1 },
+    getTypeDogmaEffects: typeID => new Set(typeID === generator.typeID ? [3782] : [16]),
+  });
+  const online = powerState(true, 15);
+  assert.equal(online.powerLoad, 5.1);
+  assert.deepEqual(online.overclockerModuleIDs, [printer.itemID]);
+  assert.equal(powerState(false, 15).powerLoad, 0);
+  assert.deepEqual(powerState(false, 15).overclockerModuleIDs ?? [], []);
+
+  const entity = {
+    kind: "ship", itemID: ship.itemID, typeID: ship.typeID, categoryID: 6, ownerID: OWNER_ID,
+    persistSpaceState: true, capacitorCapacity: 100, capacitorChargeRatio: 1,
+    passiveDerivedState: { attributes: { [ATTRIBUTE_FUEL_CAPACITY]: TANK_CAPACITY, 6341: 10 } },
+    creationPowerState: online,
+    conditionState: { charge: 1, fuelCharge: 1, fuelQueue: [{ fuelTypeID: FUEL_TYPE_UNSTABLE, quantity: 1 }] },
+  };
+  const { getCreationOverclockerWorkMs } = require("../src/services/frontier/creationRuntime");
+  const deps = buildFakeStore().deps;
+  const advance = (time: number) => advanceEntityCapacitorRechargeForTesting(entity, 1, time, deps);
+  const reload = () => itemStore.findShipItemById(ship.itemID);
+  const work = () => getCreationOverclockerWorkMs(reload(), printer.itemID);
+
+  assert.equal(advance(1000).generatorLoad, 5.1);
+  assert.ok(Math.abs(getShipFuelCharge(reload()) - (1 - 5.1 / 8)) < 1e-9);
+  assert.equal(work(), 1000);
+
+  entity.creationPowerState = powerState(true, 1);
+  const shortfall = advance(2000);
+  assert.equal(shortfall.generatorLoad, 1);
+  assert.equal(work(), 1000);
+
+  entity.creationPowerState = online;
+  const exhausted = advance(3000);
+  assert.equal(getShipFuelCharge(reload()), 0);
+  assert.ok(Math.abs(work() - (1000 + exhausted.suppliedConsumerEnergy / 5.1 * 1000)) < 1e-9);
+  assert.ok(work() > 1000 && work() < 2000);
+  const suppliedWork = work();
+  assert.equal(advance(4000).consumedFuel, 0);
+  assert.equal(db.flushAllSync().success, true);
+  itemStore.resetInventoryStoreForTests();
+  assert.equal(work(), suppliedWork);
+});
+
 test("space recharge advances a live ship to the next queued fuel batch", () => {
   const deps = buildFakeStore().deps;
   const entity: Record<string, any> = {

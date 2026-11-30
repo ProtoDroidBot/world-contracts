@@ -29,7 +29,7 @@
       "recipeID": 10083899,
       "name": "Catalytic Dust",
       "nameID": 722564,
-      "facilityTypeID": 87120,
+      "facilityTypeIDs": [88063, 97518, 88064],
       "maxMultiplier": 15,
       "duration": 30,
       "sourceMaxProductionLimit": 20,

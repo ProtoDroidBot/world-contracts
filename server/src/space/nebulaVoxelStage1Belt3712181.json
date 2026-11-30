@@ -1,0 +1,30 @@
+{
+  "itemID": 1841218101,
+  "typeID": 15,
+  "groupID": 9,
+  "categoryID": 2,
+  "kind": "asteroidBelt",
+  "itemName": "Nebula Stage 1 Survey Belt",
+  "solarSystemID": 30000004,
+  "position": {
+    "x": 441833477076.3605,
+    "y": 25451595452.92383,
+    "z": -239545151421.44336
+  },
+  "radius": 15000,
+  "fieldStyleID": "nebula_stage1_voxel_test",
+  "fieldSeed": 3712181,
+  "asteroidCount": 4,
+  "maxAsteroidCount": 4,
+  "fieldRadiusMeters": 12000,
+  "clusterRadiusMeters": 2500,
+  "verticalSpreadMeters": 900,
+  "resourceTypeIDs": [91375, 91377],
+  "resourceFieldSource": "nebulaStage1Voxel",
+  "nebulaStage1MiningBodies": [
+    { "carrierTypeID": 91375, "radius": 220, "zone": "starter" },
+    { "carrierTypeID": 91377, "radius": 250, "zone": "standard" },
+    { "carrierTypeID": 91375, "radius": 300, "zone": "rich" },
+    { "carrierTypeID": 91377, "radius": 320, "zone": "rich", "demo": true }
+  ]
+}

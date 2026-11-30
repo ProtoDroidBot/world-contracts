@@ -321,6 +321,30 @@ class CreationPresets3712181Tests(unittest.TestCase):
         self.assertFalse(self.view.Find("Hardpoints").display)
         self.assertTrue(self.open_presets().display)
 
+    def test_overclocker_is_named_and_installs_on_a_compatible_refinery(self):
+        module_id = 730
+        self.active_modules[module_id] = SimpleNamespace(type_id=97518, item_id=module_id)
+        snapshot = {"host_id": 50, "module_item_id": module_id, "slot_id": "controller",
+                    "revision": 0, "can_edit": True, "can_install": True, "installed": None,
+                    "eligible_items": [{"item_id": 901, "type_id": 190000006, "name": "Overclocker", "quantity": 1}]}
+        self.remote.get_chemistry_hardpoint = lambda *_: {"success": True, "data": snapshot}
+
+        def install(*args):
+            self.remote.calls.append(args)
+            snapshot.update(installed={"type_id": 190000006, "name": "Overclocker", "active": True,
+                                       "duration_factor_bps": 2500, "power_grid_mw": 5}, eligible_items=[])
+            return {"success": True, "data": snapshot}
+
+        self.remote.edit_chemistry_hardpoint = install
+        self.creation_changed.emit()
+        self.view.Find("Hardpoints").func()
+        panel = self.view._evejs_3712181_hardpoint_panel
+        self.assertIsNotNone(panel.Find("Refinery #730"))
+        panel.Find("Install Overclocker #901 (1 in cargo)").func()
+        self.assertEqual(self.remote.calls[-1], (50, module_id, "controller", "install", 0, 901))
+        self.assertIn("Overclocker · 25% run time", panel._details.text)
+        self.assertIn("+5 MW · Builds thermal signature", panel._details.text)
+
     def test_3d_view_keeps_native_tabs_and_consumes_its_own_editor_focus(self):
         self.assertEqual(self.remote.calls, [])
         panel = self.open_presets()

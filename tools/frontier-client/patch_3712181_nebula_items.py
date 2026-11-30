@@ -23,11 +23,19 @@ CATALOG = stage.REPO_ROOT / "_local/frontier-catalogs/3712181"
 TARGET_CLIENT = stage.REPO_ROOT / "clientbuilds/EF-3712181/EVE Frontier/stillness"
 ADAPTER = Path(__file__).with_name("nebula_items_3712181_adapter.py")
 CHEMISTRY_ADAPTER = Path(__file__).with_name("nebula_chemistry_3712181_adapter.py")
+MINERAL_PUBLICATION_ADAPTER = Path(__file__).with_name("nebula_mineral_publication_3712181_adapter.py")
+TYPE_MEMBER = "evetypes/data.pyc"
 RECIPE_MEMBER = "neotype/__init__.pyc"
+MINERAL_ICONS = {78424: 25765, 78425: 25766}
 OVERLAY_V1 = "evejs-nebula-3712181-recipe-overlay-v1"
 OVERLAY_V2 = "evejs-nebula-3712181-recipe-overlay-v2"
+OVERLAY_V3 = "evejs-nebula-3712181-recipe-overlay-v3"
+STAGE1_OVERLAY_VERSIONS = {OVERLAY_V2: 2, OVERLAY_V3: 3}
+CATALYTIC_DUST_RECIPE_ID = 10083899
+HEAVY_PRINTER_TYPE_ID = 87120
+STAGE1_V2_REVIEW_SHA256 = "0c7271ac9da72fc21d3daa2a1d280126def5d0f2804d0d473f4f689ee02d221f"
 MEMBERS = {
-    "evetypes/data.pyc": ("types", "a7cf0416a6dc1c0447a25f3edd39fd06632f20475bf2dbd2fcc93ad0e93cee55"),
+    TYPE_MEMBER: ("types", "a7cf0416a6dc1c0447a25f3edd39fd06632f20475bf2dbd2fcc93ad0e93cee55"),
     "evetypes/localizationUtils.pyc": ("labels", "e590584dc92c6e24c2f959f2c23d31e218fa7ed5ae104ba67b862ce2f4042052"),
     "dogma/__init__.pyc": ("dogma", "d1470809608d9bf6c6c32596f9a0e5f60c2ea6039adacba28b115ae3aa60829f"),
     RECIPE_MEMBER: ("recipes", "826f478f5fa265619247676014eb063bb13ea7f5eab0ce82689af8fdb558bd1e"),
@@ -238,6 +246,10 @@ def recipe_projection(payload, types, target, evidence, stage_root, reused_icons
 def stage1_recipe_projection(payload, types, target, evidence, stage_root, reused_icons):
     chemistry_root = stage.REPO_ROOT / "server/src/services/frontier"
     approved = stage.read_json(chemistry_root / "data/nebulaStage1Recipes3712181.json")["recipes"]
+    if payload["format"] == OVERLAY_V2:
+        approved = heavy_printer_profile(approved)
+    elif payload["format"] != OVERLAY_V3:
+        raise ValueError("Unsupported Stage 1 Chemistry overlay version")
     if (payload["sourceBuild"], payload["targetBuild"]) != (DONOR, BUILD) or (
             json.dumps(payload["recipes"], sort_keys=True) != json.dumps(approved, sort_keys=True)):
         raise ValueError("Expected the reviewed Stage 1 Chemistry recipes")
@@ -258,13 +270,16 @@ def stage1_recipe_projection(payload, types, target, evidence, stage_root, reuse
     resource_index = casefold_resource_index(stage_root)
     verified = {icon["iconID"] for icon in reused_icons}
     for row in approved[1:]:
-        recipe_id, facility = row["recipeID"], row["facilityTypeID"]
+        recipe_id = row["recipeID"]
+        facilities = row["facilityTypeIDs"] if "facilityTypeIDs" in row else [row["facilityTypeID"]]
         output_id = row["outputs"][0]["typeID"]
         output = target["Types"][output_id]
         if (recipe_id in reserved or recipe_id in target["Types"] or recipe_id == row["sourceBlueprintTypeID"]
                 or output_id in occupied_outputs or output["typeNameID"] != row["nameID"]
-                or output["name"]["en"] != row["name"] or facility not in target["Types"]
-                or str(facility) not in retail["facilities"]):
+                or output["name"]["en"] != row["name"] or not facilities
+                or len(facilities) != len(set(facilities))
+                or any(facility not in target["Types"] or str(facility) not in retail["facilities"]
+                       for facility in facilities)):
             raise ValueError(f"Stage 1 recipe {recipe_id} conflicts with the target catalog")
         for slot in (*row["inputs"], *row["outputs"]):
             item = target["Types"][slot["typeID"]]
@@ -274,12 +289,95 @@ def stage1_recipe_projection(payload, types, target, evidence, stage_root, reuse
                 verified.add(icon_id)
         reserved.add(recipe_id)
         occupied_outputs.add(output_id)
-        result.setdefault(facility, {})[recipe_id] = {
+        entry = {
             "recipeType": "manufacturing", "duration": row["duration"], "nameID": row["nameID"],
             "maxMultiplier": row["maxMultiplier"], "inputs": row["inputs"], "outputs": row["outputs"],
             "inputTraits": row.get("inputTraits", []), "transforms": row.get("transforms", []),
         }
+        for facility in facilities:
+            result.setdefault(facility, {})[recipe_id] = entry
     return result, pilot
+
+
+def heavy_printer_profile(approved):
+    recipes = []
+    for row in approved:
+        if row["recipeID"] == CATALYTIC_DUST_RECIPE_ID:
+            row = {key: value for key, value in row.items() if key != "facilityTypeIDs"}
+            row["facilityTypeID"] = HEAVY_PRINTER_TYPE_ID
+        recipes.append(row)
+    serialized = json.dumps(recipes, sort_keys=True, separators=(",", ":")).encode()
+    if stage.sha256_bytes(serialized) != STAGE1_V2_REVIEW_SHA256:
+        raise ValueError("The Heavy Printer predecessor differs from the reviewed Stage 1 profile")
+    return recipes
+
+
+def heavy_printer_catalog(catalog):
+    previous = {}
+    dust = None
+    for facility, recipes in catalog.items():
+        if CATALYTIC_DUST_RECIPE_ID in recipes:
+            dust = recipes[CATALYTIC_DUST_RECIPE_ID]
+        remaining = {key: row for key, row in recipes.items() if key != CATALYTIC_DUST_RECIPE_ID}
+        if remaining:
+            previous[facility] = remaining
+    if dust is None:
+        raise ValueError("The Stage 1 catalog has no Catalytic Dust recipe")
+    previous.setdefault(HEAVY_PRINTER_TYPE_ID, {})[CATALYTIC_DUST_RECIPE_ID] = dust
+    return previous
+
+
+def mineral_publication(payload, recipes_path, stage_root, target, reused_icons):
+    store = stage_root.parent.parent / "store"
+    if recipes_path.resolve() != store / "nebula-recipe-overlay.json":
+        return None
+    manifest_path = store / "manifest.json"
+    stage.assert_no_reparse_ancestors(CANDIDATE_ROOT, manifest_path)
+    manifest_bytes = manifest_path.read_bytes()
+    manifest = json.loads(manifest_bytes)
+    content = manifest.get("nebulaContent", {})
+    if "publishedMineralTypeIDs" not in content:
+        return None
+    mineral_ids = list(MINERAL_ICONS)
+    mining = content["voxelMining"]
+    prior_overlay = content["previousRecipeOverlaySHA256"]
+    if (manifest.get("build") != BUILD or manifest.get("profile") != "frontier"
+            or Path(manifest["outputDataDir"]).resolve() != store / "data"
+            or content.get("candidate") is not True or content.get("sourceBuild") != DONOR
+            or content.get("targetBuild") != BUILD or content.get("recipeOverlayVersion") != 3
+            or content["publishedMineralTypeIDs"] != mineral_ids or mining["oreTypeIDs"] != mineral_ids
+            or mining["version"] != 1 or not isinstance(prior_overlay, str) or len(prior_overlay) != 64
+            or any(char not in "0123456789abcdef" for char in prior_overlay)
+            or stage.sha256_bytes(manifest_bytes) != payload["storeManifestSHA256"]):
+        raise ValueError("The candidate mineral publication receipt differs from the reviewed profile")
+
+    item_path = store / "data/itemTypes/data.json"
+    belt_path = store / "data/asteroidBelts/data.json"
+    for path in (item_path, belt_path):
+        stage.assert_no_reparse_ancestors(CANDIDATE_ROOT, path)
+    candidate_bytes = item_path.read_bytes()
+    if (stage.sha256_bytes(candidate_bytes) != payload["itemTypesSHA256"]
+            or stage.sha256_file(belt_path) != mining["asteroidBeltsSHA256"]):
+        raise ValueError("The candidate mineral publication data differs from its receipt")
+    baseline = stage.REPO_ROOT / "_local/frontier-gameStore/3712181"
+    baseline_manifest = (baseline / "manifest.json").read_bytes()
+    baseline_items = (baseline / "data/itemTypes/data.json").read_bytes()
+    if (stage.sha256_bytes(baseline_manifest) != content["baselineManifest"]["sha256"]
+            or stage.sha256_bytes(baseline_items) != json.loads(baseline_manifest)["dataFiles"]["itemTypes/data.json"]["sha256"]):
+        raise ValueError("The mineral publication baseline differs from its receipt")
+    expected = unique_rows(json.loads(baseline_items)["types"], "typeID")
+    candidate = unique_rows(json.loads(candidate_bytes)["types"], "typeID")
+    for mineral_id, icon_id in MINERAL_ICONS.items():
+        native = target["Types"][mineral_id]
+        if native.get("published") is not False or native.get("iconID") != icon_id or native.get("groupID") != 18:
+            raise ValueError(f"Unexpected native mineral definition {mineral_id}")
+        expected[mineral_id] = {**expected[mineral_id], "published": True}
+    if (candidate.keys() - expected.keys() != set(content["itemTypesAdded"])
+            or any(candidate.get(key) != row for key, row in expected.items())):
+        raise ValueError("Mineral publication changes additional target item definitions")
+    resource_index = casefold_resource_index(stage_root)
+    reused_icons.extend(verified_target_icon(icon, target, stage_root, resource_index) for icon in MINERAL_ICONS.values())
+    return prior_overlay
 
 
 def patched_member(source, role, rows, adapter_path=ADAPTER):
@@ -293,10 +391,12 @@ def patched_member(source, role, rows, adapter_path=ADAPTER):
         f"_evejs_install_nebula_{role}(globals(), _evejs_nebula_marshal.loads(b'NEBULA_ROWS'))\n"
         "del _evejs_nebula_marshal\n", filename, "exec", dont_inherit=True,
     )
-    adapter = compile(adapter_path.read_text(encoding="utf-8"), "evejs/" + adapter_path.name, "exec",
-                      dont_inherit=True)
-    # Marshal 2 avoids reference-count-dependent bytes in the v2 receipt.
-    marshal_version = 2 if adapter_path == CHEMISTRY_ADAPTER else marshal.version
+    adapter_text = adapter_path.read_text(encoding="utf-8")
+    if adapter_path == MINERAL_PUBLICATION_ADAPTER:
+        adapter_text = ADAPTER.read_text(encoding="utf-8") + "\n" + adapter_text
+    adapter = compile(adapter_text, "evejs/" + adapter_path.name, "exec", dont_inherit=True)
+    # Marshal 2 avoids reference-count-dependent bytes in newer receipts.
+    marshal_version = 2 if adapter_path in (CHEMISTRY_ADAPTER, MINERAL_PUBLICATION_ADAPTER) else marshal.version
     replacements = {b"NEBULA_ORIGINAL": source, b"NEBULA_ADAPTER": marshal.dumps(adapter, marshal_version),
                     b"NEBULA_ROWS": marshal.dumps(rows, marshal_version)}
     constants = tuple(replacements.get(value, value) for value in wrapper.co_consts)
@@ -347,14 +447,16 @@ def apply(stage_root, catalog_path, selected, recipes_path=None, *, check=False)
     rows, icons = item_projection(evidence, selected, target, stage_root)
     recipes = recipes_path.read_bytes() if recipes_path else None
     payload = json.loads(recipes) if recipes else None
-    stage1 = payload is not None and payload.get("format") == OVERLAY_V2
+    overlay_version = STAGE1_OVERLAY_VERSIONS.get(payload.get("format")) if payload is not None else None
     pilot_recipes = None
-    if stage1:
+    if overlay_version is not None:
         rows["recipes"], pilot_recipes = stage1_recipe_projection(
             payload, rows["types"]["Types"], target, evidence, stage_root, icons)
     else:
         rows["recipes"] = recipe_projection(
             payload, rows["types"]["Types"], target, evidence, stage_root, icons) if payload is not None else {}
+    pre_publication_icons = icons[:]
+    publication_predecessor = mineral_publication(payload, recipes_path, stage_root, target, icons) if overlay_version == 3 else None
 
     stock = archive_members(Path(marker["sourceRoot"]) / "code.ccp")
     actual = archive_members(paths["code"])
@@ -362,32 +464,45 @@ def apply(stage_root, catalog_path, selected, recipes_path=None, *, check=False)
     for name, (role, sha256) in MEMBERS.items():
         if stage.sha256_bytes(stock[name]) != sha256:
             raise ValueError(f"Retail input differs for {name}")
-        adapter = CHEMISTRY_ADAPTER if stage1 and name == RECIPE_MEMBER else ADAPTER
+        adapter = CHEMISTRY_ADAPTER if overlay_version is not None and name == RECIPE_MEMBER else ADAPTER
         expected[name] = patched_member(stock[name], role, rows[role], adapter) if rows[role] else stock[name]
+    before_publication = dict(expected)
+    if publication_predecessor is not None:
+        expected[TYPE_MEMBER] = patched_member(stock[TYPE_MEMBER], "published_types",
+                                              {"types": rows["types"], "mineralIcons": MINERAL_ICONS},
+                                              MINERAL_PUBLICATION_ADAPTER)
     receipt = {
         "build": BUILD, "sourceBuild": DONOR, "sourceTypeIDs": sorted(selected), "reusedIcons": icons,
         "itemEvidenceSha256": stage.sha256_bytes(evidence_data),
         "recipeOverlaySha256": stage.sha256_bytes(recipes) if recipes else None,
         "members": {name: stage.sha256_bytes(data) for name, data in expected.items()},
     }
-    if stage1:
-        receipt["recipeOverlayVersion"] = 2
+    if overlay_version is not None:
+        receipt["recipeOverlayVersion"] = overlay_version
+    if publication_predecessor is not None:
+        receipt["publishedMineralTypeIDs"] = list(MINERAL_ICONS)
     current = marker.get(RECEIPT)
     touched = [paths["code"], paths["manifest"], marker_path]
     if current is not None:
         stage.verify_backup(stage_root, current, touched)
         if actual == expected and all(current.get(key) == value for key, value in receipt.items()):
             return current
-        if check or pilot_recipes is None or current.get("recipeOverlayVersion", 1) != 1:
+        previous_version = current.get("recipeOverlayVersion", 1)
+        publication_upgrade = (previous_version == 3 and publication_predecessor is not None
+                               and current.get("publishedMineralTypeIDs") is None)
+        if check or (not publication_upgrade and (previous_version, overlay_version) not in {(1, 2), (1, 3), (2, 3)}):
             raise ValueError("Existing Nebula candidate stage differs from the selected content")
-        pilot = patched_member(stock[RECIPE_MEMBER], "recipes", pilot_recipes)
-        prior_code = Path(current["clientPatchBackup"]) / paths["code"].relative_to(stage_root)
         if (current.get("members") != {key: stage.sha256_bytes(value) for key, value in actual.items()}
-                or archive_members(prior_code) != stock
-                or any(actual[name] != expected[name] for name in MEMBERS if name != RECIPE_MEMBER)
-                or not matches_v1_recipe_member(actual[RECIPE_MEMBER], pilot)
+                or any(actual[name] != before_publication[name] for name in MEMBERS if name != RECIPE_MEMBER)
                 or any(current.get(key) != receipt[key] for key in ("build", "sourceBuild", "sourceTypeIDs", "itemEvidenceSha256"))):
             raise ValueError("Existing Nebula candidate stage differs from the selected content")
+        if publication_upgrade:
+            if (actual != before_publication or current.get("recipeOverlaySha256") != publication_predecessor
+                    or current.get("reusedIcons") != pre_publication_icons):
+                raise ValueError("Existing Nebula stage differs from its pre-publication recipe receipt")
+        else:
+            validate_predecessor(stock, actual, before_publication, current, paths["code"].relative_to(stage_root),
+                                 previous_version, pilot_recipes, rows["recipes"], pre_publication_icons)
     elif check or actual != stock:
         raise ValueError("No matching Nebula candidate stage receipt")
 
@@ -416,6 +531,24 @@ def apply(stage_root, catalog_path, selected, recipes_path=None, *, check=False)
         stage.restore_transaction_files(stage_root, backup, touched, hashes)
         raise
     return receipt
+
+
+def validate_predecessor(stock, actual, expected, current, archive_relative, version, pilot_recipes, recipes, icons):
+    pilot = patched_member(stock[RECIPE_MEMBER], "recipes", pilot_recipes)
+    prior_code = Path(current["clientPatchBackup"]) / archive_relative
+    backup_members = archive_members(prior_code)
+    if version == 1:
+        if backup_members != stock or not matches_v1_recipe_member(actual[RECIPE_MEMBER], pilot):
+            raise ValueError("Existing Nebula pilot differs from the reviewed content")
+        return
+    approved = stage.read_json(stage.REPO_ROOT / "server/src/services/frontier/data/nebulaStage1Recipes3712181.json")["recipes"]
+    heavy_printer_profile(approved)
+    previous = patched_member(stock[RECIPE_MEMBER], "recipes", heavy_printer_catalog(recipes), CHEMISTRY_ADAPTER)
+    backup_is_pilot = (all(backup_members[name] == expected[name] for name in MEMBERS if name != RECIPE_MEMBER)
+                       and matches_v1_recipe_member(backup_members[RECIPE_MEMBER], pilot))
+    if (actual[RECIPE_MEMBER] != previous or (backup_members != stock and not backup_is_pilot)
+            or current.get("reusedIcons") != icons):
+        raise ValueError("Existing Nebula Heavy Printer stage differs from the reviewed content")
 
 
 def main():

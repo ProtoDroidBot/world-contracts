@@ -17,7 +17,7 @@ function requestedItem(args): number | null {
   return Number.isSafeInteger(id) && id > 0 ? id : null;
 }
 
-/** Build-3640684 client fetches both records by itemID in the current scene. */
+/** Resolve composite records by itemID in the client's current scene. */
 class CompositeAsteroidMgrService extends BaseService {
   constructor() { super("compositeAsteroidMgr"); }
 
@@ -33,6 +33,13 @@ class CompositeAsteroidMgrService extends BaseService {
     const itemID = requestedItem(args);
     if (itemID === null) return null;
     return require("./voxelMiningRuntime").getCompositeMinedSetForSession(session, itemID);
+  }
+
+  Handle_GetCompositeState(args, session) {
+    const itemID = requestedItem(args);
+    if (itemID === null) return null;
+    const state = require("./voxelMiningRuntime").getCompositeStateForSession(session, itemID);
+    return state ? buildDict([["mined", state.mined], ["scars", state.scars]]) : null;
   }
 }
 

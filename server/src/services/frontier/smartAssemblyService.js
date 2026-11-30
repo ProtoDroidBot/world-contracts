@@ -335,6 +335,16 @@ class SmartAssemblyService extends BaseService {
     Handle_get_assembly_relocation_protocol(_args, session) {
         return buildAccessValue(require("./smartAssemblyRelocationRuntime").getAssemblyRelocationProtocol(session));
     }
+    Handle_get_assembly_action_capabilities(args, session) {
+        const rawItemID = Number(args?.[0]);
+        const itemID = Number.isSafeInteger(rawItemID) && rawItemID > 0 ? rawItemID : null;
+        const relocation = itemID === null ? null :
+            require("./smartAssemblyRelocationRuntime").getAssemblyRelocationAvailability(session, itemID);
+        const canFit = itemID !== null &&
+            require("./smartAssemblyFittingRuntime").resolveSmartAssemblyFittingHost(session, itemID).success;
+        return buildAccessValue({ itemID, canRelocate: relocation !== null, canFit,
+            relocationPhase: relocation?.phase ?? null, relocationRevision: relocation?.revision ?? null });
+    }
     Handle_get_assembly_relocation(args, session) {
         const result = require("./smartAssemblyRelocationRuntime").getAssemblyRelocation(session, args?.[0]);
         return buildRelocationValue(result);

@@ -283,6 +283,15 @@ function roundTemperature(value) {
   return Number(Math.max(0, toFiniteNumber(value, 0)).toFixed(6));
 }
 
+function readOverclockerHeat(entity) {
+  const modules = entity.creationPowerState?.overclockerModuleIDs;
+  if (!modules?.length) return 0;
+  const { hasPoweredOverclockedChemistryWork } = require("./digitalChemistry3712181Runtime");
+  const { heatPerSecond } = require("./data/creationOverclocker3712181.json");
+  const at = Date.now();
+  return heatPerSecond * modules.filter(moduleID => hasPoweredOverclockedChemistryWork(moduleID, at)).length;
+}
+
 function advanceShipTemperature(
   scene,
   entity,
@@ -356,6 +365,7 @@ function advanceShipTemperature(
     ATTRIBUTE_CONTINUOUS_HEAT,
     0,
   );
+  const overclockerHeat = protectedByBerth ? 0 : readOverclockerHeat(entity);
   const massKg = Math.max(
     0,
     toFiniteNumber(
@@ -372,7 +382,7 @@ function advanceShipTemperature(
     protectedByBerth
       ? STATION_TEMPERATURE_K
       : previousExternalTemperature,
-    continuousHeat,
+    continuousHeat + (previousState?.overclockerHeat ?? 0),
     thermalProperties.effectiveHeatConductance,
   );
   const temperature = roundTemperature(approachTemperature(
@@ -395,7 +405,7 @@ function advanceShipTemperature(
   );
   const targetTemperature = roundTemperature(calculateTargetTemperature(
     externalTemperature,
-    continuousHeat,
+    continuousHeat + overclockerHeat,
     thermalProperties.effectiveHeatConductance,
   ));
 
@@ -469,6 +479,7 @@ function advanceShipTemperature(
     targetTemperature,
     temperature,
     timeScaleSeconds: thermalProperties.timeScaleSeconds,
+    ...(overclockerHeat > 0 ? { overclockerHeat } : {}),
   };
 
   return {

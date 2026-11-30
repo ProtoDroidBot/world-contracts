@@ -545,7 +545,43 @@ function validateNode(characterID, nodeID) {
   if (deployment().isAssemblyActivationPending(node)) return { success: false as const, errorMsg: "ASSEMBLY_ACTIVATING" };
   return { success: true as const, node };
 }
-function getNetworkNodeEnergyStatus(characterID, nodeID) {
+
+function buildCreationResourcePreview(node, connected: any[], online: boolean, chainVerified: boolean) {
+  const { readSmartAssemblyResourcePreview }: typeof import("./smartAssemblyResourcePreview") =
+    require("./smartAssemblyResourcePreview");
+  const nodePreview = readSmartAssemblyResourcePreview(node, chainVerified ? online : undefined);
+  if (!nodePreview) return undefined;
+
+  const nodeID = Number(node.itemID);
+  const ownerID = Number(node.ownerID);
+  const members = connected.flatMap(member => {
+    const itemID = Number(member.itemID);
+    if (Number(member.ownerID) !== ownerID || retainedNodeID(member) ||
+        (chainVerified && trackedNodeID(itemID) !== nodeID)) return [];
+    // A Node status request verifies the Node on chain. Let the evaluator withhold
+    // chain member live values when its own status has not been verified.
+    const preview = readSmartAssemblyResourcePreview(member);
+    return preview ? [{ itemID, preview }] : [];
+  });
+
+  const live = { status: "available" as const, power_output_mw: 0, power_load_mw: 0,
+    cpu_output_tf: 0, cpu_load_tf: 0 };
+  for (const preview of [nodePreview, ...members.map(member => member.preview)]) {
+    if (preview.status === "unavailable" || preview.live.status === "unavailable") {
+      return { node: nodePreview, members, live: { status: "unavailable" as const } };
+    }
+    live.power_output_mw += preview.live.power_output_mw;
+    live.power_load_mw += preview.live.power_load_mw;
+    live.cpu_output_tf += preview.live.cpu_output_tf;
+    live.cpu_load_tf += preview.live.cpu_load_tf;
+  }
+  return { node: nodePreview, members, live: { status: live.status,
+    power_output_mw: Number(live.power_output_mw.toFixed(6)), power_load_mw: Number(live.power_load_mw.toFixed(6)),
+    cpu_output_tf: Number(live.cpu_output_tf.toFixed(6)), cpu_load_tf: Number(live.cpu_load_tf.toFixed(6)),
+  } };
+}
+
+function getNetworkNodeEnergyStatus(characterID, nodeID, { includeCreationResourcePreview = false } = {}) {
   const access = validateNode(characterID, nodeID);
   if (!access.success) return access;
   if (!isAssemblyEnergyConfigLoaded()) return { success: false as const, errorMsg: "NETWORK_NODE_ENERGY_CONFIG_UNAVAILABLE" };
@@ -599,6 +635,9 @@ function getNetworkNodeEnergyStatus(characterID, nodeID) {
     };
   };
   const connected = view.items.filter(item => view.bindings.get(Number(item.itemID)) === Number(nodeID));
+  const online = nodeOnline(node);
+  const creationResourcePreview = includeCreationResourcePreview
+    ? buildCreationResourcePreview(node, connected, online, Boolean(observed)) : undefined;
   const connectedIDs = new Set(connected.map(item => Number(item.itemID)));
   const retaining = view.retained.filter(row => row.nodeID === Number(nodeID) && boundGridEligible(row.item, node));
   for (const { item } of retaining) {
@@ -613,7 +652,8 @@ function getNetworkNodeEnergyStatus(characterID, nodeID) {
     powerUsageRatio: operational.power.usageRatio,
     overPowerLimit: operational.power.overLimit,
     resourceSignals: operational,
-    online: nodeOnline(node), energyConfigSource: getAssemblyEnergyConfigSource(),
+    online, energyConfigSource: getAssemblyEnergyConfigSource(),
+    ...(creationResourcePreview ? { creationResourcePreview } : {}),
     connectedAssemblies: connected.map(entry),
     nearbyAssemblies: view.items.filter(item => Number(item.typeID) !== NETWORK_NODE_TYPE_ID && eligible(item, node) &&
       view.bindings.get(Number(item.itemID)) !== Number(nodeID)).map(entry),

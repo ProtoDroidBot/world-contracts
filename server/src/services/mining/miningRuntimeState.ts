@@ -1056,9 +1056,9 @@ function registerMineableEntityInCache(
   }
 
   applyYieldPresentationToEntity(entity, state, options.presentationSummary || null);
-  // Project the supported 3640684 ores before AddBalls. Voxel state owns its
+  // Project supported ores before AddBalls. Voxel state owns its
   // own durable depletion; legacy radius updates must not erase carved cells.
-  if (config.voxelMiningEnabled === true && Number(config.clientBuild) === 3640684) {
+  if (require("./nebulaVoxelMining3712181").isVoxelMiningEnabled(config)) {
     if (require("./voxelMiningRuntime").prepareEntity(scene, entity, state)) return state;
   }
   if (persistState) {

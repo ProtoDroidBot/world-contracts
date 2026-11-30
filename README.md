@@ -385,8 +385,8 @@ replace that setting before creating the character so its active wallet matches
 the account-derived address recorded by EveJS.
 
 The package and shared-object IDs change whenever the disposable localnet is
-regenerated. Before starting the native Frontier server, bring up and synchronize
-the efctl-managed world from PowerShell 7:
+regenerated. For a fresh efctl-managed world, bring it up and synchronize it
+from PowerShell 7 before starting the native Frontier server:
 
 ```powershell
 npm run frontier:world -- up
@@ -394,10 +394,12 @@ npm run frontier:world -- up
 
 This validates the live chain and writes a current-user-only config under
 `_local/frontier-world/3502403`; `StartFrontierServer.ps1` passes that config to
-EveJS. Use `npm run frontier:world -- status` or `down` for the other lifecycle
-operations. See [Frontier world sync](doc/FRONTIER_WORLD_SYNC.md) for the full
-workflow and alternate workspace options. Explicit
-`EVEJS_SUI_WORLD_PACKAGE_ID`, `EVEJS_SUI_OBJECT_REGISTRY_ID`,
+EveJS. Restart the game with `frontier:server` while Sui keeps running. Use
+`frontier:world up` for a fresh deployment and `down` for teardown. The world
+guide covers the restart commands and durable hosting plans.
+[Preserving the Sui world](docs/FRONTIER_WORLD_SYNC.md#preserving-the-sui-world)
+
+Explicit `EVEJS_SUI_WORLD_PACKAGE_ID`, `EVEJS_SUI_OBJECT_REGISTRY_ID`,
 `EVEJS_SUI_ADMIN_ACL_ID`, and `EVEJS_SUI_ADMIN_PRIVATE_KEY` values take
 precedence over the synchronized values. The Frontier launchers pin the client
 tenant to `dev`, and MachoNet advertises `localnet` so the in-game signer uses
@@ -405,7 +407,8 @@ the Docker-published Sui endpoint at `127.0.0.1:9000`.
 
 The `world-stuff-0607` localnet deploys the modular SDK packages and the
 gameplay ABI used by EveJS, the Smart Assembly dApp, and builder extensions.
-For build `3712181`, use `npm run frontier:world -- up --build 3712181`.
+For a fresh deployment on build `3712181`, use
+`npm run frontier:world -- up --build 3712181`.
 Sync checks both package families against the same chain and writes the private
 configuration to `_local/frontier-world/3712181/world.private.json`.
 
@@ -418,7 +421,7 @@ The versioned manifest carries independent capability records and references a
 default plus one split config file per `factionID-factionStringOnlyID`; historical
 `npc-deployment.json` files are migration inputs. Do not assume
 that a feature module lives at the base-world package address; see
-[Frontier world sync](doc/FRONTIER_WORLD_SYNC.md) and the authoritative
+[Frontier world sync](docs/FRONTIER_WORLD_SYNC.md) and the authoritative
 `world-contracts/docs/package-topology.md` submodule.
 Set
 `EVEJS_SUI_CHARACTER_PROVISIONING_ENABLED=false` only when intentionally
@@ -789,6 +792,9 @@ Faction disposition controls target eligibility, while `npc-behavior.config.json
 ### Docker persistence
 
 Both SQLite databases, retained market backups, downloaded snapshots, generated static data, and uploaded character portraits and alliance logos live in the named volume `evejs-data`. Normal `stop`, `down`, image rebuild, and container replacement operations preserve it. See [Upgrading and moving your server](#upgrading-and-moving-your-server) for the steps to carry it to a new version, folder, or PC.
+
+The Frontier Sui ledger is managed separately from `evejs-data`. See
+[Preserving the Sui world](docs/FRONTIER_WORLD_SYNC.md#preserving-the-sui-world).
 
 > **Data-loss warning:** `docker compose down --volumes` deletes the entire Docker world state, including accounts, characters, inventory, and market state. Use it only when you intentionally want a completely fresh server.
 

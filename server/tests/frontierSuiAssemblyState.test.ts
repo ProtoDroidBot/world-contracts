@@ -6,8 +6,12 @@ import {
   registerSuiAssemblyStateRunner,
   runWithSuiAssemblyState,
 } from "../src/services/frontier/suiAssemblyState";
-import { buildSuiAssemblyIdentitySnapshot, refreshSuiAssemblyChainStates } from "../src/services/frontier/suiAssemblySync";
-import { buildSuiAssemblySnapshot, type SuiAssemblySnapshotInput } from "../src/services/frontier/suiAssemblySnapshot";
+import {
+  buildSuiAssemblyIdentitySnapshot,
+  refreshSuiAssemblyChainStates,
+  restoreSuiAssemblyTemporaryStatuses,
+} from "../src/services/frontier/suiAssemblySync";
+import { buildSuiAssemblySnapshot, type AssemblySnapshot, type SuiAssemblySnapshotInput } from "../src/services/frontier/suiAssemblySnapshot";
 
 test("assembly state access remains synchronous when chain synchronization is disabled", () => {
   const result = { inventory: [] };
@@ -267,6 +271,117 @@ function chainRefreshFixture() {
   return { input, objects, intents, fuel, energy, reads, cleared, fuelReads, energyReads,
     projectedFuel, projectedEnergy, projectedStatus, context };
 }
+
+function temporaryStatusFixture(temporaryStatuses: Record<string, number>) {
+  const input = mismatchedStatusInput();
+  const items = new Map(Object.values(input.items).map(item => [item.itemID, item]));
+  const assemblies = buildSuiAssemblyIdentitySnapshot(input).assemblies;
+  const address = (id: string) => `0x${BigInt(id).toString(16).padStart(64, "0")}`;
+  const objects = new Map(assemblies.map(assembly => [assembly.itemId, {
+    itemId: assembly.itemId, id: address(assembly.itemId), kind: assembly.kind, online: false,
+    networkNodeId: assembly.networkNodeId && address(assembly.networkNodeId),
+  }]));
+  const tank = new Map<string, number>([["1", 0], ["2", 100]]);
+  const production = new Map<string, number>([["1", 0], ["2", 0]]);
+  const intents = new Map<string, { id: string; targetStatus: 1 | 2 }>();
+  const reads: string[] = [];
+  const writes: Array<{ itemId: string; status: number }> = [];
+  const projections: Array<{ itemId: string; status: number; intentID: string | null }> = [];
+  const saves: Array<Record<string, number>> = [];
+  const context = {
+    state: { temporaryStatuses: { ...temporaryStatuses }, assemblies: Object.fromEntries(assemblies.map(row => [row.itemId, row])) },
+    fuelAuthority: true,
+    async assertCurrent() {},
+    setSnapshotItemIds() {},
+    getStatusIntent: (assembly: AssemblySnapshot) => intents.get(assembly.itemId) ?? null,
+    chain: {
+      deriveId: address,
+      async readAssembly(assembly: AssemblySnapshot) {
+        reads.push(assembly.itemId);
+        return objects.get(assembly.itemId) ?? null;
+      },
+      async readFuelState(assembly: AssemblySnapshot, state: unknown) {
+        assert.strictEqual(state, objects.get(assembly.itemId));
+        const quantity = tank.get(assembly.itemId) ?? 0;
+        return { typeID: quantity ? 88319 : 0, quantity, unitVolume: quantity ? "280000" : "0", observedAtMs: 1234 };
+      },
+      async readEnergyState(assembly: AssemblySnapshot, state: unknown) {
+        assert.strictEqual(state, objects.get(assembly.itemId));
+        return { maxEnergy: 1000, currentEnergyProduction: production.get(assembly.itemId) ?? 0,
+          energyUsed: 0, observedAtMs: 1234 };
+      },
+      async syncStatus(assembly: AssemblySnapshot, assertCurrent: () => void) {
+        assertCurrent();
+        const object = objects.get(assembly.itemId)!;
+        object.online = assembly.status === 2;
+        if (assembly.kind === "network_node") production.set(assembly.itemId, object.online ? 1000 : 0);
+        writes.push({ itemId: assembly.itemId, status: assembly.status });
+      },
+    },
+    projectStatus(assembly: AssemblySnapshot, status: number, intentID: string | null) {
+      projections.push({ itemId: assembly.itemId, status, intentID });
+      return true;
+    },
+    save() { saves.push({ ...context.state.temporaryStatuses }); },
+  };
+  return { context, objects, intents, reads, writes, projections, saves,
+    restore: (requestedIDs?: readonly number[]) => restoreSuiAssemblyTemporaryStatuses(context, input,
+      itemID => items.get(itemID), requestedIDs) };
+}
+
+test("a verified nonproducing node releases stale child recovery without acknowledging an online intent", async () => {
+  const f = temporaryStatusFixture({ "3": 2 });
+  // The authoritative production counter can be zero during a shutdown even
+  // when the node's status alone still says online.
+  f.objects.get("1")!.online = true;
+  const intent = { id: "pending-online", targetStatus: 2 as const };
+  f.intents.set("3", intent);
+
+  await f.restore();
+
+  assert.ok(f.reads.includes("1"), "The worker must verify the node on chain before deferring the child");
+  assert.deepEqual(f.writes, []);
+  assert.deepEqual(f.projections, [], "Observing offline must not consume an explicit online intent");
+  assert.strictEqual(f.intents.get("3"), intent);
+  assert.deepEqual(f.context.state.temporaryStatuses, {});
+  assert.deepEqual(f.saves.at(-1), {});
+});
+
+test("empty confirmed-offline node clears a stale online recovery as an offline observation", async () => {
+  const f = temporaryStatusFixture({ "1": 2 });
+
+  await f.restore();
+
+  assert.ok(f.reads.includes("1"));
+  assert.deepEqual(f.writes, []);
+  assert.deepEqual(f.projections, [{ itemId: "1", status: 1, intentID: null }]);
+  assert.deepEqual(f.context.state.temporaryStatuses, {});
+  assert.deepEqual(f.saves.at(-1), {});
+});
+
+test("node online restoration completes before its child's online restoration", async () => {
+  const f = temporaryStatusFixture({ "4": 2, "2": 2 });
+
+  await f.restore();
+
+  assert.deepEqual(f.writes, [{ itemId: "2", status: 2 }, { itemId: "4", status: 2 }]);
+  assert.deepEqual(f.projections, [
+    { itemId: "2", status: 2, intentID: null }, { itemId: "4", status: 2, intentID: null },
+  ]);
+  assert.deepEqual(f.context.state.temporaryStatuses, {});
+});
+
+test("scoped node recovery leaves its children and other grids for the background worker", async () => {
+  const f = temporaryStatusFixture({ "1": 2, "2": 2, "3": 2, "4": 2 });
+
+  await f.restore([1]);
+
+  assert.ok(f.reads.length > 0);
+  assert.deepEqual([...new Set(f.reads)], ["1"]);
+  assert.deepEqual(f.writes, []);
+  assert.deepEqual(f.projections, [{ itemId: "1", status: 1, intentID: null }]);
+  assert.deepEqual(f.context.state.temporaryStatuses, { "2": 2, "3": 2, "4": 2 });
+});
 
 test("chain refresh imports energy and fuel from the same verified node object", async () => {
   const f = chainRefreshFixture();

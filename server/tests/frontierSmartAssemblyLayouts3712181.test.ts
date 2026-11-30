@@ -3,6 +3,7 @@ import fs = require("node:fs");
 import test = require("node:test");
 import {
   getAuthoredSmartAssemblyLayout,
+  isSmartNetworkNodePilotProvider,
   validateAuthoredSmartAssemblyLayout,
 } from "../src/services/frontier/smartAssemblyLayouts";
 
@@ -119,6 +120,36 @@ test("the assembly allowlist, footprint, overlap and multiplicity constrain plac
   assert.ok(crowded.some(({ params }) => params.reason === "CELL_OCCUPIED"));
   const separated = validate([place(1, -3), place(2, 0)]);
   assert.deepEqual(separated.map(({ code }) => code), ["multiplicity_exceeded"]);
+});
+
+test("the Network Node has room for both resource providers alongside its released printer fit", () => {
+  const networkNode = 88092;
+  const generator = 95318;
+  const processor = 190000004;
+  const layout = getAuthoredSmartAssemblyLayout(networkNode, PROFILE);
+  assert.equal(layout.fingerprint, "8a6e52dc6a36d18eecf6532402664676d37ebfe5f555708164c7367b58d0e963");
+  assert.equal(layout.parts[28034].cells.length, 150);
+  assert.equal(layout.modules[generator].online_effect_id, 16);
+  assert.equal(layout.modules[processor].online_effect_id, undefined);
+  assert.equal(isSmartNetworkNodePilotProvider(networkNode, generator), true);
+  assert.equal(isSmartNetworkNodePilotProvider(networkNode, processor), true);
+  assert.equal(isSmartNetworkNodePilotProvider(networkNode, EMERGENCY_PRINTER), false);
+  assert.equal(isSmartNetworkNodePilotProvider(87566, generator), false);
+
+  const fit = (types: number[], interiorPlacements: ReturnType<typeof place>[]) =>
+    validateAuthoredSmartAssemblyLayout({ templateTypeID: networkNode,
+      modules: types.map((typeID, index) => ({ itemID: index + 1, typeID })), interiorPlacements,
+    }, PROFILE);
+  const printerFit = place(1, 0);
+  const generatorFit = place(2, 3);
+  const processorFit = place(3, 5);
+  assert.deepEqual(fit([EMERGENCY_PRINTER], [printerFit]), []);
+  assert.deepEqual(fit([EMERGENCY_PRINTER, generator, processor], [printerFit, generatorFit, processorFit]), []);
+  assert.ok(fit([generator, generator], [place(1, 0), place(2, 3)])
+    .some(({ code }) => code === "multiplicity_exceeded"));
+  assert.ok(fit([processor, processor], [place(1, 0), place(2, 3)])
+    .some(({ code }) => code === "multiplicity_exceeded"));
+  assert.ok(validate([place(1, -3)], generator).some(({ params }) => params.reason === "CREATION_MODULE_NOT_FOUND"));
 });
 
 test("Heavy production layouts retain standard presets and accept one module per bay", () => {

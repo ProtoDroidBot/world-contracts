@@ -1,7 +1,9 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import path = require("node:path");
+import { EXOTRONIC_PROCESSOR_3712181 } from "./exotronicProcessor3712181";
 import { HEAVY_CREATION_MODULES_3712181 } from "./heavyCreationModules3712181";
+import { NETWORK_NODE_TYPE_ID } from "./networkNodeEnergyConfig";
 import { OPTIONAL_INPUT_UPGRADE_3712181 } from "./optionalInputUpgrade3712181";
 
 const { validateCreationLayout } = require("./creationLayoutValidation");
@@ -31,6 +33,10 @@ const refinery = {
   graphic_id: 35857, online_effect_id: 16,
   occupancy: { length: 5, width: 2, height: 4 }, placement: { must_be_in_root: ROOT_PART_ID },
 };
+const powerGenerator = {
+  graphic_id: 35854, online_effect_id: 16, capability: "power_generation",
+  occupancy: { length: 2, width: 2, height: 3 }, placement: { must_be_in_root: ROOT_PART_ID },
+};
 const emergencyPrinter = catalog.layouts[MINI_PRINTER_TYPE_ID].modules[95302];
 const emergencyProcessor = {
   graphic_id: 35853, online_effect_id: 16,
@@ -50,7 +56,7 @@ const WAVE_THREE_HOSTS = [
   { typeID: 77917, graphicID: 26307 },
   { typeID: 87160, graphicID: 28046 },
   { typeID: 91871, graphicID: 29353 },
-  { typeID: 88092, graphicID: 28034 },
+  { typeID: NETWORK_NODE_TYPE_ID, graphicID: 28034 },
 ].map(host => ({ ...host, moduleTypeID: 95302, module: emergencyPrinter }));
 const structuralBrace = {
   graphic_id: 35860,
@@ -211,10 +217,7 @@ function addFieldStorageMobilityLayout(layout) {
   if (!part.cells.every(cell => cells.has(cellKey(cell)))) return layout;
 
   const mobilityModules = {
-    [SMART_ASSEMBLY_MOBILITY_GENERATOR_TYPE_ID]: {
-      graphic_id: 35854, online_effect_id: 16, capability: "power_generation",
-      occupancy: { length: 2, width: 2, height: 3 }, placement: { must_be_in_root: ROOT_PART_ID },
-    },
+    [SMART_ASSEMBLY_MOBILITY_GENERATOR_TYPE_ID]: powerGenerator,
     [SMART_ASSEMBLY_MOBILITY_ENGINE_TYPE_ID]: {
       graphic_id: 35856, online_effect_id: 16, capability: "propulsion",
       occupancy: { length: 5, width: 3, height: 2 },
@@ -290,6 +293,18 @@ export function getAuthoredSmartAssemblyLayout(assemblyTypeID: number, profile: 
     publishedLayouts.get(assemblyTypeID) ?? unpublishedLayouts.get(assemblyTypeID);
   if (!layout) return null;
   const fitting = structuredClone(layout);
+  if (assemblyTypeID === NETWORK_NODE_TYPE_ID) {
+    // The mapped Wave 3 cells and released fingerprint stay valid for existing presets.
+    // Recognize installed providers even when new pilot installations are disabled.
+    const { typeID, graphicID, occupancy } = EXOTRONIC_PROCESSOR_3712181;
+    fitting.modules[SMART_ASSEMBLY_MOBILITY_GENERATOR_TYPE_ID] = structuredClone(powerGenerator);
+    fitting.modules[typeID] = {
+      graphic_id: graphicID, occupancy: { ...occupancy }, placement: { must_be_in_root: ROOT_PART_ID },
+    };
+    for (const providerTypeID of [SMART_ASSEMBLY_MOBILITY_GENERATOR_TYPE_ID, typeID]) {
+      fitting.template.restrictions.by_type[providerTypeID] = { max: 1 };
+    }
+  }
   if (!unpublishedLayouts.has(assemblyTypeID) &&
       [95302, 97517, 97518].some(typeID => Object.hasOwn(fitting.modules, typeID))) {
     const { typeID, graphicID, occupancy } = OPTIONAL_INPUT_UPGRADE_3712181;
@@ -302,6 +317,11 @@ export function getAuthoredSmartAssemblyLayout(assemblyTypeID: number, profile: 
     version: catalog.version,
     build,
   };
+}
+
+export function isSmartNetworkNodePilotProvider(assemblyTypeID: number, moduleTypeID: number) {
+  return assemblyTypeID === NETWORK_NODE_TYPE_ID &&
+    (moduleTypeID === SMART_ASSEMBLY_MOBILITY_GENERATOR_TYPE_ID || moduleTypeID === EXOTRONIC_PROCESSOR_3712181.typeID);
 }
 
 export function getPlayerSmartAssemblyLayout(assemblyTypeID: number) {

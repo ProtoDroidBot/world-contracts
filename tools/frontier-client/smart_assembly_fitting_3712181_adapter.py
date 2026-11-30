@@ -58,6 +58,17 @@ def _assembly_fitting_hardpoint_status(code, fallback):
     return _ASSEMBLY_HARDPOINT_STATUS.get(code, fallback)
 
 
+def _assembly_fitting_resource_line(snapshot, label):
+    if isinstance(snapshot, dict) and snapshot.get("status") == "available":
+        amounts = tuple(snapshot.get(key) for key in (
+            "power_load_mw", "power_output_mw", "cpu_load_tf", "cpu_output_tf",
+        ))
+        if all(type(value) in (int, float) and 0 <= value < float("inf") for value in amounts):
+            return ("{} load / output<br>Power Grid {:.6g} / {:.6g} MW<br>CPU {:.6g} / {:.6g} tf"
+                    .format(label, *amounts))
+    return "{}<br>Power Grid and CPU unavailable.".format(label)
+
+
 def _assembly_fitting_footprint(definition, position, rotation):
     """Project the known Creation grid convention, with server validation on commit."""
     occupancy = definition["occupancy"]
@@ -655,12 +666,28 @@ def _evejs_install_3712181_smart_assembly_fitting(namespace):
         except Exception:
             return "Type {}".format(type_id)
 
-    def button(parent, label, action, width=105, align=None):
+    def button(parent, label, action, width=105, align=None, **kwargs):
         return Button(parent=parent, align=align or Align.TOLEFT, width=width, height=27, padRight=5,
-                      label=label, func=lambda *_args: action())
+                      label=label, func=lambda *_args: action(), **kwargs)
 
     def label(parent, value, align=None):
         return Label(parent=parent, align=align or Align.TOTOP, text=value, top=4)
+
+    def section(parent, title):
+        try:
+            from frontier.creation.client.management.section_header import SectionHeader
+
+            return SectionHeader(parent=parent, align=Align.TOTOP, title=title)
+        except Exception:
+            return label(parent, title)
+
+    def apply_button_style():
+        try:
+            from carbonui.control.button import ButtonStyle
+
+            return {"style": ButtonStyle.PRIMARY}
+        except (ImportError, AttributeError):
+            return {}
 
     class FittingPanel(Container):
         __notifyevents__ = ["OnSmartAssemblyFittingChanged", "OnSmartAssemblyRelocationChanged"]
@@ -683,11 +710,11 @@ def _evejs_install_3712181_smart_assembly_fitting(namespace):
             self._refresh_after_relocation = False
             self._closing = False
             self._assembly_state_signal = None
-            self._model_preview = None
-            self._model_preview_task = None
-            self._model_preview_geometry = None
-            self._model_preview_host = None
-            self._model_preview_status = None
+            self._creation_scene = None
+            self._scene_task = None
+            self._scene_request = None
+            self._scene_geometry = None
+            self._grid_requested = False
             self._content = None
             self._model = _SmartAssemblyFitting3712181(window.controller.item_id, window.controller.type_id,
                                                      runtime("sm").RemoteSvc("creation"), cargo)
@@ -699,36 +726,40 @@ def _evejs_install_3712181_smart_assembly_fitting(namespace):
             self._pending_delete = None
             Fill(bgParent=self, color=(0.06, 0.065, 0.07, 0.98))
             bar = Container(parent=self, align=Align.TOTOP, height=32, padding=(12, 8, 12, 0))
-            label(bar, "Fit Modules", Align.CENTERLEFT)
-            button(bar, "Close fitting", window.Close if self._standalone else self.Close, align=Align.TORIGHT)
-            button(bar, "Refresh", lambda: self._run(self._refresh), align=Align.TORIGHT)
-            self._assembly_power = None
-            if self._model.type_id in _ASSEMBLY_FITTING_LOCAL_TYPES:
-                self._assembly_power = button(bar, "Take assembly offline", lambda: self._run(self._toggle_assembly_power),
-                                              width=165, align=Align.TORIGHT)
-            self._status = label(self, "")
-            self._status.padding = (12, 0, 12, 0)
+            label(bar, "Creation", Align.CENTERTOP)
+            button(bar, "Back", window.Close if self._standalone else self.Close, width=64)
+            button(bar, "Presets", self._toggle_presets, width=84, align=Align.TORIGHT)
+            button(bar, "Refresh", lambda: self._run(self._refresh), width=78, align=Align.TORIGHT)
             content = Container(parent=self, align=Align.TOALL, padding=(12, 8, 12, 6))
             self._content = content
-            fitting = Container(parent=content, align=Align.TOLEFT, width=415, padRight=12)
-            presets = Container(parent=content, align=Align.TOALL)
+            info = Container(parent=content, align=Align.TOLEFT, width=168, padRight=8)
+            section(info, "Fitting")
+            label(info, name_for(self._model.type_id))
+            self._assembly_state = label(info, "")
+            self._resources = None
+            try:
+                self._resources = label(info, "")
+                self._resources.display = False
+            except Exception:
+                _assembly_fitting_log.exception("Could not create the assembly resource preview")
+            self._assembly_power = None
+            if self._model.type_id in _ASSEMBLY_FITTING_LOCAL_TYPES:
+                self._assembly_power = button(info, "Take assembly offline", lambda: self._run(self._toggle_assembly_power),
+                                              width=160, align=Align.TOTOP)
 
-            label(fitting, "Installed and compatible cargo modules")
+            sidebar = Container(parent=content, align=Align.TORIGHT, width=260, padLeft=8)
+            fitting = ScrollContainer(parent=sidebar, align=Align.TOALL)
+            presets = ScrollContainer(parent=sidebar, align=Align.TOALL)
+            presets.display = False
+            self._modules_panel, self._presets_panel = fitting, presets
+            section(fitting, "Modules")
             self._items = ScrollContainer(parent=fitting, align=Align.TOTOP, height=106, top=5)
-            self._grid_layer = label(fitting, "")
-            self._grid = ScrollContainer(parent=fitting, align=Align.TOTOP, height=89, top=2)
-            self._transform = Container(parent=fitting, align=Align.TOTOP, height=64, top=4)
-            edit = Container(parent=fitting, align=Align.TOTOP, height=31)
-            self._queue = button(edit, "Stage placement", lambda: self._run(self._stage), 135)
-            self._remove = button(edit, "Stage removal", lambda: self._run(self._remove_selected), 128)
-            draft = Container(parent=fitting, align=Align.TOTOP, height=31)
-            self._apply = button(draft, "Apply fitting", lambda: self._run(self._model.commit))
-            self._discard = button(draft, "Discard draft", lambda: self._run(self._model.discard))
-            self._power = button(draft, "Toggle power", lambda: self._run(self._toggle_power))
+            actions = Container(parent=fitting, align=Align.TOTOP, height=31, top=4)
+            self._remove = button(actions, "Remove", lambda: self._run(self._remove_selected), 90)
+            self._power = button(actions, "Toggle power", lambda: self._run(self._toggle_power))
             self._recipe_button = button(fitting, "Open fitted recipes", lambda: self._run(self._open_recipes), 162, Align.TOTOP)
-            self._draft_text = label(fitting, "")
 
-            label(presets, "Presets")
+            section(presets, "Presets")
             self._preset_selection = ScrollContainer(parent=presets, align=Align.TOTOP, height=100, top=5)
             self._preset_name = SingleLineEditText(parent=presets, align=Align.TOTOP, height=28,
                                                    top=5, hintText="Preset name", maxLength=50)
@@ -741,25 +772,40 @@ def _evejs_install_3712181_smart_assembly_fitting(namespace):
             self._apply_preset = button(preview, "Apply preset", lambda: self._run(self._model.apply_preset))
             self._preset_preview = label(presets, "")
 
-            self._controller_panel = Container(parent=presets, align=Align.TOTOP, height=58, top=5)
+            self._controller_panel = Container(parent=fitting, align=Align.TOTOP, height=58, top=5)
             self._controller_panel.display = False
             self._controller_status = label(self._controller_panel, "")
             controller_actions = Container(parent=self._controller_panel, align=Align.TOTOP, height=30, top=4)
             self._controller_mount = button(controller_actions, "Install", lambda: self._run(self._mount_controller))
             self._controller_remove = button(controller_actions, "Remove", lambda: self._run(self._remove_controller))
 
-            self._booster_panel = Container(parent=presets, align=Align.TOTOP, height=175, top=5)
+            self._booster_panel = Container(parent=fitting, align=Align.TOTOP, height=175, top=5)
             self._booster_panel.display = False
             self._booster_title = label(self._booster_panel, "External Thrusters")
             self._booster_cargo = Container(parent=self._booster_panel, align=Align.TOTOP, height=29, top=3)
             self._booster_source = None
             self._booster_rows = ScrollContainer(parent=self._booster_panel, align=Align.TOTOP, height=120, top=3)
 
-            self._model_preview_button = button(presets, "3D preview", self._toggle_model_preview, 105, Align.TOTOP)
-            self._model_preview_button.display = False
-            self._model_preview_status = label(presets, "")
-            self._model_preview_host = Container(parent=presets, align=Align.TOALL, padTop=4)
-            self._model_preview_host.display = False
+            center = Container(parent=content, align=Align.TOALL)
+            scene_tools = Container(parent=center, align=Align.TOTOP, height=29)
+            self._scene_hint = label(scene_tools, "", Align.CENTERLEFT)
+            self._grid_button = button(scene_tools, "Fitting grid", self._toggle_grid, 94, Align.TORIGHT)
+            self._grid_button.display = False
+            self._scene_status = label(center, "")
+            self._scene_status.display = False
+            footer = Container(parent=center, align=Align.TOBOTTOM, height=78, padTop=6)
+            self._status = label(footer, "")
+            self._draft_text = label(footer, "")
+            draft = Container(parent=footer, align=Align.TOBOTTOM, height=29)
+            self._apply = button(draft, "Apply", lambda: self._run(self._model.commit), **apply_button_style())
+            self._discard = button(draft, "Discard", lambda: self._run(self._model.discard))
+            self._scene_host = Container(parent=center, align=Align.TOALL)
+            self._scene_host.display = False
+            self._grid_host = Container(parent=center, align=Align.TOALL, padTop=6)
+            self._grid_layer = label(self._grid_host, "")
+            self._grid = ScrollContainer(parent=self._grid_host, align=Align.TOTOP, height=89, top=2)
+            self._transform = Container(parent=self._grid_host, align=Align.TOTOP, height=64, top=4)
+            self._queue = button(self._grid_host, "Stage placement", lambda: self._run(self._stage), 135, Align.TOTOP)
 
             try:
                 runtime("sm").RegisterNotify(self)
@@ -840,6 +886,10 @@ def _evejs_install_3712181_smart_assembly_fitting(namespace):
                     self._position, self._rotation = self._model.edit_position(item_id)
 
             self._run(select)
+
+        def _toggle_presets(self):
+            self._presets_panel.display = not self._presets_panel.display
+            self._modules_panel.display = not self._presets_panel.display
 
         def _refresh_hardpoint(self):
             if self._recipe_host is not None:
@@ -1045,13 +1095,31 @@ def _evejs_install_3712181_smart_assembly_fitting(namespace):
                     label(row, "{} {}{}".format(_ASSEMBLY_FITTING_AXES[axis].upper(), value, "°" if rotate else ""), Align.TOLEFT)
                     button(row, "+", lambda run=delta_button, step=step: run(step), 30)
 
+        def _render_resources(self):
+            if self._resources is None:
+                return
+            model = self._model
+            preview = None if model.stale else (model.snapshot or {}).get("resource_preview")
+            try:
+                lines = []
+                if preview is not None:
+                    lines.append(_assembly_fitting_resource_line(preview, "Fitted"))
+                    if isinstance(preview, dict) and "live" in preview:
+                        lines.append(_assembly_fitting_resource_line(preview["live"], "Current"))
+                self._resources.text = "<br>".join(lines)
+                self._resources.display = bool(lines)
+            except Exception:
+                _assembly_fitting_log.exception("Could not display the assembly resource preview")
+
         def _render(self):
             model = self._model
             self._status.text = escape(model.status)
+            self._render_resources()
             self._items.Flush()
             snapshot = model.snapshot or {}
             power_by_item = snapshot.get("module_online", {})
             ready = snapshot.get("assembly_status") == _ASSEMBLY_FITTING_ONLINE
+            self._assembly_state.text = "" if model.stale else "Online" if ready else "Offline"
             items = []
             for item_id, row in model.installed.items():
                 if "online" in model.module_abilities(item_id) or "offline" in model.module_abilities(item_id):
@@ -1066,12 +1134,11 @@ def _evejs_install_3712181_smart_assembly_fitting(namespace):
                 try:
                     prefix = "● " if item_id == self._selected_item else ""
                     button(self._items, "{}{} · {}".format(prefix, name_for(type_id), source),
-                           lambda item_id=item_id: self._choose_item(item_id), 335, Align.TOTOP)
+                           lambda item_id=item_id: self._choose_item(item_id), 235, Align.TOTOP)
                 except Exception:
                     _assembly_fitting_log.exception("Could not display one fitting module")
             if not items:
                 label(self._items, "No compatible modules in ship cargo.")
-            self._render_grid()
             self._draft_text.text = "{} staged change{}".format(len(model.draft), "" if len(model.draft) == 1 else "s")
 
             self._preset_selection.Flush()
@@ -1127,104 +1194,124 @@ def _evejs_install_3712181_smart_assembly_fitting(namespace):
                 (self._apply_preset, model.can_apply_preset),
             ):
                 (control.Enable if enabled else control.Disable)()
-            geometry = model.preview_geometry
-            self._model_preview_button.display = geometry is not None
-            if self._model_preview is not None and self._model_preview_geometry != geometry:
-                self._close_model_preview()
+            self._render_creation_scene()
 
-        def _toggle_model_preview(self):
-            if self._model_preview is not None:
-                self._close_model_preview()
-                return
-            geometry = self._model.preview_geometry
-            if geometry is None or self.destroyed:
-                return
+        def _toggle_grid(self):
+            self._grid_requested = not self._grid_requested and self._creation_scene is not None
+            if self._creation_scene is None:
+                self._close_creation_scene()
+            self._render_creation_scene()
+
+        def _render_creation_scene(self):
+            geometry = None if self._model.stale else self._model.preview_geometry
+            if self._scene_geometry != geometry:
+                self._close_creation_scene()
+                if geometry is not None:
+                    self._start_creation_scene(geometry)
+            scene = self._creation_scene
+            if scene is not None and not self._grid_requested:
+                try:
+                    scene.update(self._selected_item, self._position, self._rotation)
+                except Exception:
+                    self._fail_creation_scene(geometry)
+            self._show_fitting_view()
+
+        def _show_fitting_view(self):
+            scene_visible = self._creation_scene is not None and not self._grid_requested
+            self._scene_host.display = scene_visible
+            self._grid_host.display = not scene_visible
+            if self._creation_scene is not None:
+                self._creation_scene.view.display = scene_visible
+            self._scene_hint.display = scene_visible and self._model.editable
+            if self._scene_hint.display:
+                self._scene_hint.text = ("Click to place · Right-click to cancel" if self._creation_scene.is_placing else
+                                         "Select a module to place it in 3D.")
+            status = ""
+            if self._scene_request is not None and self._creation_scene is None:
+                status = "Loading 3D fitting…"
+            elif self._scene_geometry is not None and self._creation_scene is None:
+                status = "3D fitting unavailable. Use the fitting grid."
+            self._scene_status.text = status
+            self._scene_status.display = bool(status)
+            self._grid_button.display = (self._creation_scene is not None or
+                                         (self._scene_geometry is not None and self._scene_request is None))
+            self._grid_button.SetLabel("Fitting grid" if scene_visible else "3D view")
+            if not scene_visible:
+                self._render_grid()
+
+        def _start_creation_scene(self, geometry):
+            self._scene_geometry = geometry
+            request = object()
+            self._scene_request = request
             try:
                 import uthread2
-                from eve.client.script.ui.shared.preview import PreviewContainer
 
                 if evetypes.GetGraphicID(self._model.type_id) != geometry[0]:
                     raise ValueError("Assembly graphic differs from the fitting layout")
-                self._model_preview_geometry = geometry
-                self._model_preview_status.text = "Loading 3D preview…"
-                self._model_preview_host.display = True
-                self._model_preview = PreviewContainer(parent=self._model_preview_host, align=Align.TOALL,
-                                                       OnStopLoading=self._model_preview_loaded)
-                self._model_preview_task = uthread2.start_tasklet(self._load_model_preview, self._model_preview)
+                task = uthread2.start_tasklet(self._load_creation_scene, request)
+                if self._scene_request is request and self._creation_scene is None:
+                    self._scene_task = task
             except Exception:
-                _assembly_fitting_log.exception("Could not open the assembly model preview")
-                self._close_model_preview("3D preview unavailable. Use the fitting grid.")
+                self._fail_creation_scene(geometry)
 
-        def _load_model_preview(self, preview):
-            try:
-                from evegraphics.utils import BuildSOFDNAFromTypeID
-
-                dna = BuildSOFDNAFromTypeID(self._model.type_id)
-                if not dna:
-                    raise ValueError("Assembly model is unavailable")
-                if not self.destroyed and self._model_preview is preview:
-                    preview.PreviewSofDna(dna)
-            except Exception:
-                _assembly_fitting_log.exception("Could not load the assembly model")
-                if not self.destroyed and self._model_preview is preview:
-                    self._model_preview_loaded(preview, False)
-
-        def _model_preview_loaded(self, preview, success):
-            if self.destroyed or self._model_preview is not preview:
+        def _load_creation_scene(self, request):
+            if self._scene_request is not request:
                 return
-            # A stock device reset can reload the same preview context.
+
+            def active():
+                return (self._scene_request is request and self._creation_scene is not None and
+                        not self._grid_requested and not self._model.stale and not self._closing)
+
+            def select(item_id):
+                if active():
+                    self._choose_item(item_id)
+
+            def stage(item_id, position, rotation):
+                if active() and not self._busy and self._model.editable:
+                    self._selected_item = item_id
+                    self._position, self._rotation = position, rotation
+                    self._run(self._stage)
+
             try:
-                model = preview.context.GetModel() if success and preview.context else None
+                scene = _SmartAssemblyCreationScene3712181(self._scene_host, self._model, select, stage,
+                                                            lambda: select(None))
             except Exception:
-                _assembly_fitting_log.exception("Could not read the assembly preview model")
-                model = None
-            self._model_preview_host.display = model is not None
-            if model is None:
-                self._model_preview_status.text = "3D preview unavailable. Use the fitting grid."
+                if self._scene_request is request:
+                    self._scene_task = None
+                    self._fail_creation_scene(self._scene_geometry)
+                    self._show_fitting_view()
                 return
-            try:
-                from frontier.creation.client.scene import overlay
-                from frontier.creation.client.scene.shell import FOCUSED_SHELL_COLOR, HullShell
-                from frontier.creation.common.model import Quaternion
+            if self._scene_request is not request:
+                scene.close()
+                return
+            self._scene_task = None
+            self._creation_scene = scene
+            self._render_creation_scene()
 
-                model.FreezeHighDetailMesh()
-                origin = self._model_preview_geometry[1]
-                root = overlay.part_root("assembly_fitting_cells", (0.0, 0.0, 0.0), Quaternion(0.0, 0.0, 0.0, 1.0))
-                root.effectChildren.append(overlay.cell_dots("assembly_cells", sorted(self._model.cells),
-                                                             overlay.FITTING_CELL_COLOR, origin))
-                preview.sceneContainer.AddToScene(root, clear=False)
-                HullShell(model).apply(FOCUSED_SHELL_COLOR)
-                self._model_preview_status.text = ""
-            except Exception:
-                _assembly_fitting_log.exception("Could not display mapped assembly cells")
-                self._model_preview_status.text = "3D cells unavailable. Use the fitting grid."
+        def _fail_creation_scene(self, geometry):
+            _assembly_fitting_log.exception("Could not display the assembly Creation scene")
+            self._close_creation_scene()
+            self._scene_geometry = geometry
 
-        def _close_model_preview(self, status=""):
-            task = self._model_preview_task
-            preview = self._model_preview
-            self._model_preview_task = None
-            self._model_preview = None
-            self._model_preview_geometry = None
+        def _close_creation_scene(self):
+            request, task, scene = self._scene_request, self._scene_task, self._creation_scene
+            self._scene_request = self._scene_task = self._creation_scene = self._scene_geometry = None
             if task is not None:
                 try:
                     if task.is_alive():
                         task.kill()
                 except Exception:
-                    _assembly_fitting_log.exception("Could not stop the assembly preview load")
-            if preview is not None:
+                    _assembly_fitting_log.exception("Could not stop the assembly Creation scene load")
+            try:
+                if scene is not None:
+                    scene.close()
+            except Exception:
+                _assembly_fitting_log.exception("Could not close the assembly Creation scene")
+            if request is not None:
                 try:
-                    if not preview.destroyed:
-                        preview.Close()
+                    self._scene_host.Flush()
                 except Exception:
-                    _assembly_fitting_log.exception("Could not close the assembly model preview")
-            if self._model_preview_host is not None:
-                try:
-                    self._model_preview_host.Flush()
-                except Exception:
-                    _assembly_fitting_log.exception("Could not release the assembly preview controls")
-                self._model_preview_host.display = False
-            if self._model_preview_status is not None:
-                self._model_preview_status.text = status
+                    _assembly_fitting_log.exception("Could not release the assembly Creation scene controls")
 
         def OnSmartAssemblyFittingChanged(self, assembly_id, snapshot):
             model = self._model
@@ -1279,7 +1366,7 @@ def _evejs_install_3712181_smart_assembly_fitting(namespace):
                 self._close_recipes()
             except Exception:
                 _assembly_fitting_log.exception("Could not close the relocated assembly recipe page")
-            self._close_model_preview()
+            self._close_creation_scene()
             self._hardpoint = None
             self._pending_delete = None
             self._selected_item = None
@@ -1431,7 +1518,7 @@ def _evejs_install_3712181_smart_assembly_fitting(namespace):
             if self._closing or self.destroyed:
                 return
             self._closing = True
-            self._close_model_preview()
+            self._close_creation_scene()
             try:
                 self._close_recipes()
             except Exception:
@@ -1469,28 +1556,71 @@ def _evejs_install_3712181_smart_assembly_fitting(namespace):
                     _assembly_fitting_log.exception("Could not remove the old assembly fitting button")
             window._evejs_assembly_fitting_button = None
 
-    def standalone_target(item_id, cr_data=None):
+    def fitting_actor():
+        session = runtime("session")
+        actor = tuple(getattr(session, key, None) for key in ("charid", "shipid", "solarsystemid"))
+        return actor if all(actor) else None
+
+    def fitting_capable(item_id, actor):
+        if actor is None:
+            return False
+        try:
+            result = runtime("sm").RemoteSvc("smartAssemblyService").get_assembly_action_capabilities(item_id)
+            return (_assembly_fitting_value(result, "itemID") == item_id and
+                    _assembly_fitting_value(result, "canFit") is True and
+                    _assembly_fitting_value(result, "relocationPhase") in (None, "anchored") and
+                    fitting_actor() == actor)
+        except Exception:
+            _assembly_fitting_log.debug("Assembly fitting availability could not be verified", exc_info=True)
+            return False
+
+    def fitting_cr_ready(cr_data):
+        status = _assembly_fitting_value(cr_data, "assembly_status")
+        activation = _assembly_fitting_value(cr_data, "component_activate")
+        return (status in (None, _ASSEMBLY_FITTING_OFFLINE, _ASSEMBLY_FITTING_ONLINE) and
+                (activation in (None, True) or
+                 (isinstance(activation, (tuple, list)) and bool(activation) and activation[0] in (True,))))
+
+    def fitting_notice(text):
+        try:
+            runtime("eve").Message("CustomNotify", {"notify": text})
+        except Exception:
+            _assembly_fitting_log.debug("Could not show the assembly fitting message", exc_info=True)
+
+    def standalone_target(item_id, cr_data=None, capability_verified=False):
         if type(item_id) is not int or item_id <= 0:
             return None
-        session = runtime("session")
-        owner_id = getattr(session, "charid", None)
-        if not owner_id or not getattr(session, "shipid", None) or not getattr(session, "solarsystemid", None):
+        actor = fitting_actor()
+        if actor is None:
             return None
+        owner_id = actor[0]
         if cr_data is None:
             cr_data = runtime("sm").GetService("michelle").GetCrData(item_id)
         type_id = _assembly_fitting_value(cr_data, "typeID")
-        status = _assembly_fitting_value(cr_data, "assembly_status")
+        owner = _assembly_fitting_value(cr_data, "charID") or _assembly_fitting_value(cr_data, "ownerID")
         if (_assembly_fitting_value(cr_data, "itemID", item_id) != item_id or
                 _assembly_fitting_value(cr_data, "categoryID") != namespace["inv_const"].categoryDeployable or
                 type_id not in _ASSEMBLY_FITTING_LOCAL_TYPES or
-                _assembly_fitting_value(cr_data, "ownerID") != owner_id or
-                status not in (None, _ASSEMBLY_FITTING_OFFLINE, _ASSEMBLY_FITTING_ONLINE) or
-                (status is None and type_id in _ASSEMBLY_FITTING_MISC_TYPES)):
+                (owner and owner != owner_id) or not fitting_cr_ready(cr_data)):
             return None
-        activation = _assembly_fitting_value(cr_data, "component_activate")
-        if isinstance(activation, (tuple, list)) and activation and not activation[0]:
+        if not capability_verified and not fitting_capable(item_id, actor):
             return None
         return type_id, owner_id
+
+    def header_target(controller):
+        if (not controller.is_owner or controller.type_id not in _ASSEMBLY_FITTING_TYPES_3712181 or
+                getattr(controller, "state", None) not in (None, _ASSEMBLY_FITTING_OFFLINE, _ASSEMBLY_FITTING_ONLINE)):
+            return False
+        actor = fitting_actor()
+        if actor is None:
+            return False
+        try:
+            cr_data = runtime("sm").GetService("michelle").GetCrData(controller.item_id)
+            if not fitting_cr_ready(cr_data):
+                return False
+        except Exception:
+            _assembly_fitting_log.debug("Assembly fitting slim data is unavailable", exc_info=True)
+        return fitting_capable(controller.item_id, actor)
 
     def standalone_window_type():
         cached = namespace.get("_evejs_assembly_standalone_fitting_window")
@@ -1543,6 +1673,7 @@ def _evejs_install_3712181_smart_assembly_fitting(namespace):
         try:
             target = standalone_target(item_id)
             if target is None:
+                fitting_notice("Fit Modules is no longer available for this assembly.")
                 return
             type_id, owner_id = target
             stand_alone = standalone_window_type()
@@ -1552,13 +1683,10 @@ def _evejs_install_3712181_smart_assembly_fitting(namespace):
             stand_alone.Open(assembly_item_id=item_id, assembly_type_id=type_id, assembly_owner_id=owner_id)
         except Exception:
             _assembly_fitting_log.exception("Could not open the assembly fitting window")
-            try:
-                runtime("eve").Message("CustomNotify", {"notify": "Assembly fitting could not be opened."})
-            except Exception:
-                _assembly_fitting_log.debug("Could not show the assembly fitting error", exc_info=True)
+            fitting_notice("Assembly fitting could not be opened.")
 
-    def fitting_context_entry(item_id, cr_data):
-        if standalone_target(item_id, cr_data) is not None:
+    def fitting_context_entry(item_id, cr_data, *, capability_verified=False):
+        if standalone_target(item_id, cr_data, capability_verified=capability_verified) is not None:
             return ["Fit Modules", open_standalone_fitting, (item_id,)]
 
     @wraps(original_layout)
@@ -1567,16 +1695,20 @@ def _evejs_install_3712181_smart_assembly_fitting(namespace):
         result = original_layout(window, *args, **kwargs)
         try:
             controller = window.controller
-            if controller.is_owner and controller.type_id in _ASSEMBLY_FITTING_TYPES_3712181:
+            if header_target(controller):
                 assembly_id = controller.item_id
 
                 def toggle(*_args):
                     try:
-                        if window.destroyed or window.controller.item_id != assembly_id or not window.controller.is_owner:
+                        if window.destroyed or window.controller.item_id != assembly_id:
                             return
                         old = getattr(window, "_evejs_assembly_fitting_panel", None)
                         if old is not None and not old.destroyed:
                             close_fitting(window)
+                            return
+                        if not header_target(window.controller):
+                            close_fitting(window, remove_button=True)
+                            fitting_notice("Fit Modules is no longer available for this assembly.")
                             return
                         panel = FittingPanel(window)
                         if window.main_container is not None:

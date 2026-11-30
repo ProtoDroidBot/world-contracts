@@ -78,11 +78,12 @@ identify the Stage 1 packages. They do not add inventory blueprint types.
 | Recipe | Facility | Per-run inputs | Per-run output | Duration | Batch cap |
 | --- | --- | --- | --- | ---: | ---: |
 | Light Metal Sheets `10084805` | Mini Printer `87119` | 200 Water Ice `78423`, 14 Carbon Weave `84210` | 100 Light Metal Sheets `84805` | 20 s | 1 |
-| Catalytic Dust `10083899` | Heavy Printer `87120` | 1 each Gravionite `83891`, Luminalis `83892`, Eclipsite `83893`, and Radiantium `83894` | 40 Catalytic Dust `83899` with native catalyst properties | 30 s | 15 |
+| Catalytic Dust `10083899` | Refinery `88063`, fitted Refinery/Processor `97518`, Heavy Refinery `88064` | 1 each Gravionite `83891`, Luminalis `83892`, Eclipsite `83893`, and Radiantium `83894` | 40 Catalytic Dust `83899` with native catalyst properties | 30 s | 15 |
 | Unstable Fuel `10077818` | Mini Printer `87119` | 50 Water Ice `78423` | 50 Unstable Fuel `77818` | 55 s | 1 |
 
 The Catalytic Dust recipe checks the four ore traits and sets the stock output
-properties for density, catalytic activity, porosity, and PGE fraction.
+properties for density, catalytic activity, porosity, and PGE fraction. The
+current Stage 1 overlay offers this recipe at the three refining facilities.
 [Stage 1 recipe catalog](../server/src/services/frontier/data/nebulaStage1Recipes3712181.json)
 
 With the candidate server and client stopped, run this command before applying
@@ -105,6 +106,232 @@ restart, exact output stacks, and denial of repeat claims. The delivered
 Catalytic Dust also passed the stock Propulsion Engine R10 recipe preview.
 Launching the graphical client requires the checkout's development CA in the
 Windows Current User root store.
+
+### Stage 1 base resources and ores
+
+One run of each installed recipe takes **1,111 Chalcopyrite, 250 Water Ice,
+14 Carbon Weave, and one of each of the four ores**. Quantities are whole
+inventory units. At the 15-run Catalytic Dust cap, each ore requirement rises
+to 15. [Installed Stage 1 recipe definitions](../server/src/services/frontier/data/nebulaStage1Recipes3712181.json)
+
+| Input | Form | Direct use per run |
+| --- | --- | --- |
+| Chalcopyrite `27029` | Existing unpublished mineral, used as an ordinary stack | 1,111 for Clay Pigeon |
+| Water Ice `78423` | Discrete native Chemistry material | 200 for Light Metal Sheets and 50 for Unstable Fuel |
+| Carbon Weave `84210` | Discrete manufactured component | 14 for Light Metal Sheets |
+| Gravionite `83891` | Discrete ore with ShockResistance `171` | 1 for Catalytic Dust |
+| Luminalis `83892` | Discrete ore with Clarity `169` | 1 for Catalytic Dust |
+| Eclipsite `83893` | Discrete ore with LightAbsorption `170` | 1 for Catalytic Dust |
+| Radiantium `83894` | Discrete ore with Glow `168` | 1 for Catalytic Dust |
+
+Each Catalytic Dust slot checks its exact type ID and trait. Stock ore
+variants satisfy the checks. The four slots use Chemistry inventory units,
+independent of the larger reprocessing portion sizes on the item definitions.
+[Stillness Chemistry types and traits](../server/src/services/frontier/data/chemistry3712181.json)
+
+#### Osmium and Thorium survey belt
+
+The isolated Stage 1 **Nebula Stage 1 Survey Belt** appears in `UR7-5FN`
+(`30000004`). Its four composite asteroids use the existing Slag and Comet
+substrates. The larger bodies vary between Osmium `78424`, Thorium `78425`,
+and both ores, with veins buried under host material. The small end of the
+survey belt's range provides a host-only comparison. [Belt definition](../server/src/space/nebulaVoxelStage1Belt3712181.json)
+
+| Radius | Host material | Buried veins |
+| ---: | --- | --- |
+| 220 m | Massive Ataxite Matrix | Host only |
+| 250 m | Hydrated Gossan Matrix | Osmium |
+| 300 m | Massive Ataxite Matrix | Thorium |
+| 320 m | Hydrated Gossan Matrix | Osmium and Thorium |
+
+The survey belt reuses the native composite and regolith art. Mining the
+interior yields the published Stillness mineral in cargo after scoop. The
+geometry was exported from the exact 3712181 client and preserves its original
+cell indices for depletion and reconnect. [Voxel geometry exporter](../tools/frontier-static/export-stage1-vein-geometry.py)
+
+To prepare the survey belt on another isolated Stage 1 copy, stop the
+candidate server and client, prepare its reviewed recipes, then run the
+publication command and reapply the candidate client conversion above.
+
+```powershell
+& $AuditPython -B tools/frontier-static/prepare-nebula-3712181.py `
+  --candidate $NebulaRoot --publish-stage1-veins
+```
+
+#### Stillness sources for the installed inputs
+
+The effective 3712181 Chemistry catalog has the following sources for Water
+Ice and Carbon Weave. Quantities are per run. The facility labels include
+their applicable fitted counterparts where assigned. [Catalog composition](../server/src/services/frontier/digitalChemistry3712181Catalog.ts) · [Converted source recipes](../server/src/services/frontier/industryStaticData.json) · [Facility assignments](../server/src/services/frontier/data/legacyChemistryBlueprints3712181.json)
+
+| Recipe | Facility | Feedstock | Output and coproducts |
+| --- | --- | --- | --- |
+| `1183` | Field Refinery / Emergency Processor | 20 Hydrated Gossan Matrix `77811` | 150 Water Ice and 10 Hydrocarbon Residue `89258` |
+| `1203` | Refinery and fitted Refinery/Processor | 40 Hydrated Gossan Matrix `77811` | 300 Water Ice and 20 Hydrocarbon Residue `89258` |
+| `1222` | Heavy Refinery / fitted Heavy Processor | 120 Hydrated Gossan Matrix `77811` | 900 Water Ice and 60 Hydrocarbon Residue `89258` |
+| `1197` | Field, standard, or Heavy Refinery and fitted processor equivalents | 100 Primitive Rime Shards `78446` | 349 Water Ice, 500 Tholin Aggregates `77804`, and 1 Chitinous Organics |
+| `1185` / `1194` | Field Refinery / Emergency Processor for `1185`, standard or Heavy Refinery and assigned fitted processors for `1194` | 1 or 5 Mummified Corpse `88765` | 7 or 50 Water Ice respectively. The five-unit run also yields 1 Aromatic Carbon Weave and 1 Kerogen Tar. |
+| `1020` | Mini Printer, Printer, Heavy Printer, and the assigned fitted printers | 2,800 Tholin Aggregates `77804` | 14 Carbon Weave |
+| `1003` | Field Printer / Emergency Printer | 25 Hydrocarbon Residue `89258` | 1 Carbon Weave |
+| `1188` | Refinery or Heavy Refinery and assigned fitted processors | 20 Salvaged Materials `88764` | 1 Carbon Weave, 2 Thermal Composites, and 6 Reinforced Alloys |
+| `1603` | Refinery and fitted Refinery/Processor | 1 Batched Carbon Weave `88841` | 10 Carbon Weave from unpacking |
+
+For a single feedstock example, six runs of `1197` use 600 Primitive Rime
+Shards and yield 2,094 Water Ice and 3,000 Tholin Aggregates. One Mini Printer
+run of `1020` makes all 14 Carbon Weave for a Light Metal Sheets run. The
+Water Ice also covers an Unstable Fuel run. [Converted source recipes](../server/src/services/frontier/industryStaticData.json)
+
+Stillness Dogma maps Comet `91377` to Hydrated Gossan Matrix `77811` and
+Dewdrop `91378` to Primitive Rime Shards `78446`. The normal reprocessing
+catalog also lists a base yield of 14 Radiantium per 10 Unrefined Radiantium
+`87595`, before yield modifiers. Chalcopyrite, Gravionite, Luminalis, and
+Eclipsite have no verified producer in the installed stage. The recipe
+delivery tests used provisioned stock. The base 3712181 geography supplies
+no authored belts or active landscape resource fields. Stage 1 adds the
+survey belt above. [Stillness Dogma export](../_local/frontier-catalogs/3712181/typeDogma.jsonl) · [Candidate reprocessing data](../_local/nebula-content-conversion/candidate/store/data/reprocessingStatic/data.json) · [Stage delivery proof](../_local/nebula-content-conversion/workbook-build/stage1-chemistry-delivery-8qffdE/proof.json) · [Build capabilities](../server/src/config/clientBuildProfiles.ts)
+
+#### Materials across the Stage 1 Review worksheet
+
+All 85 items in worksheet rows 8–92 use 38 distinct legacy ingredient IDs
+across 297 input slots. Nineteen ingredient IDs are produced by other rows in
+the worksheet. The other 19 are the external dependencies shown below. The
+direct count records where a material appears in the recipe. The upstream
+count also follows the worksheet's intermediate components. The workbook
+retains donor quantities in **Legacy materials per run** and target package
+evidence in **Stillness package or inputs**. The current installed recipes
+above supply the test quantities and Catalytic Dust facility assignments.
+[Stage 1 Review workbook](../outputs/nebula-legacy-blueprint-review/Nebula-2703993-Legacy-Blueprint-Review.xlsx) · [Stage 1 Review item index](#stage-1-review-item-index)
+
+| Type ID | Legacy input | Direct / upstream items | Stillness material and source evidence |
+| --- | --- | ---: | --- |
+| `77728` | Sophrogon | 2 / 2 | Sophrogon. Crude - Old/Rough `77729` in refining recipe `1195`. |
+| `77801` | Iron-Nickel Metals | 9 / 41 | Nickel-Iron Veins. Iron-Rich Nodules in `1192` also yield Platinum-Group Veins. |
+| `77802` | Light Metals | 14 / 56 | Native input match unresolved. |
+| `77803` | Silicates | 19 / 42 | Silicon Dust. Silica Grains in `1190`. |
+| `77804` | Carbonaceous Materials | 22 / 71 | Tholin Aggregates. Primitive Rime Shards in `1197` or Hydrocarbon Residue in `1186` and `1205`. |
+| `77805` | Precious Metals and Elements | 15 / 38 | Platinum-Group Veins. Iron-Rich Nodules in `1192`. |
+| `78423` | Water Ice | 81 / 83 | Water Ice. See the Gossan, Rime, and Corpse routes above. |
+| `78424` | Osmium | 1 / 1 | Existing Stillness mineral published as a buried vein in the [Stage 1 survey belt](#osmium-and-thorium-survey-belt). |
+| `78425` | Thorium | 3 / 3 | Existing Stillness mineral published as a buried vein in the [Stage 1 survey belt](#osmium-and-thorium-survey-belt). |
+| `78435` | Eupraxite | 1 / 1 | Eupraxite. Crude - Young/Rough `78434` in refining recipe `1196`. |
+| `78438` | Vitacore | 1 / 1 | Native input match unresolved. |
+| `78440` | Duroform | 3 / 3 | Native input match unresolved. |
+| `78441` | Cognitex | 1 / 1 | Native input match unresolved. |
+| `78442` | Animite | 1 / 1 | Native input match unresolved. |
+| `78445` | Tranquilis | 1 / 1 | Native input match unresolved. |
+| `83891` | Gravionite | 2 / 2 | Exact ore accepted by current recipes. Local acquisition unverified. |
+| `83892` | Luminalis | 2 / 2 | Exact ore accepted by current recipes. Local acquisition unverified. |
+| `83893` | Eclipsite | 2 / 2 | Exact ore accepted by current recipes. Local acquisition unverified. |
+| `83894` | Radiantium | 2 / 2 | Exact ore accepted by current recipes. Ordinary reprocessing lists Unrefined Radiantium `87595` as feedstock. |
+
+Silica Grains can come from Crustal Anorthosite Crystals `77800` in `1201`.
+Massive Ataxite Matrix `77810` in `1202` and Native Reef Nodules `78426` in
+`1204` yield Iron-Rich Nodules. Their Stillness asteroid carriers are Char
+`91374`, Slag `91375`, and Ingot `91376` respectively. The seven external materials with assigned
+Chemistry production each use the current material identity and recipe units.
+[Converted source recipes](../server/src/services/frontier/industryStaticData.json) · [Stillness Dogma export](../_local/frontier-catalogs/3712181/typeDogma.jsonl)
+
+Of the 19 intermediate ingredient IDs, seven have assigned Stillness recipes
+at the same ID. These are Apocalypse Protocol Frame `78416`, Fossilized
+Exotronics `83818`, Printed Circuits `84180`, Reinforced Alloys `84182`,
+Batched Reinforced Alloys `84204`, Packaged Reinforced Alloys `84206`, and
+Carbon Weave `84210`. Light Metal Sheets `84805` has the installed Stage 1
+recipe. Eleven intermediate IDs still need a qualified target route for
+their legacy role. [Stage 1 Review workbook](../outputs/nebula-legacy-blueprint-review/Nebula-2703993-Legacy-Blueprint-Review.xlsx) · [Current Stage 1 recipes](../server/src/services/frontier/data/nebulaStage1Recipes3712181.json)
+
+#### Stage 1 Review item index
+
+The external dependencies column follows intermediate recipes within the
+worksheet until it reaches the external material IDs in the preceding table.
+Worksheet row numbers locate the original quantities and target design notes.
+
+| Worksheet row | Source item | Direct ingredient type IDs | External dependencies |
+| ---: | --- | --- | --- |
+| 8 | Lens 3X `77518` | `77805`, `77803`, `77802` | `77802`, `77803`, `77805` |
+| 9 | Fuel Catalyst `77795` | `77802`, `78423` | `77802`, `78423` |
+| 10 | uSOF-30 Fuel `77818` | `78423` | `78423` |
+| 11 | Siege Protocol Frame `78415` | `78423`, `83818`, `84805`, `84806` | `77802`, `77803`, `77804`, `77805`, `78423` |
+| 12 | Apocalypse Protocol Frame `78416` | `78423`, `83818`, `84805`, `84806` | `77802`, `77803`, `77804`, `77805`, `78423` |
+| 13 | Bastion Program Frame `78417` | `78423`, `83818`, `84805`, `84806` | `77802`, `77803`, `77804`, `77805`, `78423` |
+| 14 | Nomad Program Frame `78418` | `78423`, `83818`, `84805`, `84806` | `77802`, `77803`, `77804`, `77805`, `78423` |
+| 15 | Shadow Protocol Frame `78419` | `78423`, `83818`, `84805`, `84806` | `77802`, `77803`, `77804`, `77805`, `78423` |
+| 16 | Archangel Protocol Frame `78420` | `78423`, `83818`, `84805`, `84806` | `77802`, `77803`, `77804`, `77805`, `78423` |
+| 17 | Exterminata Protocol Frame `78421` | `78423`, `83818`, `84805`, `84806` | `77802`, `77803`, `77804`, `77805`, `78423` |
+| 18 | Equilibrium Program Frame `78422` | `78423`, `83818`, `84805`, `84806` | `77802`, `77803`, `77804`, `77805`, `78423` |
+| 19 | Engine GSC S `78490` | `78415`, `78423`, `84204` | `77801`, `77802`, `77803`, `77804`, `77805`, `78423` |
+| 20 | Engine SOF-Fuel GSC XS `78501` | `77801`, `77802`, `77803`, `77805`, `77804`, `78423` | `77801`, `77802`, `77803`, `77804`, `77805`, `78423` |
+| 21 | Engine GSC M `78502` | `78416`, `78423`, `84204` | `77801`, `77802`, `77803`, `77804`, `77805`, `78423` |
+| 22 | Engine Delegate L `78504` | `78419`, `78423`, `84204` | `77801`, `77802`, `77803`, `77804`, `77805`, `78423` |
+| 23 | Engine GSC L `78505` | `78419`, `78423`, `84204` | `77801`, `77802`, `77803`, `77804`, `77805`, `78423` |
+| 24 | Engine SNM S `78506` | `78415`, `78423`, `84204` | `77801`, `77802`, `77803`, `77804`, `77805`, `78423` |
+| 25 | Engine SNM M `78507` | `78416`, `78423`, `84204` | `77801`, `77802`, `77803`, `77804`, `77805`, `78423` |
+| 26 | Engine SNM L `78508` | `78419`, `78423`, `84204` | `77801`, `77802`, `77803`, `77804`, `77805`, `78423` |
+| 27 | Engine Delegate M `78510` | `78416`, `78423`, `84204` | `77801`, `77802`, `77803`, `77804`, `77805`, `78423` |
+| 28 | Engine Delegate S `78511` | `78415`, `78423`, `84204` | `77801`, `77802`, `77803`, `77804`, `77805`, `78423` |
+| 29 | Engine SOF-Fuel PTR M `78512` | `78416`, `78425`, `78440`, `77801`, `77802`, `77803`, `77805`, `77804`, `78423` | `77801`, `77802`, `77803`, `77804`, `77805`, `78423`, `78425`, `78440` |
+| 30 | Engine SOF-Fuel PTR L `78513` | `78416`, `78425`, `78440`, `77801`, `77802`, `77803`, `77805`, `77804`, `78423` | `77801`, `77802`, `77803`, `77804`, `77805`, `78423`, `78425`, `78440` |
+| 31 | Engine SOF-Fuel PTR S "Charger" `78514` | `78425`, `78440`, `77801`, `77802`, `77803`, `77805`, `77804`, `78423` | `77801`, `77802`, `77803`, `77804`, `77805`, `78423`, `78425`, `78440` |
+| 32 | SOF-42 Fuel `78517` | `77795`, `77728` | `77728`, `77802`, `78423` |
+| 33 | Chemical Matrix K-2 `78702` | `77801`, `77803`, `77804`, `77805`, `78423`, `78424` | `77801`, `77803`, `77804`, `77805`, `78423`, `78424` |
+| 34 | Fuser TTP-A Cartridge `78703` | `77801`, `77803`, `78423` | `77801`, `77803`, `78423` |
+| 35 | Shuttergun Shell p12 `78707` | `77801`, `77802`, `77805`, `77803`, `77804`, `78423` | `77801`, `77802`, `77803`, `77804`, `77805`, `78423` |
+| 36 | Vanguard Protocol Frame `79196` | `78423`, `83818`, `84805`, `84806` | `77802`, `77803`, `77804`, `77805`, `78423` |
+| 37 | HAK-50 Fuel `79457` | `77728`, `77795`, `78435` | `77728`, `77802`, `78423`, `78435` |
+| 38 | Salvaged Exotronics `83818` | `77803`, `77805`, `78423` | `77803`, `77805`, `78423` |
+| 39 | Radiantium Mining Lens `83895` | `77803`, `78423`, `83894`, `84181` | `77803`, `78423`, `83894` |
+| 40 | Gravionite Mining Lens `83896` | `77803`, `78423`, `83891`, `84181` | `77803`, `78423`, `83891` |
+| 41 | Luminalis Mining Lens `83897` | `77803`, `78423`, `83892`, `84181` | `77803`, `78423`, `83892` |
+| 42 | Eclipsite Mining Lens `83898` | `77803`, `78423`, `83893`, `84181` | `77803`, `78423`, `83893` |
+| 43 | Catalytic Dust `83899` | `83891`, `83892`, `83893`, `83894` | `83891`, `83892`, `83893`, `83894` |
+| 44 | Basic Processing Unit `84180` | `77803`, `77804`, `78423` | `77803`, `77804`, `78423` |
+| 45 | Crystalline Silicates `84181` | `77803`, `78423` | `77803`, `78423` |
+| 46 | Steel `84182` | `77804`, `78423`, `77801` | `77801`, `77804`, `78423` |
+| 47 | Steel Plates `84204` | `78423`, `84182` | `77801`, `77804`, `78423` |
+| 48 | Steel Beams `84206` | `78423`, `84182` | `77801`, `77804`, `78423` |
+| 49 | Chassis Components, Large `84207` | `78423`, `84206` | `77801`, `77804`, `78423` |
+| 50 | Mounting Platform `84209` | `77802`, `77805`, `78423` | `77802`, `77805`, `78423` |
+| 51 | Light Metal Alloy `84210` | `77804`, `78423`, `77802` | `77802`, `77804`, `78423` |
+| 52 | Capacitor Components `84211` | `77802`, `77804`, `77805`, `78423` | `77802`, `77804`, `77805`, `78423` |
+| 53 | Runner `84216` | `78423`, `84180`, `84206`, `84209`, `84211`, `84703`, `84715` | `77801`, `77802`, `77803`, `77804`, `77805`, `78423` |
+| 54 | Chassis Components, Small `84702` | `78423`, `84206` | `77801`, `77804`, `78423` |
+| 55 | Bulky Cargo Panels `84703` | `78423`, `84204` | `77801`, `77804`, `78423` |
+| 56 | Shield Generator Parts `84712` | `77803`, `78423`, `84180`, `84210` | `77802`, `77803`, `77804`, `78423` |
+| 57 | Fuel Tank `84715` | `78423`, `84182`, `84204`, `84210` | `77801`, `77802`, `77804`, `78423` |
+| 58 | Projectile Weapons Platform, Small `84764` | `78423`, `84182` | `77801`, `77804`, `78423` |
+| 59 | Plasma Weapons Platform, Small `84765` | `78423`, `84182`, `84210` | `77801`, `77802`, `77804`, `78423` |
+| 60 | Precursor Weapons Platform, Small `84766` | `78423`, `84182`, `84210` | `77801`, `77802`, `77804`, `78423` |
+| 61 | Projectile Weapons Platform `84786` | `78423`, `84182`, `84805` | `77801`, `77802`, `77804`, `78423` |
+| 62 | Plasma Weapons Platform `84787` | `78423`, `84182`, `84805` | `77801`, `77802`, `77804`, `78423` |
+| 63 | Precursor Weapons Platform `84788` | `78423`, `84182`, `84805` | `77801`, `77802`, `77804`, `78423` |
+| 64 | Projectile Weapons Platform, Large `84789` | `78423`, `84182`, `84806` | `77801`, `77802`, `77804`, `78423` |
+| 65 | Plasma Weapons Platform, Large `84790` | `78423`, `84182`, `84806` | `77801`, `77802`, `77804`, `78423` |
+| 66 | Precursor Weapons Platform, Large `84791` | `78423`, `84182`, `84806` | `77801`, `77802`, `77804`, `78423` |
+| 67 | Precursor Ammo Cartridge `84794` | `77802`, `77803`, `77804`, `78423` | `77802`, `77803`, `77804`, `78423` |
+| 68 | Projectile Cartridge `84797` | `77801`, `77802`, `77804`, `78423` | `77801`, `77802`, `77804`, `78423` |
+| 69 | Plasma Charge Cartridge `84800` | `77802`, `77804`, `77805`, `78423` | `77802`, `77804`, `77805`, `78423` |
+| 70 | Radar `84801` | `78423`, `84180` | `77803`, `77804`, `78423` |
+| 71 | Advanced Plasma Weapon Parts `84802` | `77804`, `78423` | `77804`, `78423` |
+| 72 | Advanced Precursor Weapon Parts `84803` | `77804`, `78423` | `77804`, `78423` |
+| 73 | Advanced Projectile Weapon Parts `84804` | `77804`, `78423` | `77804`, `78423` |
+| 74 | Light Metal Sheets `84805` | `78423`, `84210` | `77802`, `77804`, `78423` |
+| 75 | Light Metal Framing `84806` | `78423`, `84210` | `77802`, `77804`, `78423` |
+| 76 | Gunboat `85036` | `78423`, `84206`, `84209`, `84211`, `84702`, `84703`, `84715`, `84801` | `77801`, `77802`, `77803`, `77804`, `77805`, `78423` |
+| 77 | Chaotic Vitacore Computer `85119` | `77805`, `78423`, `78438`, `84180` | `77803`, `77804`, `77805`, `78423`, `78438` |
+| 78 | Cognitex Processing Unit `85120` | `77803`, `77805`, `78423`, `78441`, `84805` | `77802`, `77803`, `77804`, `77805`, `78423`, `78441` |
+| 79 | Metabolic Animite Computer `85121` | `77805`, `78423`, `78442`, `84180` | `77803`, `77804`, `77805`, `78423`, `78442` |
+| 80 | Tranquil Processing Unit `85122` | `77803`, `77805`, `78423`, `78445`, `84805` | `77802`, `77803`, `77804`, `77805`, `78423`, `78445` |
+| 81 | Densiform Structural Material `85123` | `77804`, `78423` | `77804`, `78423` |
+| 82 | Duroform Structural Material `85124` | `77804`, `78423` | `77804`, `78423` |
+| 83 | Flexiform Structural Material `85125` | `77804`, `78423` | `77804`, `78423` |
+| 84 | Reactiform Structural Material `85126` | `77804`, `78423` | `77804`, `78423` |
+| 85 | Mass Driver Weapons Platform, Small `85128` | `78423`, `84204`, `84210` | `77801`, `77802`, `77804`, `78423` |
+| 86 | Mass Driver Weapons Platform `85129` | `78423`, `84204`, `84805` | `77801`, `77802`, `77804`, `78423` |
+| 87 | Mass Driver Weapons Platform, Large `85130` | `78423`, `84204`, `84806` | `77801`, `77802`, `77804`, `78423` |
+| 88 | Mass Driver Ammo Cartidge `85131` | `77802`, `77804`, `78423` | `77802`, `77804`, `78423` |
+| 89 | Advanced Mass Driver Weapon Parts `85132` | `77804`, `78423` | `77804`, `78423` |
+| 90 | Forager `85156` | `78423`, `84209`, `84702`, `84703` | `77801`, `77802`, `77804`, `77805`, `78423` |
+| 91 | Ant `85157` | `78423`, `84209`, `84702`, `84703` | `77801`, `77802`, `77804`, `77805`, `78423` |
+| 92 | Usojnica `85158` | `78423`, `84209`, `84702`, `84703` | `77801`, `77802`, `77804`, `77805`, `78423` |
 
 ## Follow-on inventory
 

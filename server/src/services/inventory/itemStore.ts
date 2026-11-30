@@ -117,13 +117,14 @@ const ITEM_FLAGS = {
 
 const ASSEMBLY_FITTING_RESERVED = "ASSEMBLY_FITTING_RESERVED";
 const CHEMISTRY_HARDPOINT_RESERVED = "CHEMISTRY_HARDPOINT_RESERVED";
+const CHEMISTRY_HARDPOINT_HOST_TYPES = require("../frontier/data/creationOverclocker3712181.json").moduleTypeIDs;
 
 function isChemistryHardpointAttachment(item) {
   return Number(item?.flagID) === ITEM_FLAGS.CHEMISTRY_HARDPOINT;
 }
 
 function hasChemistryHardpointChildren(items, moduleItem) {
-  return Number(moduleItem?.typeID) === 95302 && Object.values<any>(items).some(item =>
+  return CHEMISTRY_HARDPOINT_HOST_TYPES.includes(Number(moduleItem?.typeID)) && Object.values<any>(items).some(item =>
     Number(item?.locationID) === moduleItem.itemID && isChemistryHardpointAttachment(item));
 }
 
@@ -1249,6 +1250,11 @@ function normalizeShipConditionState(rawValue) {
     externalTemperature >= 0
   ) {
     normalizedState.externalTemperature = externalTemperature;
+  }
+  if (source.overclockerWorkMs && typeof source.overclockerWorkMs === "object" && !Array.isArray(source.overclockerWorkMs)) {
+    const meters = Object.entries(source.overclockerWorkMs).filter(([key, workMs]) =>
+      /^[1-9]\d*$/.test(key) && Number.isSafeInteger(Number(key)) && Number.isFinite(workMs) && Number(workMs) > 0);
+    if (meters.length) normalizedState.overclockerWorkMs = Object.fromEntries(meters);
   }
   if (fuelQueue.length > 0) {
     normalizedState.fuelQueue = fuelQueue;

@@ -1,7 +1,8 @@
 import { getLocalShipyardBlueprintIDs, getLocalShipyardRecipeDefinition,
   LOCAL_SHIPYARD_FACILITY_TYPE_IDS, LOCAL_SHIPYARD_RECIPE_LABELS } from "./localShipyard3712181";
 import { HEAVY_CREATION_MODULES_3712181 } from "./heavyCreationModules3712181";
-import { loadNebulaRecipeOverlay } from "./nebulaRecipeOverlay3712181";
+import { loadNebulaRecipeOverlay, NEBULA_PRINTER_STAGE_CATALYTIC_DUST,
+  nebulaRecipeFacilityTypeIDs } from "./nebulaRecipeOverlay3712181";
 
 const retailCatalog = require("./data/chemistry3712181.json");
 const historicalIndustry = require("./industryStaticData.json");
@@ -177,13 +178,21 @@ function composeCatalog() {
       inputTraits: recipe.inputTraits ?? [], transforms: recipe.transforms ?? [],
       sources: [], breakpoints: [], yieldSources: [], yieldBreakpoints: [],
     });
-    facilities[recipe.facilityTypeID][recipe.recipeID] = recipe.maxMultiplier;
+    for (const facilityTypeID of nebulaRecipeFacilityTypeIDs(recipe)) {
+      facilities[facilityTypeID][recipe.recipeID] = recipe.maxMultiplier;
+    }
     for (const { typeID } of recipe.inputs) {
       if (!neotypeIDs.has(typeID)) plainConvertedInputs.add(typeID);
     }
   }
 
-  return { catalog: { ...retailCatalog, recipes, facilities }, plainConvertedInputs };
+  const { recipeID, facilityTypeID } = NEBULA_PRINTER_STAGE_CATALYTIC_DUST;
+  const catalog = { ...retailCatalog, recipes, facilities };
+  if (facilities[facilityTypeID] && nebulaRecipes.some(recipe => recipe.recipeID === recipeID) &&
+      !Object.hasOwn(facilities[facilityTypeID], recipeID)) {
+    catalog.paidRecipeRecovery = { [facilityTypeID]: [recipeID] };
+  }
+  return { catalog, plainConvertedInputs };
 }
 
 const composed = composeCatalog();

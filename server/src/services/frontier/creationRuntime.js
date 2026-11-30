@@ -18,7 +18,7 @@ const { applyModifierGroups, appendDirectModifierEntries, buildEffectiveItemAttr
 const { buildGodmaShipEffectEvent, buildModuleAttributeChangeEvent, sendOnMultiEvent, } = require(path.join(__dirname, "../_shared/godmaMultiEvent"));
 const { currentFileTime, } = require(path.join(__dirname, "../_shared/serviceHelpers"));
 const { ABILITY_RELOAD, ABILITY_UNLOAD, getModuleBehaviorName, getRegisteredBehaviorAbilities, getRegisteredTypeAbilities, resolveCreationAbilityHandler, } = require(path.join(__dirname, "./creationAbilityRuntime"));
-const { ATTRIBUTE_FUEL_CAPACITY, ATTRIBUTE_WARP_FUEL_RATE, getShipFuelCharge, getShipFuelQueue, normalizeFuelQueue, partitionFuelQueueByReserveCapacity, resolveCreationReserveFuelCapacity, resolveShipFuelTank, trimFuelQueueToQuantity, } = require(path.join(__dirname, "./fuelTankRuntime"));
+const { ATTRIBUTE_FUEL_CAPACITY, ATTRIBUTE_WARP_FUEL_RATE, getFuelEfficiency, getShipFuelCharge, getShipFuelQueue, normalizeFuelQueue, partitionFuelQueueByReserveCapacity, resolveCreationReserveFuelCapacity, resolveShipFuelTank, trimFuelQueueToQuantity, } = require(path.join(__dirname, "./fuelTankRuntime"));
 const CREATION_STATE_KEY = "evejsFrontierCreation";
 const CREATION_STATE_VERSION = 1;
 const CREATION_FITTING_FLAG_ID = ITEM_FLAGS.CREATION_FITTING;
@@ -2032,42 +2032,78 @@ function getCreationCpuBudgetFailure(before, after) {
         ? { success: false, errorMsg: CREATION_CPU_BUDGET_EXCEEDED, data: after }
         : null;
 }
-function getCreationModulePowerGrid(attributes, effects) {
+function getCreationModulePowerGrid(attributes, effects, moduleItem = null) {
+    const hasOverclocker = moduleItem?.moduleState?.online === true && moduleItem.moduleState.chemistryHardpoint &&
+        require("./digitalChemistry3712181Hardpoints").readInstalledOverclocker(moduleItem);
+    const overclockerPowerLoad = hasOverclocker ? require("./data/creationOverclocker3712181.json").powerGridMw : 0;
+    const basePowerLoad = effects.has(CREATION_ONLINE_EFFECT_ID) || effects.has(EFFECT_PROCESS_POWER_ADD_ONLINE)
+        ? Math.max(0, toFiniteNumber(attributes[ATTRIBUTE_MODULE_POWER_NEED], 0)) : 0;
     return {
         powerOutput: effects.has(EFFECT_POWER_OUTPUT_ADD_ONLINE)
             ? Math.max(0, toFiniteNumber(attributes[ATTRIBUTE_POWER_OUTPUT], 0)) : 0,
-        powerLoad: effects.has(CREATION_ONLINE_EFFECT_ID) || effects.has(EFFECT_PROCESS_POWER_ADD_ONLINE)
-            ? Math.max(0, toFiniteNumber(attributes[ATTRIBUTE_MODULE_POWER_NEED], 0)) : 0,
+        powerLoad: basePowerLoad + overclockerPowerLoad,
+        ...(overclockerPowerLoad > 0 ? { overclockerPowerLoad } : {}),
     };
 }
 function sumCreationModulePowerGrid(moduleItems) {
     let powerOutput = 0;
     let powerLoad = 0;
+    const overclockerModuleIDs = [];
     for (const module of moduleItems) {
         if (module.moduleState?.online !== true)
             continue;
-        const grid = getCreationModulePowerGrid(buildEffectiveItemAttributeMap(module), getTypeDogmaEffects(module.typeID));
+        const grid = getCreationModulePowerGrid(buildEffectiveItemAttributeMap(module), getTypeDogmaEffects(module.typeID), module);
         powerOutput += grid.powerOutput;
         powerLoad += grid.powerLoad;
+        if (grid.overclockerPowerLoad > 0)
+            overclockerModuleIDs.push(module.itemID);
     }
-    return { powerOutput, powerLoad, powerShortfall: Math.max(0, powerLoad - powerOutput) };
+    return { powerOutput, powerLoad, powerShortfall: Math.max(0, powerLoad - powerOutput), overclockerModuleIDs };
 }
 function getEnforcedCreationPowerGrid(item, characterID, state, options = {}) {
     const moduleProvidedCapabilities = usesConvertedCreationModuleCapabilities(item);
     const upgrade = getOptionalInputUpgrade3712181();
-    if (!state || (!moduleProvidedCapabilities && !state.modules.some(module => module.typeID === upgrade?.typeID)))
+    if (!state || (!moduleProvidedCapabilities && !state.modules.some(module => module.typeID === upgrade?.typeID ||
+        (upgrade && findItemById(module.itemID)?.moduleState?.chemistryHardpoint))))
         return null;
     const moduleItems = options.moduleItems || buildCreationEffectiveModuleItems(item, characterID, state, {
         ...options,
         moduleItemsByID: options.projectedSources
             ? projectCreationModuleItems(item, state, options.projectedSources) : options.moduleItemsByID,
     });
-    return moduleProvidedCapabilities || moduleItems.some(module => module.typeID === upgrade?.typeID && module.moduleState.online === true)
-        ? sumCreationModulePowerGrid(moduleItems) : null;
+    const grid = sumCreationModulePowerGrid(moduleItems);
+    return moduleProvidedCapabilities || grid.overclockerModuleIDs.length > 0 || moduleItems.some(module => module.typeID === upgrade?.typeID && module.moduleState.online === true)
+        ? grid : null;
 }
 function getCreationPowerGridFailure(before, after) {
     return after && after.powerShortfall > (before?.powerShortfall ?? 0) + CPU_BUDGET_TOLERANCE
         ? { success: false, errorMsg: "CREATION_POWER_GRID_BUDGET_EXCEEDED", data: after } : null;
+}
+function getCreationOverclockerPowerState(shipItem, characterID) {
+    if (shipItem?.categoryID !== SHIP_CATEGORY_ID || Number(shipItem.ownerID) !== Number(characterID))
+        return null;
+    const state = readCreationState(shipItem);
+    if (!state || state.poweredOff)
+        return null;
+    const moduleItems = buildCreationEffectiveModuleItems(shipItem, characterID, state);
+    const grid = getEnforcedCreationPowerGrid(shipItem, characterID, state, { moduleItems });
+    if (!grid?.overclockerModuleIDs.length)
+        return null;
+    const inSpace = shipItem.flagID === 0 && shipItem.locationID > 0 && shipItem.spaceState?.systemID === shipItem.locationID;
+    const [fuel] = getShipFuelQueue(shipItem);
+    const powered = inSpace && grid.powerShortfall <= CPU_BUDGET_TOLERANCE && fuel && getFuelEfficiency(fuel.fuelTypeID) > 0 &&
+        resolveShipFuelTank(shipItem, resolveCreationFuelCapacity(shipItem, state, characterID, { moduleItems })).supported;
+    return { ...grid, powered: Boolean(powered) };
+}
+function getCreationOverclockerWorkMs(shipItem, moduleItemID, includeLive = false) {
+    const persistedMs = Math.max(0, toFiniteNumber(shipItem?.conditionState?.overclockerWorkMs?.[moduleItemID], 0));
+    if (!includeLive || shipItem?.flagID !== 0 || shipItem.spaceState?.systemID !== shipItem.locationID)
+        return persistedMs;
+    const scene = require("../../space/runtime").scenes.get(shipItem.locationID);
+    const ship = scene?.getEntityByID(shipItem.itemID);
+    if (ship?.kind !== "ship" || ship.ownerID !== shipItem.ownerID)
+        return persistedMs;
+    return Math.max(persistedMs, toFiniteNumber(ship.conditionState?.overclockerWorkMs?.[moduleItemID], 0));
 }
 function readCreationOptionalInputModuleIDs(item, characterID) {
     const upgrade = getOptionalInputUpgrade3712181();
@@ -2132,7 +2168,9 @@ function getCreationDogmaContext(item, characterID) {
     const moduleItems = buildCreationEffectiveModuleItems(ensured.data.item, characterID, ensured.data.state);
     const moduleModifierEntries = buildCreationShipAttributeModifierEntries(moduleItems);
     const moduleProvidedCapabilities = usesConvertedCreationModuleCapabilities(ensured.data.item);
-    const modulePowerGrid = moduleProvidedCapabilities ? sumCreationModulePowerGrid(moduleItems) : null;
+    const enforcedPowerGrid = getEnforcedCreationPowerGrid(ensured.data.item, characterID, ensured.data.state, { moduleItems });
+    const modulePowerGrid = moduleProvidedCapabilities || enforcedPowerGrid?.overclockerModuleIDs.length
+        ? enforcedPowerGrid : null;
     return {
         success: true,
         data: {
@@ -2367,6 +2405,8 @@ module.exports = {
     getCreationCpuState,
     getCreationDogmaContext,
     getCreationModulePowerGrid,
+    getCreationOverclockerPowerState,
+    getCreationOverclockerWorkMs,
     getAttachedExteriorParents,
     resolveMountedLegacyCreationTurret,
     getCreationStateCapacities,

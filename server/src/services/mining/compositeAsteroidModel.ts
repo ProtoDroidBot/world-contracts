@@ -7,6 +7,7 @@ const templates = require("./compositeTemplates3640684.json");
 const MAX_COMPOSITE_CELLS = 32768;
 const COMPOSITE_CLIENT_BUILD = 3640684;
 const templateGrids = new Map<string, readonly CompositeCell[]>();
+const nebulaStageOneGrids = new Map<number, readonly CompositeCell[]>();
 const templateExtents = templates.templates.map(template => Math.max(...template.cells.map(
   ([x, y, z]) => Math.hypot(Math.abs(x) + 0.5, Math.abs(y) + 0.5, Math.abs(z) + 0.5),
 )));
@@ -110,6 +111,45 @@ function createCompositeModel(options: {
     spacing, recipeHash, recipe, grid: Object.freeze(grid) });
 }
 
+// Stillness resolves its own geometry and vein materials. Each surveyed body
+// uses coordinates verified against the exact 3712181 client recipe.
+function createNebulaStage1CompositeModel(options: {
+  itemID: number; typeID: number; yieldTypeID: number; material: string; radius: number;
+  zone: string; demo: boolean; templateIndex?: number;
+}): CompositeModel {
+  const itemID = positiveID(options.itemID, "itemID");
+  const typeID = positiveID(options.typeID, "typeID");
+  const yieldTypeID = positiveID(options.yieldTypeID, "yieldTypeID");
+  const target = require("./compositeTemplates3712181.json");
+  const matches = template => template && template.yieldTypeID === yieldTypeID && template.material === options.material &&
+    template.radius === options.radius && template.zone === options.zone && template.demo === options.demo;
+  const templateIndex = options.templateIndex ?? target.templates.findIndex(matches);
+  const template = target.templates[templateIndex];
+  if (!matches(template)) throw new RangeError("Unsupported Nebula Stage 1 composite body");
+  const recipe = structuredClone(template.recipe);
+  const { spacing } = recipe;
+  if (!Number.isFinite(spacing) || spacing <= 0) throw new RangeError("Invalid Nebula composite spacing");
+  const recipeHash = createHash("sha256").update(JSON.stringify({
+    version: 1, clientBuild: target.clientBuild, archiveSHA256: target.archiveSHA256, typeID, recipe,
+  })).digest("hex");
+  let grid = nebulaStageOneGrids.get(templateIndex);
+  if (!grid) {
+    cellCount(template.cells.length);
+    const byMaterial = new Map<string, number>(recipe.layers.flatMap(layer =>
+      layer.materials.map(({ material, typeID }) => [material, typeID])));
+    grid = Object.freeze(template.cells.map(([x, y, z, material], index) => {
+      const cellYield = byMaterial.get(material);
+      if (![x, y, z].every(Number.isFinite) || !cellYield || ![yieldTypeID, 78424, 78425].includes(cellYield)) {
+        throw new RangeError("Invalid Nebula composite cell");
+      }
+      return Object.freeze({ index, x, y, z, material, yieldTypeID: cellYield });
+    }));
+    nebulaStageOneGrids.set(templateIndex, grid);
+  }
+  return Object.freeze({ version: 1, clientBuild: target.clientBuild, itemID, typeID, templateIndex, yieldTypeID,
+    material: options.material, radius: options.radius, spacing, recipeHash, recipe, grid });
+}
+
 /** Client mined_blob/apply_mined_blob (1803/1820): LSB-first original grid indices. */
 function encodeMinedSet(gridLength: number, indices: Iterable<number>): Buffer | null {
   const mined = checkedMinedSet(gridLength, indices);
@@ -190,6 +230,6 @@ function raycastCompositeVoxel(model: CompositeModel, indices: Iterable<number>,
 
 module.exports = {
   COMPOSITE_CLIENT_BUILD, COMPOSITE_MATERIALS, MAX_COMPOSITE_CELLS,
-  createCompositeModel, encodeMinedSet, decodeMinedSet, compositeCellPosition,
+  createCompositeModel, createNebulaStage1CompositeModel, encodeMinedSet, decodeMinedSet, compositeCellPosition,
   selectNearestCompositeVoxel, raycastCompositeVoxel,
 };

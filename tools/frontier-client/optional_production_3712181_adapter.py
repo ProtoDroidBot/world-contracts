@@ -8,6 +8,16 @@ from collections.abc import Mapping
 
 _optional_logger = logging.getLogger(__name__)
 _STANDARD_OPTION = ("Standard production", 0)
+_HARDPOINT_FACILITY_TYPES = (95302, 95486, 97517, 97518, 190000002, 190000003)
+
+
+def _overclocker_power_denial(error):
+    if error is None:
+        return None
+    reason = getattr(error, "msg", None) or (error.args[0] if error.args else None)
+    if reason == "DigitalChemistryFacilityError_OverclockerPowerRequired":
+        return "The Overclocker needs a powered ship in space, spare generator capacity and fuel."
+    return None
 
 
 def _evejs_install_optional_production(namespace, member):
@@ -504,6 +514,7 @@ class _ChemistryHardpointPreview:
         self.status.Hide()
         self.key = None
         self.quote = None
+        self.blocked = False
 
     def selection(self):
         section = getattr(self.controller, "_evejs_optional_materials", None)
@@ -511,17 +522,22 @@ class _ChemistryHardpointPreview:
 
     def signature(self, item_id):
         controller, facility = self.controller, self.controller._facility
-        if (getattr(controller, "_facility_type_id", None) != 95302 or
-                controller.recipe_id not in (80, 82) or not hasattr(facility, "_creation_service")):
+        if (getattr(controller, "_facility_type_id", None) not in _HARDPOINT_FACILITY_TYPES or
+                controller.recipe_id is None or not hasattr(facility, "_creation_service")):
             return None
         plan = _chemistry_plan_key(controller)
         if plan is None:
             return None
-        return (getattr(facility, "_creation_id", None), facility.facility_id, controller.recipe_id, item_id, plan)
+        creation_id = getattr(facility, "creation_id", getattr(facility, "_creation_id", None))
+        return (creation_id, facility.facility_id, controller.recipe_id, item_id, plan)
+
+    def current(self, key):
+        return key is not None and not self.status.destroyed and self.signature(self.selection()) == key
 
     def record(self, key, result):
-        if not key or self.status.destroyed or self.signature(self.selection()) != key:
+        if not self.current(key):
             return
+        self.blocked = False
         hardpoint = result.get("hardpoint")
         if hardpoint is None:
             self.quote = None
@@ -529,10 +545,14 @@ class _ChemistryHardpointPreview:
         else:
             quote = hardpoint["quote"]
             if not isinstance(quote, str) or not quote:
-                raise ValueError("Cycle Controller preview requires a quote")
-            self.status.text = "Cycle Controller  ·  {:g} s → {:g} s per run  ·  {:g} s for this batch".format(
-                hardpoint["base_run_seconds"], hardpoint["run_seconds"], result["plan"]["duration"],
+                raise ValueError("Production hardpoint preview requires a quote")
+            name = hardpoint.get("name") or "Cycle Controller"
+            self.status.text = "{}  ·  {:g} s → {:g} s per run  ·  {:g} s for this batch".format(
+                name, hardpoint["base_run_seconds"], hardpoint["run_seconds"], result["plan"]["duration"],
             )
+            grid = hardpoint.get("power_grid_mw")
+            if grid:
+                self.status.text += "<br>+{:g} MW · Builds thermal signature during jobs".format(grid)
             self.status.Show()
             self.quote = quote
         self.key = key
@@ -547,21 +567,27 @@ class _ChemistryHardpointPreview:
         previous_quote = self.quote
         self.key = None
         self.quote = None
+        self.blocked = False
         self.status.Hide()
         if key is None:
             return
         try:
             self.record(key, _fitted_chemistry_preview(self.controller, item_id))
-        except Exception:
-            _optional_logger.debug("Unable to load the Cycle Controller preview", exc_info=True)
-            if previous_quote and not self.status.destroyed and self.signature(self.selection()) == key:
-                self.start_failed()
+        except Exception as error:
+            _optional_logger.debug("Unable to load the production hardpoint preview", exc_info=True)
+            self.record_error(key, error, had_quote=previous_quote is not None)
 
-    def start_failed(self):
+    def record_error(self, key, error, had_quote=False):
+        if self.current(key) and (had_quote or _overclocker_power_denial(error)):
+            self.start_failed(error)
+
+    def start_failed(self, error=None):
         self.key = None
         self.quote = None
+        denial = _overclocker_power_denial(error)
+        self.blocked = denial is not None
         if not self.status.destroyed:
-            self.status.text = "Job did not start. Preview the current Cycle Controller duration and try again."
+            self.status.text = denial or "Job did not start. Preview the current duration and try again."
             self.status.Show()
 
 
@@ -570,9 +596,14 @@ def _chemistry_preview(controller, selection):
     if hasattr(facility, "_creation_service"):
         preview = getattr(controller, "_evejs_chemistry_hardpoint_preview", None)
         key = preview.signature(selection) if preview is not None else None
-        result = _fitted_chemistry_preview(controller, selection)
+        try:
+            result = _fitted_chemistry_preview(controller, selection)
+        except Exception as error:
+            if preview is not None:
+                _ignore_optional_error("Unable to show the production hardpoint error", preview.record_error, key, error)
+            raise
         if preview is not None:
-            _ignore_optional_error("Unable to display the Cycle Controller preview", preview.record, key, result)
+            _ignore_optional_error("Unable to display the production hardpoint preview", preview.record, key, result)
         return result.get("plan")
     if isinstance(selection, tuple):
         return facility._remote_service.preview_with_optional_input_slots(
@@ -667,13 +698,14 @@ def _patch_optional_chemistry(controller_type, namespace):
         except Exception:
             _optional_logger.debug("Unable to build Chemistry optional slots", exc_info=True)
         try:
-            if getattr(controller, "_facility_type_id", None) == 95302 and hasattr(controller._facility, "_creation_service"):
+            if (getattr(controller, "_facility_type_id", None) in _HARDPOINT_FACILITY_TYPES and
+                    hasattr(controller._facility, "_creation_service")):
                 hardpoint = _ChemistryHardpointPreview(namespace, self._action_box, controller)
                 self._evejs_chemistry_hardpoint_preview = hardpoint
                 controller._evejs_chemistry_hardpoint_preview = hardpoint
                 hardpoint.update()
         except Exception:
-            _optional_logger.debug("Unable to build the Cycle Controller preview", exc_info=True)
+            _optional_logger.debug("Unable to build the production hardpoint preview", exc_info=True)
         try:
             section = _OptionalMaterials(
                 namespace, self._action_box,
@@ -714,17 +746,21 @@ def _patch_optional_chemistry(controller_type, namespace):
                     if hardpoint.quote is not None:
                         # Let the player see a newly quoted duration before paying.
                         return False
+                if hardpoint.blocked:
+                    return False
                 quote = hardpoint.quote
         if not selection and quote is None:
             return original_start(self, inventory)
+        start_error = None
         try:
             started = _chemistry_start(self, inventory, selection, quote)
-        except Exception:
+        except Exception as error:
             _optional_logger.debug("Digital Chemistry start with an extension failed", exc_info=True)
+            start_error = error
             started = None
         if started is None:
             if quote is not None:
-                hardpoint.start_failed()
+                hardpoint.start_failed(start_error)
             if selection:
                 section.start_failed()
             return False
@@ -746,7 +782,7 @@ def _patch_optional_chemistry(controller_type, namespace):
                 _ignore_optional_error("Unable to update Chemistry optional materials", _refresh_chemistry_optional_controls, outcome)
             hardpoint = getattr(self._controller, "_evejs_chemistry_hardpoint_preview", None)
             if hardpoint is not None:
-                _ignore_optional_error("Unable to refresh the Cycle Controller preview", hardpoint.update)
+                _ignore_optional_error("Unable to refresh the production hardpoint preview", hardpoint.update)
             return result
         return refresh
 

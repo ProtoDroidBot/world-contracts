@@ -7,15 +7,18 @@ const SOURCE_BUILD = 2703993;
 const TARGET_BUILD = 3712181;
 const OVERLAY_FILE = "nebula-recipe-overlay.json";
 const PILOT_FORMAT = "evejs-nebula-3712181-recipe-overlay-v1";
-const STAGE_ONE_FORMAT = "evejs-nebula-3712181-recipe-overlay-v2";
+const PRINTER_STAGE_FORMAT = "evejs-nebula-3712181-recipe-overlay-v2";
+const REFINERY_STAGE_FORMAT = "evejs-nebula-3712181-recipe-overlay-v3";
+export const NEBULA_PRINTER_STAGE_CATALYTIC_DUST = { recipeID: 10083899, facilityTypeID: 87120 } as const;
 
 type RecipeSlot = { typeID: number; quantity: number };
+type RecipeFacilities = { facilityTypeID: number; facilityTypeIDs?: never } |
+  { facilityTypeID?: never; facilityTypeIDs: number[] };
 type NebulaRecipe = {
   sourceBlueprintTypeID: number;
   recipeID: number;
   name: string;
   nameID: number;
-  facilityTypeID: number;
   maxMultiplier: number;
   duration: number;
   sourceMaxProductionLimit: number;
@@ -23,10 +26,21 @@ type NebulaRecipe = {
   outputs: RecipeSlot[];
   inputTraits?: { inputIndex: number; traitID: number }[];
   transforms?: { outputIndex: number; propertyID: number; op: "fixed"; fixedValue: number }[];
-};
+} & RecipeFacilities;
 
 const { recipes: stageOneRecipes }: { recipes: NebulaRecipe[] } = require("./data/nebulaStage1Recipes3712181.json");
 const [CLAY_PIGEON] = stageOneRecipes;
+const printerStageRecipes = stageOneRecipes.map((recipe): NebulaRecipe => {
+  if (recipe.recipeID !== NEBULA_PRINTER_STAGE_CATALYTIC_DUST.recipeID) return recipe;
+  const { facilityTypeIDs, ...definition } = recipe;
+  return { ...definition, facilityTypeID: NEBULA_PRINTER_STAGE_CATALYTIC_DUST.facilityTypeID };
+});
+
+const supportedProfiles = new Map<string, { version: number; recipes: NebulaRecipe[] }>([
+  [PILOT_FORMAT, { version: 1, recipes: [CLAY_PIGEON] }],
+  [PRINTER_STAGE_FORMAT, { version: 2, recipes: printerStageRecipes }],
+  [REFINERY_STAGE_FORMAT, { version: 3, recipes: stageOneRecipes }],
+]);
 
 const PILOT_TYPES = [
   { typeID: CLAY_PIGEON.facilityTypeID, categoryID: 22 },
@@ -47,8 +61,17 @@ const ADDITIONAL_STAGE_ONE_TYPES = [
   { typeID: 83899, categoryID: 4, name: "Catalytic Dust", neotype: true },
   { typeID: 84210, categoryID: 4, name: "Carbon Weave", neotype: true },
   { typeID: 84805, categoryID: 4, name: "Light Metal Sheets" },
-  { typeID: 87120, categoryID: 22, name: "Heavy Printer" },
 ];
+const HEAVY_PRINTER = { typeID: NEBULA_PRINTER_STAGE_CATALYTIC_DUST.facilityTypeID, categoryID: 22, name: "Heavy Printer" };
+const REFINING_FACILITIES = [
+  { typeID: 88063, categoryID: 22, name: "Refinery" },
+  { typeID: 97518, categoryID: 7, name: "Refinery", neotype: true },
+  { typeID: 88064, categoryID: 22, name: "Heavy Refinery" },
+];
+
+export function nebulaRecipeFacilityTypeIDs(recipe: NebulaRecipe): readonly number[] {
+  return recipe.facilityTypeIDs ?? [recipe.facilityTypeID];
+}
 
 function invalid(detail: string): never {
   throw new Error(`Invalid Nebula 3712181 recipe overlay (${detail})`);
@@ -81,14 +104,16 @@ export function loadNebulaRecipeOverlay(
     invalid("requires the Frontier 3712181 profile");
   }
   const overlay = JSON.parse(readFileSync(candidateOverlay, "utf8"));
-  const stageOne = overlay?.format === STAGE_ONE_FORMAT;
-  const recipes = stageOne ? stageOneRecipes : [CLAY_PIGEON];
-  if (overlay?.format !== (stageOne ? STAGE_ONE_FORMAT : PILOT_FORMAT) ||
-      overlay.sourceBuild !== SOURCE_BUILD || overlay.targetBuild !== TARGET_BUILD ||
-      !isDeepStrictEqual(overlay.recipes, recipes)) invalid(stageOne ? "recipe is outside reviewed Stage 1" : "recipe is outside the reviewed pilot");
-  for (const { recipeID, facilityTypeID } of recipes) {
-    if (reservedRecipeIDs.has(recipeID) || !Object.hasOwn(facilities, facilityTypeID)) {
-      invalid(`recipe ${recipeID} or facility ${facilityTypeID} conflicts with the target catalog`);
+  const profile = supportedProfiles.get(overlay?.format);
+  if (!profile || overlay.sourceBuild !== SOURCE_BUILD || overlay.targetBuild !== TARGET_BUILD ||
+      !isDeepStrictEqual(overlay.recipes, profile.recipes)) {
+    invalid(profile?.version > 1 ? "recipe is outside reviewed Stage 1" : "recipe is outside the reviewed pilot");
+  }
+  for (const recipe of profile.recipes) {
+    const facilityIDs = nebulaRecipeFacilityTypeIDs(recipe);
+    const missing = facilityIDs.find(facilityTypeID => !Object.hasOwn(facilities, facilityTypeID));
+    if (reservedRecipeIDs.has(recipe.recipeID) || missing !== undefined) {
+      invalid(`recipe ${recipe.recipeID} or facility ${missing ?? facilityIDs[0]} conflicts with the target catalog`);
     }
   }
 
@@ -99,14 +124,18 @@ export function loadNebulaRecipeOverlay(
       manifest.nebulaContent?.candidate !== true || manifest.nebulaContent.sourceBuild !== SOURCE_BUILD ||
       manifest.nebulaContent.targetBuild !== TARGET_BUILD || typeof manifest.outputDataDir !== "string" ||
       realpathSync(manifest.outputDataDir) !== candidateData) invalid("game store candidate identity");
-  if (stageOne && manifest.nebulaContent.recipeOverlayVersion !== 2) invalid("requires the Stage 1 candidate store");
+  if (profile.version > 1 && manifest.nebulaContent.recipeOverlayVersion !== profile.version) {
+    invalid("requires the matching Stage 1 candidate store version");
+  }
 
   const itemTypeBytes = readFileSync(path.join(candidateData, "itemTypes", "data.json"));
   verifyHash(itemTypeBytes, overlay.itemTypesSHA256, "item type fingerprint");
   const items = JSON.parse(itemTypeBytes.toString("utf8"));
   if (items?.source?.buildNumber !== TARGET_BUILD || !Array.isArray(items.types)) invalid("candidate item types");
-  const requiredTypes: { typeID: number; categoryID: number; name?: string; neotype?: boolean }[] = stageOne
-    ? [...PILOT_TYPES, ...ADDITIONAL_STAGE_ONE_TYPES] : PILOT_TYPES;
+  const requiredTypes: { typeID: number; categoryID: number; name?: string; neotype?: boolean }[] = [...PILOT_TYPES];
+  if (profile.version > 1) requiredTypes.push(...ADDITIONAL_STAGE_ONE_TYPES);
+  if (profile.version === 2) requiredTypes.push(HEAVY_PRINTER);
+  if (profile.version === 3) requiredTypes.push(...REFINING_FACILITIES);
   for (const { typeID, categoryID, name, neotype = false } of requiredTypes) {
     const matches = items.types.filter(item => item.typeID === typeID);
     if (matches.length !== 1 || matches[0].categoryID !== categoryID || (name && matches[0].name !== name) ||
@@ -114,5 +143,5 @@ export function loadNebulaRecipeOverlay(
       invalid(`missing or incompatible type ${typeID}`);
     }
   }
-  return recipes;
+  return profile.recipes;
 }

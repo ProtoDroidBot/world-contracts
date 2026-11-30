@@ -76,19 +76,27 @@ class ChemistryHardpointPreviewTests(TestCase):
         self.native_start = mock.Mock(return_value=True)
         self.calls = []
         self.decline = False
+        self.overclocker = False
+        self.deny_power = False
 
         def activate(ship_id, module_id, ability, **params):
             self.calls.append((ship_id, module_id, ability, params))
             if ability.endswith("list_optional_inputs"):
                 return {"optional_inputs": MATERIALS}
             if ability.endswith("preview"):
+                if self.deny_power:
+                    raise ValueError("DigitalChemistryFacilityError_OverclockerPowerRequired")
                 runs = params["requested_multiplier"]
-                plan = {"duration": (288 if self.affected else 320) * runs}
+                run_seconds = (80 if self.overclocker else 288) if self.affected else 320
+                plan = {"duration": run_seconds * runs}
                 if params["optional_input_item_id"]:
                     plan.update(PREVIEW)
                 if self.affected:
-                    return {"plan": plan, "hardpoint": {"run_seconds": 288, "base_run_seconds": 320,
-                                                       "quote": "quote-{}-{}".format(runs, params["optional_input_item_id"])}}
+                    hardpoint = {"run_seconds": run_seconds, "base_run_seconds": 320,
+                                 "quote": "quote-{}-{}".format(runs, params["optional_input_item_id"])}
+                    if self.overclocker:
+                        hardpoint.update(type_id=190000006, name="Overclocker", power_grid_mw=5)
+                    return {"plan": plan, "hardpoint": hardpoint}
                 return {"plan": plan}
             if self.decline:
                 raise ValueError("DigitalChemistryPlanError_HardpointPreviewRequired")
@@ -160,6 +168,42 @@ class ChemistryHardpointPreviewTests(TestCase):
         self.assertFalse(self.controller._evejs_chemistry_hardpoint_preview.status.display)
         self.assertTrue(self.controller.start(self.destination))
         self.native_start.assert_called_once_with(self.controller, self.destination)
+
+    def test_overclocker_preview_shows_tradeoffs_and_quotes_a_nonpilot_recipe(self):
+        self.overclocker = True
+        self.controller._facility_type_id = 97518
+        self.controller.recipe_id = 94
+        self.outcome._build_action()
+        preview = self.controller._evejs_chemistry_hardpoint_preview
+        self.assertIn("Overclocker  ·  320 s → 80 s per run  ·  240 s", preview.status.text)
+        self.assertIn("+5 MW · Builds thermal signature", preview.status.text)
+        self.assertTrue(self.controller.start(self.destination))
+        self.assertEqual(self.calls[-1][-1]["hardpoint_quote"], "quote-3-None")
+        self.assertEqual(self.calls[-1][-1]["recipe_id"], 94)
+
+    def test_overclocker_power_denial_does_not_fall_back_to_native_start(self):
+        self.overclocker = self.deny_power = True
+        self.outcome._build_action()
+        preview = self.controller._evejs_chemistry_hardpoint_preview
+        self.assertIn("spare generator capacity and fuel", preview.status.text)
+        self.assertFalse(self.controller.start(self.destination))
+        self.native_start.assert_not_called()
+        self.assertFalse(any(call[2].endswith("start") for call in self.calls))
+        self.deny_power = False
+        self.assertFalse(self.controller.start(self.destination))
+        self.assertTrue(self.controller.start(self.destination))
+
+    def test_selecting_an_optional_material_replaces_a_stale_quote_with_the_power_denial(self):
+        self.overclocker = True
+        self.outcome._build_action()
+        preview = self.controller._evejs_chemistry_hardpoint_preview
+        self.assertIsNotNone(preview.quote)
+        self.deny_power = True
+        self.controller._evejs_optional_materials.combo.SelectItemByValue(700)
+        self.assertIsNone(preview.quote)
+        self.assertIn("spare generator capacity and fuel", preview.status.text)
+        self.assertFalse(self.controller.start(self.destination))
+        self.native_start.assert_not_called()
 
 
 class OptionalProductionTests(TestCase):

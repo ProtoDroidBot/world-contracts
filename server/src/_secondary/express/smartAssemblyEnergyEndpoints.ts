@@ -190,7 +190,8 @@ export function createSmartAssemblyEnergyApi(overrides: Record<string, any> = {}
         const current = resolve(authorization, rawID);
         if (!current.success) return current;
         if (current.data.characterID !== context.data.characterID || current.data.walletAddress !== context.data.walletAddress) return failed("ACCESS_DENIED");
-        return runtime().getNetworkNodeEnergyStatus(current.data.characterID, current.data.networkNodeID);
+        return runtime().getNetworkNodeEnergyStatus(current.data.characterID, current.data.networkNodeID,
+          { includeCreationResourcePreview: true });
       });
       return result?.success ? result : failed(result?.errorMsg);
     } catch (error: any) { return failed(error?.code || "ENERGY_REQUEST_FAILED"); }

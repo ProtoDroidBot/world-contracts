@@ -13,13 +13,14 @@ const { unwrapMarshalValue } = require("../src/services/_shared/serviceHelpers")
 const { CHEMISTRY_CYCLE_CONTROLLER_TYPE_ID } = require("../src/services/frontier/digitalChemistry3712181Hardpoints");
 const { resolveEntityEmSignatureMultiplier } = require("../src/services/frontier/scanningRuntime");
 const catalog = require("../src/services/frontier/data/chemistry3712181.json");
+const { typeID: OVERCLOCKER_TYPE_ID } = require("../src/services/frontier/data/creationOverclocker3712181.json");
 const PILOT_FLAG = "EVEJS_FRONTIER_CHEMISTRY_HARDPOINT_PILOT";
 const realNow = Date.now;
 const clock = { now: realNow() };
 test.before(() => test.mock.method(Date, "now", () => clock.now));
 test.after(() => test.mock.restoreAll());
 
-function setupFittedEmergencyPrinter(t, owner, ship) {
+function setupFittedEmergencyPrinter(t, owner, ship, attachmentTypeID = CHEMISTRY_CYCLE_CONTROLLER_TYPE_ID) {
   const previousFlag = process.env[PILOT_FLAG];
   process.env[PILOT_FLAG] = "1";
   t.after(() => {
@@ -33,11 +34,20 @@ function setupFittedEmergencyPrinter(t, owner, ship) {
     sendNotification() {} };
   clock.now = realNow();
   const shipType = { typeID: 95735, categoryID: 6, groupID: 0, name: "Test ship", capacity: 100 };
-  const controllerType = registry.resolveItemByTypeID(CHEMISTRY_CYCLE_CONTROLLER_TYPE_ID);
-  assert.ok(controllerType, "the dev catalog registers a usable controller item type");
-  registry._setEntriesForTests([...catalog.types, shipType, controllerType]);
+  const controllerType = registry.resolveItemByTypeID(attachmentTypeID);
+  assert.ok(controllerType, "the dev catalog registers a usable hardpoint item type");
+  const types = [...catalog.types, shipType, controllerType];
   for (const table of ["creationTemplates", "characters", "items"]) db.ensureTable(table);
   const write = (table, path, value) => assert.equal(db.write(table, path, value).success, true);
+  const modules = [{ itemID: printer, typeID: 95302 }];
+  const interiorPlacements = [{ itemID: printer, partID: 0, x: 1, y: 6, z: 0 }];
+  const generator = attachmentTypeID === OVERCLOCKER_TYPE_ID ? { itemID: ship + 3, typeID: 95318 } : null;
+  if (generator) {
+    types.push({ typeID: generator.typeID, categoryID: 7, name: "Emergency Power Generator" });
+    modules.push(generator);
+    interiorPlacements.push({ itemID: generator.itemID, partID: 1, x: 1, y: 0, z: 0 });
+  }
+  registry._setEntriesForTests(types);
   // The Emergency Printer in the build's 95735 template occupies this placement.
   const parts = { 0: { type_id: 97291, position: [-0.01610000059, 5.489076614, 5.280800343], rotation: [0, 0, 0, 1] },
     1: { type_id: 97304, position: [0, 0, -2.881009817], rotation: [0, 0, 0, 1] } };
@@ -45,15 +55,16 @@ function setupFittedEmergencyPrinter(t, owner, ship) {
   require("../src/services/frontier/creationStaticData").resetCreationStaticDataForTests();
   write("characters", "/" + owner, { characterID: owner, accountId: owner, stationID: station, shipID: ship });
   const customInfo = JSON.stringify({ [creation.CREATION_STATE_KEY]: {
-    templateTypeID: shipType.typeID, modules: [{ itemID: printer, typeID: 95302 }],
-    interiorPlacements: [{ itemID: printer, partID: 0, x: 1, y: 6, z: 0 }],
+    templateTypeID: shipType.typeID, modules, interiorPlacements,
   } });
   function seed(itemID, typeID, locationID, flagID, options) {
     write("items", "/" + itemID, inventory.buildInventoryItem({ ownerID: owner, itemID, typeID, locationID, flagID, ...options }));
   }
   seed(ship, shipType.typeID, station, hangarFlag, { singleton: 1, customInfo });
   seed(printer, 95302, ship, creation.CREATION_FITTING_FLAG_ID, { singleton: 1, moduleState: { online: false } });
-  seed(controller, CHEMISTRY_CYCLE_CONTROLLER_TYPE_ID, ship, cargoFlag, { quantity: 2 });
+  if (generator) seed(generator.itemID, generator.typeID, ship, creation.CREATION_FITTING_FLAG_ID,
+    { singleton: 1, moduleState: { online: true } });
+  seed(controller, attachmentTypeID, ship, cargoFlag, { quantity: 2 });
   function order(recipeID, inputOffset, batch) {
     const recipe = catalog.recipes.find(entry => entry.recipe_id === recipeID);
     const input_item_ids = Object.fromEntries(recipe.inputs.map(input => {
@@ -295,4 +306,72 @@ test("a fitted Cycle Controller holds printer power during a saved legacy Indust
   assert.equal(trySetOnline(false).errorMsg, "CHEMISTRY_HARDPOINT_JOB_ACTIVE");
   clock.now = endAt;
   setOnline(false);
+});
+
+test("an overclocked Chemistry job consumes its quoted duration in supplied generator work", t => {
+  const owner = 140971981, ship = 299971981;
+  const { printer, controller: attachment, session, clock, repairOrder, edit, setOnline, invoke, destination } =
+    setupFittedEmergencyPrinter(t, owner, ship, OVERCLOCKER_TYPE_ID);
+  const { createDigitalChemistry3712181Runtime, hasPoweredOverclockedChemistryWork } =
+    require("../src/services/frontier/digitalChemistry3712181Runtime");
+  const liveStartMs = 10_000;
+  let suppliedMs = 9_900;
+  let powered = false;
+  t.mock.method(creation, "getCreationOverclockerPowerState", () => ({ powered, overclockerModuleIDs: [printer] }));
+  t.mock.method(creation, "getCreationOverclockerWorkMs", (_ship, _moduleID, includeLive) =>
+    includeLive ? liveStartMs : suppliedMs);
+  const installed = edit("install", 0, attachment);
+  assert.equal(installed.success, true, JSON.stringify(installed));
+  assert.equal(inventory.listContainerItems(owner, printer)[0].typeID, OVERCLOCKER_TYPE_ID);
+  setOnline(true);
+  const order = { ...repairOrder, requested_multiplier: 2 };
+  const needsPower = (error: any) => error.machoErrorResponse?.payload.header[1][0] ===
+    "DigitalChemistryFacilityError_OverclockerPowerRequired";
+  assert.throws(() => invoke("preview", order), needsPower);
+  powered = true;
+  const preview = invoke("preview", order);
+  assert.equal(preview.plan.duration, 160);
+  assert.equal(preview.hardpoint.type_id, OVERCLOCKER_TYPE_ID);
+  assert.equal(preview.hardpoint.name, "Overclocker");
+  assert.equal(preview.hardpoint.base_run_seconds, 320);
+  assert.equal(preview.hardpoint.run_seconds, 80);
+  assert.equal(preview.hardpoint.power_grid_mw, 5);
+  const start = () => invoke("start", { ...order, ...destination, hardpoint_quote: preview.hardpoint.quote });
+  powered = false;
+  assert.throws(start, needsPower, "losing power after preview cannot debit the quoted inputs");
+  assert.equal(inventory.findItemById(order.input_item_ids[0][0]).stacksize, 5);
+  powered = true;
+  const job = start();
+  assert.equal(job.run_seconds, 80);
+  assert.deepEqual(job.frozen_plan, preview.plan);
+  const saved = db.read("digitalChemistryState", `/3712181:facility:${printer}`).data;
+  assert.equal(saved.chemistryHardpoint.kind, "overclocker");
+  assert.deepEqual(saved.overclockerWork, { shipID: ship, startedPoweredMs: liveStartMs });
+  assert.equal(edit("remove", 1).success, false);
+  assert.equal(hasPoweredOverclockedChemistryWork(printer, clock.now), true);
+
+  suppliedMs = liveStartMs + 40_000;
+  clock.now += 40_000;
+  powered = false;
+  clock.now += 300_000;
+  assert.equal(hasPoweredOverclockedChemistryWork(printer, clock.now), false);
+  const reopened = createDigitalChemistry3712181Runtime({ now: () => clock.now, timers: false });
+  const facility = reopened.forFacility(session, printer, ship);
+  assert.equal(facility.getFacilityJob().run_seconds, 80);
+  assert.throws(() => facility.complete(destination.destination_id, destination.destination_flag_id),
+    { code: "DigitalChemistryJobError_TimerNotReached" });
+
+  process.env[PILOT_FLAG] = "0";
+  powered = true;
+  suppliedMs += 119_999;
+  clock.now += 119_999;
+  assert.equal(reopened.hasPoweredOverclockedWork(printer, clock.now), true);
+  assert.throws(() => facility.complete(destination.destination_id, destination.destination_flag_id),
+    { code: "DigitalChemistryJobError_TimerNotReached" });
+  suppliedMs += 1;
+  clock.now += 1;
+  assert.equal(reopened.hasPoweredOverclockedWork(printer, clock.now), false);
+  const result = facility.complete(destination.destination_id, destination.destination_flag_id);
+  assert.equal(result.state, 4);
+  assert.equal(inventory.findItemById(result.minted_item_ids[0]).chemistryVariant.quantity, 2);
 });

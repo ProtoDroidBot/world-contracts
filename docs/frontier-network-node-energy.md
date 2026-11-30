@@ -33,6 +33,8 @@ On a 3712181 World first published with the corresponding contract guards, the N
 
 The [Smart Assembly Network Node delinking and relinking plan](FRONTIER_SMART_ASSEMBLY_NETWORK_NODE_LINKING_PLAN.md) defines the owner permission and OwnerCap grants required for each affected node before a binding change can start.
 
+The [Creation resource-sharing plan](FRONTIER_SMART_NETWORK_CREATION_RESOURCES_PLAN.md) covers supplying fitted Power Grid and CPU over these bindings, accounting for each assembly's onboard equipment, and converting eligible surplus into additional Network Node bandwidth. Its [overclocking follow-on](FRONTIER_SMART_NETWORK_CREATION_RESOURCES_PLAN.md#overclocking-and-whole-grid-trips) defines the proposed whole-grid overload and reset behavior.
+
 ## Temporary remote-scanning interface
 
 Until the dedicated scanning Smart Assembly and Creation module are authored,

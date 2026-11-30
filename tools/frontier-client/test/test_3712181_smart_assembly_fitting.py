@@ -73,6 +73,9 @@ class Remote:
     def __init__(self, fitting):
         self.snapshot = fitting
         self.calls = []
+        self.capability_reads = []
+        self.can_fit = True
+        self.capability_error = None
         self.diagnostics = []
         self.get_hook = None
         self.commit_hook = None
@@ -82,6 +85,14 @@ class Remote:
         self.presets = [{"presetID": "saved", "name": "Emergency fitting"}]
         self.hardpoint = None
         self.hardpoint_error = None
+
+    def get_assembly_action_capabilities(self, assembly_id):
+        self.capability_reads.append(assembly_id)
+        if self.capability_error is not None:
+            raise self.capability_error
+        return {"itemID": assembly_id, "canFit": self.can_fit,
+                "canRelocate": self.snapshot["type_id"] in (REFUGE_TYPE, FIELD_STORAGE_TYPE),
+                "relocationPhase": "anchored", "relocationRevision": 0}
 
     def get_creation(self, assembly_id):
         self.calls.append(("get", assembly_id))
@@ -375,7 +386,8 @@ class SmartAssemblyFittingWindowTests(unittest.TestCase):
         self.destinations = []
         self.positions = {ASSEMBLY_ID: 4900, SHIP_ID: 0, CARGO_ID: 7400, CARGO_ID + 1: 7401,
                           CARGO_ID + 2: 7300, CARGO_ID + 3: 7300, CARGO_ID + 4: 7300}
-        self.session = SimpleNamespace(shipid=SHIP_ID, charid=OWNER_ID)
+        self.session = SimpleNamespace(shipid=SHIP_ID, charid=OWNER_ID, solarsystemid=30000001)
+        self.header_cr_data = None
 
         def candidate(item_id, group_id, category_id, owner_id=OWNER_ID):
             return SimpleNamespace(itemID=item_id, ballID=item_id, groupID=group_id, categoryID=category_id,
@@ -408,7 +420,8 @@ class SmartAssemblyFittingWindowTests(unittest.TestCase):
             if abs(self.positions[anchor_id] - self.positions[container_id]) > max_distance:
                 raise ValueError("Cargo outside transfer range")
 
-        services = {"digitalChemistry": self.recipe_service, "michelle": SimpleNamespace(GetBallpark=lambda: ballpark),
+        services = {"digitalChemistry": self.recipe_service, "michelle": SimpleNamespace(GetBallpark=lambda: ballpark,
+                    GetCrData=lambda _item_id: self.header_cr_data),
                     "invCache": SimpleNamespace(GetInventoryFromId=get_inventory)}
         manager = SimpleNamespace(RemoteSvc=lambda name: self.remote, GetService=services.__getitem__,
             RegisterNotify=self.registrations.add, UnregisterNotify=self.registrations.remove)
@@ -458,7 +471,8 @@ class SmartAssemblyFittingWindowTests(unittest.TestCase):
         self.page = type("NativePanel", (AssemblyWindow,), {})
         self.namespace = {
             "AssemblyDockablePanel": self.page, "Container": Widget, "EveLabelMediumBold": Widget,
-            "Align": SimpleNamespace(**{key: key for key in "TOALL TOPRIGHT TOTOP TOLEFT TORIGHT CENTERLEFT".split()}),
+            "Align": SimpleNamespace(**{key: key for key in
+                "TOALL TOPRIGHT TOTOP TOBOTTOM TOLEFT TORIGHT CENTERLEFT CENTERTOP".split()}),
             "evetypes": SimpleNamespace(GetName=lambda _id: "Emergency Printer"),
             "inv_const": SimpleNamespace(flagCargo=5, flagNone=0, flagSmartStorageUnit=66, categoryDeployable=22, playerDeployedContainers={12},
                                          groupAssemblyStorage=15), "session": self.session, "sm": manager,
@@ -524,6 +538,28 @@ class SmartAssemblyFittingWindowTests(unittest.TestCase):
         self.window.controller.is_owner = False
         self.window._layout()
         self.assertIsNone(self.window._evejs_assembly_fitting_button)
+
+    def test_optional_resource_preview_shows_fitted_and_current_values(self):
+        panel = self.open()
+        self.assertFalse(panel._resources.display)
+        fitted = {"status": "available", "mode": "fitted", "power_output_mw": 15, "power_load_mw": 1.25,
+                  "cpu_output_tf": 20, "cpu_load_tf": 5}
+        self.remote.snapshot["resource_preview"] = {**fitted, "live": {**fitted, "power_output_mw": 0,
+            "power_load_mw": 0, "cpu_output_tf": 0, "cpu_load_tf": 0}}
+        panel._run(panel._refresh)
+        self.assertTrue(panel._resources.display)
+        self.assertIn("Fitted load / output<br>Power Grid 1.25 / 15 MW<br>CPU 5 / 20 tf", panel._resources.text)
+        self.assertIn("Current load / output<br>Power Grid 0 / 0 MW<br>CPU 0 / 0 tf", panel._resources.text)
+
+        self.remote.snapshot["resource_preview"] = {**fitted, "live": {**fitted, "power_load_mw": float("nan")}}
+        panel._run(panel._refresh)
+        self.assertIn("Fitted load / output", panel._resources.text)
+        self.assertIn("Current<br>Power Grid and CPU unavailable.", panel._resources.text)
+        panel._choose_item(FITTED_ID)
+        self.assertTrue(panel._recipe_button.enabled)
+
+        panel.OnSmartAssemblyFittingChanged(ASSEMBLY_ID, {})
+        self.assertFalse(panel._resources.display)
 
     def test_fitted_recipe_page_binds_and_releases_only_its_explicit_facility(self):
         panel = self.open()
@@ -773,6 +809,41 @@ class SmartAssemblyFittingWindowTests(unittest.TestCase):
         self.assertTrue(self.window.main_container.display)
         self.assertIsNone(self.window._evejs_assembly_fitting_button)
 
+    def test_header_and_open_require_ready_assembly_without_blocking_stock_window(self):
+        self.header_cr_data = {"assembly_status": 5}
+        reads = list(self.remote.capability_reads)
+        self.window._layout()
+        self.assertIsNone(self.window._evejs_assembly_fitting_button)
+        self.assertTrue(self.window.main_container.display)
+        self.assertEqual(self.remote.capability_reads, reads)
+        self.header_cr_data = {"assembly_status": 1, "component_activate": (False, 100)}
+        self.window._layout()
+        self.assertIsNone(self.window._evejs_assembly_fitting_button)
+        self.assertEqual(self.remote.capability_reads, reads)
+
+        self.header_cr_data["component_activate"] = (True, None)
+        self.window._layout()
+        control = self.window._evejs_assembly_fitting_button
+        self.assertIsNotNone(control)
+        self.remote.can_fit = False
+        control.func()
+        self.assertTrue(control.destroyed)
+        self.assertIsNone(getattr(self.window, "_evejs_assembly_fitting_panel", None))
+        self.assertTrue(self.window.main_container.display)
+        self.assertFalse(any(kind == "get" for kind, *_ in self.remote.calls))
+
+        self.remote.can_fit = True
+        self.remote.capability_error = RuntimeError("unavailable remote capability")
+        self.window._layout()
+        self.assertIsNone(self.window._evejs_assembly_fitting_button)
+        self.assertTrue(self.window.main_container.display)
+        self.remote.capability_error = None
+        result = {"itemID": ASSEMBLY_ID, "canFit": True, "canRelocate": False,
+                  "relocationPhase": None, "relocationRevision": None}
+        with patch.object(self.remote, "get_assembly_action_capabilities", return_value=result):
+            self.window._layout()
+            self.assertIsNotNone(self.open()._model.snapshot)
+
     def test_wave_four_passive_fitting_keeps_the_selected_stock_operations(self):
         groups = {
             88086: ("Link gate", "Jump"), 84955: ("Link gate", "Jump"),
@@ -842,10 +913,14 @@ class SmartAssemblyFittingWindowTests(unittest.TestCase):
                     self.assertEqual(entry[2], (ASSEMBLY_ID,))
 
         row.update(typeID=WAVE_FIVE_TYPES[0], assembly_status=1)
-        for disallowed in ({"assembly_status": None}, {"assembly_status": 4}, {"assembly_status": 5},
+        for disallowed in ({"assembly_status": 0}, {"assembly_status": 4}, {"assembly_status": 5},
                            {"component_activate": (False, 10)}, {"categoryID": 6},
                            {"ownerID": OWNER_ID + 1}, {"typeID": 88097}):
             self.assertIsNone(context_entry(ASSEMBLY_ID, {**row, **disallowed}))
+        self.remote.can_fit = False
+        self.assertIsNone(context_entry(ASSEMBLY_ID, {**row, "assembly_status": None, "component_activate": None}))
+        self.remote.can_fit = True
+        self.assertIsNotNone(context_entry(ASSEMBLY_ID, {**row, "ownerID": None, "charID": OWNER_ID}))
         self.assertIsNone(context_entry(ASSEMBLY_ID + 1, row))
         self.session.solarsystemid = None
         self.assertIsNone(context_entry(ASSEMBLY_ID, row))
@@ -1074,73 +1149,77 @@ class SmartAssemblyFittingWindowTests(unittest.TestCase):
         self.assertIn("Added Emergency Printer at (-3, 0, 0)", panel._preset_preview.text)
         self.assertFalse(panel._apply_preset.enabled)
 
-    def install_preview_fixture(self, load_scene=None):
+    def install_scene_fixture(self, load_scene=True):
         origin = (-4, -25, 18)
         part = self.remote.snapshot["part_definitions"][str(PART_TYPE)]
         part.update(cell_origin=origin, preview_model={"graphic_id": PART_TYPE, "mesh_sha256": "a" * 64})
         self.namespace["evetypes"].GetGraphicID = lambda _id: PART_TYPE
         calls = []
-        preview_model = SimpleNamespace(FreezeHighDetailMesh=lambda: calls.append(("detail",)))
+        class Scene:
+            is_placing = False
 
-        class Preview(Widget):
-            def __init__(self, OnStopLoading, **kwargs):
-                super().__init__(**kwargs)
-                self.on_stop_loading = OnStopLoading
-                self.context = SimpleNamespace(GetModel=lambda: preview_model)
-                self.sceneContainer = SimpleNamespace(
-                    AddToScene=lambda root, clear: calls.append(("scene", root.effectChildren, clear)))
+            def __init__(self, parent, model, select_item, stage_placement, cancel):
+                calls.append(("scene", model.assembly_id, model.preview_geometry[1]))
+                if not load_scene:
+                    raise ValueError("Could not load model")
+                self.view = Widget(parent=parent)
+                self.select_item = select_item
+                self.stage_placement = stage_placement
+                self.cancel = cancel
 
-            def PreviewSofDna(self, dna):
-                calls.append(("dna", dna))
-                success = load_scene(dna) if load_scene else True
-                self.on_stop_loading(self, success)
+            def update(self, *_args):
+                pass
+
+            def close(self):
+                self.view.Close()
 
         def start_tasklet(target, *args):
             target(*args)
             return SimpleNamespace(is_alive=lambda: False)
 
-        overlay = SimpleNamespace(
-            part_root=lambda *_args: SimpleNamespace(effectChildren=[]),
-            cell_dots=lambda name, cells, color, origin: (name, cells, color, origin),
-            FITTING_CELL_COLOR=(1, 0, 0, 1),
-        )
         self.enterContext(patch.dict(sys.modules, {
             "uthread2": SimpleNamespace(start_tasklet=start_tasklet),
-            "eve.client.script.ui.shared.preview": SimpleNamespace(PreviewContainer=Preview),
-            "evegraphics.utils": SimpleNamespace(BuildSOFDNAFromTypeID=lambda type_id: "native:{}".format(type_id)),
-            "frontier.creation.client.scene": SimpleNamespace(overlay=overlay),
-            "frontier.creation.client.scene.shell": SimpleNamespace(FOCUSED_SHELL_COLOR=(1, 1, 1, 1),
-                HullShell=lambda model: SimpleNamespace(apply=lambda color: calls.append(("shell", model, color)))),
-            "frontier.creation.common.model": SimpleNamespace(Quaternion=lambda *values: values),
         }))
-        return origin, calls, preview_model
+        self.enterContext(patch("smart_assembly_fitting_3712181_adapter._SmartAssemblyCreationScene3712181",
+                                Scene, create=True))
+        return origin, calls
 
-    def test_model_preview_uses_native_graphic_and_the_mapped_cell_origin(self):
-        origin, calls, preview_model = self.install_preview_fixture()
+    def test_creation_scene_opens_first_and_stages_against_the_selected_assembly(self):
+        self.remote.snapshot = snapshot(fitted=True)
+        origin, calls = self.install_scene_fixture()
         panel = self.open()
-        self.assertTrue(panel._model_preview_button.display)
-        self.assertEqual(calls, [])
-        panel._model_preview_button.func()
-        active = panel._model_preview
-        self.assertEqual(calls, [
-            ("dna", "native:87119"), ("detail",),
-            ("scene", [("assembly_cells", sorted(panel._model.cells), (1, 0, 0, 1), origin)], False),
-            ("shell", preview_model, (1, 1, 1, 1)),
-        ])
+        active = panel._creation_scene
+        self.assertEqual(calls, [("scene", ASSEMBLY_ID, origin)])
         self.assertEqual(self.session.shipid, SHIP_ID)
-        self.assertTrue(panel._model_preview_host.display)
+        self.assertTrue(panel._scene_host.display)
+        self.assertFalse(panel._grid_host.display)
+        active.select_item(FITTED_ID)
+        active.stage_placement(FITTED_ID, (0, 0, 0), (0, 0, 0))
+        staged = deepcopy(panel._model.draft)
+        self.assertEqual(staged[FITTED_ID]["op"], "move")
+        panel._grid_button.func()
+        self.assertTrue(panel._grid_host.display)
+        active.stage_placement(FITTED_ID, (1, 0, 0), (0, 0, 0))
+        self.assertEqual(panel._model.draft, staged)
+        panel._grid_button.func()
+        self.assertTrue(panel._scene_host.display)
+        self.assertIs(panel._creation_scene, active)
         self.window.Close()
-        self.assertTrue(active.destroyed)
-        active.on_stop_loading(active, True)
-        self.assertEqual(len(calls), 4)
+        self.assertTrue(active.view.destroyed)
+        active.stage_placement(FITTED_ID, (1, 0, 0), (0, 0, 0))
+        self.assertEqual(panel._model.draft, staged)
 
-    def test_preview_failure_leaves_existing_grid_presets_and_recipe_page_usable(self):
-        self.install_preview_fixture(load_scene=lambda *_args: False)
+    def test_scene_failure_leaves_grid_presets_and_recipe_page_usable(self):
+        self.install_scene_fixture(load_scene=False)
         panel = self.open()
-        panel._model_preview_button.func()
-        self.assertEqual(panel._model_preview_status.text, "3D preview unavailable. Use the fitting grid.")
+        self.assertEqual(panel._scene_status.text, "3D fitting unavailable. Use the fitting grid.")
+        self.assertTrue(panel._grid_host.display)
+        panel._toggle_presets()
+        self.assertTrue(panel._presets_panel.display)
+        self.assertFalse(panel._modules_panel.display)
         self.assertEqual(len(panel._model.cells), 54)
         self.assertEqual(panel._model.presets, self.remote.presets)
+        panel._toggle_presets()
         panel._choose_item(FITTED_ID)
         self.assertTrue(panel._recipe_button.enabled)
         panel._recipe_button.func()
@@ -1149,9 +1228,9 @@ class SmartAssemblyFittingWindowTests(unittest.TestCase):
         self.window.Close()
         self.assertFalse(self.registrations)
 
-    def test_refresh_during_preview_load_retires_the_scene_and_keeps_the_draft(self):
+    def test_refresh_during_scene_load_retires_the_scene_and_keeps_the_draft(self):
         self.remote.snapshot = snapshot(fitted=True)
-        _, calls, _ = self.install_preview_fixture()
+        _, calls = self.install_scene_fixture()
         pending = []
         cancelled = []
 
@@ -1164,18 +1243,14 @@ class SmartAssemblyFittingWindowTests(unittest.TestCase):
             panel._choose_item(FITTED_ID)
             panel._model.stage(FITTED_ID, (0, 0, 0), (0, 0, 0))
             before = deepcopy(panel._model.draft)
-            panel._model_preview_button.func()
-            superseded = panel._model_preview
             self.remote.snapshot["part_definitions"][str(PART_TYPE)]["cell_origin"] = (0, 0, 0)
             panel._run(panel._refresh)
             target, args = pending[0]
             target(*args)
-            superseded.on_stop_loading(superseded, True)
 
         self.assertEqual(cancelled, [True])
         self.assertEqual(calls, [])
-        self.assertTrue(superseded.destroyed)
-        self.assertIsNone(panel._model_preview)
+        self.assertIsNone(panel._creation_scene)
         self.assertEqual(panel._model.draft, before)
         self.assertTrue(panel._apply.enabled)
 

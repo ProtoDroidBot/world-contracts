@@ -27,15 +27,25 @@ BLUEPRINT_CACHE_SHA256 = "6b080d43a27cb13f792dc450a8f632e520367e4a131bb3b5fea1c7
 ITEM_TYPES = "itemTypes/data.json"
 TYPE_DOGMA = "typeDogma/data.json"
 RECIPE_CATALOG = ROOT / "server/src/services/frontier/data/nebulaStage1Recipes3712181.json"
+VOXEL_BELT = ROOT / "server/src/space/nebulaVoxelStage1Belt3712181.json"
+ASTEROID_BELTS = "asteroidBelts/data.json"
+STAGE1_VEIN_TYPES = (78424, 78425)
 RECIPE_OVERLAY = "nebula-recipe-overlay.json"
 OVERLAY_V1 = "evejs-nebula-3712181-recipe-overlay-v1"
 OVERLAY_V2 = "evejs-nebula-3712181-recipe-overlay-v2"
+OVERLAY_V3 = "evejs-nebula-3712181-recipe-overlay-v3"
+CATALYTIC_DUST_RECIPE = 10083899
+HEAVY_PRINTER_TYPE = 87120
 
 
 def file_receipt(path):
     with path.open("rb") as stream:
         digest = hashlib.file_digest(stream, "sha256").hexdigest()
     return {"sha256": digest, "bytes": path.stat().st_size}
+
+
+def bytes_receipt(data):
+    return {"sha256": hashlib.sha256(data).hexdigest(), "bytes": len(data)}
 
 
 def read_json(path):
@@ -249,6 +259,14 @@ def prepare(candidate, evidence_path):
     return destination
 
 
+def printer_stage1_recipes(recipes):
+    previous = [recipe.copy() for recipe in recipes]
+    dust = next(recipe for recipe in previous if recipe["recipeID"] == CATALYTIC_DUST_RECIPE)
+    del dust["facilityTypeIDs"]
+    dust["facilityTypeID"] = HEAVY_PRINTER_TYPE
+    return previous
+
+
 def upgrade_stage1_recipes(candidate):
     store = candidate / "store"
     manifest_path = store / "manifest.json"
@@ -277,13 +295,16 @@ def upgrade_stage1_recipes(candidate):
     recipe_ids = [recipe["recipeID"] for recipe in recipes]
     if recipe_ids[0] != BLUEPRINT_TYPE or len(set(recipe_ids)) != len(recipe_ids):
         raise ValueError("Stage 1 recipe catalog does not retain the Clay Pigeon pilot")
-    if not ((overlay["format"] == OVERLAY_V1 and overlay["recipes"] == recipes[:1])
-            or (overlay["format"] == OVERLAY_V2 and overlay["recipes"] == recipes)):
+    supported_recipes = {OVERLAY_V1: recipes[:1], OVERLAY_V2: printer_stage1_recipes(recipes), OVERLAY_V3: recipes}
+    if overlay["format"] not in supported_recipes or overlay["recipes"] != supported_recipes[overlay["format"]]:
         raise ValueError("The store contains a different Nebula recipe catalog")
 
     used_types = {MATERIAL_TYPE, PRODUCT_TYPE}
     for recipe in recipes[1:]:
-        used_types.add(recipe["facilityTypeID"])
+        if "facilityTypeIDs" in recipe:
+            used_types.update(recipe["facilityTypeIDs"])
+        else:
+            used_types.add(recipe["facilityTypeID"])
         used_types.update(slot["typeID"] for slot in [*recipe["inputs"], *recipe["outputs"]])
     baseline = {row["typeID"]: row for row in read_json(BASELINE / "data" / ITEM_TYPES)["types"] if row["typeID"] in used_types}
     candidate_rows = [row for row in read_json(items_path)["types"] if row["typeID"] in used_types]
@@ -294,13 +315,13 @@ def upgrade_stage1_recipes(candidate):
 
     if overlay["format"] == OVERLAY_V1 and content["recipeIDsAdded"] != [BLUEPRINT_TYPE]:
         raise ValueError("The Clay Pigeon store has an unexpected recipe receipt")
-    content.update(recipeIDsAdded=recipe_ids, recipeOverlayVersion=2, itemTypesReused=sorted(used_types))
+    content.update(recipeIDsAdded=recipe_ids, recipeOverlayVersion=3, itemTypesReused=sorted(used_types))
     upgraded_manifest = json_bytes(manifest)
     manifest_digest = hashlib.sha256(upgraded_manifest).hexdigest()
     current_digest = hashlib.sha256(manifest_before).hexdigest()
     if overlay["storeManifestSHA256"] not in {current_digest, manifest_digest}:
         raise ValueError("The recipe overlay does not match its current or pending store manifest")
-    overlay.update(format=OVERLAY_V2, storeManifestSHA256=manifest_digest, recipes=recipes)
+    overlay.update(format=OVERLAY_V3, storeManifestSHA256=manifest_digest, recipes=recipes)
     upgraded_overlay = json_bytes(overlay)
     if (upgraded_overlay, upgraded_manifest) == (overlay_before, manifest_before):
         return overlay_path
@@ -316,20 +337,115 @@ def upgrade_stage1_recipes(candidate):
     return overlay_path
 
 
+def publish_stage1_veins(candidate):
+    store = candidate / "store"
+    item_file = f"data/{ITEM_TYPES}"
+    belt_file = f"data/{ASTEROID_BELTS}"
+    files = (item_file, belt_file, "manifest.json", RECIPE_OVERLAY)
+    backup = store / ".nebula-stage1-pre-voxel"
+    for name in files:
+        path = store / name
+        if path.resolve(strict=True) != path:
+            raise ValueError(f"Expected an owned Stage 1 path: {path}")
+    if backup.resolve() != backup:
+        raise ValueError(f"Expected an owned Stage 1 publication receipt: {backup}")
+    current = {name: (store / name).read_bytes() for name in files}
+    source = current if not backup.exists() else {name: (backup / name).read_bytes() for name in files}
+    manifest = json.loads(source["manifest.json"])
+    overlay = json.loads(source[RECIPE_OVERLAY])
+    content = manifest["nebulaContent"]
+    if (manifest["build"], manifest["profile"], content.get("candidate"), content["sourceBuild"], content["targetBuild"],
+            content.get("recipeOverlayVersion")) != (TARGET_BUILD, "frontier", True, SOURCE_BUILD, TARGET_BUILD, 3):
+        raise ValueError("Prepare the current isolated Stage 1 recipe store first")
+    if (Path(manifest["outputDataDir"]).resolve(strict=True) != store / "data" or content["assetPayloadsAdded"]
+            or content.get("voxelMining") or overlay["format"] != OVERLAY_V3
+            or (overlay["sourceBuild"], overlay["targetBuild"]) != (SOURCE_BUILD, TARGET_BUILD)
+            or overlay["recipes"] != read_json(RECIPE_CATALOG)["recipes"]):
+        raise ValueError("The publication source must be the reviewed pre-voxel Stage 1 store")
+    item_receipt = bytes_receipt(source[item_file])
+    manifest_receipt = bytes_receipt(source["manifest.json"])
+    if (overlay["storeManifestSHA256"] != manifest_receipt["sha256"]
+            or overlay["itemTypesSHA256"] != item_receipt["sha256"]
+            or manifest["dataFiles"][ITEM_TYPES] != item_receipt
+            or manifest["dataFiles"][ASTEROID_BELTS] != bytes_receipt(source[belt_file])):
+        raise ValueError("The stage data differs from its existing manifest")
+
+    wanted = set(STAGE1_VEIN_TYPES)
+    baseline = {r["typeID"]: r for r in read_json(BASELINE / "data" / ITEM_TYPES)["types"] if r["typeID"] in wanted}
+    items = json.loads(source[item_file])
+    ores = [r for r in items["types"] if r["typeID"] in wanted]
+    if (len(ores) != len(wanted) or set(baseline) != wanted or any(
+            r != baseline[r["typeID"]] or r["categoryID"] != 4 or r["published"] is not False for r in ores)):
+        raise ValueError("Expected the existing Stillness Osmium and Thorium definitions")
+    for row in ores:
+        row["published"] = True
+
+    belts = json.loads(source[belt_file])
+    belt = read_json(VOXEL_BELT)
+    if belts["count"] != len(belts["belts"]) or any(existing["itemID"] == belt["itemID"] for existing in belts["belts"]):
+        raise ValueError("The Stage 1 survey belt needs an unused asteroid-belt ID")
+    belts["belts"].append(belt)
+    belts["count"] = len(belts["belts"])
+
+    updated = {item_file: json_bytes(items), belt_file: json_bytes(belts)}
+    manifest["dataFiles"][ITEM_TYPES] = bytes_receipt(updated[item_file])
+    manifest["dataFiles"][ASTEROID_BELTS] = bytes_receipt(updated[belt_file])
+    content.update(publishedMineralTypeIDs=list(STAGE1_VEIN_TYPES),
+                   previousRecipeOverlaySHA256=bytes_receipt(source[RECIPE_OVERLAY])["sha256"],
+                   voxelMining={"version": 1, "asteroidBeltsSHA256": manifest["dataFiles"][ASTEROID_BELTS]["sha256"],
+                                "oreTypeIDs": list(STAGE1_VEIN_TYPES)})
+    updated["manifest.json"] = json_bytes(manifest)
+    overlay.update(storeManifestSHA256=bytes_receipt(updated["manifest.json"])["sha256"],
+                   itemTypesSHA256=manifest["dataFiles"][ITEM_TYPES]["sha256"])
+    updated[RECIPE_OVERLAY] = json_bytes(overlay)
+    if current == updated:
+        return store / RECIPE_OVERLAY
+    if any(current[name] not in (source[name], updated[name]) for name in files):
+        raise ValueError("The candidate changed since the Stage 1 vein publication started")
+
+    # The old and new receipts let an interrupted publication resume only from
+    # the corresponding file versions. The launcher requires a matching stage.
+    if not backup.exists():
+        with tempfile.TemporaryDirectory(prefix="nebula-voxel-publish-", dir=store) as scratch:
+            receipt = Path(scratch) / "before"
+            for name, data in source.items():
+                target = receipt / name
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(data)
+            receipt.rename(backup)
+    if any((store / name).read_bytes() != current[name] for name in files):
+        raise ValueError("The candidate changed during the Stage 1 vein publication backup")
+    replaced = []
+    try:
+        for name in files:
+            if current[name] != updated[name]:
+                replace_bytes(store / name, updated[name])
+                replaced.append(name)
+    except OSError:
+        for name in reversed(replaced):
+            replace_bytes(store / name, current[name])
+        raise
+    return store / RECIPE_OVERLAY
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--candidate", type=Path, default=CANDIDATES / "candidate")
     parser.add_argument("--evidence", type=Path, help="Check previous item evidence against a fresh audit")
-    parser.add_argument("--upgrade-stage1-recipes", action="store_true",
-                        help="Add the reviewed Digital Chemistry recipes to an existing Stage 1 store")
+    upgrades = parser.add_mutually_exclusive_group()
+    upgrades.add_argument("--upgrade-stage1-recipes", action="store_true",
+                          help="Publish the current reviewed Digital Chemistry recipes in an existing Stage 1 store")
+    upgrades.add_argument("--publish-stage1-veins", action="store_true",
+                          help="Publish Osmium and Thorium and the large-asteroid survey belt in the isolated Stage 1 store")
     args = parser.parse_args()
     candidate = args.candidate.resolve()
     if CANDIDATES.resolve() != CANDIDATES or CANDIDATES not in candidate.parents or not candidate.is_dir():
         parser.error(f"Candidate must be an existing directory under {CANDIDATES}")
-    if args.upgrade_stage1_recipes:
+    if args.upgrade_stage1_recipes or args.publish_stage1_veins:
         if args.evidence:
             parser.error("--evidence is for creating the Clay Pigeon store")
-        print(upgrade_stage1_recipes(candidate))
+        publish = publish_stage1_veins if args.publish_stage1_veins else upgrade_stage1_recipes
+        print(publish(candidate))
     else:
         print(prepare(candidate, args.evidence.resolve(strict=True) if args.evidence else None))
 

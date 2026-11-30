@@ -5,6 +5,8 @@ import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import { randomUUID } from "node:crypto";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
+import { SuiGrpcClient } from "@mysten/sui/grpc";
+import { fromBase58, toHex } from "@mysten/sui/utils";
 import { resolveHostPaths, resolveBuildProfile, assertNodeVersion } from "./config.mjs";
 import { readBuildManifest, validateCollisionAssets, validateContracts } from "./data.mjs";
 import { resolveStaticSchema } from "../frontier-static/lib/static-schema.mjs";
@@ -240,6 +242,20 @@ function checkDependencies(layout: Layout) {
   if (!exists(path.join(layout.dappRoot, "node_modules"))) throw new Error("Run npm run frontier:dapp:install.");
 }
 
+export async function probeSuiRpcChainId(rpcUrl: string): Promise<string> {
+  const endpoint = new URL(rpcUrl);
+  if (!["http:", "https:"].includes(endpoint.protocol) || endpoint.username || endpoint.password || endpoint.search || endpoint.hash) {
+    throw new Error("EVEJS_SUI_RPC_URL must be an HTTP(S) fullnode URL.");
+  }
+  const client = new SuiGrpcClient({ baseUrl: rpcUrl, network: "localnet" });
+  const { response } = await client.ledgerService.getServiceInfo({}, { abort: AbortSignal.timeout(5_000) });
+  const identifier = response.chainId ?? "";
+  if (/^[0-9a-f]{8}$/i.test(identifier)) return identifier.toLowerCase();
+  const digest = fromBase58(identifier);
+  if (digest.length !== 32) throw new Error("The Sui fullnode returned an invalid chain identifier.");
+  return toHex(digest.subarray(0, 4));
+}
+
 export async function validateWorld(layout: Layout, checkLive = true) {
   if (!exists(layout.worldConfigPath)) throw new Error(`Synchronized world missing: ${layout.worldConfigPath}. Synchronize the exact build before starting.`);
   const require = createRequire(path.join(layout.repoRoot, "server", "package.json"));
@@ -247,10 +263,20 @@ export async function validateWorld(layout: Layout, checkLive = true) {
   const world = readSyncedSuiWorldConfig({ ...process.env, EVEJS_CLIENT_BUILD: layout.build, EVEJS_SUI_WORLD_CONFIG_PATH: layout.worldConfigPath });
   if (!world || String(world.build) !== layout.build) throw new Error("Synchronized world does not match this client build.");
   if (checkLive) {
-    const result = spawnSync("docker", ["exec", "sui-playground", "timeout", "5", "sui", "client", "--client.env", "localnet", "chain-identifier", "--format", "hex"],
-      { cwd: layout.repoRoot, encoding: "utf8", timeout: 15_000, env: process.env });
-    const liveId = result.stdout?.trim().toLowerCase();
-    if (result.error || result.status !== 0 || !/^[0-9a-f]{8}$/.test(liveId || "")) throw new Error("The local Sui chain could not be checked. Start and synchronize localnet before starting EveJS.");
+    const rpcUrl = process.env.EVEJS_SUI_RPC_URL?.trim();
+    let liveId: string;
+    if (rpcUrl) {
+      try {
+        liveId = await probeSuiRpcChainId(rpcUrl);
+      } catch (cause) {
+        throw new Error("The Sui chain could not be checked at EVEJS_SUI_RPC_URL. Verify the fullnode and synchronized deployment.", { cause });
+      }
+    } else {
+      const result = spawnSync("docker", ["exec", "sui-playground", "timeout", "5", "sui", "client", "--client.env", "localnet", "chain-identifier", "--format", "hex"],
+        { cwd: layout.repoRoot, encoding: "utf8", timeout: 15_000, env: process.env });
+      liveId = result.stdout?.trim().toLowerCase();
+      if (result.error || result.status !== 0 || !/^[0-9a-f]{8}$/.test(liveId || "")) throw new Error("The local Sui chain could not be checked. Start and synchronize localnet before starting EveJS.");
+    }
     if (liveId !== world.chainId) throw new Error("Synchronized world is stale relative to the live Sui chain; synchronize again.");
   }
   const deployment = readJSON(path.join(layout.dappRoot, ".deployment-source.json"));

@@ -27,6 +27,38 @@ class HeavyCreationModuleTests(unittest.TestCase):
     def setUp(self):
         self.modules = json.loads(HEAVY_CATALOG.read_text(encoding="utf-8"))
 
+    def test_exact_inventory_adapter_exposes_overclocker_as_a_tool(self):
+        definition = patcher._module_data()[patcher.TYPE_MEMBER]["overclocker"]
+        donor = SimpleNamespace(typeID=11457, groupID=332, categoryID=17, published=True, marketGroupID=1)
+        loader = loader_for({11457: donor})
+        namespace = {"__name__": __name__, "Types": loader,
+                     "GetType": lambda type_id: loader.GetData()[int(type_id)],
+                     "Exists": lambda type_id: int(type_id) in loader.GetData(),
+                     "RaiseIFNotExists": lambda type_id: loader.GetData()[int(type_id)],
+                     "GetName": lambda type_id: f"stock {type_id}",
+                     "GetDescription": lambda type_id: f"description {type_id}"}
+        creation_loader = loader_for({})
+        target = "frontier.creation.common.data_loader"
+        with patch.dict(sys.modules, {target: SimpleNamespace(CreationModulesLoader=creation_loader)}):
+            for path in (*patcher.TYPE_SUPPORT_SOURCES, patcher.HEAVY_ADAPTER):
+                exec(compile(path.read_text(encoding="utf-8"), str(path), "exec"), namespace)
+            namespace[patcher.TYPE_MODULE[2]](namespace, {
+                "overclocker": definition, "creation_modules": [], "published_ship_type_ids": [],
+            })
+
+        type_id = definition["typeID"]
+        self.assertTrue(namespace["Exists"](type_id))
+        self.assertEqual(namespace["GetName"](str(type_id)), "Overclocker")
+        self.assertEqual(namespace["GetDescription"](type_id), definition["description"])
+        self.assertEqual(namespace["GetName"](190000001), "Cycle Controller I")
+        item = namespace["GetType"](type_id)
+        self.assertEqual((item.typeID, item.groupID, item.categoryID), (type_id, 332, 17))
+        self.assertEqual((item.mass, item.volume, item.iconID), (definition["mass"], definition["volume"], 2225))
+        self.assertFalse(item.published)
+        self.assertIsNone(item.marketGroupID)
+        self.assertIs(namespace["GetType"](11457), donor)
+        self.assertNotIn(type_id, creation_loader.GetData())
+
     def test_inventory_and_creation_loaders_preserve_retail_donors(self):
         donor = SimpleNamespace(groupID=538, categoryID=7, published=True, marketGroupID=1)
         inventory = {row["sourceTypeID"]: donor for row in self.modules}

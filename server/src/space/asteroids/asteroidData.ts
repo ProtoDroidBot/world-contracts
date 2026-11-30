@@ -11,6 +11,7 @@ const {
   FRONTIER_SYNTHETIC_RESOURCE_FIELDS_ENABLED,
   buildFrontierResourceFieldDefinition,
 } = require(path.join(__dirname, "./frontierResourceFields"));
+const { stageVisibleAsteroidBelts } = require("./nebulaStage1AsteroidBelt");
 
 let cache = null;
 
@@ -72,7 +73,7 @@ function buildCacheFromRows(
 
 function buildCache() {
   return buildCacheFromRows(
-    readStaticRows(TABLE.ASTEROID_BELTS),
+    stageVisibleAsteroidBelts(readStaticRows(TABLE.ASTEROID_BELTS)),
     readStaticRows(TABLE.ASTEROID_FIELD_STYLES),
     readStaticRows(TABLE.LANDSCAPE_SITES),
   );

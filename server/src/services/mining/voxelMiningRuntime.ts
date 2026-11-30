@@ -2,7 +2,7 @@
 
 const { randomUUID } = require("node:crypto");
 const geometry = require("./compositeAsteroidModel");
-const { hasServerBuildFeature } = require("../../config/clientBuildProfiles");
+const { getNebulaStage1VoxelMiningStage, isVoxelMiningEnabled } = require("./nebulaVoxelMining3712181");
 const { canEntitiesInteractLocally, buildChildEntityScopeMetadata } = require("../../space/destiny/identity/interactionScope");
 
 // Durations returned by shipAccess are relative simulation times in 100ns ticks.
@@ -85,20 +85,25 @@ function createVoxelMiningRuntime(deps: Record<string, any>) {
   }
   function prepareEntity(scene, entity, mineable) {
     if (!enabled() || !scene || !entity || entity.kind === "regolith" || !mineable || mineable.yieldKind !== "ore") return null;
+    const nebula = deps.nebulaStage?.();
+    if (nebula && (entity.resourceFieldSource !== "nebulaStage1Voxel" || !entity.nebulaStage1MiningZone)) return null;
     const cache = localState(scene).asteroids;
     const cached = cache.get(entity.itemID);
     if (cached && cached.entity === entity) { cached.mineable = mineable; hydrate(cached, cached.persisted); return cached; }
     const mapping = presentation.resolveCompositePresentation(entity, mineable, deps.policy?.() || {});
     if (!mapping) return null;
     const previous = store.getAsteroid(identity(scene, entity));
-    const model = modelAPI.createCompositeModel({
+    const modelOptions = {
       itemID: Number(entity.itemID), typeID: mapping.typeID,
       yieldTypeID: Number(mineable.yieldTypeID), material: mapping.material,
       radius: Number(mineable.originalRadius || entity.radius),
       ...(previous ? { templateIndex: previous.model.templateIndex } : {}),
-    });
+    };
+    const model = nebula ? modelAPI.createNebulaStage1CompositeModel({ ...modelOptions, zone: entity.nebulaStage1MiningZone,
+      demo: entity.nebulaStage1MiningDemo === true }) : modelAPI.createCompositeModel(modelOptions);
     if (previous && previous.model.recipeHash !== model.recipeHash) throw new Error("ASTEROID_RECIPE_MISMATCH");
-    const entry = { entity, model, mapping, mineable, baselineQuantity: previous?.originalQuantity ?? mineable.remainingQuantity, persisted: null };
+    const entry = { entity, model, mapping, mineable, baselineQuantity: previous?.originalQuantity ?? mineable.remainingQuantity,
+      mineralUnitVolumes: nebula?.mineralUnitVolumes, persisted: null };
     hydrate(entry, previous);
     presentation.applyCompositePresentation(entity, model, mapping);
     presentation.applyCompositeMinedState?.(entity, model, minedCells(entry));
@@ -158,6 +163,10 @@ function createVoxelMiningRuntime(deps: Record<string, any>) {
     const bonus = Math.max(0, Math.floor((quantities.criticalHitQuantity || 0) * (normal / (quantities.normalQuantity || 1))));
     const extracted = normal + bonus;
     if (normal + wasted <= 0) return failure("NO_MINING_YIELD");
+    const baseYieldTypeID = Number(mineable.yieldTypeID);
+    const yieldTypeID = cell.yieldTypeID ?? baseYieldTypeID;
+    const mineralVolume = entry.mineralUnitVolumes?.[yieldTypeID];
+    if (yieldTypeID !== baseYieldTypeID && !(mineralVolume > 0)) return failure("UNQUALIFIED_VEIN_MATERIAL");
     const remainingCell = remaining - normal - wasted;
     const removed = remainingCell === 0 ? [cell.index] : [];
     // Spawn outside the struck cell on the miner-facing side; no inventory credit occurs here.
@@ -166,7 +175,8 @@ function createVoxelMiningRuntime(deps: Record<string, any>) {
     const result = store.commitExtraction({ ...identity(scene, target), expectedRevision: state.revision,
       minedCells: removed, cellRemainingUpdates: { [cell.index]: remainingCell },
       extractedQuantity: extracted, bonusQuantity: bonus, wasteQuantity: wasted,
-      fragments: extracted > 0 ? [{ typeID: entry.mapping.fragmentTypeID, yieldTypeID: mineable.yieldTypeID,
+      fragments: extracted > 0 ? [{ typeID: entry.mapping.fragmentTypeID, yieldTypeID,
+        ...(mineralVolume ? { unitVolume: mineralVolume } : {}),
         quantity: extracted, position, sourceCellIndices: [cell.index], scopeMetadata: buildChildEntityScopeMetadata(target) }] : [],
     });
     if (!result.success) return result;
@@ -179,7 +189,12 @@ function createVoxelMiningRuntime(deps: Record<string, any>) {
     for (const fragment of result.data.fragments) {
       try { presentation.spawnRegolith(scene, fragment, { broadcast: true }); } catch (error) { deps.onError?.(error); }
     }
-    for (const index of removed) notify(scene, target, "OnCompositeVoxelMined", [target.itemID, index]);
+    for (const index of removed) {
+      // Stillness adds a reveal argument. Its authored recipe already carries
+      // the complete material grid, so there is no streamed reveal to apply.
+      const args = entry.mineralUnitVolumes ? [target.itemID, index, null] : [target.itemID, index];
+      notify(scene, target, "OnCompositeVoxelMined", args);
+    }
     if (removed.length && mineable.remainingQuantity > 0) {
       // Existing scene replacement authority removes the old native ball before
       // reacquiring one with the current collision tail and persisted mined set.
@@ -187,7 +202,8 @@ function createVoxelMiningRuntime(deps: Record<string, any>) {
     }
     if (mineable.remainingQuantity === 0) removeDepleted(scene, target, options.nowMs ?? simTime(scene));
     return { success: true, data: { ...result.data, normalQuantity: normal, wastedQuantity: wasted,
-      criticalHitQuantity: bonus, extractedQuantity: extracted, depleted: mineable.remainingQuantity === 0, voxelIndex: cell.index } };
+      criticalHitQuantity: bonus, extractedQuantity: extracted, yieldTypeID,
+      depleted: mineable.remainingQuantity === 0, voxelIndex: cell.index } };
   }
   function sessionContext(session) {
     const context = deps.resolveSession(session);
@@ -359,8 +375,12 @@ function createVoxelMiningRuntime(deps: Record<string, any>) {
     const entry = authorizedEntry(session, itemID);
     return entry ? modelAPI.encodeMinedSet(entry.model.grid.length, minedCells(entry)) : null;
   }
+  function getCompositeStateForSession(session, itemID) {
+    const entry = deps.nebulaStage?.() && authorizedEntry(session, itemID);
+    return entry ? { mined: modelAPI.encodeMinedSet(entry.model.grid.length, minedCells(entry)), scars: null } : null;
+  }
   return { prepareEntity, isComposite, mine, beginScoop, cancelScoop, handleSessionDetached, restoreScene, tickScene,
-    getCompositeRecipeForSession, getCompositeMinedSetForSession };
+    getCompositeRecipeForSession, getCompositeMinedSetForSession, getCompositeStateForSession };
 }
 
 let defaultRuntime;
@@ -371,7 +391,8 @@ function productionRuntime() {
     const log = require("../../utils/logger");
     defaultRuntime = createVoxelMiningRuntime({
       store: require("./voxelMiningStore"), sceneAdapter: require("../../space/compositeMiningScene"),
-      enabled: () => config.miningEnabled === true && config.voxelMiningEnabled === true && hasServerBuildFeature(config.clientBuild, "voxelMining"),
+      enabled: () => isVoxelMiningEnabled(config),
+      nebulaStage: () => getNebulaStage1VoxelMiningStage(config),
       worldRevision: () => getVoxelMiningWorldRevision(config),
       maxScoopRange: () => config.voxelScoopRangeMeters || 2500,
       policy: () => config.voxelMiningPolicy || {},
@@ -395,6 +416,6 @@ function productionRuntime() {
 
 module.exports = { createVoxelMiningRuntime, rotate, SCOOP_CHANNEL_MS, SCOOP_STOP_RANGE, SCOOP_PULL_SPEED, WORLD_REVISION };
 for (const method of ["prepareEntity", "isComposite", "mine", "beginScoop", "cancelScoop", "handleSessionDetached",
-  "restoreScene", "tickScene", "getCompositeRecipeForSession", "getCompositeMinedSetForSession"]) {
+  "restoreScene", "tickScene", "getCompositeRecipeForSession", "getCompositeMinedSetForSession", "getCompositeStateForSession"]) {
   module.exports[method] = (...args) => productionRuntime()[method](...args);
 }

@@ -19,8 +19,9 @@ function fixture(overrides: Record<string, any> = {}) {
     verifySignature: verifyStorageAuthorization,
   };
   const runtime = {
-    getNetworkNodeEnergyStatus(characterID: number, networkNodeID: number) {
+    getNetworkNodeEnergyStatus(characterID: number, networkNodeID: number, options: { includeCreationResourcePreview?: boolean }) {
       state.calls.push({ action: "status", characterID, networkNodeID });
+      state.statusOptions = options;
       return state.error ? { success: false, errorMsg: state.error, message: "private-runtime-detail" }
         : { success: true, data: grid };
     },
@@ -111,6 +112,7 @@ test("grid status waits for fresh blockchain state before calculating usage", as
   resume!();
   assert.deepEqual(await pending, { success: true, data: grid });
   assert.deepEqual(state.calls, [{ action: "status", characterID: 140000001, networkNodeID: 50 }]);
+  assert.deepEqual(state.statusOptions, { includeCreationResourcePreview: true });
 });
 
 test("queued grid status reauthenticates after waiting for blockchain state", async () => {

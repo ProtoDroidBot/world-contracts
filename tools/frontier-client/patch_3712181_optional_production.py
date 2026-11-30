@@ -39,6 +39,10 @@ PRE_OPTIONAL_SLOTS_SHA256 = {
     "chemistry": "2d7bed08dc6824d4eadb2f4dbb448a845585a38fb94c616e24a86bbc68e4cfc1",
     "industry": "1fda06e6ce7a1a089fc2d88a264edbdef0522144b355265eae2045a7bb9fc245",
 }
+PRE_OVERCLOCKER_SHA256 = {
+    "chemistry": "9981e6556d87dd70894370f93703fce12dc1e2f1be70376fcc706570c5dc29ed",
+    "industry": "8b42b8ce9c817bffb1705d345d6c9a0a5b474689cae6d39db29fc77b921779fd",
+}
 SOURCE_SENTINEL = b"EVEJS_3712181_OPTIONAL_PRODUCTION_ORIGINAL"
 ADAPTER_SENTINEL = b"EVEJS_3712181_OPTIONAL_PRODUCTION_ADAPTER"
 
@@ -72,7 +76,7 @@ def _inspect_member(data, member, expected):
                      and hashlib.sha256(value).hexdigest() == expected]
         if len(originals) == 1:
             if digest in (PREVIOUS_SHA256[member], PRE_HARDPOINT_SHA256[member], PRE_EMERGENCY_CUTOVER_SHA256[member],
-                          PRE_OPTIONAL_SLOTS_SHA256[member]):
+                          PRE_OPTIONAL_SLOTS_SHA256[member], PRE_OVERCLOCKER_SHA256[member]):
                 return "outdated", originals[0]
             if patched_member(originals[0], member) == data:
                 return "patched", originals[0]

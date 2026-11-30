@@ -131,15 +131,21 @@ class NebulaItemsTests(unittest.TestCase):
         transform = {"outputIndex": 0, "propertyID": 4, "op": "fixed", "fixedValue": 2000}
         catalysis = dict(plain, inputTraits=[{"inputIndex": 0, "traitID": 171}], transforms=[transform])
         malformed = dict(plain, inputTraits=[{"inputIndex": 0}])
+        facilities = {88063: {10083899: catalysis, 1: malformed, 2: plain},
+                      97518: {10083899: catalysis}, 88064: {10083899: catalysis}}
         with patch.dict(sys.modules, {"neotype": package}), self.assertLogs(chemistry_adapter._logger, "ERROR"):
-            chemistry_adapter._evejs_install_nebula_recipes({}, {87120: {10083899: catalysis, 1: malformed, 2: plain}})
+            chemistry_adapter._evejs_install_nebula_recipes({}, facilities)
         traits = data.RecipeInputTraitData.GetData()
         self.assertIs(traits[121], stock_trait)
         self.assertEqual(vars(traits[10083899].traits[0]), {"inputIndex": 0, "traitID": 171})
         projected = data.RecipeOutputTransformData.GetData()[10083899].transforms[0]
         self.assertEqual(vars(projected), {**transform, "linearConstant": None})
         self.assertEqual(set(data.RecipeData.GetData()), {10083899, 2})
-        self.assertEqual([row.recipeID for row in data.RecipeFacilitiesData.GetData()[87120].recipes], [10083899, 2])
+        assignments = data.RecipeFacilitiesData.GetData()
+        self.assertEqual([row.recipeID for row in assignments[88063].recipes], [10083899, 2])
+        self.assertEqual([(row.recipeID, row.maxMultiplier) for row in assignments[97518].recipes], [(10083899, 15)])
+        self.assertEqual([(row.recipeID, row.maxMultiplier) for row in assignments[88064].recipes], [(10083899, 15)])
+        self.assertNotIn(87120, assignments)
 
     def test_v1_recipe_receipt_can_verify_equivalent_marshal_encodings(self):
         header = importlib.util.MAGIC_NUMBER + bytes(12)
@@ -150,6 +156,44 @@ class NebulaItemsTests(unittest.TestCase):
         self.assertNotEqual(before, reordered)
         self.assertTrue(patcher.matches_v1_recipe_member(before, reordered))
         self.assertFalse(patcher.matches_v1_recipe_member(before, changed))
+
+    def test_v2_heavy_printer_predecessor_is_frozen(self):
+        approval = patcher.stage.read_json(patcher.stage.REPO_ROOT /
+                                          "server/src/services/frontier/data/nebulaStage1Recipes3712181.json")["recipes"]
+        predecessor = patcher.heavy_printer_profile(approval)
+        dust = next(row for row in predecessor if row["recipeID"] == 10083899)
+        self.assertEqual(dust["facilityTypeID"], 87120)
+        self.assertNotIn("facilityTypeIDs", dust)
+        dust["maxMultiplier"] += 1
+        with self.assertRaisesRegex(ValueError, "predecessor differs"):
+            patcher.heavy_printer_profile(predecessor)
+
+    def test_published_mineral_view_preserves_clay_and_original_type_fields(self):
+        osmium = SimpleNamespace(typeID=78424, groupID=18, iconID=25765, published=False, mass=0, uniqueField="original")
+        thorium = SimpleNamespace(typeID=78425, groupID=18, iconID=25766, published=False, mass=1172)
+        other = object()
+        stock = {78424: osmium, 10: other}
+        loader = SimpleNamespace(GetData=lambda: stock)
+        injected = {"Types": loader}
+        header = importlib.util.MAGIC_NUMBER + bytes(12)
+        source = header + marshal.dumps(compile("pass", "fixture.py", "exec"))
+        wrapper = patcher.patched_member(
+            source, "published_types", {"types": {"Types": {27039: {"typeID": 27039}}}, "mineralIcons": patcher.MINERAL_ICONS},
+            patcher.MINERAL_PUBLICATION_ADAPTER,
+        )
+        exec(marshal.loads(wrapper[16:]), injected)
+        with self.assertLogs(injected["_nebula_log"], "ERROR"):
+            first = loader.GetData()
+        self.assertTrue(first[78424].published)
+        self.assertFalse(osmium.published)
+        self.assertEqual(first[78424].uniqueField, "original")
+        self.assertEqual(first[27039].typeID, 27039)
+        self.assertIs(first[10], other)
+        stock = {**stock, 78425: thorium}
+        refreshed = loader.GetData()
+        self.assertTrue(refreshed[78425].published)
+        self.assertFalse(thorium.published)
+        self.assertEqual(refreshed[78425].mass, 1172)
 
 
 if __name__ == "__main__":

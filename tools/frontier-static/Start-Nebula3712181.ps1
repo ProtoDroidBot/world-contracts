@@ -22,6 +22,7 @@ foreach ($Path in @($CandidateBase, $Candidate, $Store, $Data, $Stage)) {
 }
 $RecipeOverlay = Join-Path $Store 'nebula-recipe-overlay.json'
 $ItemEvidence = Join-Path $Store 'nebula-item-evidence.json'
+$StoreManifest = Get-Content -LiteralPath (Join-Path $Store 'manifest.json') -Raw | ConvertFrom-Json
 $Marker = Get-Content -LiteralPath (Join-Path $Stage '.evejs-frontier-stage.json') -Raw | ConvertFrom-Json
 $Receipt = $Marker.nebulaContent3712181
 
@@ -49,6 +50,7 @@ $Environment = @{
     EVEJS_LOG_DIR = Join-Path $Candidate 'server-logs'
     EVEJS_GAMESTORE_DATA_DIR = $Data
     EVEJS_NEBULA_3712181_RECIPE_OVERLAY = $RecipeOverlay
+    EVEJS_NEBULA_3712181_VOXEL_MINING = '0'
     EVEJS_STATIC_JSONL_ROOT = Join-Path $RepoRoot '_local/frontier-sde/3712181'
     EVEJS_EXPLORATION_WORLD_PATH = Join-Path $RepoRoot '_local/frontier-worlds/3551616-for-3712181/candidate/world.json'
     EVEJS_FRONTIER_CONTRACT_INDEX = Join-Path $RepoRoot '_local/frontier-contracts/3712181/frontier-contract-index.json'
@@ -84,6 +86,12 @@ $Environment = @{
     EVEJS_SKIP_NPC_STARTUP = '1'
     EVEJS_MARKET_DAEMON_ENABLED = 'false'
     EVEJS_WORMHOLES_ENABLED = 'false'
+}
+
+if ($StoreManifest.nebulaContent.PSObject.Properties['voxelMining']) {
+    $Environment.EVEJS_NEBULA_3712181_VOXEL_MINING = '1'
+    $Environment.EVEJS_VOXEL_MINING_ENABLED = 'true'
+    $Environment.EVEJS_MINING_ENABLED = 'true'
 }
 
 $Previous = @{}

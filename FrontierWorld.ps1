@@ -878,6 +878,9 @@ function Assert-SuiAddress {
 }
 
 function Get-LiveChainIdentifier {
+    if (-not [string]::IsNullOrWhiteSpace($env:EVEJS_SUI_RPC_URL)) {
+        return (& (Join-Path $RepoRoot 'tools/frontier-host/Get-SuiRpcChainIdentifier.ps1'))
+    }
     $dockerName = if ($IsWindows) { 'docker.exe' } else { 'docker' }
     $docker = Get-Command $dockerName -CommandType Application -ErrorAction SilentlyContinue |
         Select-Object -First 1
@@ -977,6 +980,9 @@ function Read-SourceWorld {
     if (-not $SkipRpcValidation) {
         $liveChainId = Get-LiveChainIdentifier
         if ($liveChainId -ne $chainId) {
+            if (-not [string]::IsNullOrWhiteSpace($env:EVEJS_SUI_RPC_URL)) {
+                throw "Deployment artifacts belong to chain '$chainId', but EVEJS_SUI_RPC_URL serves '$liveChainId'. Select the matching deployment before syncing."
+            }
             throw (
                 "Deployment artifacts belong to chain '$chainId', but localhost:9000 is '$liveChainId'. " +
                 'Run efctl env up successfully before syncing.'
@@ -2216,6 +2222,10 @@ $operationLock = $null
 $resultExitCode = 0
 try {
     Assert-SourceWorkspace
+    if ($SkipDockerOwnershipCheck -and -not [string]::IsNullOrWhiteSpace($env:EVEJS_SUI_RPC_URL) -and
+        $Command -in @('up', 'down', 'restart', 'upgrade-travel')) {
+        throw "Manage the selected Sui endpoint independently. Use sync to bind EveJS to its existing deployment."
+    }
     if ($Command -eq 'upgrade-travel') {
         if ($Build -ne '3712181') { throw 'Travel package upgrades are supported only for build 3712181.' }
         if (-not $DryRun -and ($SkipRpcValidation -or $SkipDockerOwnershipCheck)) {

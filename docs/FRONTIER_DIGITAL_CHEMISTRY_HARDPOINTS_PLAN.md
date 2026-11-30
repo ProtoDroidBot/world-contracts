@@ -24,6 +24,7 @@ These are the four fitted types in the retail Chemistry catalog. A built-in asse
 | In-development item | Admission | Behavior |
 | --- | --- | --- |
 | Cycle Controller I | Module `95302` on a ship Creation or a compatible Smart Assembly. | Shortens ship-hosted recipes `80` and `82` and raises the host's EM signature during fitted Chemistry work. |
+| Overclocker | Emergency Printer, Emergency Processor, Printer, Refinery, Heavy Printer, or Heavy Processor on a ship Creation. | Runs Digital Chemistry at 25% of standard duration, reserves 5 MW of generator output while online, and heats the hull during powered production. |
 | Cycle Controller II | Later. Same slot, an independently approved type and recipe list. | Replaces tier I with a separately balanced cycle time. The two tiers are mutually exclusive. |
 | Recipe Profile | Later. Explicit module and host allowlist plus reviewed recipe IDs. | Adds instance-specific recipe assignments and batch limits. The existing planner validates recipe data, traits and quantities. Release requires the client to display the additional recipe and its inputs. |
 
@@ -36,6 +37,12 @@ Behind the same dev flag, the fitted controller adds 0.5 EM signature units per 
 During an executing Smart Industry or Digital Chemistry run, an Emergency Printer with Cycle Controller I rejects a direct power-off command. Its power toggle becomes available when the run ends, including while output awaits withdrawal. Use parent Creation or assembly power for the mid-run EM power-loss check.
 
 On a compatible assembly, switch the assembly and fitted Emergency Printer offline, select the printer in **Fit Modules**, and install a controller from the pilot's ship cargo. Bring both online to run the printer's own recipe. Automated coverage checks ship and assembly power loss, job expiry and the fitted facility boundary. Manual in-game verification is separate. [Ship tests](../server/tests/frontierDigitalChemistry3712181Hardpoints.test.ts) · [Assembly tests](../server/tests/frontierDigitalChemistry3712181AssemblyFitting.test.ts)
+
+### Overclocker development pilot
+
+With `EVEJS_FRONTIER_CHEMISTRY_HARDPOINT_PILOT=1`, issue dev type `190000006` using `/createitem 190000006`. Open **Fitting → Hardpoints** and install it in the selected offline production module's controller slot. This slot holds one upgrade at a time, so installing the Overclocker takes the place of a Cycle Controller. Bring the module and the Creation's fueled generators online in space, then preview the fitted module's recipe and start with the server-quoted duration. A 320-second run takes 80 seconds of generator-supplied work at normal simulation speed. [Item definition](../server/src/services/frontier/data/creationOverclocker3712181.json)
+
+The 5 MW load is part of Creation grid demand and uses the ship's ordinary generator fuel accounting. Paid boosted work advances with persisted power supplied to its module. It pauses when the module loses power or fuel, when the ship docks, or while its generator simulation is stopped, and resumes with its saved progress. Active work adds 160 units of continuous heat per powered Overclocker to the hull temperature solver. The hull's thermal signature rises as it warms and cools through the normal simulation when the job stops drawing work power. Existing paid Smart Industry jobs retain their saved plans. [Generator and grid authority](../server/src/services/frontier/creationRuntime.ts) · [Thermal runtime](../server/src/services/frontier/temperatureRuntime.ts)
 
 ## Fitting and item ownership
 

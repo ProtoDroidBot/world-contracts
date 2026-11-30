@@ -3,6 +3,7 @@ Object.defineProperty(exports, "__esModule", { value: true });
 const path = require("path");
 const config = require(path.join(__dirname, "../../config"));
 const asteroidData = require(path.join(__dirname, "./asteroidData"));
+const { isNebulaStage1AsteroidBelt } = require("./nebulaStage1AsteroidBelt");
 const { resolveItemByTypeID, } = require(path.join(__dirname, "../../services/inventory/itemTypeRegistry"));
 const { getSolarSystemOreTypeRecords, resolveMiningVisualPresentation, } = require(path.join(__dirname, "../../services/mining/miningVisuals"));
 const { classifyMiningMaterialType, } = require(path.join(__dirname, "../../services/mining/miningInventory"));
@@ -930,7 +931,10 @@ function resolveGeneratedOreAsteroidRadius(shellTypeRecord) {
     return clamp(shellRadius > 0 ? shellRadius * GENERATED_ORE_ASTEROID_RADIUS_SCALE : 75, GENERATED_ORE_ASTEROID_MIN_RADIUS_METERS, GENERATED_ORE_ASTEROID_MAX_RADIUS_METERS);
 }
 function buildSystemOreAsteroidEntity(scene, belt, asteroidIndex, totalCount, fieldProfile, rng, pool, dungeonObjectAnchors = []) {
-    const typeRow = selectSystemOreType(pool, rng);
+    const stageBody = isNebulaStage1AsteroidBelt(belt) ? belt.nebulaStage1MiningBodies?.[asteroidIndex] : null;
+    const typeRow = stageBody
+        ? pool.find(entry => entry.resourceCarrierTypeID === stageBody.carrierTypeID)
+        : selectSystemOreType(pool, rng);
     if (!typeRow) {
         return null;
     }
@@ -947,8 +951,10 @@ function buildSystemOreAsteroidEntity(scene, belt, asteroidIndex, totalCount, fi
     });
     const visualTypeID = toPositiveInt(visualPresentation.visualTypeID, toPositiveInt(shellTypeRecord && shellTypeRecord.typeID, typeRow.typeID));
     const visualRecord = resolveItemByTypeID(visualTypeID) || shellTypeRecord || typeRow;
-    const radius = resolveGeneratedOreAsteroidRadius(visualRecord);
-    const name = carrierTypeRecord.name || `${belt.itemName} Asteroid ${asteroidIndex + 1}`;
+    const radius = stageBody?.radius ?? resolveGeneratedOreAsteroidRadius(visualRecord);
+    const name = stageBody
+        ? `${carrierTypeRecord.name} Survey Asteroid ${asteroidIndex + 1}`
+        : carrierTypeRecord.name || `${belt.itemName} Asteroid ${asteroidIndex + 1}`;
     const resourceFieldSource = String(belt.resourceFieldSource || "systemID");
     return {
         kind: "asteroid",
@@ -966,7 +972,7 @@ function buildSystemOreAsteroidEntity(scene, belt, asteroidIndex, totalCount, fi
         miningPresentationTypeID: carrierTypeRecord.typeID,
         miningYieldTypeID: yieldTypeRecord.typeID,
         miningYieldKind: "ore",
-        skipMiningTemplateResolution: belt.frontierLandscapeSite === true,
+        skipMiningTemplateResolution: belt.frontierLandscapeSite === true || Boolean(stageBody),
         itemName: name,
         slimName: name,
         ownerID: 1,
@@ -983,6 +989,7 @@ function buildSystemOreAsteroidEntity(scene, belt, asteroidIndex, totalCount, fi
         sourceLandscapeSiteID: toPositiveInt(belt.sourceLandscapeSiteID, 0) || null,
         fieldStyleID: belt.fieldStyleID,
         staticVisibilityScope: "bubble",
+        ...(stageBody && { nebulaStage1MiningZone: stageBody.zone, nebulaStage1MiningDemo: stageBody.demo === true }),
     };
 }
 function buildDecorativeFallbackAsteroidEntity(_belt, _style, _asteroidIndex, _clusterOffsets, _rng) {

@@ -23,6 +23,7 @@ MODULE = (
     b"EVEJS_3712181_ASSEMBLY_FITTING_ORIGINAL_V1",
     b"EVEJS_3712181_ASSEMBLY_FITTING_ADAPTER_V1",
 )
+SUPPORT = (Path(__file__).with_name("smart_assembly_creation_scene_3712181_adapter.py"),)
 
 
 def inspect_archive(archive):
@@ -33,7 +34,7 @@ def inspect_archive(archive):
         if len(entries) != 1:
             raise CreationTransformPatchError(f"Expected exactly one {MEMBER}")
         try:
-            return inspect_member(source.read(entries[0]), MODULE)
+            return inspect_member(source.read(entries[0]), MODULE, support_sources=SUPPORT)
         except CreationTransformPatchError as error:
             raise CreationTransformPatchError("Assembly window differs from the supported 3712181 source or patch") from error
 
@@ -41,7 +42,7 @@ def inspect_archive(archive):
 def patch_archive(archive):
     state, original = inspect_archive(archive)
     if state in {"source", "outdated"}:
-        rewrite_archive(archive, {MEMBER: patched_member(original, *MODULE[1:])})
+        rewrite_archive(archive, {MEMBER: patched_member(original, *MODULE[1:], support_sources=SUPPORT)})
     if inspect_archive(archive)[0] != "patched":
         raise CreationTransformPatchError("Smart Assembly fitting patch verification failed")
 

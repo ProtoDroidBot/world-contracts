@@ -18,7 +18,8 @@ and shared registry separate from the base-world identity.
 
 `efctl env up` regenerates this disposable local chain and redeploys the world,
 so package and shared-object IDs can change on every up/restart. Using this
-wrapper ensures EveJS receives the newly deployed values.
+wrapper ensures EveJS receives the newly deployed values. For a game-server-only
+restart or a plan for a durable Sui service, see [Preserving the Sui world](#preserving-the-sui-world).
 
 The default workspace is the repository containing `FrontierWorld.ps1`, not
 a fixed drive or checkout path. For the default build `3502403`:
@@ -78,10 +79,10 @@ Run from PowerShell 7:
 # Start/deploy with efctl, validate the live chain, then synchronize EveJS.
 .\FrontierWorld.ps1 up
 
-# Mark the EveJS config inactive, then stop the efctl Docker environment.
+# Mark the EveJS config inactive, then tear down the efctl Docker environment.
 .\FrontierWorld.ps1 down
 
-# Perform down -> up -> validation -> sync in one command.
+# Replace the disposable world with down -> up -> validation -> sync.
 .\FrontierWorld.ps1 restart
 
 # Show efctl environment status and the local EveJS sync state.
@@ -113,6 +114,182 @@ to its up step and also forwards `--debug` to down. `down` accepts only
 unknown arguments are rejected so efctl cannot exit successfully without
 performing the requested lifecycle action. The tool itself always supplies
 absolute `--config-file` and `--workspace` values.
+
+## Preserving the Sui world
+
+The Sui chain ID comes from the genesis checkpoint digest. The Frontier
+deployment also has its own identity on that chain, including the world package,
+`ObjectRegistry`, `AdminACL`, and feature registries. Preserve the original
+ledger and deployment together. A new publish creates a new deployment even on
+the same chain, and keeping the genesis alone can leave you with the same chain
+ID and an empty world. [Sui LedgerService](https://github.com/MystenLabs/sui-apis/blob/main/proto/sui/rpc/v2/ledger_service.proto)
+
+Use the EveJS-only restart while the existing node is healthy. For persistence
+across Docker or host restarts, an independent Compose project fits the current
+Docker workflow. A native Sui service is the equivalent option for a host that
+manages its own processes and storage. Both use the endpoint-aware sync below.
+
+### Restart EveJS while Sui keeps running
+
+For an already-running, synchronized world on build `3712181`, use these
+commands from the repository root. Close the game client first and use the
+world status to confirm the node is running and the deployment is `ready`.
+For a foreground EveJS process, use `Ctrl+C` in its terminal for the stop step.
+
+```text
+npm run frontier:server -- stop --build 3712181
+npm run frontier:world -- status --build 3712181
+npm run frontier:server -- start --build 3712181 --background
+```
+
+Use `npm run frontier:sync -- --build 3712181` only if the same live deployment
+needs to be synchronized again. Sync validates the existing deployment, may top
+up NPC wallet balances, and refreshes the dApp configuration.
+
+Reserve `frontier:world up`, `down`, and `restart` for disposable worlds. The
+efctl v0.4.0 Sui entrypoint passes `--force-regenesis` on every container start
+and recreates the indexer database when enabled. In the standard setup,
+`efctl-sui-config` holds client configuration at `/workspace/.sui`, and
+`efctl-sui-pgdata` holds the PostgreSQL index. The validator and fullnode
+databases are created in a temporary directory under `/tmp` in the Sui
+container's writable layer. `docker restart sui-playground` and a Docker
+stop/start both rerun that entrypoint. [Builder scaffold entrypoint](../builder-scaffold/docker/scripts/entrypoint.sh)
+
+### Self-host Sui on a native host
+
+This is a proposed EveJS hosting mode. On a host with a pinned, compatible
+Sui CLI, use a dedicated service account and a durable local disk. For a **new
+world only**, initialize an empty directory once. The example uses Bash and
+includes faucet configuration for development funding.
+
+```bash
+state="$HOME/.local/share/evejs-sui/localnet"
+mkdir -p "$state"
+sui genesis --working-dir "$state" --with-faucet
+```
+
+Configure the service manager to start Sui with the same absolute state path
+on every boot. In the startup script, set `state` to that path and require
+the original config files. Reserve genesis generation for the explicit
+initialization step.
+
+```bash
+test -f "$state/genesis.blob" && test -f "$state/network.yaml" || exit 1
+exec sui start --network.config "$state" --with-faucet=127.0.0.1:9123
+```
+
+Keep the fullnode gRPC endpoint on loopback for same-host use. For a separate
+Sui host, make that endpoint reachable to EveJS through a private network or
+tunnel, and provide the client and dApp with URLs they can reach. Add a durable
+PostgreSQL database via `--with-indexer=<database-url>` and a private
+`--with-graphql=127.0.0.1:9125` listener when the deployment uses GraphQL. The
+same Sui config and validator/fullnode databases stay in use across service
+restarts. [Sui local network persistence](https://docs.sui.io/getting-started/onboarding/local-network#how-to-persist-local-network-state)
+
+### Run Sui in Docker with persistent storage
+
+Use a separate Compose project for the Sui service so EveJS can be restarted
+or recreated independently. The repository's root `compose.yaml` contains the
+EveJS and market services. Its `evejs-data` volume covers game and market state.
+
+1. Pin the Sui image by digest. Create the dedicated volume with
+   `docker volume create evejs-sui-3712181` and declare it `external: true` in
+   the Sui Compose project. Mount it read-write at a fixed path such as
+   `/data/sui-localnet`. An explicit host bind mount works as well if the host
+   path, permissions, and backups are managed. Mount the whole state directory.
+   [Docker Compose volume lifecycle](https://docs.docker.com/reference/compose-file/volumes/)
+2. Initialize or restore that volume once using the pinned toolchain. The
+   steady-state entrypoint checks the required files and starts only
+   `sui start --network.config /data/sui-localnet`, with the selected faucet
+   and indexer flags. Keep PostgreSQL in its own persistent volume when using
+   GraphQL. A missing volume or deployment should stop startup for recovery.
+3. Publish the RPC port on host loopback for a native EveJS server. For an
+   EveJS container on the same Docker network, set
+   `EVEJS_SUI_RPC_URL=http://sui:9000` if the Sui service is named `sui`.
+   Mount the synchronized world files read-only and keep their referenced
+   deployment artifacts available at paths valid inside the EveJS container.
+   Configure the browser or game client with the appropriate host-facing
+   endpoint. Check gRPC readiness and the expected identity before allowing
+   EveJS to connect.
+4. For the proposed Sui Compose project, use `docker compose stop sui` and
+   `docker compose start sui` for routine Sui downtime. Container recreation
+   with `docker compose up -d --force-recreate sui` must reattach the same
+   volume and pass the checks below. Compose preserves external volumes during
+   teardown. [Docker Compose down](https://docs.docker.com/reference/cli/docker/compose/down/)
+
+The submodule's [snapshot example](../world-contracts/docker/docker-compose-snapshot-image.yml)
+is a useful way to test a seeded chain. It mounts the exported deployment files
+and PostgreSQL data, while the Sui databases live in the container's writable
+layer. Recreating that container returns to the image's baked state, even when
+the chain ID matches. A snapshot-based deployment would need to seed the
+persistent volume once from a pinned image and verify the exact Frontier ABI,
+tenant and deployment manifests before use.
+
+### Preserve or recover the current deployment
+
+1. Before touching an existing environment, identify its Sui image/toolchain,
+   state directory and mounts. If the node is running, record the short chain
+   ID, full genesis digest, deployed IDs, a known character or assembly, and a
+   recent checkpoint. If the stock efctl container has stopped, leave it intact
+   while checking for a usable backup or recoverable data. Starting it again
+   triggers fresh genesis. A surviving temporary database alone leaves
+   recovery unproven until a copy starts with the original genesis, network
+   config and validator keys and passes the checks below.
+2. Stop game and dApp writes. Take a consistent backup of the Sui state and
+   validator configuration, including signer keystores, and of PostgreSQL if
+   used. Use a clean shutdown or a supported consistent snapshot. Capture
+   `world-contracts/deployments/localnet/`, the generated `Pub.localnet.toml`
+   files, `world-contracts/config/assembly-energy.json`, `world-contracts/.env`,
+   and `_local/frontier-world/<build>/`. Include the matching EveJS gameStore
+   using a consistent SQLite backup and its companion runtime files. Record the
+   checkout revision, image digest, data paths and service configuration. Keep
+   backups with private signer and wallet material access-restricted.
+3. Restore a copy on an isolated host or Docker network. Keep the original
+   database paths where possible and verify embedded paths and ownership on
+   the restore. Re-sync against the restored endpoint after a workspace move
+   so absolute source paths and artifact hashes match. Keep the original
+   environment and backup until the restore passes validation.
+4. If the original ledger and network config are unavailable, plan a single
+   fresh bootstrap and record its new IDs. Keep the game runtime backup for
+   reconciliation of its existing character and assembly records.
+
+### Attach EveJS to a persistent world
+
+1. Give the persistent service its own name and storage outside efctl's
+   teardown scope. Record the full genesis digest and publication IDs after
+   bootstrap. Keep genesis, initial deploy and reset outside routine startup.
+   Resolve any interrupted deployment before attempting another publish.
+2. For a fresh `3712181` ledger, set up the funded deployment signer and admin
+   environment for the pinned `world-contracts` checkout. Run `pnpm run
+   deploy-world localnet` and `pnpm run configure-world localnet` there as
+   one-time operations. The scripts expect the gRPC node at `127.0.0.1:9000`
+   from the deploy process. The `deploy-world` package script publishes both
+   the modular and legacy gameplay packages and writes their manifests. The
+   generic `scripts/deploy-world.sh` covers the modular packages on this pin.
+3. Run `npm run build:tools`, then set `EVEJS_SUI_RPC_URL` to the independent
+   fullnode's gRPC URL. For an independently managed deployment, run
+   `FrontierWorld.ps1 sync -Build 3712181 -SourceRoot <workspace> -SkipDockerOwnershipCheck`.
+   Sync still verifies the source artifacts and live chain. Fund the admin
+   from the intended chain before sync if it uses a nondefault faucet port.
+   The server launcher uses the same RPC URL. Normal sync writes the dApp
+   configuration for that endpoint. Native game clients can still use port
+   `9000` for localnet signing, so check their route before switching players.
+
+### Acceptance checks
+
+- Record `sui client --client.env localnet chain-identifier --format hex` and
+  the same command with `--format base58` using a `localnet` CLI alias pointed
+  at the correct endpoint. Today's launch guards compare the short hex ID.
+- Compare the world package, `ObjectRegistry`, `AdminACL`, modular manifest and
+  feature registries with the recorded deployment. Read a known pre-restart
+  character or assembly and verify its ID, type and saved state. Check a
+  recorded checkpoint or confirmed transaction and verify checkpoint progress
+  after restart. [Sui checkpoint check](https://docs.sui.io/getting-started/onboarding/local-network#how-to-persist-local-network-state)
+- Run the checks after an EveJS-only restart, a native Sui service restart or
+  Docker stop/start and container recreation, a host reboot, and an isolated
+  backup restore. Exercise the game login and dApp against the same existing
+  records. Test that missing state, a mismatched endpoint and a failed or
+  interrupted first deployment block startup without creating a new world.
 
 ## efctl executable ownership
 
@@ -153,8 +330,9 @@ precedence.
 Before starting the server, `StartFrontierServer.ps1` verifies the synchronized
 artifact hashes and checks the live chain through the same bounded Sui CLI
 command. This works with localnets that return HTTP 404 for the retired
-JSON-RPC endpoint. A mismatched chain still requires a fresh sync; an unavailable
-node requires restoring `sui-playground` before retrying the launcher.
+JSON-RPC endpoint. If the expected chain is unavailable or the live chain
+differs, follow the [recovery plan](#preserve-or-recover-the-current-deployment)
+before updating the synchronized config.
 
 World scripts, the server's assembly and Industry workers, both control dApps,
 and builder scripts use the SDK's native gRPC client. Keep the fullnode URL
@@ -215,12 +393,11 @@ artifact hashes. Before activating manually upgraded metadata, verify the live
 module set, exact shared-registry type, retained type origin, UpgradeCap
 owner/policy, and a feature-specific transaction dry run.
 
-The `world-contracts/scripts/deploy-world.sh` submodule script cleans deployment outputs
-and performs a fresh publish of the base world and its feature packages. It is
-not a per-feature upgrade command. Preserve the base package, Object Registry,
-Admin ACL, feature type origins, and registries when upgrading a call
-implementation. The full topology and current upgrade limitations are documented in
-`world-contracts/docs/package-topology.md`.
+The `world-contracts` package's `deploy-world` command refreshes publication
+outputs and publishes both package families for a fresh localnet. Use an explicit
+package upgrade workflow to preserve the base package, Object Registry, Admin ACL,
+feature type origins and registries when upgrading a call implementation. See the
+[package topology and current upgrade limitations](../world-contracts/docs/package-topology.md).
 
 `down` changes the synchronized state before tearing down the chain. A
 character-provisioning attempt while the state is `syncing`, `starting`,
@@ -244,5 +421,5 @@ workspace. It also refuses to operate when Docker cannot be queried or when
 only partial fixed-name efctl containers remain and ownership cannot be proven.
 
 This lifecycle is separate from EveJS's own `compose.yaml`. efctl creates and
-manages the Sui containers directly; use `FrontierWorld.ps1 down`, not
-`docker compose down`, for that environment.
+manages the Sui containers directly. `FrontierWorld.ps1 down` tears down that
+disposable environment.

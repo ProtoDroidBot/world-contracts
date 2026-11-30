@@ -142,6 +142,7 @@ function createVoxelMiningStore(options: Record<string, any>) {
     for (const spec of fragmentSpecs) {
       if (!spec || !positiveID(spec.typeID) || !positiveID(spec.yieldTypeID ?? spec.typeID) ||
           !quantity(spec.quantity) || Number(spec.quantity) <= 0 || !finitePosition(spec.position) ||
+          (spec.unitVolume !== undefined && (!Number.isFinite(spec.unitVolume) || spec.unitVolume <= 0)) ||
           !Array.isArray(spec.sourceCellIndices || []) || !(spec.sourceCellIndices || []).every(validCell)) {
         return failure("INVALID_FRAGMENT");
       }
@@ -164,7 +165,7 @@ function createVoxelMiningStore(options: Record<string, any>) {
       version: 1, kind: "fragment", itemID: Number(itemIDs[index]),
       worldRevision: state.worldRevision, systemID: state.systemID, asteroidID: state.asteroidID,
       typeID: Number(spec.typeID), yieldTypeID: Number(spec.yieldTypeID ?? spec.typeID),
-      quantity: Number(spec.quantity), oreUnits: Number(spec.quantity), unitVolume: state.unitVolume,
+      quantity: Number(spec.quantity), oreUnits: Number(spec.quantity), unitVolume: spec.unitVolume ?? state.unitVolume,
       position: finitePosition(spec.position), sourceCellIndices: (spec.sourceCellIndices || []).map(Number),
       scopeMetadata: clone(spec.scopeMetadata || {}),
       createdAtMs: atMs, status: "available", claim: null,

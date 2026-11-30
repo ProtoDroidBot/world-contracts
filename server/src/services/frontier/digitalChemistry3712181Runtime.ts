@@ -41,7 +41,7 @@ function hasPendingJob(job): boolean {
   return Boolean(job && job.state !== STOPPED);
 }
 function clientJob(job) {
-  const { extraLaneModuleID, optionalProduction, relocationDelayMs, chemistryHardpoint, ...visible } = job;
+  const { extraLaneModuleID, optionalProduction, relocationDelayMs, chemistryHardpoint, overclockerWork, ...visible } = job;
   return structuredClone(visible);
 }
 function isPlainStorageStack(item): boolean {
@@ -92,7 +92,26 @@ function createDigitalChemistry3712181Runtime(options: Record<string, any> = {})
       }
     }
   }
+  function isOverclockerPowered(host, characterID, facilityID) {
+    const { getCreationOverclockerPowerState } = require("./creationRuntime");
+    const power = getCreationOverclockerPowerState(host, characterID);
+    return power?.powered && power.overclockerModuleIDs.includes(facilityID);
+  }
   function jobClock(job, at) {
+    if (job.overclockerWork) {
+      // Count only power actually supplied by the generator tick. This keeps a
+      // paid job's clock recoverable across disconnects, outages and restart.
+      const { shipID, startedPoweredMs } = job.overclockerWork;
+      const host = inventory.findItemById?.(shipID);
+      const { getCreationOverclockerWorkMs } = require("./creationRuntime");
+      const suppliedMs = Math.max(0, Math.floor(getCreationOverclockerWorkMs(host, job.facility_id) - startedPoweredMs));
+      const startMs = at - suppliedMs;
+      const endMs = startMs + job.run_seconds * 1000 * (job.runs_produced ?? job.multiplier);
+      return {
+        paused: endMs > at && !isOverclockerPowered(host, job.character_id, job.facility_id),
+        job: { ...job, start_time: timeStamp(startMs), end_time: timeStamp(endMs) },
+      };
+    }
     const facility = inventory.findItemById?.(Number(job.facility_id));
     const clock = require("./smartAssemblyRelocationState").getAssemblyWorkClock(facility, at);
     const shift = Math.max(0, clock.delayMs - (job.relocationDelayMs ?? 0));
@@ -209,10 +228,18 @@ function createDigitalChemistry3712181Runtime(options: Record<string, any> = {})
     }
     function listRecipes() {
       const recipes = recipesAtFacility(catalog, access.facilityTypeID);
-      // Disabled shipyards still need the paid recipe's display data to settle it.
-      const paidRecipes = admitsNewWork() ? null : new Set(getJobLanes().map(lane => lane.job?.recipe_id));
-      return recipes.filter(recipe => !paidRecipes || paidRecipes.has(recipe.recipe_id))
-        .map(recipe => ({ recipe_id: recipe.recipe_id, name: recipe.name }));
+      const newWork = admitsNewWork();
+      const recoveryIDs = catalog.paidRecipeRecovery?.[access.facilityTypeID];
+      if (newWork && !recoveryIDs?.length) return recipes.map(({ recipe_id, name }) => ({ recipe_id, name }));
+
+      // A paid job still needs its display entry even when its facility no
+      // longer accepts new work for that recipe.
+      const paidRecipes = new Set(getJobLanes().map(lane => lane.job?.recipe_id));
+      const visible = newWork ? recipes : recipes.filter(recipe => paidRecipes.has(recipe.recipe_id));
+      if (recoveryIDs?.length) {
+        visible.push(...catalog.recipes.filter(recipe => recoveryIDs.includes(recipe.recipe_id) && paidRecipes.has(recipe.recipe_id)));
+      }
+      return visible.map(({ recipe_id, name }) => ({ recipe_id, name }));
     }
     function resolveItem(itemID, currentAccess = access, refreshingStatus = false) {
       const item = inventory.findItemById(itemID);
@@ -268,15 +295,19 @@ function createDigitalChemistry3712181Runtime(options: Record<string, any> = {})
           }
           return result;
         } });
-      if (typeof fittedHost !== "number" || Number(currentAccess.facilityTypeID) !== 95302) return prepared;
+      if (typeof fittedHost !== "number") return prepared;
       const { readChemistryHardpointForJob } = require("./digitalChemistry3712181Hardpoints");
-      const controller = readChemistryHardpointForJob(currentAccess.facilityID, fittedHost,
+      const hardpoint = readChemistryHardpointForJob(currentAccess.facilityID, fittedHost,
         currentAccess.characterID, prepared.plan.recipe_id);
-      if (!controller) return prepared;
+      if (!hardpoint) return prepared;
+      if (hardpoint.kind === "overclocker" && !isOverclockerPowered(inventory.findItemById?.(fittedHost),
+        currentAccess.characterID, currentAccess.facilityID)) {
+        fail("DigitalChemistryFacilityError_OverclockerPowerRequired");
+      }
       const baseRunSeconds = prepared.plan.duration / prepared.plan.multiplier;
-      const runSeconds = Math.max(1, Math.ceil(baseRunSeconds * controller.durationFactorBps / 10000));
+      const runSeconds = Math.max(1, Math.ceil(baseRunSeconds * hardpoint.durationFactorBps / 10000));
       return { ...prepared, plan: { ...prepared.plan, duration: runSeconds * prepared.plan.multiplier },
-        chemistryHardpoint: { ...controller, baseRunSeconds, runSeconds } };
+        chemistryHardpoint: { ...hardpoint, baseRunSeconds, runSeconds } };
     }
     function signHardpointQuote(expiresAt, currentAccess, prepared, inputs) {
       const signature = createHmac("sha256", quoteKey)
@@ -303,6 +334,8 @@ function createDigitalChemistry3712181Runtime(options: Record<string, any> = {})
         quote: signHardpointQuote(now() + HARDPOINT_QUOTE_LIFETIME_MS, access, prepared, inputs),
         base_run_seconds: chemistryHardpoint.baseRunSeconds,
         run_seconds: chemistryHardpoint.runSeconds,
+        ...(chemistryHardpoint.name ? { type_id: chemistryHardpoint.typeID, name: chemistryHardpoint.name } : {}),
+        ...(chemistryHardpoint.powerGridMw ? { power_grid_mw: chemistryHardpoint.powerGridMw } : {}),
       } };
     }
     function assertLaneAvailable(currentAccess) {
@@ -407,6 +440,11 @@ function createDigitalChemistry3712181Runtime(options: Record<string, any> = {})
       const { delayMs: relocationDelayMs } = require("./smartAssemblyRelocationState")
         .getAssemblyWorkClock(inventory.findItemById?.(Number(currentAccess.facilityID)), startMs);
       const { extraLaneModuleID } = laneCapacity(currentAccess);
+      const overclockerWork = chemistryHardpoint?.kind === "overclocker" ? {
+        shipID: fittedHost,
+        startedPoweredMs: require("./creationRuntime").getCreationOverclockerWorkMs(
+          inventory.findItemById?.(fittedHost), currentAccess.facilityID, true),
+      } : null;
       const job = {
         recipe_job_id: jobID, recipe_id: plan.recipe_id, character_id: access.characterID,
         location_id: access.locationID, facility_id: access.facilityID,
@@ -420,6 +458,7 @@ function createDigitalChemistry3712181Runtime(options: Record<string, any> = {})
         ...(extraLaneModuleID ? { extraLaneModuleID } : {}),
         ...(optionalProduction ? { optionalProduction } : {}),
         ...(chemistryHardpoint ? { chemistryHardpoint } : {}),
+        ...(overclockerWork ? { overclockerWork } : {}),
       };
       const debits = consumptions.map(entry => {
         const item = resolveItem(entry.itemID, currentAccess).item;
@@ -606,15 +645,19 @@ function createDigitalChemistry3712181Runtime(options: Record<string, any> = {})
     return null;
   }
   // Scans observe committed work without advancing jobs or publishing completion.
-  function getExecutingWork(facilityID: number, laneID: number, at: number) {
+  function getExecutingWork(facilityID: number, laneID: number, at: number, overclockedOnly = false) {
     const saved = read(jobKey(facilityID, laneID));
-    if (!saved || (saved.state !== RUNNING && saved.state !== DISCONTINUING)) return null;
+    if (!saved || (saved.state !== RUNNING && saved.state !== DISCONTINUING) ||
+        (overclockedOnly && !saved.overclockerWork)) return null;
     const { paused, job } = jobClock(saved, at);
     const startMs = wallTime(job.start_time);
     return !paused && startMs <= at && at < wallTime(job.end_time) ? { saved, startMs } : null;
   }
   function getActiveFittedWorkStart(facilityID: number, at = now()) {
     return getExecutingWork(facilityID, 1, at)?.startMs ?? null;
+  }
+  function hasPoweredOverclockedWork(facilityID: number, at = now()) {
+    return getExecutingWork(facilityID, 1, at, true) !== null;
   }
   function getExecutingWorkLanes(facilityID: number, fitted: boolean, at: number) {
     const lanes: Array<{ extraLaneModuleID?: number }> = [];
@@ -627,7 +670,7 @@ function createDigitalChemistry3712181Runtime(options: Record<string, any> = {})
     }
     return lanes;
   }
-  return { forFacility, getActiveJob, getActiveFittedWorkStart, getExecutingWorkLanes };
+  return { forFacility, getActiveJob, getActiveFittedWorkStart, getExecutingWorkLanes, hasPoweredOverclockedWork };
 }
 
 let singleton;
@@ -637,6 +680,14 @@ function getDigitalChemistry3712181Runtime() {
 
 function getActiveFittedChemistryWorkStart(facilityID: number, at: number) {
   return getDigitalChemistry3712181Runtime().getActiveFittedWorkStart(facilityID, at);
+}
+function hasPoweredOverclockedChemistryWork(facilityID: number, at: number) {
+  try {
+    return getDigitalChemistry3712181Runtime().hasPoweredOverclockedWork(facilityID, at);
+  } catch {
+    // A temperature sample must still process the base hull heat and cooling.
+    return false;
+  }
 }
 
 function listSmartAssemblyFittedChemistryStorage(session, assemblyID: number, moduleID: number, storageID: number) {
@@ -661,4 +712,4 @@ function getExecutingDigitalChemistryLanes(item, at: number) {
 }
 module.exports = { createDigitalChemistry3712181Runtime, getDigitalChemistry3712181Runtime,
   getActiveDigitalChemistryJobForFacility, getActiveFittedChemistryWorkStart, getExecutingDigitalChemistryLanes,
-  listSmartAssemblyFittedChemistryStorage };
+  hasPoweredOverclockedChemistryWork, listSmartAssemblyFittedChemistryStorage };

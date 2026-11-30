@@ -740,6 +740,9 @@ function Test-SuiWorldSyncRequired {
 }
 
 function Get-LiveChainIdentifier {
+    if (-not [string]::IsNullOrWhiteSpace($env:EVEJS_SUI_RPC_URL)) {
+        return (& (Join-Path $RepoRoot 'tools/frontier-host/Get-SuiRpcChainIdentifier.ps1'))
+    }
     $docker = Get-Command docker.exe -CommandType Application -ErrorAction SilentlyContinue |
         Select-Object -First 1
     if ($null -eq $docker) {
@@ -766,8 +769,14 @@ function Get-LiveChainIdentifier {
 }
 
 function Assert-SuiWorldSyncCurrent {
-    if (-not (Test-SuiWorldSyncRequired) -or
-        -not (Test-Path -LiteralPath $SuiWorldConfigPath -PathType Leaf)) {
+    if (-not (Test-SuiWorldSyncRequired)) {
+        return
+    }
+    $explicitSuiEndpoint = -not [string]::IsNullOrWhiteSpace($env:EVEJS_SUI_RPC_URL)
+    if (-not (Test-Path -LiteralPath $SuiWorldConfigPath -PathType Leaf)) {
+        if ($explicitSuiEndpoint) {
+            throw "Synchronized Sui world config is missing: $SuiWorldConfigPath. Sync the deployment at EVEJS_SUI_RPC_URL before starting EveJS."
+        }
         return
     }
 
@@ -878,6 +887,7 @@ function Assert-SuiWorldSyncCurrent {
         $liveChainId = Get-LiveChainIdentifier
     }
     catch {
+        if ($explicitSuiEndpoint) { throw }
         throw (
             'The local Sui gRPC service could not be checked against the synchronized world. ' +
             "Check that sui-playground is running. $($_.Exception.Message)"
@@ -886,9 +896,10 @@ function Assert-SuiWorldSyncCurrent {
     $configuredChainId = ([string]$config.chainId).Trim().ToLowerInvariant()
     if ($configuredChainId -notmatch '^[0-9a-f]{8}$' -or
         $configuredChainId -cne $liveChainId) {
+        $liveEndpoint = if ($explicitSuiEndpoint) { 'EVEJS_SUI_RPC_URL' } else { 'localhost:9000' }
         throw (
             "Synchronized Sui world is stale: config chain '$configuredChainId', " +
-            "localhost:9000 chain '$liveChainId'. Run: $remedy"
+            "$liveEndpoint chain '$liveChainId'. Run: $remedy"
         )
     }
 }
@@ -1051,6 +1062,12 @@ function Get-ServerEnvironment {
         EVEJS_MARKET_DAEMON_ENABLED = 'false'
         EVEJS_SKIP_NPC_STARTUP = '1'
         EVEJS_LOG_LEVEL = $logLevel
+    }
+    if (-not $env:EVEJS_STORAGE_DAPP_ORIGINS -and $DappPort -ne 443) {
+        # The HTTPS proxy forwards the browser's exact Origin for signed dApp APIs.
+        $defaultDappOrigins = @('https://localhost', 'https://127.0.0.1', 'https://dev.dapps.evefrontier.com')
+        $portDappOrigins = @($defaultDappOrigins | ForEach-Object { "${_}:$DappPort" })
+        $environment.EVEJS_STORAGE_DAPP_ORIGINS = ($defaultDappOrigins + $portDappOrigins) -join ','
     }
     if ($CatalogBuildProfile.Count -eq 1) {
         $environment.EVEJS_CLIENT_BUILD_PROFILE = $LaunchClientBuildProfile

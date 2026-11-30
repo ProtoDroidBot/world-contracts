@@ -9,7 +9,6 @@ import time
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 
-_V1_RELOCATABLE_ASSEMBLIES = frozenset((87160, 87566))
 _STANDALONE_FITTING_TYPES_3712181 = frozenset((
     87160, 87566, 88098, 88099, 88100, 88101, 89775, 89776, 89777, 89778, 89779, 89780,
 ))
@@ -506,25 +505,6 @@ def _relocation_window_type(namespace):
     return AssemblyRelocationWindow
 
 
-def _relocatable_assembly_types(namespace, session):
-    current_session = (session.charid, session.shipid, session.solarsystemid)
-    now = time.monotonic()
-    cached = namespace.get("_evejs_relocatable_assembly_types")
-    if cached is not None and cached[0] == current_session and now < cached[1]:
-        return cached[2]
-    types = _V1_RELOCATABLE_ASSEMBLIES
-    try:
-        manager = _relocation_runtime_value(namespace, "sm")
-        protocol = manager.RemoteSvc("smartAssemblyService").get_assembly_relocation_protocol()
-        supported = _relocation_field(protocol, "relocatable_type_ids")
-        if _relocation_field(protocol, "version") == 1 and isinstance(supported, (list, tuple)):
-            types = frozenset(type_id for type_id in supported if type(type_id) is int and type_id > 0)
-    except Exception:
-        _relocation_log.debug("Assembly relocation capability is unavailable", exc_info=True)
-    namespace["_evejs_relocatable_assembly_types"] = (current_session, now + 5, types)
-    return types
-
-
 def _owned_assembly_type(namespace, item_id, cr_data=None):
     if type(item_id) is not int or item_id <= 0:
         return None
@@ -536,10 +516,17 @@ def _owned_assembly_type(namespace, item_id, cr_data=None):
         cr_data = manager.GetService("michelle").GetCrData(item_id)
     type_id = _relocation_field(cr_data, "typeID")
     owner_id = getattr(session, "charid", None)
+    owner = _relocation_field(cr_data, "charID") or _relocation_field(cr_data, "ownerID")
+    status = _relocation_field(cr_data, "assembly_status")
+    category = _relocation_field(cr_data, "categoryID")
+    activation = _relocation_field(cr_data, "component_activate")
+    active = activation in (True,) or (isinstance(activation, (tuple, list)) and bool(activation) and activation[0] in (True,))
     if (_relocation_field(cr_data, "itemID", item_id) != item_id
-            or _relocation_field(cr_data, "ownerID") != owner_id or not owner_id
-            or (type_id not in _V1_RELOCATABLE_ASSEMBLIES
-                and _relocation_field(cr_data, "assembly_status") not in (1, 2))):
+            or type(type_id) is not int or type_id <= 0 or not owner_id
+            or (owner and owner != owner_id) or category not in (None, 22)
+            or status not in (None, 1, 2)
+            or (status is None and category != 22 and not active)
+            or (activation is not None and not active)):
         return None
     return type_id
 
@@ -553,11 +540,13 @@ class _AssemblyRelocationMenuState:
         self.snapshot_generation = 0
         self.registered = False
         self.states = {}
+        self.capabilities = {}
         self.refresh_at = {}
 
     def _clear(self):
         self.snapshot_generation += 1
         self.states.clear()
+        self.capabilities.clear()
         self.refresh_at.clear()
 
     def _current_actor(self):
@@ -574,7 +563,8 @@ class _AssemblyRelocationMenuState:
         existing = self.states.get(item_id)
         if existing is None or revision > existing[1]:
             self.states[item_id] = (phase, revision)
-            self.refresh_at[item_id] = time.monotonic() + 5
+            self.capabilities.pop(item_id, None)
+            self.refresh_at.pop(item_id, None)
 
     def OnSmartAssemblyRelocationChanged(self, item_id, phase, revision):
         if self._current_actor() is not None:
@@ -588,11 +578,11 @@ class _AssemblyRelocationMenuState:
         if is_release:
             self._clear()
 
-    def read(self, item_id):
+    def read(self, item_id, refresh=False):
         if self._current_actor() is None:
             return None
-        if time.monotonic() < self.refresh_at.get(item_id, 0):
-            return self.states.get(item_id)
+        if not refresh and time.monotonic() < self.refresh_at.get(item_id, 0):
+            return self.capabilities.get(item_id)
         manager = _relocation_runtime_value(self.namespace, "sm")
         if not self.registered:
             try:
@@ -602,35 +592,53 @@ class _AssemblyRelocationMenuState:
                 _relocation_log.debug("Assembly relocation notifications are unavailable", exc_info=True)
         generation = self.snapshot_generation
         try:
-            row = manager.RemoteSvc("smartAssemblyService").get_assembly_relocation(item_id)
+            row = manager.RemoteSvc("smartAssemblyService").get_assembly_action_capabilities(item_id)
         except Exception:
-            # Older servers and unsupported assemblies still follow the stock menu path.
-            _relocation_log.debug("Assembly relocation state is unavailable", exc_info=True)
+            _relocation_log.debug("Assembly action capability is unavailable", exc_info=True)
             row = None
         self._current_actor()
         if generation != self.snapshot_generation:
             return None
-        if _relocation_field(row, "itemID") == item_id:
-            self._remember(item_id, _relocation_field(row, "phase"), _relocation_field(row, "revision"))
-        self.refresh_at[item_id] = time.monotonic() + 5
-        return self.states.get(item_id)
+        self.capabilities.pop(item_id, None)
+        phase = _relocation_field(row, "relocationPhase")
+        revision = _relocation_field(row, "relocationRevision")
+        can_relocate = _relocation_field(row, "canRelocate") is True
+        can_fit = _relocation_field(row, "canFit") is True
+        if (_relocation_field(row, "itemID") == item_id and phase in _RELOCATION_PHASES
+                and type(revision) is int and revision >= 0):
+            self._remember(item_id, phase, revision)
+            if self.states.get(item_id) == (phase, revision):
+                self.capabilities[item_id] = (can_relocate, can_fit and phase == "anchored")
+            else:
+                # A notice received while this RPC was in flight is newer.
+                return None
+        elif (_relocation_field(row, "itemID") == item_id and phase is None and revision is None
+                and can_fit and not can_relocate and not self.is_released(item_id)):
+            self.capabilities[item_id] = (False, True)
+        # A construction/activation denial must be retried on the next menu.
+        if any(self.capabilities.get(item_id, ())):
+            self.refresh_at[item_id] = time.monotonic() + 5
+        else:
+            self.refresh_at.pop(item_id, None)
+        return self.capabilities.get(item_id)
+
+    def is_released(self, item_id):
+        current = self.states.get(item_id)
+        return current is not None and current[0] != "anchored"
 
 
-def _relocation_menu_context(namespace, item_id, cr_data=None):
+def _relocation_menu_context(namespace, item_id, cr_data=None, refresh=False):
     type_id = _owned_assembly_type(namespace, item_id, cr_data)
     if type_id is None:
-        return None, False
-    session = _relocation_runtime_value(namespace, "session")
-    supported = type_id in _relocatable_assembly_types(namespace, session)
-    state = namespace["_evejs_assembly_relocation_menu_state"].read(item_id)
-    released = state is not None and state[0] != "anchored"
-    return type_id if supported or (state is not None and state[1] > 0) else None, released
+        return None, None
+    state = namespace["_evejs_assembly_relocation_menu_state"]
+    return type_id, state.read(item_id, refresh=refresh)
 
 
 def _open_assembly_relocation(namespace, item_id):
     try:
-        type_id, _ = _relocation_menu_context(namespace, item_id)
-        if type_id is None:
+        type_id, capabilities = _relocation_menu_context(namespace, item_id, refresh=True)
+        if capabilities is None or not capabilities[0]:
             return
         window = _relocation_window_type(namespace)
         existing = window.GetIfOpen()
@@ -779,8 +787,8 @@ def _evejs_install_3712181_smart_assembly_relocation(namespace):
                 try:
                     item_id = _relocation_field(self.item, "itemID")
                     if _owned_assembly_type(namespace, item_id, self.item) is not None:
-                        current = state.read(item_id)
-                        if current is not None and current[0] != "anchored":
+                        state.read(item_id)
+                        if state.is_released(item_id):
                             return False
                 except Exception:
                     _relocation_log.exception("Could not check assembly interaction availability")
@@ -798,7 +806,7 @@ def _evejs_install_3712181_smart_assembly_relocation(namespace):
         menu = original(self, itemID, mapItem, crData, typeID, parentID, hint)
         if mapItem is not None or type(itemID) is not int or itemID <= 0:
             return menu
-        released = False
+        target_type, capabilities = None, None
         try:
             session = _relocation_runtime_value(namespace, "session")
             if not getattr(session, "shipid", None) or not getattr(session, "solarsystemid", None):
@@ -806,15 +814,15 @@ def _evejs_install_3712181_smart_assembly_relocation(namespace):
             if crData is None:
                 manager = _relocation_runtime_value(namespace, "sm")
                 crData = manager.GetService("michelle").GetCrData(itemID)
-            relocation_type, released = _relocation_menu_context(namespace, itemID, crData)
-            if relocation_type is not None:
+            target_type, capabilities = _relocation_menu_context(namespace, itemID, crData)
+            if capabilities is not None and capabilities[0]:
                 menu.append(["Relocate Assembly", _open_assembly_relocation, (namespace, itemID)])
         except Exception:
             _relocation_log.exception("Could not add the assembly relocation action")
         try:
-            if not released and _relocation_field(crData, "typeID") in _STANDALONE_FITTING_TYPES_3712181:
+            if capabilities is not None and capabilities[1] and target_type in _STANDALONE_FITTING_TYPES_3712181:
                 from frontier.smart_assemblies.client.window.window import _evejs_assembly_fitting_context_entry
-                entry = _evejs_assembly_fitting_context_entry(itemID, crData)
+                entry = _evejs_assembly_fitting_context_entry(itemID, crData, capability_verified=True)
                 if entry is not None:
                     menu.append(entry)
         except ImportError:

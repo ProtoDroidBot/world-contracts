@@ -368,6 +368,10 @@ function resolveVoxelPickupDestination(entity, fragment) {
     if (!fragment)
         return null;
     const snapshot = getPlayerShipStorageSnapshot(entity);
+    if ([78424, 78425].includes(fragment.yieldTypeID) && fragment.yieldTypeID !== fragment.typeID) {
+        const flagID = ITEM_FLAGS.CARGO_HOLD;
+        return { flagID, availableVolume: getAvailableVolumeForFlag(snapshot, flagID) };
+    }
     const preferred = resolveDestinationFlagForPlayer(entity, fragment.yieldTypeID, "ore");
     const required = fragment.quantity * fragment.unitVolume;
     const flags = [preferred.flagID, MINING_HOLD_FLAGS.SPECIALIZED_ASTEROID_HOLD,
@@ -864,6 +868,7 @@ function executeMiningCycle(scene, entity, effectState, cycleBoundaryMs, options
         return { success: false, stopReason: "cargo" };
     }
     let voxelResult = null;
+    let extractedYieldTypeID = mineableState.yieldTypeID;
     if (composite) {
         voxelResult = voxelRuntime.mine(scene, entity, targetEntity, mineableState, miningResult, {
             nowMs: cycleBoundaryMs, moduleTypeID: moduleItem.typeID, contactPoint: options.contactPoint,
@@ -876,6 +881,7 @@ function executeMiningCycle(scene, entity, effectState, cycleBoundaryMs, options
         miningResult.wastedQuantity = voxelResult.data.wastedQuantity;
         miningResult.criticalHitQuantity = voxelResult.data.criticalHitQuantity;
         transferredQuantity = voxelResult.data.extractedQuantity;
+        extractedYieldTypeID = voxelResult.data.yieldTypeID;
     }
     else if (isNativeNpcEntity(entity)) {
         const cargoResult = appendNpcCargo(entity, mineableState.yieldTypeID, transferredQuantity);
@@ -928,7 +934,7 @@ function executeMiningCycle(scene, entity, effectState, cycleBoundaryMs, options
                 entity.session &&
                 (entity.session.corporationID || entity.session.corpid), 0),
             solarSystemID: toInt(scene && (scene.systemID || scene.solarSystemID), toInt(entity && entity.systemID, 0)),
-            typeID: mineableState.yieldTypeID,
+            typeID: extractedYieldTypeID,
             quantity: transferredQuantity,
             quantityWasted: miningResult.wastedQuantity,
             quantityCritical: miningResult.criticalHitQuantity,
@@ -958,7 +964,7 @@ function executeMiningCycle(scene, entity, effectState, cycleBoundaryMs, options
         success: true,
         data: {
             targetID,
-            yieldTypeID: mineableState.yieldTypeID,
+            yieldTypeID: extractedYieldTypeID,
             transferredQuantity,
             inventoryCreditedQuantity: composite ? 0 : transferredQuantity,
             regolithFragments: composite ? voxelResult.data.fragments.map(fragment => fragment.itemID) : [],

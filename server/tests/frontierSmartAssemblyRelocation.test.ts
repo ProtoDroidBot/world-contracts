@@ -26,6 +26,7 @@ const SYSTEM = 30_000_004;
 const FIELD_STORAGE = 87_566;
 const REFUGE = 87_160;
 const MINI_STORAGE = 88_082;
+const STORAGE = 88_083;
 const ZERO_ROTATION = [0, 0, 0];
 const MOVE_ROTATION = [Math.PI / 2, 0, 0];
 const point = (x: number, yOffset = 0) => ({ x, y: 200_000_000_000 + yOffset, z: 300_000_000_000 });
@@ -851,4 +852,52 @@ test("the assembly RPC handles the complete relocation with marshaled coordinate
   const anchored = invoke("anchor_assembly", 2);
   assert.deepEqual([anchored.itemID, anchored.phase, anchored.revision], [f.assemblyID, "anchored", 3]);
   assert.deepEqual(f.saved().spaceState.position, DESTINATION);
+});
+
+test("assembly menu capabilities follow completed item and activation state for both actions", t => {
+  const f = fixture(t, FIELD_STORAGE, 31);
+  const service = new SmartAssemblyService();
+  const itemID = f.assemblyID;
+  const capabilities = (session = f.session, id = itemID) =>
+    unwrapMarshalValue(service.Handle_get_assembly_action_capabilities([id], session));
+  const available = { itemID, canRelocate: true, canFit: true, relocationPhase: "anchored", relocationRevision: 0 };
+  const blocked = { itemID, canRelocate: false, canFit: false, relocationPhase: null, relocationRevision: null };
+  const update = fields => success(inventory.updateInventoryItem(itemID, item => {
+    const info = JSON.parse(item.customInfo);
+    Object.assign(info.evejsFrontierConstruction, fields);
+    return { ...item, customInfo: JSON.stringify(info) };
+  }));
+
+  assert.deepEqual(capabilities(), available);
+  assert.deepEqual(capabilities(f.observer), blocked);
+  assert.deepEqual(capabilities(f.session, 0), { ...blocked, itemID: null });
+  update({ assemblyStatus: deployment.ASSEMBLY_STATUS_UNDER_CONSTRUCTION });
+  assert.deepEqual(capabilities(), blocked);
+  assert.equal(relocation.getAssemblyRelocation(f.session, itemID).success, false);
+  update({ assemblyStatus: deployment.ASSEMBLY_STATUS_OFFLINE, activationCompleteAtMs: Date.now() + 60_000 });
+  assert.deepEqual(capabilities(), blocked);
+  assert.equal(relocation.getAssemblyRelocation(f.session, itemID).errorMsg, "ASSEMBLY_ACTIVATING");
+  update({ activationCompleteAtMs: 0 });
+  assert.deepEqual(capabilities(), available);
+  success(relocation.unanchorAssembly(f.session, itemID, 0));
+  assert.deepEqual(capabilities(), { ...available, canFit: false, relocationPhase: "unanchored", relocationRevision: 1 });
+});
+
+test("completed Storage relocation depends on World support regardless of item age", t => {
+  const f = fixture(t, STORAGE, 32);
+  const service = new SmartAssemblyService();
+  const capabilities = () => unwrapMarshalValue(
+    service.Handle_get_assembly_action_capabilities([f.assemblyID], f.session));
+  assert.equal(capabilities().canRelocate, false);
+  assert.equal(capabilities().canFit, true);
+  t.mock.method(require("../src/services/frontier/suiAssemblySync"), "isSuiAssemblyRelocationSupported",
+    typeID => typeID === STORAGE);
+  const legacy = capabilities();
+  assert.equal(legacy.canRelocate, true);
+  success(inventory.updateInventoryItem(f.assemblyID, item => {
+    const info = JSON.parse(item.customInfo);
+    info.evejsFrontierConstruction.createdAtMs = Date.now();
+    return { ...item, customInfo: JSON.stringify(info) };
+  }));
+  assert.deepEqual(capabilities(), legacy);
 });

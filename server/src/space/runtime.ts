@@ -3922,6 +3922,7 @@ function calculateCreationPowerState(
   let warpFuelRate = 0;
   const onlineModuleIDs: any[] = [];
   const propulsionModuleIDs: any[] = [];
+  const overclockerModuleIDs: number[] = [];
   const resolveAttributes = typeof deps.buildEffectiveItemAttributeMap === "function"
     ? deps.buildEffectiveItemAttributeMap
     : buildEffectiveItemAttributeMap;
@@ -3942,9 +3943,10 @@ function calculateCreationPowerState(
     onlineModuleIDs.push(moduleID);
     const attributes = resolveAttributes(moduleItem) || {};
     const effects = resolveEffects(typeID);
-    const grid = getCreationModulePowerGrid(attributes, effects);
+    const grid = getCreationModulePowerGrid(attributes, effects, moduleItem);
     powerOutput += grid.powerOutput;
     powerLoad += grid.powerLoad;
+    if (grid.overclockerPowerLoad > 0 && moduleID > 0) overclockerModuleIDs.push(moduleID);
     if (effects.has(CREATION_EFFECT_WARP_FUEL_RATE)) {
       warpFuelRate += toFiniteNumber(attributes[ATTRIBUTE_WARP_FUEL_RATE], 0);
       if (moduleID > 0) {
@@ -4001,6 +4003,7 @@ function calculateCreationPowerState(
     warpFuelRate: roundNumber(warpFuelRate, 6),
     onlineModuleIDs,
     propulsionModuleIDs,
+    ...(overclockerModuleIDs.length > 0 ? { overclockerModuleIDs } : {}),
     ...(creationDogmaContext.reflexPowerState
       ? { ...creationDogmaContext.reflexPowerState, reflexParity: true }
       : {}),
@@ -11193,6 +11196,7 @@ function persistEntityCapacitorRatio(entity) {
       charge: nextRatio,
       fuelCharge,
       fuelQueue,
+      ...(entity.conditionState?.overclockerWorkMs ? { overclockerWorkMs: entity.conditionState.overclockerWorkMs } : {}),
     };
     if (fuelCharge > 0 && fuelTypeID > 0) {
       conditionState.fuelTypeID = fuelTypeID;
@@ -16064,6 +16068,16 @@ function advanceEntityCapacitorRecharge(
       recharge.nextFuelQueue,
     );
     setEntityFuelProperties(entity, recharge.nextFuelProperties);
+    const overclockerModuleIDs = creationPowerState?.overclockerModuleIDs;
+    if (overclockerModuleIDs?.length && recharge.suppliedConsumerEnergy > 0 &&
+        recharge.normalizedPowerLoad <= recharge.availablePowerOutput + 1e-6) {
+      // Credit only generator time actually supplied by this fuel debit. Save
+      // it with the same fuel state so spent fuel and paid work recover together.
+      const suppliedMs = (recharge.suppliedConsumerEnergy / recharge.consumerGeneratorLoad) * 1000;
+      const meters = { ...entity.conditionState.overclockerWorkMs };
+      for (const moduleID of overclockerModuleIDs) meters[moduleID] = (meters[moduleID] ?? 0) + suppliedMs;
+      entity.conditionState.overclockerWorkMs = meters;
+    }
 
     const normalizedNowMs = toFiniteNumber(nowMs, Date.now());
     const lastCapNotify = toFiniteNumber(entity._lastCapNotifyAtMs, 0);
@@ -30294,6 +30308,8 @@ class SolarSystemScene {
         fuelTypeID: persistedFuelQueue[0]
           ? toInt(persistedFuelQueue[0].fuelTypeID, 0)
           : 0,
+        ...(persistedConditionState.overclockerWorkMs || entity.conditionState?.overclockerWorkMs
+          ? { overclockerWorkMs: persistedConditionState.overclockerWorkMs } : {}),
       };
     }
 

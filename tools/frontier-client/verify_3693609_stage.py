@@ -42,7 +42,7 @@ EXPECTED_PATCHED_MEMBER_SHA256 = {
 EXPECTED_PATCHED_MEMBERS = {
     3693609: EXPECTED_PATCHED_MEMBER_SHA256,
     3712181: {
-        "eve/client/script/ui/services/menusvc.pyc": "f3ddc200f928ea27698f5c7b84d94caf2c755fc81d9b350b70f275ee35a863a0",
+        "eve/client/script/ui/services/menusvc.pyc": "bcabf8868aa75daa259cfc6f4554896ed5091eb949ff9d41d3c7607d26ca7ed2",
         "menucheckers/celestialCheckers.pyc": "f89df6b07aa62fed629dbc5f6885db37a551a57b926b26b9e61657d0faab7c75",
         "frontier/beta.pyc": "a14e82c5335a19406752d4bdf50831af491702763c6ccd935aabd33094b9c379",
         "frontier/shell/common/const.pyc": "8f6716d828aa3bbb8787610ad919ed3bcfbfb74cd3a05819c3af893b27d65499",
@@ -61,7 +61,7 @@ EXPECTED_PATCHED_MEMBERS = {
         "eve/client/script/environment/spaceObject/spaceObject.pyc": "64103b5493b07119dccf998077f3e2f49f45e9e217b4da7a37f490ae45427038",
         "frontier/base_building/client/construction_site/controllers.pyc": "0d117ffcbb1185a45713c51f30fae77d242d8a675a3c4bfd1ff80d3ccd3a9262",
         "frontier/smart_assemblies/client/storage/controller.pyc": "385722fd5c7fde3c7f4414f51919b6d2e6273159275d75c0809f472554d290e9",
-        "frontier/smart_assemblies/client/window/window.pyc": "2f6f35581e774c97c063b098322509d4eafa195e7785883f293b02398250b62f",
+        "frontier/smart_assemblies/client/window/window.pyc": "fd41157fe463ce17f6d55a5b20e70f395a19312816f13178e0deb6a053e9c17a",
     },
 }
 MUTATED_FILES = frozenset(("code.ccp", "manifest.dat", "bin64/blue.pyd",

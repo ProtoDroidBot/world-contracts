@@ -1,8 +1,11 @@
 "use strict";
 
+const { getNebulaStage1VoxelMiningStage } = require("./nebulaVoxelMining3712181");
 const WORLD_REVISION = "3502403-MOD4-STUFF1/3640684-voxel-v1";
 
 function getVoxelMiningWorldRevision(config = require("../../config")) {
+  const nebula = getNebulaStage1VoxelMiningStage(config);
+  if (nebula) return nebula.worldRevision;
   if (Number(config.clientBuild) === 3693609) {
     if (!process.env.EVEJS_EXPLORATION_WORLD_PATH) return "frontier-3693609/unconfigured";
     const world = require("../frontier/explorationWorld").getConfiguredExplorationWorld();

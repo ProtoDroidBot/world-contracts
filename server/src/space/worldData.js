@@ -3,6 +3,7 @@ Object.defineProperty(exports, "__esModule", { value: true });
 const path = require("path");
 const log = require(path.join(__dirname, "../utils/logger"));
 const { TABLE, readStaticRows, } = require(path.join(__dirname, "../services/_shared/referenceData"));
+const { stageVisibleAsteroidBelts } = require("./asteroids/nebulaStage1AsteroidBelt");
 let cache = null;
 let cacheSelection = "";
 function getStructureState() {
@@ -14,7 +15,7 @@ function buildMaps() {
     const stationTypes = readStaticRows(TABLE.STATION_TYPES);
     const stargateTypes = readStaticRows(TABLE.STARGATE_TYPES);
     const celestials = readStaticRows(TABLE.CELESTIALS);
-    const asteroidBelts = readStaticRows(TABLE.ASTEROID_BELTS);
+    const asteroidBelts = stageVisibleAsteroidBelts(readStaticRows(TABLE.ASTEROID_BELTS));
     const frontierDungeonTemplates = readStaticRows(TABLE.FRONTIER_DUNGEON_TEMPLATES);
     const landscapeDungeonTemplates = readStaticRows(TABLE.LANDSCAPE_DUNGEON_TEMPLATES);
     const landscapeEcosystems = readStaticRows(TABLE.LANDSCAPE_ECOSYSTEMS);

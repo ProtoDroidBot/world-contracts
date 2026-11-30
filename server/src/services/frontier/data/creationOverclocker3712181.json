@@ -1,0 +1,19 @@
+{
+  "typeID": 190000006,
+  "groupID": 332,
+  "categoryID": 17,
+  "groupName": "Tool",
+  "name": "Overclocker",
+  "description": "An industry upgrade that accelerates Digital Chemistry aboard a Creation. It demands extra generator power and heats the hull during production.",
+  "published": false,
+  "iconID": 2225,
+  "mass": 3,
+  "volume": 0.25,
+  "capacity": 0,
+  "radius": 1,
+  "portionSize": 1,
+  "moduleTypeIDs": [95302, 95486, 97517, 97518, 190000002, 190000003],
+  "durationFactorBps": 2500,
+  "powerGridMw": 5,
+  "heatPerSecond": 160
+}
