@@ -7,7 +7,7 @@ import { SUI_GRPC_BASE_URL } from "./suiGrpcClient";
 import { Ed25519Keypair } from "@mysten/sui/keypairs/ed25519";
 import { normalizeStructTag, normalizeSuiAddress } from "@mysten/sui/utils";
 import { buildSuiAssemblySnapshot, type AssemblySnapshot, type SuiAssemblySnapshotInput } from "./suiAssemblySnapshot";
-import { createSuiAssemblyChain, suiAssemblyFields, suiAssemblyOption } from "./suiAssemblyChain";
+import { createSuiAssemblyChain, suiAssemblyFields, suiAssemblyOption, type SuiAssemblyChainObject } from "./suiAssemblyChain";
 import { getAssemblyRelocationState, isAssemblyRelocationSuspended } from "./smartAssemblyRelocationState";
 import { acknowledgeReleasedAssemblyRetirement, getDestroyedReleasedAssembly,
   listDestroyedReleasedAssemblies } from "./smartAssemblyRetirementStore";
@@ -494,6 +494,7 @@ export async function refreshSuiAssemblyChainStates(
     assemblies = assemblies.filter(a => a.itemId === requested.itemId || a.itemId === requested.networkNodeId);
   }
   for (const assembly of assemblies) {
+    context.clearCreationResourceObservation?.(assembly);
     if (assembly.kind === "network_node") context.clearEnergy(assembly);
     const intent = context.getStatusIntent(assembly);
     let state = await context.chain.readAssembly(assembly);
@@ -538,6 +539,7 @@ export async function refreshSuiAssemblyChainStates(
     if (!context.projectStatus(assembly, status, intent?.id ?? null)) {
       throw Object.assign(new Error("Assembly state transition changed during verification"), { code: "ASSEMBLY_STATE_PENDING" });
     }
+    context.projectCreationResourceObservation?.(assembly, state);
   }
 }
 
@@ -1013,7 +1015,8 @@ export function startSuiAssemblySync() {
   let lastSummary = "";
   trackedNetworkNodeBinding = itemId => {
     const current = readSyncedSuiWorldConfig(env);
-    if (!context || !current || current.chainId !== context.synced.chainId || current.packageId !== context.synced.packageId) return null;
+    if (!context || context.supervisorGeneration !== supervisor.getGeneration() ||
+        !current || !sameSuiAssemblyDeployment(current, context.synced)) return null;
     return context.state.assemblies[itemId]?.networkNodeId ?? null;
   };
   storageNetworkBindingDeployment = kind => {
@@ -1446,6 +1449,14 @@ export function startSuiAssemblySync() {
       },
       clearEnergy(assembly: any) {
         energyRuntime.clearSuiNetworkNodeEnergy(Number(assembly.itemId));
+      },
+      clearCreationResourceObservation(assembly: AssemblySnapshot) {
+        energyRuntime.clearSuiCreationResourceObservation(Number(assembly.itemId));
+      },
+      projectCreationResourceObservation(assembly: AssemblySnapshot, state: SuiAssemblyChainObject) {
+        if (require("./smartAssemblyResourcePilot3712181").isSmartNetworkResourcePilotEnabled()) {
+          energyRuntime.projectSuiCreationResourceObservation(assembly, state, deploymentKey);
+        }
       },
       async syncFuel(assembly: any) {
         const item = itemStore.findItemById(Number(assembly.itemId));

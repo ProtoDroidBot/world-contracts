@@ -69,6 +69,27 @@ def _assembly_fitting_resource_line(snapshot, label):
     return "{}<br>Power Grid and CPU unavailable.".format(label)
 
 
+def _assembly_fitting_network_line(snapshot):
+    if not isinstance(snapshot, dict):
+        return "Network Node<br>Resources unavailable."
+    node_id = snapshot.get("node_id")
+    label = "Network Node {}".format(node_id) if type(node_id) is int and node_id > 0 else "Network Node"
+    status = snapshot.get("status")
+    if status == "unlinked":
+        return "{}<br>Link required.".format(label)
+    if status == "offline":
+        return "{}<br>Offline.".format(label)
+    power, cpu = snapshot.get("power_draw_mw"), snapshot.get("cpu_draw_tf")
+    if status != "available" or not all(type(value) in (int, float) and 0 <= value < float("inf") for value in (power, cpu)):
+        return "{}<br>Resources unavailable.".format(label)
+    suspended = snapshot.get("suspended_modules")
+    summary = "{} draw<br>Power Grid {:.6g} MW<br>CPU {:.6g} tf".format(label, power, cpu)
+    if type(suspended) is int and suspended > 0:
+        modules = "module" if suspended == 1 else "modules"
+        return "{}<br>{} {} awaiting power".format(summary, suspended, modules)
+    return summary
+
+
 def _assembly_fitting_footprint(definition, position, rotation):
     """Project the known Creation grid convention, with server validation on commit."""
     occupancy = definition["occupancy"]
@@ -852,7 +873,8 @@ def _evejs_install_3712181_smart_assembly_fitting(namespace):
             except Exception as error:
                 _assembly_fitting_log.exception("Assembly fitting operation failed")
                 if relocation_revision == model.relocation_revision and model.relocation_phase in (None, "anchored"):
-                    reason = getattr(error, "msg", None)
+                    reason = (_assembly_fitting_value(getattr(error, "dict", None), "notify") or
+                              getattr(error, "msg", None))
                     model.preview = None
                     model.status = str(reason or "Operation failed. Refresh and try again.")
             finally:
@@ -1106,6 +1128,8 @@ def _evejs_install_3712181_smart_assembly_fitting(namespace):
                     lines.append(_assembly_fitting_resource_line(preview, "Fitted"))
                     if isinstance(preview, dict) and "live" in preview:
                         lines.append(_assembly_fitting_resource_line(preview["live"], "Current"))
+                    if isinstance(preview, dict) and "network" in preview:
+                        lines.append(_assembly_fitting_network_line(preview["network"]))
                 self._resources.text = "<br>".join(lines)
                 self._resources.display = bool(lines)
             except Exception:

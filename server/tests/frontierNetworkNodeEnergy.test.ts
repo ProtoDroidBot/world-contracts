@@ -92,6 +92,10 @@ function fittedResourcePreview(powerOutput: number, powerLoad: number, cpuOutput
     live: liveAvailable ? { status: "available", ...resources } : { status: "unavailable" } };
 }
 
+function anchored(x: number) {
+  return { flagID: 0, spaceState: { systemID: SYSTEM, mode: "STOP", position: { x, y: 0, z: 0 } } };
+}
+
 test("projects local Creation resources for a Node and its eligible bound pilot fittings", t => {
   assembly(1);
   assembly(2, 88092, { x: 50_000 });
@@ -137,6 +141,60 @@ test("withholds shared live Creation totals when only the Node has fresh World s
   assert.deepEqual(grid.creationResourcePreview, {
     node, members: [{ itemID: 2, preview: printer }], live: { status: "unavailable" },
   });
+});
+
+test("Creation grants require fresh reciprocal World topology and the current binding revision", t => {
+  let now = NOW;
+  t.mock.method(Date, "now", () => now);
+  const node = assembly(1, 88092, anchored(0));
+  const approvedDeployment = "industry-binding:chain:package:registry";
+  const approved = { assemblyKind: "industry", deploymentKey: approvedDeployment,
+    assemblyOwnerID: OWNER, networkNodeID: 1, networkNodeOwnerID: OWNER,
+    operationID: "e98e35f8-9f19-43d7-a5a1-7cff485f8656", revision: 1 };
+  assembly(2, 87119, { ...anchored(100), status: 2, storageBinding: approved });
+  assembly(3, 87119, { ...anchored(200), status: 2, binding: { networkNodeID: 1, autoConnect: true } });
+  t.mock.method(itemStore, "listSystemSpaceItems", () => [...items.values()]);
+  t.mock.method(sync, "getTrackedSuiAssemblyNetworkNodeID", itemID => Number(itemID) === 2 ? "1" : null);
+  t.mock.method(sync, "getSuiStorageNetworkBindingDeploymentKey", kind => kind === "industry" ? approvedDeployment : null);
+  t.mock.method(fuel, "readSuiNetworkNodeFuel", item => item?.itemID === node.itemID
+    ? { deploymentKey: BINDING_DEPLOYMENT, quantity: 100, observedAtMs: NOW } : null);
+  useChainEnergy(t);
+
+  function projectNode(connected: string[]) {
+    energy.projectSuiCreationResourceObservation({ itemId: "1", kind: "network_node" },
+      { id: "0x1", online: true, fields: { connected_assembly_ids: connected } }, BINDING_DEPLOYMENT);
+  }
+  function projectChild(revision: number, networkNodeId = "0x1") {
+    energy.projectSuiCreationResourceObservation({
+      itemId: "2", kind: "assembly", networkNodeId: "1", networkBindingRevision: revision,
+    }, { id: "0x2", online: true, networkNodeId, fields: {} }, BINDING_DEPLOYMENT);
+  }
+  function members() {
+    const grid = energy.getCreationResourceGrid(node.itemID);
+    assert.deepEqual(grid.members.map(member => member.item.itemID), [2], "untracked candidates do not enter the grid");
+    return grid.members;
+  }
+
+  projectNode(["0x3"]);
+  projectChild(1);
+  assert.equal(energy.getCreationResourceGrid(node.itemID).nodeOnline, true);
+  assert.equal(members()[0].online, undefined, "child pointer alone cannot grant power");
+  projectNode(["0x2", "0x3"]);
+  projectChild(1, "0x4");
+  assert.equal(members()[0].online, undefined, "Node membership alone cannot grant power");
+  projectChild(1);
+  assert.equal(members()[0].online, true);
+  const bindingKey = members()[0].bindingKey;
+  assert.equal(energy.getCreationResourceNodeBinding(2).bindingKey, bindingKey);
+
+  assembly(2, 87119, { ...anchored(100), status: 2, storageBinding: { ...approved, revision: 2 } });
+  assert.notEqual(members()[0].bindingKey, bindingKey);
+  assert.equal(members()[0].online, undefined, "previous observations cannot confirm the new binding");
+  projectChild(2);
+  assert.equal(members()[0].online, true);
+  now += 30_001;
+  assert.equal(energy.getCreationResourceGrid(node.itemID).nodeOnline, undefined);
+  assert.equal(members()[0].online, undefined);
 });
 
 test("confirmed node reservations override local assembly sums and later type-cost changes", t => {
@@ -417,12 +475,18 @@ test("topology uses nearest node once, persists through reload, and never charge
 });
 
 test("disconnect persists, explicit reconnect restores membership, online changes are rejected", () => {
-  assembly(1); assembly(2, 90184);
+  assembly(1, 88092, anchored(0));
+  assembly(2, 90184, { ...anchored(100), binding: { networkNodeID: 1, autoConnect: true } });
+  const first = energy.getCreationResourceNodeBinding(2).bindingKey;
   assert.equal(energy.disconnectAssembly(SESSION, 2, 1).success, true);
   energy.reconcileNetworkNodeEnergy();
   assert.equal(status().connectedAssemblies.length, 0);
   assert.equal(energy.validateAssemblyOnline(items.get(2)).errorMsg, "NETWORK_NODE_CONNECTION_REQUIRED");
   assert.equal(energy.connectAssembly(SESSION, 2, 1).success, true);
+  const rebound = energy.getCreationResourceNodeBinding(2).bindingKey;
+  assert.notEqual(rebound, first, "reattaching to the same Node requires new Creation claims");
+  assert.equal(energy.connectAssembly(SESSION, 2, 1).success, true);
+  assert.equal(energy.getCreationResourceNodeBinding(2).bindingKey, rebound, "idempotent connection preserves claims");
   updateStatus(2, 2);
   assert.equal(energy.disconnectAssembly(SESSION, 2, 1).errorMsg, "ASSEMBLY_MUST_BE_OFFLINE");
   assert.equal(status().energyUsed, 100);

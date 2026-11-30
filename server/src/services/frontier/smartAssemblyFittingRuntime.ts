@@ -9,7 +9,7 @@ import {
   STRUCTURAL_BRACE_TYPE_ID,
   validateAuthoredSmartAssemblyLayout,
 } from "./smartAssemblyLayouts";
-import { isSmartNetworkResourcePilotEnabled } from "./smartAssemblyResourcePilot3712181";
+import { isSmartNetworkResourcePilotEnabled, isSmartNetworkResourceRecipient } from "./smartAssemblyResourcePilot3712181";
 import { getAssemblyRelocationState, isAssemblyRelocationSuspended } from "./smartAssemblyRelocationState";
 import { getOptionalInputUpgrade3712181 } from "./optionalInputUpgrade3712181";
 import { isSuiAssemblyStateAuthoritative, readSuiAssemblyStatusIntent, runWithSuiAssemblyState } from "./suiAssemblyState";
@@ -240,6 +240,9 @@ function optionalInputAssemblyGrid(assembly, enabledItemID?: number) {
 
 export function readSmartAssemblyOptionalInputModuleIDs(assembly) {
   if (deployment.readConstructionState(assembly)?.assemblyStatus !== deployment.ASSEMBLY_STATUS_ONLINE) return [];
+  if (isSmartNetworkResourceRecipient(assembly)) {
+    return require("./smartAssemblyResourceSharing").readSmartNetworkResourceAllocation(assembly)?.poweredModuleIDs ?? [];
+  }
   const fitted = optionalInputAssemblyGrid(assembly);
   return fitted && !fitted.exceedsBudget ? fitted.providers.map(module => module.itemID).sort((a, b) => a - b) : [];
 }
@@ -519,8 +522,15 @@ export function setSmartAssemblyModuleOnlineState(session, assemblyID: number, m
       return failure("MODULE_NOT_IN_CREATION");
     }
     const serverTime = typeof session?._space?.simFileTime === "bigint" ? session._space.simFileTime : currentFileTime();
-    if (module.moduleState?.online === online) return { success: true as const, data: { serverTime } };
-    const grid = online ? optionalInputAssemblyGrid(target.data.item, moduleItemID) : null;
+    const networkHost = isSmartNetworkResourceRecipient(target.data.item);
+    const sharing: typeof import("./smartAssemblyResourceSharing") = networkHost ? require("./smartAssemblyResourceSharing") : null;
+    const admission = online && sharing?.isSmartNetworkResourceModule(module)
+      ? sharing.admitSmartNetworkResourceModule(target.data.item, module) : null;
+    if (admission?.success === false) return admission;
+    if (module.moduleState?.online === online && (!admission || admission.alreadyAllocated)) {
+      return { success: true as const, data: { serverTime } };
+    }
+    const grid = online && !networkHost ? optionalInputAssemblyGrid(target.data.item, moduleItemID) : null;
     if (grid?.exceedsBudget) {
       return { ...failure("ASSEMBLY_FITTING_RESOURCE_BUDGET_EXCEEDED"), data: grid.resources };
     }
@@ -530,7 +540,8 @@ export function setSmartAssemblyModuleOnlineState(session, assemblyID: number, m
     const powerOnPatch = online
       ? require("./digitalChemistry3712181EmSignature").cycleControllerModulePowerOnPatch(module) : {};
     const saved = inventory.moveItemsToLocationsAndUpdateItem([], moduleItemID, current => ({
-      ...current, moduleState: { ...current.moduleState, ...powerOnPatch, online },
+      ...current, moduleState: { ...current.moduleState, ...powerOnPatch, online,
+        smartNetworkResourceClaim: admission?.claim },
     }), { expectedCategoryID: 7, flush: true });
     if (!saved.success) return failure(saved.errorMsg || "ONLINE_STATE_FAILED");
     if (target.data.construction.assemblyStatus === deployment.ASSEMBLY_STATUS_ONLINE) {

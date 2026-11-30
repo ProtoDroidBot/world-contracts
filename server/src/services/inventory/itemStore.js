@@ -1106,6 +1106,11 @@ function normalizeModuleState(rawValue) {
             ? { version: hardpoint.version, revision: hardpoint.revision }
             : null;
     }
+    const resourceClaim = source.smartNetworkResourceClaim;
+    if (resourceClaim?.version === 1 && Number.isSafeInteger(resourceClaim.nodeID) && resourceClaim.nodeID > 0 &&
+        typeof resourceClaim.bindingKey === "string" && resourceClaim.bindingKey.length > 0 && resourceClaim.bindingKey.length <= 1024) {
+        normalizedState.smartNetworkResourceClaim = { version: 1, nodeID: resourceClaim.nodeID, bindingKey: resourceClaim.bindingKey };
+    }
     for (const key of [
         "cycleControllerOnlineAtMs",
         "serviceFuelOnlineAt",

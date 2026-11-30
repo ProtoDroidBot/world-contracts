@@ -57,7 +57,7 @@ test("the 3712181 fitting pilot reports qualified ratings and live state without
     entities.set(itemID, { itemID, typeID, ownerID: OWNER, kind, ...spaceState });
     const customInfo = kind === "deployable" ? JSON.stringify({ evejsFrontierConstruction: {
       assemblyTypeID: typeID, assemblyStatus: 1, ownerID: OWNER, solarSystemID: SYSTEM,
-    } }) : undefined;
+    }, ...(itemID === MINI_PRINTER ? { evejsFrontierEnergy: { networkNodeID: NODE, autoConnect: true } } : {}) }) : undefined;
     seed(itemID, typeID, SYSTEM, 0, { spaceState, customInfo });
   }
   anchor(SHIP, 95276, 0, "ship");
@@ -106,7 +106,8 @@ test("the 3712181 fitting pilot reports qualified ratings and live state without
   assert.deepEqual(await fit(NODE, [add(PROCESSOR, 190000004, 5)], 1), []);
   assert.deepEqual(await fit(MINI_PRINTER, [add(INPUT, 190000005, 0)], 0), []);
   assert.deepEqual(get(MINI_PRINTER).resource_preview,
-    { ...balance(0, 1, 0, 5), mode: "fitted", live: balance(0, 0, 0, 0) });
+    { ...balance(0, 1, 0, 5), mode: "fitted", live: balance(0, 0, 0, 0),
+      network: { status: "offline", node_id: NODE, power_draw_mw: 0, cpu_draw_tf: 0, powered_modules: 0, suspended_modules: 0 } });
   assert.throws(() => service.Handle_get_creation([NODE], { ...session, characterID: OWNER + 1 }));
 
   setHost(NODE, 2, 100);
@@ -121,10 +122,14 @@ test("the 3712181 fitting pilot reports qualified ratings and live state without
   setHost(MINI_PRINTER, 2);
   await online(MINI_PRINTER, INPUT);
   assert.deepEqual(get(MINI_PRINTER).resource_preview.live, balance(0, 1, 0, 5));
+  assert.deepEqual(get(MINI_PRINTER).resource_preview.network,
+    { status: "available", node_id: NODE, power_draw_mw: 1, cpu_draw_tf: 5, powered_modules: 1, suspended_modules: 0 });
   assert.equal(inventory.updateInventoryItem(GENERATOR, item => ({
     ...item, moduleState: { ...item.moduleState, damage: 1 },
   })).success, true);
   assert.deepEqual(get(NODE).resource_preview.live, balance(0, 0, 20, 0));
+  assert.deepEqual(get(MINI_PRINTER).resource_preview.live, balance(0, 0, 0, 0));
+  assert.equal(get(MINI_PRINTER).resource_preview.network.suspended_modules, 1);
   setHost(NODE, 2, 0);
   assert.deepEqual(get(NODE).resource_preview.live, balance(0, 0, 0, 0));
   assert.equal(get(NODE).resource_preview.power_output_mw, 15);

@@ -8,10 +8,11 @@ const inventory = require("../src/services/inventory/itemStore");
 const registry = require("../src/services/inventory/itemTypeRegistry");
 const { createDigitalChemistry3712181Runtime } = require("../src/services/frontier/digitalChemistry3712181Runtime");
 const DigitalChemistryService = require("../src/services/frontier/digitalChemistryService");
+const { registerSuiAssemblyStatesRunner } = require("../src/services/frontier/suiAssemblyState");
 const { unwrapMarshalValue } = require("../src/services/_shared/serviceHelpers");
 const catalog = require("../src/services/frontier/data/chemistry3712181.json");
 
-test("3712181 assembly jobs debit variant stocks atomically, survive reopen, and withdraw only once", () => {
+test("3712181 assembly jobs debit variant stocks atomically, survive reopen, and withdraw only once", async () => {
   const actor = 140971218, ship = 299971218, install = 299971219;
   const material = 299971220, feedstock = 299971221, blendedMaterial = 299971222;
   const characters = createTableRepository("service:character", { strict: true });
@@ -339,6 +340,22 @@ test("3712181 assembly jobs debit variant stocks atomically, survive reopen, and
   assert.equal(inventory.findItemById(sharedStack).stacksize, 3421);
   assert.equal(inventory.findItemById(variantID).chemistryVariant.quantity, 1.1234);
   optionalInputModuleIDs = [firstOptionalModule, secondOptionalModule];
+  const queuedBatch = second.forFacility(session, install, null, 2);
+  const unregisterStatesRunner = registerSuiAssemblyStatesRunner(async (ids, operation) => {
+    assert.deepEqual(ids, [install]);
+    optionalInputModuleIDs = [firstOptionalModule];
+    return operation();
+  });
+  try {
+    await assert.rejects(queuedBatch.startWithOptionalInputSlots(80, batchInputs, 2, slots),
+      { code: "DigitalChemistryInputError_SlotMismatch" });
+    assert.equal(queuedBatch.getFacilityJob(), null);
+    assert.equal(inventory.findItemById(sharedStack).stacksize, 3421);
+    assert.equal(inventory.findItemById(variantID).chemistryVariant.quantity, 1.1234);
+  } finally {
+    unregisterStatesRunner();
+    optionalInputModuleIDs = [firstOptionalModule, secondOptionalModule];
+  }
   const paidBatch = call("start_with_optional_input_slots", [...batchArgs, slots, 2]);
   assert.deepEqual(paidBatch.frozen_plan, enhancedBatch);
   assert.equal(inventory.findItemById(sharedStack).chemistryVariant.quantity, 1);

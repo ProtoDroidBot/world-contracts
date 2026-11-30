@@ -132,6 +132,25 @@ function throwCreationResourceBudgetError(result) {
         throwWrappedUserError("CustomNotify", { notify: `This fit exceeds the assembly's ${cpuOutput} tf CPU or ` +
                 `${powerOutput} MW Power Grid budget. Switch off a fitted module to free capacity.` });
     }
+    const networkErrors = {
+        SMART_NETWORK_RESOURCE_LINK_REQUIRED: "Link this assembly to a Network Node you own before enabling this module.",
+        SMART_NETWORK_RESOURCE_HOST_OFFLINE: "Bring this assembly online before enabling a network-powered module.",
+        SMART_NETWORK_RESOURCE_NODE_OFFLINE: "Fuel the linked Network Node and bring it online before enabling this module.",
+        SMART_NETWORK_RESOURCE_STATE_UNAVAILABLE: "The Network Node's resource state could not be verified. Refresh the fitting and try again.",
+    };
+    if (Object.hasOwn(networkErrors, result?.errorMsg)) {
+        throwWrappedUserError("CustomNotify", { notify: networkErrors[result.errorMsg] });
+    }
+    if (result?.errorMsg === "SMART_NETWORK_RESOURCE_BUDGET_EXCEEDED") {
+        const { powerRequired, cpuRequired, powerAvailable, cpuAvailable } = result.data || {};
+        const shortfalls = [[powerRequired - powerAvailable, "MW of Power Grid"], [cpuRequired - cpuAvailable, "tf of CPU"]]
+            .filter(([amount]) => Number.isFinite(amount) && Number(amount) > 0)
+            .map(([amount, resource]) => `${Number(Number(amount).toPrecision(3))} ${resource}`);
+        const detail = shortfalls.length
+            ? `This module needs ${shortfalls.join(" and ")} more from the linked Network Node.`
+            : "The linked Network Node lacks capacity for this module.";
+        throwWrappedUserError("CustomNotify", { notify: `${detail} Free capacity or add an appropriate provider to the node.` });
+    }
 }
 /**
  * Marshalled kwargs arrive as a dict wrapper; ability handlers expect a

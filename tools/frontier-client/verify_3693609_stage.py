@@ -61,7 +61,7 @@ EXPECTED_PATCHED_MEMBERS = {
         "eve/client/script/environment/spaceObject/spaceObject.pyc": "64103b5493b07119dccf998077f3e2f49f45e9e217b4da7a37f490ae45427038",
         "frontier/base_building/client/construction_site/controllers.pyc": "0d117ffcbb1185a45713c51f30fae77d242d8a675a3c4bfd1ff80d3ccd3a9262",
         "frontier/smart_assemblies/client/storage/controller.pyc": "385722fd5c7fde3c7f4414f51919b6d2e6273159275d75c0809f472554d290e9",
-        "frontier/smart_assemblies/client/window/window.pyc": "fd41157fe463ce17f6d55a5b20e70f395a19312816f13178e0deb6a053e9c17a",
+        "frontier/smart_assemblies/client/window/window.pyc": "f41fc3c962da4c0b7f021fd3681a19afc4ac804a352b8020d4e54fa206b90c49",
     },
 }
 MUTATED_FILES = frozenset(("code.ccp", "manifest.dat", "bin64/blue.pyd",

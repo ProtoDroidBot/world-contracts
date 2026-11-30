@@ -1,6 +1,6 @@
 import { NETWORK_NODE_TYPE_ID } from "./networkNodeEnergyConfig";
 import { readCompleteSmartAssemblyFittedItems } from "./smartAssemblyFittingRuntime";
-import { isSmartNetworkResourcePilotEnabled } from "./smartAssemblyResourcePilot3712181";
+import { isSmartNetworkResourcePilotEnabled, isSmartNetworkResourceRecipient } from "./smartAssemblyResourcePilot3712181";
 import { isAssemblyRelocationSuspended } from "./smartAssemblyRelocationState";
 import { isSuiAssemblyStateAuthoritative, readSuiAssemblyStatusIntent } from "./suiAssemblyState";
 
@@ -71,8 +71,13 @@ export function readSmartAssemblyResourcePreview(item, observedOnline?: boolean)
     ...module, moduleState: { ...module.moduleState, online: true },
   })));
   const online = liveHostStatus(item, observedOnline);
+  const sharing: typeof import("./smartAssemblyResourceSharing") = isSmartNetworkResourceRecipient(item)
+    ? require("./smartAssemblyResourceSharing") : null;
+  const resource = sharing?.readSmartNetworkResourceAllocation(item);
+  const powered = resource && new Set(resource.poweredModuleIDs);
   const live = online === undefined ? unavailable : measureFittedResources(online ? modules.filter(module =>
-    (module.moduleState?.damage ?? 0) < 1 && (module.moduleState?.online === true ||
+    (module.moduleState?.damage ?? 0) < 1 && !module.moduleState?.incapacitated &&
+    (!sharing?.isSmartNetworkResourceModule(module) || powered?.has(module.itemID)) && (module.moduleState?.online === true ||
       !getTypeDogmaEffects(module.typeID).has(CREATION_ONLINE_EFFECT_ID))) : []);
-  return { ...fitted, mode: "fitted" as const, live };
+  return { ...fitted, mode: "fitted" as const, live, ...(resource ? { network: resource.meter } : {}) };
 }

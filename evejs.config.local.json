@@ -1212,9 +1212,9 @@
 
   // On client build 3712181, enables the local Berth shipyard recipe catalogs. Paid runs and escrow remain recoverable when disabled.
   // Valid values: true or false.
-  // Default: false.
+  // Default: true.
 
-  "frontierLocalShipyardEnabled": false,
+  "frontierLocalShipyardEnabled": true,
 
   // Number of independently occupied production lanes exposed by non-portable Frontier Smart Industry assemblies.
   // Creation-hosted Industry modules and portable Industry assemblies are always limited to lane 1.

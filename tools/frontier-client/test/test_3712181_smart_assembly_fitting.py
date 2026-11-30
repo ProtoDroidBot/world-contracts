@@ -561,6 +561,41 @@ class SmartAssemblyFittingWindowTests(unittest.TestCase):
         panel.OnSmartAssemblyFittingChanged(ASSEMBLY_ID, {})
         self.assertFalse(panel._resources.display)
 
+    def test_optional_network_allocation_shows_draw_and_keeps_local_preview_usable(self):
+        panel = self.open()
+        preview = {"status": "available", "power_output_mw": 0, "power_load_mw": 1,
+                   "cpu_output_tf": 0, "cpu_load_tf": 5}
+        self.remote.snapshot["resource_preview"] = {**preview, "network": {
+            "status": "available", "node_id": 9988400001104, "power_draw_mw": 1,
+            "cpu_draw_tf": 5, "powered_modules": 1, "suspended_modules": 1,
+        }}
+        panel._run(panel._refresh)
+        self.assertIn("Network Node 9988400001104 draw<br>Power Grid 1 MW<br>CPU 5 tf", panel._resources.text)
+        self.assertIn("1 module awaiting power", panel._resources.text)
+
+        for network, detail in (({"status": "offline", "node_id": 9988400001104}, "Offline."),
+                                ({"status": "unlinked"}, "Link required."),
+                                ({"status": "available", "power_draw_mw": float("nan")}, "Resources unavailable.")):
+            self.remote.snapshot["resource_preview"]["network"] = network
+            panel._run(panel._refresh)
+            self.assertIn(detail, panel._resources.text)
+            self.assertIn("Fitted load / output", panel._resources.text)
+
+    def test_module_power_failure_displays_the_server_notice(self):
+        panel = self.open()
+        panel._choose_item(FITTED_ID)
+        failure = RuntimeError("CustomNotify")
+        failure.msg = "CustomNotify"
+        failure.dict = {"notify": "This module needs 5 tf of CPU from the linked Network Node."}
+
+        def reject_power(*args):
+            raise failure
+
+        with patch.object(self.remote, "activate_ability", side_effect=reject_power):
+            panel._run(panel._toggle_power)
+        self.assertEqual(panel._status.text, failure.dict["notify"])
+        self.assertTrue(panel._model.snapshot["module_online"][FITTED_ID])
+
     def test_fitted_recipe_page_binds_and_releases_only_its_explicit_facility(self):
         panel = self.open()
         panel._choose_item(FITTED_ID)
