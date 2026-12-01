@@ -57,11 +57,28 @@ test("3712181 identity and wallet match the installed Stillness source receipt",
   assert.equal(getClientFeatureState(3712181, "voxel_regolith_scoop"), "U");
 });
 
+test("3767371 selects the observed Stillness identity and only the verified server capability", () => {
+  const profile = getClientBuildProfile("frontier-3767371");
+  const evidence = require(path.resolve(__dirname, "../..", profile.evidence));
+  const { archive } = evidence.builds[3767371];
+  assert.equal(getClientBuildProfileForBuild(3767371), profile);
+  assert.equal(profile.clientVersion, 20.04);
+  assert.equal(profile.clientBranch, "//frontier/cycle-7");
+  assert.equal(profile.clientCodename, "cycle-7");
+  assert.equal(profile.installationProfile, "stillness");
+  assert.equal(profile.machoVersion, archive.machoVersion);
+  assert.equal(profile.eveBirthday, archive.protocolBirthday);
+  assert.equal(profile.blockchain.protocol, "sui");
+  assert.equal(profile.missingIndexedStaticPayloadCount, 0);
+  assert.equal(getClientFeatureState(3767371, "frontier_base_building_ui"), "C");
+  assert.equal(getClientFeatureState(3767371, "voxel_regolith_scoop"), "U");
+});
+
 test("build profiles use exact identity and never infer a nearby build", () => {
   const profile = getClientBuildProfile("frontier-3640684");
   assert.equal(getClientBuildProfileForBuild(3640684), profile);
   assert.equal(getClientBuildProfileForBuild("3640684"), profile);
-  for (const build of [3640683, 3640685, 3502403, 0, -1, 3640684.5, NaN, Infinity, null, undefined, "unknown"]) {
+  for (const build of [3640683, 3640685, 3502403, 3767370, 3767372, 0, -1, 3640684.5, NaN, Infinity, null, undefined, "unknown"]) {
     assert.equal(getClientBuildProfileForBuild(build), null, `unexpected profile for ${String(build)}`);
     assert.equal(resolveClientBuildProfile({ clientCompatibilityProfile: "frontier", clientBuild: build }), null);
   }
@@ -73,7 +90,7 @@ test("build profiles use exact identity and never infer a nearby build", () => {
 test("the catalog and exposed feature definitions cannot be mutated", () => {
   const catalog = getClientBuildCatalog();
   const profiles = listClientBuildProfiles();
-  assert.equal(profiles.length, 21);
+  assert.equal(profiles.length, 22);
   assert.equal(new Set(profiles.map(profile => profile.id)).size, profiles.length);
   assert.equal(new Set(profiles.map(profile => profile.clientBuild)).size, profiles.length);
   assert.equal(catalog.profiles, profiles);
@@ -116,7 +133,7 @@ test("implemented server capabilities are enabled only for their exact audited b
     const features = getServerBuildFeatures(build);
     assert.ok(Object.isFrozen(features));
     for (const feature of SERVER_FEATURES) {
-      const supported = build === 3640684 || ([3693609, 3712181].includes(Number(build)) && feature === "publicGatewayContracts");
+      const supported = build === 3640684 || ([3693609, 3712181, 3767371].includes(Number(build)) && feature === "publicGatewayContracts");
       assert.equal(features[feature], supported, `${String(build)}: ${feature}`);
       assert.equal(hasServerBuildFeature(build, feature), supported);
     }
@@ -213,7 +230,7 @@ test("startup and config snapshots apply the same explicit profile after environ
 });
 
 test("cycle-7 snapshots attribute recovered birthdays to their exact profiles", t => {
-  for (const build of [3693609, 3712181]) {
+  for (const build of [3693609, 3712181, 3767371]) {
     checkConfig(t, { clientBuildProfile: "auto", eveBirthday: 123456 }, {
       EVEJS_CLIENT_BUILD_PROFILE: `frontier-${build}`, EVEJS_EVE_BIRTHDAY: "42",
     }, `

@@ -974,7 +974,7 @@ function Read-SourceWorld {
     if ($null -ne $modularManifest) {
         Assert-ModularWorldManifest -Snapshot $modularManifest -ChainId $chainId
     }
-    elseif ($Build -eq '3712181') {
+    elseif ($Build -in @('3712181', '3767371')) {
         throw "Modular world deployment manifest is missing: $modularManifestPath. Run FrontierWorld.ps1 up -Build $Build."
     }
     if (-not $SkipRpcValidation) {

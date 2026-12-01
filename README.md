@@ -59,7 +59,7 @@ for the complete native Windows sequence from no running server or synchronized
 world through client launch, including dApp dependencies, HTTPS, and shutdown.
 
 The [server build-profile scaffold](docs/client-builds/server-profiles.md)
-adds exact selection for 21 registered builds, their observed client feature sets,
+adds exact selection for 22 registered builds, their observed client feature sets,
 and separate server-capability gates. The default `auto` setting preserves
 existing launch configuration; historical compatibility still needs validation.
 
@@ -71,9 +71,12 @@ Initial setup and `FrontierWorld.ps1 up`, `restart`, or `sync` prepare the priva
 bridge configuration automatically for the selected build. The manual
 `frontier:convert-evm` command remains available for custom configurations.
 
-Stillness **3767371** has been compared with retail 3712181 and this fork's
-custom gameplay. Exact-build registration, target data generation and native
-Windows acceptance are pending. [3767371 port plan and conflict inventory](docs/FRONTIER_BUILD_3767371_PORT_PLAN.md)
+Stillness **3767371** has an exact-build profile and a generated game store,
+world and contract index. The scoped RASP Berth job uses field construction
+costs and passed offline start, restart and delivery. The first retail Digital
+Chemistry slice covers the Mini Printer and Printer. The Berth deployment
+candidate is prepared, and live validation remains paused.
+[3767371 port status and conflict inventory](docs/FRONTIER_BUILD_3767371_PORT_PLAN.md)
 
 Stillness 3712181 now has exact client discovery, a verified 949-file protobuf
 export, and a selectable `frontier-3712181` server identity. Digital Chemistry

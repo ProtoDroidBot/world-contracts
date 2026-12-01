@@ -8,7 +8,7 @@ import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { SuiGrpcClient } from "@mysten/sui/grpc";
 import { fromBase58, toHex } from "@mysten/sui/utils";
 import { resolveHostPaths, resolveBuildProfile, assertNodeVersion } from "./config.mjs";
-import { readBuildManifest, validateCollisionAssets, validateContracts } from "./data.mjs";
+import { readBuildManifest, validateCollisionAssets, validateComposedData, validateContracts } from "./data.mjs";
 import { resolveStaticSchema } from "../frontier-static/lib/static-schema.mjs";
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
@@ -112,14 +112,15 @@ function validateInputs(layout: Layout) {
 /** Verify build identities and immutable attestations without replaying the full gameplay/SDE audit. */
 export function validateStartupArtifacts(layout: Layout) {
   validateInputs(layout);
-  const snapshot = readBuildManifest(path.join(layout.staticRoot, "frontier-extraction-manifest.json"), layout.build, "static");
-  const database = readBuildManifest(path.join(layout.generatedRoot, "manifest.json"), layout.build, "database");
-  if (snapshot.format !== "evejs-frontier-static-v1" || database.profile !== "frontier") throw new Error("Startup artifacts do not declare the Frontier snapshot/database formats.");
   for (const table of ["solarSystems", "stargates", "celestials", "stations", "itemTypes"]) {
     const file = path.join(layout.generatedData, table, "data.json");
     const stat = fs.statSync(file);
     if (!stat.isFile() || stat.size === 0) throw new Error(`Generated baseline table is missing or empty: ${file}`);
   }
+  if (layout.composedWorldPath) return validateComposedData(layout);
+  const snapshot = readBuildManifest(path.join(layout.staticRoot, "frontier-extraction-manifest.json"), layout.build, "static");
+  const database = readBuildManifest(path.join(layout.generatedRoot, "manifest.json"), layout.build, "database");
+  if (snapshot.format !== "evejs-frontier-static-v1" || database.profile !== "frontier") throw new Error("Startup artifacts do not declare the Frontier snapshot/database formats.");
   const collisionSha256 = validateCollisionAssets(layout.generatedRoot, snapshot, database);
   validateContracts(layout.contractsRoot, layout.build);
   return { build: layout.build, collisionSha256 };
@@ -206,6 +207,11 @@ export function serverEnvironment(layout: Layout, profile: any, quiet = false): 
   return { ...process.env, EVEJS_CONFIG_DIR: layout.runtimeRoot, EVEJS_LOG_DIR: path.join(layout.runtimeRoot, "logs"),
     EVEJS_GAMESTORE_DATA_DIR: layout.runtimeData, EVEJS_PERSISTENCE_WORKER: "1", EVEJS_COLLISION_BUNDLE_REQUIRED: resolveStaticSchema(layout.build).collisionBundle ? "1" : "0",
     EVEJS_STATIC_JSONL_ROOT: layout.staticRoot, EVEJS_CLIENT_COMPATIBILITY_PROFILE: "frontier", EVEJS_CLIENT_BUILD_PROFILE: profile.runtimeProfileId || "auto",
+    ...(layout.composedWorldPath ? {
+      EVEJS_EXPLORATION_WORLD_PATH: layout.composedWorldPath,
+      EVEJS_FRONTIER_CONTRACT_INDEX: path.join(layout.contractsRoot, "frontier-contract-index.json"),
+      EVEJS_SMART_ASSEMBLY_BASE_DAPP_URL: process.env.EVEJS_SMART_ASSEMBLY_BASE_DAPP_URL || "https://localhost",
+    } : {}),
     EVEJS_CLIENT_VERSION: Number(profile.clientVersion).toFixed(2), EVEJS_CLIENT_BUILD: layout.build, EVEJS_EVE_BIRTHDAY: String(profile.eveBirthday ?? 170472),
     EVEJS_MACHO_VERSION: String(profile.machoVersion), EVEJS_PROJECT_CODENAME: profile.clientCodename,
     EVEJS_PROJECT_REGION: profile.projectRegion || "ccp", EVEJS_PROJECT_VERSION: profile.projectVersion || "V20.04@ccp",

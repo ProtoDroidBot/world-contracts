@@ -16,7 +16,7 @@ const { createIsolatedGameStore } = require("../../server/tests/helpers/isolated
 // exact-build static-data acceptance.
 test("newer/older restarts retain exact wire identity and separate saved state", async t => {
   const stores = new Map<string, any>();
-  for (const build of ["3712181", "3693609", "3640684", "3502403", "2703993"]) {
+  for (const build of ["3767371", "3712181", "3693609", "3640684", "3502403", "2703993"]) {
     const store = await createIsolatedGameStore({ baselineRoot: path.join(repoRoot, "server/src/gameStore") });
     stores.set(build, store);
     t.after(() => store.cleanup());
@@ -46,13 +46,15 @@ test("newer/older restarts retain exact wire identity and separate saved state",
         assert.equal(version[3], 20.04);
         assert.equal(version[4], Number(build));
         assert.equal(version[5], ${JSON.stringify(`${profile.clientCodename}@ccp`)});
-        const sharedGateway = ["3640684", "3693609", "3712181"].includes(build);
+        const sharedGateway = ["3640684", "3693609", "3712181", "3767371"].includes(build);
         assert.equal(profiles.getClientBlockchainProtocol(config),
           build === "2703993" ? "evm" : sharedGateway ? "sui" : "unknown");
         // 3502403 retains its manual launcher identity rather than inheriting
         // the preceding process's catalog profile or wallet protocol.
         if (build === "3502403") assert.equal(profiles.resolveClientBuildProfile(config), null);
-        if (build === "3712181") assert.equal(profiles.resolveClientBuildProfile(config).id, "frontier-3712181");
+        if (["3712181", "3767371"].includes(build)) {
+          assert.equal(profiles.resolveClientBuildProfile(config).id, "frontier-" + build);
+        }
         assert.deepEqual(profiles.getServerBuildFeatures(config.clientBuild), {
           publicGatewayContracts: sharedGateway,
           economy: build === "3640684",
@@ -73,6 +75,7 @@ test("newer/older restarts retain exact wire identity and separate saved state",
     assert.equal(child.status, 0, `${build} round trip failed:\n${child.stderr}\n${child.stdout}`);
   };
 
+  run("3767371", 0);
   run("3712181", 0);
   run("3693609", 0);
   run("3640684", 0);
@@ -83,4 +86,5 @@ test("newer/older restarts retain exact wire identity and separate saved state",
   run("3502403", 1);
   run("3693609", 1);
   run("3712181", 1);
+  run("3767371", 1);
 });

@@ -288,7 +288,7 @@ $StageRoot = if ($PSBoundParameters.ContainsKey('StagingBase')) {
     [IO.Path]::GetFullPath((Get-FrontierDefaultStageRoot -RepoRoot $RepoRoot -Build $Build))
 }
 $StagingBase = Split-Path -Parent $StageRoot
-if ($Build -in @(3693609, 3712181)) {
+if ($Build -in @(3693609, 3712181, 3767371)) {
     if ($PSBoundParameters.ContainsKey('CopyResFiles') -and -not $CopyResFiles) {
         throw "Build $Build staging requires a copied ResFiles cache for source isolation."
     }

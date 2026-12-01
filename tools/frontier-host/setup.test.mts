@@ -90,6 +90,31 @@ test("server-only setup preview needs no client and creates no local state", asy
   assert.equal(fs.existsSync(path.join(root, "node_modules")), false);
 });
 
+test("3767371 setup uses its prepared composition without requiring the retail map database", async t => {
+  const root = fixture(t);
+  const paths = resolveHostPaths(root, "3767371");
+  const source = historicalClientFixture(root, 3767371);
+  fs.unlinkSync(path.join(source, "bin64/staticdata/mapObjects.db"));
+  const options = { build: "3767371", clientRoot: source, skipStage: true, skipDapp: true, dryRun: true };
+  await assert.rejects(setup(root, options), /Prepare the Frontier 3767371 composition/);
+  for (const file of [paths.composedWorldPath, path.join(paths.staticRoot, "composition-manifest.json"),
+    path.join(paths.generatedRoot, "manifest.json"), path.join(paths.contractsRoot, "frontier-contract-manifest.json")]) {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, "{}");
+  }
+  const report = await setup(root, options);
+  assert.equal(report.steps[0].action, "validate-data");
+  assert.equal(report.steps.some(step => step.action === "python" ||
+    step.args?.some(arg => /(?:extract-frontier-static|build-frontier-database|export-frontier-contracts)\.mjs$/.test(arg))), false);
+  await assert.rejects(setup(root, { ...options, forceData: true }), /Prepare the Frontier 3767371 composition/);
+  for (const platform of ["linux", "win32"] as const) {
+    const plan = setupPlan(root, { ...options, skipStage: false, stagingBase: path.join(root, "staging") }, platform);
+    assert.ok(plan.at(-1).args.includes(platform === "win32" ? "-CopyResFiles" : "--copy-resfiles"));
+  }
+  assert.equal(fs.existsSync(paths.runtimeRoot), false);
+  assert.equal(fs.existsSync(path.join(root, "node_modules")), false);
+});
+
 test("historical setup checks extraction support before runtimes or dependency mutations", async t => {
   const root = fixture(t);
   const source = historicalClientFixture(root, 2702949);

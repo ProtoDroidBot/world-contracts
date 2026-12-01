@@ -4,9 +4,13 @@ import path = require("node:path");
 import { readSyncedSuiWorldConfig } from "../server/src/services/frontier/suiCharacterProvisioning";
 
 async function prepareFrontierRuntime(): Promise<void> {
+  const build = Number(process.env.EVEJS_CLIENT_BUILD);
+  if (![3712181, 3767371].includes(build) || process.env.EVEJS_CLIENT_BUILD_PROFILE !== `frontier-${build}`) {
+    throw new Error("Select a supported exact Frontier Docker build and its matching profile");
+  }
   const world = readSyncedSuiWorldConfig();
-  if (world?.build !== 3712181) {
-    throw new Error("A synchronized Frontier 3712181 Sui world is required");
+  if (world?.build !== build) {
+    throw new Error(`A synchronized Frontier ${build} Sui world is required`);
   }
   const { probeSuiRpcChainId } = await import("../tools/frontier-host/server.mjs");
   const chainId = await probeSuiRpcChainId(process.env.EVEJS_SUI_RPC_URL);
@@ -19,10 +23,10 @@ async function prepareFrontierRuntime(): Promise<void> {
   const source = initialized ? storeRoot : process.env.EVEJS_FRONTIER_SEED_ROOT;
   const manifest = JSON.parse(fs.readFileSync(path.join(source, "manifest.json"), "utf8"));
   const composition = manifest.canonicalWorld;
-  if (manifest.profile !== "frontier" || manifest.build !== 3712181 ||
-      composition?.sourceProfile !== "3551616-fsd-for-3712181-v1" ||
-      composition.sourceBuild !== 3551616 || composition.targetBuild !== 3712181) {
-    throw new Error("Expected a Frontier 3712181 game store generated from the 3551616 world composition");
+  if (manifest.profile !== "frontier" || manifest.build !== build ||
+      composition?.sourceProfile !== `3551616-fsd-for-${build}-v1` ||
+      composition.sourceBuild !== 3551616 || composition.targetBuild !== build) {
+    throw new Error(`Expected a Frontier ${build} game store generated from the 3551616 world composition`);
   }
 
   const hash = createHash("sha256");
@@ -35,6 +39,12 @@ async function prepareFrontierRuntime(): Promise<void> {
   fs.accessSync(path.join(source, "data", "itemTypes", "data.json"), fs.constants.R_OK);
   fs.accessSync(path.join(process.env.EVEJS_STATIC_JSONL_ROOT, "_sde.jsonl"), fs.constants.R_OK);
   fs.accessSync(process.env.EVEJS_FRONTIER_CONTRACT_INDEX, fs.constants.R_OK);
+  if (build === 3767371) {
+    const contracts = JSON.parse(fs.readFileSync(process.env.EVEJS_FRONTIER_CONTRACT_INDEX, "utf8"));
+    if (contracts.format !== "evejs-frontier-contract-index-v1" || contracts.build !== build) {
+      throw new Error(`Expected a contract index for Frontier ${build}`);
+    }
+  }
 
   if (!initialized) {
     const staging = fs.mkdtempSync(path.join(path.dirname(storeRoot), ".frontier-seed-"));

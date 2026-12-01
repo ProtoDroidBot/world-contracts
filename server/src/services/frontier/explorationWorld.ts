@@ -13,6 +13,7 @@ export const DONOR_3693609_SOURCE_PROFILE = "3551616-fsd-for-3693609-v1";
 const donorProfiles = new Map<number, Row>([
   [3693609, freezeTree(require("./explorationWorld3693609Profile.json"))],
   [3712181, freezeTree(require("./explorationWorld3712181Profile.json"))],
+  [3767371, freezeTree(require("./explorationWorld3767371Profile.json"))],
 ]);
 // Raw inputs are pinned independently of the generated artifact's revision.
 // A renamed legacy artifact or another build cannot opt into this adapter.

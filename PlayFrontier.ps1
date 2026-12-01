@@ -62,8 +62,8 @@ $WindowsRoot = Join-Path $env:LOCALAPPDATA 'EveJS-Frontier\windows'
 if (-not $StagedRoot) {
     $StagedRoot = Get-FrontierDefaultStageRoot -RepoRoot $RepoRoot -Build ([int]$Build)
 }
-if ($Build -eq '3712181' -and -not $PSBoundParameters.ContainsKey('SettingsProfile')) {
-    $SettingsProfile = 'EveJSFrontier3712181'
+if ($Build -in @('3712181', '3767371') -and -not $PSBoundParameters.ContainsKey('SettingsProfile')) {
+    $SettingsProfile = "EveJSFrontier$Build"
 }
 $StagedRoot = [IO.Path]::GetFullPath($StagedRoot)
 $marker = Read-FrontierStageMarker -StageRoot $StagedRoot -ExpectedBuild ([int]$Build)

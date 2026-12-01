@@ -1,4 +1,4 @@
-"""Export Stillness 3712181 Digital Chemistry using its indexed native data and recipe planner.
+"""Export Stillness Digital Chemistry using the selected build's indexed native data and recipe planner.
 
 Run with 64-bit Windows CPython 3.12. The input hashes come from the client
 source manifest. Only the installed native loaders and the pure neotype
@@ -20,6 +20,7 @@ REPO = HERE.parents[1]
 BUILD = 3712181
 RECEIPT = REPO / "docs/client-builds/E6C7mc-Stillness-3712181/source-manifest.json"
 DEFAULT_OUTPUT = REPO / "server/src/services/frontier/data/chemistry3712181.json"
+COMPARISON_EVIDENCE = REPO / "docs/FRONTIER_BUILD_3767371_COMPARISON_EVIDENCE.json"
 TABLES = (
     "recipe", "recipeinput", "recipeinputtrait", "recipeoutput", "recipeoutputtransform",
     "recipeoutputtransformsource", "recipeoutputtransformbreakpoint", "recipeoutputyieldsource",
@@ -52,17 +53,25 @@ class CatalogReader:
                         self.groups[item.groupID].categoryID, item.mass)
 
 
-def verify_source(channel):
-    receipt = json.loads(RECEIPT.read_text(encoding="utf-8"))
-    if channel.name.lower() != "stillness" or int(receipt["source"]["identity"]["build"]) != BUILD:
-        raise ValueError("Expected the verified Stillness 3712181 client")
+def verify_source(channel, build):
+    if channel.name.lower() != "stillness":
+        raise ValueError(f"Expected the verified Stillness {build} client")
+    if build == 3712181:
+        receipt = json.loads(RECEIPT.read_text(encoding="utf-8"))
+        if int(receipt["source"]["identity"]["build"]) != build:
+            raise ValueError(f"Unexpected build in Stillness {build} source receipt")
+        hashes = {name: row["sha256"] for name, row in receipt["files"].items() if "sha256" in row}
+    else:
+        evidence = json.loads(COMPARISON_EVIDENCE.read_text(encoding="utf-8"))
+        hashes = {name.removeprefix("stillness/"): sha for name, sha in evidence["builds"][str(build)]["sha256"].items()}
+        hashes["../index_stillness.txt"] = hashes["index_stillness.txt"]
     for relative in ("start.ini", "code.ccp", "resfileindex.txt", "../index_stillness.txt",
                      "bin64/_pyfsd.pyd", "bin64/python312.dll"):
         with (channel / relative).open("rb") as stream:
             actual = hashlib.file_digest(stream, "sha256").hexdigest()
-        if actual != receipt["files"][relative]["sha256"]:
-            raise ValueError(f"3712181 source receipt mismatch for {relative}")
-    return receipt["files"]["code.ccp"]["sha256"]
+        if actual != hashes[relative]:
+            raise ValueError(f"{build} source receipt mismatch for {relative}")
+    return hashes["code.ccp"]
 
 
 def load_tables(channel, provenance):
@@ -184,8 +193,8 @@ def reference_plans(craft, recipes):
     return {"valid": plans, "errors": {}}
 
 
-def catalog_data(channel, include_reference_plans):
-    archive_hash = verify_source(channel)
+def catalog_data(channel, include_reference_plans, build=BUILD):
+    archive_hash = verify_source(channel, build)
     provenance = {"archiveSHA256": archive_hash, "tables": {}}
     binary_dir = str(channel / "bin64")
     sys.path.append(binary_dir)
@@ -232,7 +241,7 @@ def catalog_data(channel, include_reference_plans):
             for prop, row in tables["propertyderivation"].items()
         }
         result = {
-            "build": BUILD, "source": provenance, "recipes": recipes, "facilities": facilities, "types": types,
+            "build": build, "source": provenance, "recipes": recipes, "facilities": facilities, "types": types,
             "properties": tables["property"], "traits": tables["trait"],
             "derivations": derivations, "typeTraits": craft.declared_traits,
             "traitProperties": {trait: {prop: {"min": lo, "max": hi} for prop, lo, hi in bounds}
@@ -275,7 +284,8 @@ def write_catalog(output, data):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--client-root", type=Path, required=True, help="Stillness channel or its EVE Frontier parent")
-    parser.add_argument("--output", type=Path, default=DEFAULT_OUTPUT)
+    parser.add_argument("--build", type=int, choices=(3712181, 3767371), default=BUILD)
+    parser.add_argument("--output", type=Path, help="Defaults to the selected build's server catalog")
     parser.add_argument("--reference-plans", type=Path, help="Optional target planner results for server comparison")
     args = parser.parse_args()
     if os.name != "nt" or sys.version_info[:2] != (3, 12) or struct.calcsize("P") != 8:
@@ -283,13 +293,13 @@ def main():
     channel = args.client_root.resolve()
     if channel.name.lower() != "stillness":
         channel = channel / "stillness"
-    output = args.output.resolve()
+    output = (args.output or DEFAULT_OUTPUT.with_name(f"chemistry{args.build}.json")).resolve()
     proof = args.reference_plans.resolve() if args.reference_plans else None
     if proof == output:
         parser.error("Choose separate files for the catalog and reference plans")
     if output.is_relative_to(channel.parent) or (proof and proof.is_relative_to(channel.parent)):
         parser.error("Catalog output must be outside the source installation")
-    data, plans = catalog_data(channel, proof is not None)
+    data, plans = catalog_data(channel, proof is not None, args.build)
     write_catalog(output, data)
     if proof:
         write_catalog(proof, plans)

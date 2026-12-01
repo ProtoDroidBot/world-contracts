@@ -10,7 +10,7 @@ export function usage() {
   return ["Export exact Stillness catalogs with their matching Windows native loaders.",
     "Usage: node tools/frontier-static/export-frontier-catalogs.mjs --client-root <path> [options]",
     "  --client-root <path>  Target Stillness installation or its parent",
-    "  --build <number>      3693609 (default) or 3712181",
+    "  --build <number>      3693609 (default), 3712181 or 3767371",
     "  --out <path>          Default: _local/frontier-catalogs/<build>",
     "  --force               Replace an owned target catalog snapshot",
     "  -h, --help            Show help",
@@ -30,7 +30,7 @@ export function parseArgs(args: string[]) {
       result[flag === "--client-root" ? "clientRoot" : "out"] = path.resolve(value);
     } else if (flag === "--build") {
       const build = args[++index];
-      if (build !== "3693609" && build !== "3712181") throw new Error("--build requires 3693609 or 3712181");
+      if (!["3693609", "3712181", "3767371"].includes(build)) throw new Error("--build requires 3693609, 3712181 or 3767371");
       result.build = build;
     } else if (flag === "--force") result.force = true;
     else if (["--help", "-h"].includes(flag)) result.help = true;

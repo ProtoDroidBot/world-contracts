@@ -4,8 +4,9 @@ const cycle7DescriptorBuild = 3693609;
 const contractsByBuild = new Map([
   [3640684, { sourceBuild: 3640684, contracts: require("./frontierContracts3640684.json") }],
   [3693609, { sourceBuild: cycle7DescriptorBuild, contracts: cycle7SharedContracts }],
-  // The verified 3712181 public descriptor export is byte-identical to 3693609.
+  // Both subsequent Stillness builds have the same verified public descriptors.
   [3712181, { sourceBuild: cycle7DescriptorBuild, contracts: cycle7SharedContracts }],
+  [3767371, { sourceBuild: cycle7DescriptorBuild, contracts: cycle7SharedContracts }],
 ]);
 const { hasServerBuildFeature } = require("../../../config/clientBuildProfiles");
 

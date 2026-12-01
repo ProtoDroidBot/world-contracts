@@ -14,10 +14,10 @@ const NATIVE_SHIP_FUEL_ATTRIBUTES = Object.freeze([
 function usesNativeShipFuelPropertyAttributes(options: Record<string, any> = {}) {
   const build = Number(options.clientBuild);
   return String(options.compatibilityProfile || "").trim().toLowerCase() === "frontier" &&
-    (build === 3693609 || build === 3712181);
+    [3693609, 3712181, 3767371].includes(build);
 }
 
-// Both native clients read the ship's FIFO head through the shipFuel* fields.
+// The supported native clients read the ship's FIFO head through the shipFuel* fields.
 // Fuel items continue to use their own fuel attributes.
 function getShipFuelPropertyAttributeEntries(options: Record<string, any> = {}) {
   return usesNativeShipFuelPropertyAttributes(options)

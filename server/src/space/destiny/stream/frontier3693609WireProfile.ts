@@ -30,12 +30,11 @@ function usesFrontier3693609WireProfile(options: Record<string, any> = {}) {
   return isFrontierClient(options) && Number(options.clientBuild) === 3693609;
 }
 
-// The 3712181 native reader uses the same replicated field registry and
-// frame parameters, including the constructor defaults and mode trailers.
-// Both native Ballpark APIs also take the same tuple for strafing thrust.
+// The 3712181 reader uses the same replicated fields, frame parameters and
+// strafing tuple. The 3767371 reader's native sections match 3712181.
 function usesFrontierNativeDestinyWireProfile(options: Record<string, any> = {}) {
   const build = Number(options.clientBuild);
-  return isFrontierClient(options) && (build === 3693609 || build === 3712181);
+  return isFrontierClient(options) && [3693609, 3712181, 3767371].includes(build);
 }
 
 function writeFrontier3693609StateExtension(buffer) {

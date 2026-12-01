@@ -2,9 +2,9 @@
 Object.defineProperty(exports, "__esModule", { value: true });
 const { buildDict, buildList, unwrapMarshalValue, } = require("../_shared/serviceHelpers");
 const NATIVE_CREATION_VELOCITY_PER_THRUST = 2.0e-7;
-// Stillness 3712181 converts every snapshot ability to its native AbilityId
+// Stillness 3712181 and 3767371 convert every snapshot ability to the native AbilityId
 // enum. Adapter-only RPCs remain registered on the server for direct calls.
-const NATIVE_3712181_CREATION_ABILITY_IDS = new Set([
+const NATIVE_STILLNESS_CREATION_ABILITY_IDS = new Set([
     "activate_effect",
     "deactivate_effect",
     "online",
@@ -62,13 +62,11 @@ function buildRotation(value, includeW = false) {
 }
 function usesStructuredCreationLayout(options = {}) {
     const config = require("../../config");
-    return [3693609, 3712181].includes(Number(options.clientBuild ?? config.clientBuild)) &&
+    return [3693609, 3712181, 3767371].includes(Number(options.clientBuild ?? config.clientBuild)) &&
         String(options.compatibilityProfile ?? config.clientCompatibilityProfile).trim().toLowerCase() === "frontier";
 }
 function usesNativeCreationPowerModel() {
-    const config = require("../../config");
-    return [3693609, 3712181].includes(Number(config.clientBuild)) &&
-        String(config.clientCompatibilityProfile).trim().toLowerCase() === "frontier";
+    return usesStructuredCreationLayout();
 }
 function creationPartID(value) {
     const id = Number(unwrapMarshalValue(value));
@@ -131,7 +129,7 @@ function buildCreationLayout(template, options = {}) {
 }
 function buildCreationModules(state, options = {}) {
     const config = require("../../config");
-    const usesNative3712181Abilities = Number(options?.clientBuild ?? config.clientBuild) === 3712181 &&
+    const usesNativeStillnessAbilities = [3712181, 3767371].includes(Number(options?.clientBuild ?? config.clientBuild)) &&
         String(options?.compatibilityProfile ?? config.clientCompatibilityProfile).trim().toLowerCase() === "frontier";
     const resolveLoadedCharge = options && typeof options.getLoadedCharge === "function"
         ? options.getLoadedCharge
@@ -149,8 +147,8 @@ function buildCreationModules(state, options = {}) {
             buildDict([
                 ["item_id", normalizePositiveInteger(module && module.itemID)],
                 ["type_id", normalizePositiveInteger(module && module.typeID)],
-                ["abilities", buildList(usesNative3712181Abilities
-                        ? abilities.filter(ability => NATIVE_3712181_CREATION_ABILITY_IDS.has(ability))
+                ["abilities", buildList(usesNativeStillnessAbilities
+                        ? abilities.filter(ability => NATIVE_STILLNESS_CREATION_ABILITY_IDS.has(ability))
                         : abilities)],
                 ["loaded_type_id", loadedTypeID],
                 ["loaded_count", loadedCount],

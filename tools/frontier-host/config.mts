@@ -15,13 +15,15 @@ export function resolveHostPaths(repoRoot: string, selectedBuild: unknown) {
   const generatedRoot = path.join(root, "_local/frontier-gameStore", build);
   const runtimeRoot = path.join(root, "_local/frontier-runtime", build);
   const runtimeGameStore = path.join(runtimeRoot, "gameStore");
+  const composedWorldPath = build === "3767371"
+    ? path.join(root, "_local/frontier-worlds", `3551616-for-${build}`, "candidate/world.json") : null;
   return {
     repoRoot: root, build, generatedRoot,
     generatedData: path.join(generatedRoot, "data"),
     generatedAssets: path.join(generatedRoot, "assets"),
     runtimeRoot, runtimeGameStore, runtimeData: path.join(runtimeGameStore, "data"),
     staticRoot: path.join(root, "_local/frontier-sde", build),
-    contractsRoot: path.join(root, "_local/frontier-contracts", build),
+    contractsRoot: path.join(root, "_local/frontier-contracts", build), composedWorldPath,
     worldConfigPath: path.join(root, "_local/frontier-world", build, "world.private.json"),
   };
 }

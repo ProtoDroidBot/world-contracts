@@ -1,6 +1,6 @@
 # Server build profiles
 
-The server has an exact-build profile catalog with 21 registered Frontier builds
+The server has an exact-build profile catalog with 22 registered Frontier builds
 and 22 observed client features. The catalog is a scaffold for adding version
 support. Historical profiles still need their own protocol, runtime and static
 data validation before they can be considered compatible.
@@ -86,6 +86,12 @@ gateway uses the verified cycle-7 descriptors for assembly calls and wallet repo
 Economy, voxel mining and progression remain disabled for this build.
 [Port status and tests](../FRONTIER_BUILD_3712181_PORT_PLAN.md) · [Contract export receipt](E6C7mc-Stillness-3712181/contract-receipt.json)
 
+Select `frontier-3767371` for Windows Stillness 3767371. It reports version
+20.04, MachoNet 489 and birthday 170472. Its public descriptors match the
+earlier cycle-7 builds. The server selects their shared gateway and native
+Destiny wire behavior. Digital Chemistry parity and Windows client acceptance
+are pending. [Port status](../FRONTIER_BUILD_3767371_PORT_PLAN.md) · [Comparison evidence](../FRONTIER_BUILD_3767371_COMPARISON_EVIDENCE.json)
+
 `server/src/config/clientBuildProfiles.ts` provides immutable profile lookup,
 selection, client-feature queries and a separate server-capability registry:
 
@@ -101,7 +107,8 @@ profiles.getServerBuildFeatures(3640684);
 profiles.hasServerBuildFeature(3551616, "voxelMining"); // false
 ```
 
-The shared `publicGatewayContracts` capability applies to 3640684 and 3693609.
+The shared `publicGatewayContracts` capability applies to 3640684, 3693609,
+3712181 and 3767371.
 The `economy`, `voxelMining` and `progression` capabilities apply to 3640684.
 Their existing gates now use the shared API. This list describes those four
 implementation boundaries; it is not an inventory of all working server
@@ -131,9 +138,7 @@ separation between client observations and server capabilities.
 
 ## Blockchain requirements
 
-The [blockchain requirements audit](blockchain-requirements.md) covers every
-catalogued build, including configuration, wallet bootstrap, signing, object
-IDs, request formats and Sui deployment requirements. Each profile's
-`blockchain.requirementsEvidence` and `requirementsProfileId` point to its
-record in the machine-readable evidence. Protocol classification and static
-verification do not enable a server adapter or expand a capability allowlist.
+The historical blockchain audit covers configuration, wallet bootstrap,
+signing, object IDs, request formats and Sui deployment requirements. Use the
+evidence path in each profile's `blockchain.requirementsEvidence` for later
+builds. [Blockchain requirements audit](blockchain-requirements.md)

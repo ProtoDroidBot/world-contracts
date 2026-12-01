@@ -7,6 +7,8 @@ const log = require("../../utils/logger");
 const { MINI_BERTH_TYPE_ID, LEGACY_MINI_BERTH_PROFILE_BLUEPRINT_IDS, LOCAL_SHIPYARD_FACILITY_TYPE_IDS, localShipyardProductionEnabled, usesLocalShipyardProfile, } = require("./localShipyard3712181");
 const { SHELTER_TYPE_IDS } = require("./shelterInventoryRuntime");
 const { usesLocalSmartAssemblyBuildCatalog } = require("./smartAssemblyBuildCatalog3712181");
+const { isRaspBerth3767371Profile, RASP_BERTH_TYPE_ID } = require("./raspBerth3767371");
+const config = require("../../config");
 const ERROR_MESSAGES = Object.freeze({
     ASSEMBLY_CREATE_FAILED: "The assembly could not be created in the current ballpark.",
     ASSEMBLY_PLACEMENT_OCCUPIED: "That placement overlaps an existing assembly or construction site.",
@@ -56,11 +58,17 @@ class DeploymentMgrService extends BaseService {
     }
     Handle_get_local_smart_assembly_build_catalog(_args, session) {
         const characterID = Number(session?.characterID || session?.charid);
-        if (!Number.isSafeInteger(characterID) || characterID <= 0 || !usesLocalSmartAssemblyBuildCatalog())
+        if (!Number.isSafeInteger(characterID) || characterID <= 0)
+            return null;
+        const use3712181Catalog = usesLocalSmartAssemblyBuildCatalog();
+        const offerRaspBerth = isRaspBerth3767371Profile(config) && config.frontierLocalShipyardEnabled === true;
+        if (!use3712181Catalog && !offerRaspBerth)
             return null;
         const deployment = getDeploymentRuntime();
         const claims = require("./frontierClaimsRuntime").getFrontierClaimsRuntime();
-        return buildList(deployment.listAssemblyDefinitions().map(definition => {
+        const berth = offerRaspBerth ? deployment.getBuildDefinition(RASP_BERTH_TYPE_ID) : null;
+        const definitions = use3712181Catalog ? deployment.listAssemblyDefinitions() : berth ? [berth] : [];
+        return buildList(definitions.map(definition => {
             const typeID = definition.assemblyTypeID;
             const siteTypeID = deployment.isConstructionDepotExemptAssemblyType(typeID) ? 0 : definition.constructionSiteTypeID;
             return buildDict([

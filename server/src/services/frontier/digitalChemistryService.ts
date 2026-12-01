@@ -3,32 +3,39 @@ const BaseService = require("../baseService");
 const { buildDict, buildList } = require("../_shared/serviceHelpers");
 const { MachoWrappedException, buildWrappedObjectPayload } = require("../../common/machoErrors");
 const { getDigitalChemistryRuntime } = require("./digitalChemistryRuntime");
-const { getDigitalChemistry3712181Runtime } = require("./digitalChemistry3712181Runtime");
+const { getDigitalChemistry3712181Runtime, getDigitalChemistry3767371Runtime } = require("./digitalChemistry3712181Runtime");
+const { chemistry3767371Catalog } = require("./digitalChemistry3767371Catalog");
+const { isRaspBerth3767371Profile } = require("./raspBerth3767371");
+const { quantityKind } = require("./digitalChemistry3712181Plan");
+const retail3712181Catalog = require("./data/chemistry3712181.json");
 const TARGET_LANE_ARITIES = {
   getFacilityJob: 0, discontinue: 0, jettison: 0, preview: 3, start: 3, complete: 2,
   listOptionalInputs: 1, previewWithOptionalInputs: 4, startWithOptionalInputs: 4,
   listOptionalInputSlots: 1, previewWithOptionalInputSlots: 4, startWithOptionalInputSlots: 4,
 };
-function native(value, key = "", target = false) {
+const TARGET_3767371_ACTIONS = new Set([
+  "listRecipes", "preview", "start", "getJobLanes", "getFacilityJob", "discontinue", "complete",
+]);
+function native(value, key = "", catalog = null) {
   if (value == null) return null;
   if (["start_time", "end_time", "completed_time", "discontinued_time"].includes(key)) return BigInt(value);
-  if (Array.isArray(value)) return buildList(value.map(entry => native(entry, "", target)));
+  if (Array.isArray(value)) return buildList(value.map(entry => native(entry, "", catalog)));
   if (typeof value === "object") return buildDict(Object.entries(value).map(([k, v]) => {
     const numericKey = /^[0-9]+$/.test(k) ? Number(k) : k;
-    if (target && k === "state" && v === 3 && Number.isSafeInteger(value.recipe_job_id)) {
-      // The 3712181 controller hides COMPLETING jobs. It offers Withdraw for
+    if (catalog && k === "state" && v === 3 && Number.isSafeInteger(value.recipe_job_id)) {
+      // The facility controller hides COMPLETING jobs. It offers Withdraw for
       // an in-flight job at its end time, so keep the previous visible state
       // until the server has actually delivered the outputs.
       return [numericKey, value.discontinued_time == null ? 1 : 2];
     }
-    if (target && typeof v === "number" && (k === "quantity" || k === "consumed" || k === "remainder")) {
+    if (catalog && typeof v === "number" && (k === "quantity" || k === "consumed" || k === "remainder")) {
       // outputs_for_runs distinguishes discrete integers from Python floats,
       // including continuous outputs whose current quantity is a whole number.
       const kind = value.quantity_kind ?? (value.type_id == null ? null :
-        require("./digitalChemistry3712181Plan").quantityKind(require("./data/chemistry3712181.json"), value.type_id));
+        quantityKind(catalog, value.type_id));
       if (kind === "continuous") return [numericKey, { type: "real", value: v }];
     }
-    return [numericKey, native(v, k, target)];
+    return [numericKey, native(v, k, catalog)];
   }));
   return value;
 }
@@ -59,29 +66,40 @@ class DigitalChemistryService extends BaseService {
     super("digitalChemistry");
     this.runtime = runtime;
     // Service registration re-arms persisted job timers on server startup.
-    if (!runtime && this.targetBuild()) this.runtime = getDigitalChemistry3712181Runtime();
+    if (!runtime && this.targetBuild()) {
+      if (isRaspBerth3767371Profile()) getDigitalChemistry3767371Runtime();
+      else getDigitalChemistry3712181Runtime();
+    }
   }
   targetBuild() {
     if (this.runtime) return typeof this.runtime.forFacility === "function";
     const config = require("../../config");
-    return config.clientCompatibilityProfile === "frontier" && Number(config.clientBuild) === 3712181;
+    return isRaspBerth3767371Profile(config) ||
+      (config.clientCompatibilityProfile === "frontier" && Number(config.clientBuild) === 3712181);
   }
   invoke(action, args, session) {
     try {
-      if (this.targetBuild()) {
+      const target3767371 = isRaspBerth3767371Profile();
+      if (target3767371 || this.targetBuild()) {
         if (action === "getJobs") return null;
+        if (target3767371 && !TARGET_3767371_ACTIONS.has(action)) {
+          if (action === "listOptionalInputs" || action === "listOptionalInputSlots") return null;
+          if (action === "jettison") throw new Error("DigitalChemistryJobError_DestinationRefused");
+          throw new Error("DigitalChemistryFacilityError_NotAFacility");
+        }
         const [facilityID, ...parameters] = args;
         const laneArity = TARGET_LANE_ARITIES[action];
         const acceptsLane = laneArity !== undefined;
         const maxParameters = action === "getStorageInventory" ? 1 : acceptsLane ? laneArity + 1 : 0;
         if (parameters.length > maxParameters) throw new Error("DigitalChemistryError_Generic");
         const laneID = acceptsLane && parameters.length === laneArity + 1 ? parameters.pop() : 1;
-        const runtime = this.runtime || getDigitalChemistry3712181Runtime();
+        const runtime = this.runtime || (target3767371 ? getDigitalChemistry3767371Runtime() : getDigitalChemistry3712181Runtime());
         const facility = runtime.forFacility(session, facilityID, null, laneID);
         const result = facility[action](...parameters);
+        const catalog = target3767371 ? chemistry3767371Catalog : retail3712181Catalog;
         return result instanceof Promise
-          ? result.then(value => native(value, "", true)).catch(throwChemistryError)
-          : native(result, "", true);
+          ? result.then(value => native(value, "", catalog)).catch(throwChemistryError)
+          : native(result, "", catalog);
       }
       const runtime = this.runtime || getDigitalChemistryRuntime();
       if (action === "listRecipes") return native(runtime.listRecipes());
@@ -108,6 +126,7 @@ class DigitalChemistryService extends BaseService {
 }
 module.exports = DigitalChemistryService;
 module.exports.nativeChemistryValue = native;
-module.exports.nativeChemistry3712181Value = value => native(value, "", true);
+module.exports.nativeChemistry3712181Value = value => native(value, "", retail3712181Catalog);
+module.exports.nativeChemistry3767371Value = value => native(value, "", chemistry3767371Catalog);
 module.exports.chemistryErrorReason = reasonFor;
 module.exports.throwChemistryError = throwChemistryError;

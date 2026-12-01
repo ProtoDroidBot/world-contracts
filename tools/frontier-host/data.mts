@@ -32,6 +32,52 @@ export function validateContracts(root: string, build: string) {
   return manifest;
 }
 
+export function validateComposedData(paths: ReturnType<typeof resolveHostPaths>) {
+  const { build, composedWorldPath, staticRoot, generatedRoot, contractsRoot } = paths;
+  if (!composedWorldPath) throw new Error(`Frontier ${build} does not select a composed world.`);
+  const targetBuild = Number(build);
+  const sourceProfile = `3551616-fsd-for-${build}-v1`;
+  const snapshotFile = path.join(staticRoot, "composition-manifest.json");
+  assertNoSymlink(snapshotFile);
+  const snapshot = JSON.parse(fs.readFileSync(snapshotFile, "utf8"));
+  const database = readBuildManifest(path.join(generatedRoot, "manifest.json"), build, "database");
+  const binding = database.canonicalWorld;
+  if (snapshot.format !== "evejs-frontier-static-composition-v1" || database.profile !== "frontier" ||
+      snapshot.targetBuild !== targetBuild || binding?.targetBuild !== targetBuild ||
+      snapshot.sourceBuild !== 3551616 || binding.sourceBuild !== 3551616 ||
+      snapshot.sourceProfile !== sourceProfile || binding.sourceProfile !== sourceProfile ||
+      !/^[0-9a-f]{64}$/.test(binding.baseRevision) ||
+      snapshot.worldRevision !== binding.baseRevision || snapshot.worldSHA256 !== binding.worldSHA256) {
+    throw new Error(`Expected a Frontier ${build} game store and snapshot bound to the same 3551616 composition.`);
+  }
+  verifyAttestedFile(staticRoot, "composition-manifest.json", {
+    bytes: fs.statSync(snapshotFile).size, sha256: database.composition?.snapshotManifestSHA256,
+  });
+  assertNoSymlink(composedWorldPath);
+  verifyAttestedFile(path.dirname(composedWorldPath), path.basename(composedWorldPath), {
+    bytes: fs.statSync(composedWorldPath).size, sha256: binding.worldSHA256,
+  });
+  const contracts = validateContracts(contractsRoot, build);
+  if (!contracts.outputs["frontier-contract-index.json"] ||
+      contracts.source?.codeArchive?.sha256 !== snapshot.targetArchiveSHA256 ||
+      database.targetCatalog?.archiveSHA256 !== snapshot.targetArchiveSHA256) {
+    throw new Error(`Frontier ${build} contracts and game store must come from the same target archive.`);
+  }
+  const index = JSON.parse(fs.readFileSync(path.join(contractsRoot, "frontier-contract-index.json"), "utf8"));
+  if (index.format !== "evejs-frontier-contract-index-v1" || index.build !== targetBuild) {
+    throw new Error(`Expected a contract index for Frontier ${build}.`);
+  }
+  const collisionPath = "assets/collision/bundle.collision";
+  const collision = database.assets?.collisionBundle;
+  if (collision?.path !== collisionPath || collision.sha256 !== snapshot.files?.[collisionPath]?.sha256) {
+    throw new Error(`Frontier ${build} game store collision bundle differs from the composed snapshot.`);
+  }
+  verifyAttestedFile(generatedRoot, collisionPath, collision);
+  verifyAttestedFile(staticRoot, "_sde.jsonl", snapshot.files?.["_sde.jsonl"]);
+  verifyAttestedFile(paths.generatedData, "itemTypes/data.json", database.dataFiles?.["itemTypes/data.json"]);
+  return { build, collisionSha256: collision.sha256 };
+}
+
 export function validateCollisionAssets(root: string, snapshot: any, database: any) {
   const schema = databaseStaticSchema(snapshot, database);
   if (!schema.collisionBundle) {
@@ -50,6 +96,10 @@ export function validateCollisionAssets(root: string, snapshot: any, database: a
 
 export function collisionRequirement(repoRoot: string, build: string) {
   const paths = resolveHostPaths(repoRoot, build);
+  if (paths.composedWorldPath) {
+    validateComposedData(paths);
+    return "1";
+  }
   const snapshot = readBuildManifest(path.join(paths.staticRoot, "frontier-extraction-manifest.json"), build, "static");
   const database = readBuildManifest(path.join(paths.generatedRoot, "manifest.json"), build, "database");
   return validateCollisionAssets(paths.generatedRoot, snapshot, database) === null ? "0" : "1";
@@ -57,6 +107,7 @@ export function collisionRequirement(repoRoot: string, build: string) {
 
 export async function validatePreparedData(repoRoot: string, build: string) {
   const paths = resolveHostPaths(repoRoot, build);
+  if (paths.composedWorldPath) return validateComposedData(paths);
   const snapshot = readBuildManifest(path.join(paths.staticRoot, "frontier-extraction-manifest.json"), build, "static");
   const { validateSnapshot } = await import("../frontier-static/validate-frontier-static.mjs");
   await validateSnapshot(paths.staticRoot);

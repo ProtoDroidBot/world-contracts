@@ -67,7 +67,7 @@ const byBuild = new Map(profiles.map(profile => [profile.clientBuild, profile]))
 // These are implementation boundaries, not assertions of complete support.
 // Add builds only after checking the specific descriptors/runtime/catalogs.
 const SERVER_BUILD_FEATURES: Readonly<Record<ServerBuildFeature, ServerBuildFeatureDefinition>> = deepFreeze({
-  publicGatewayContracts: { builds: [3640684, 3693609, 3712181], description: "Exact shared public-gateway envelopes, identifiers and authenticated routing for builds 3640684, 3693609 and 3712181." },
+  publicGatewayContracts: { builds: [3640684, 3693609, 3712181, 3767371], description: "Exact shared public-gateway envelopes, identifiers and authenticated routing for registered builds." },
   economy: { builds: [3640684], description: "Build-specific economy gateway implementation." },
   voxelMining: { builds: [3640684], description: "Composite/voxel mining runtime; mining configuration must also enable it." },
   progression: { builds: [3640684], description: "Build-specific progression dogma modifiers." },

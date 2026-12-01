@@ -42,6 +42,12 @@ PINS_BY_BUILD = {
         "stillness/resfileindex.txt": "f67c0390847c1136a4ffa153d388d763985d4c2a1fffceb33aa0e6f11f3842b8",
         "index_stillness.txt": "b020d359896fadb9f692cfc14962a7efaf9ce61ac498708f43246a2cd61669a0",
     },
+    3767371: {
+        "stillness/code.ccp": "7c43d81db6d05c3f3984fda56c896195687716734cd875b9691bba09ea18afc4",
+        "stillness/start.ini": "2216adb08861dce684ded79c26b2509c8319c364a5f4bb7053b0dc757db8e50a",
+        "stillness/resfileindex.txt": "d34760d5fb70698a543225b22c330b4a6707668144a8564a8e698dde81b44d93",
+        "index_stillness.txt": "e9b6b18deaf6125ccf849c6f59e7272cea749da1f2c7c1798832da835e677987",
+    },
 }
 NORMALIZED = {module[:-6].lower(): (key, filename) for key, module, filename in dump.NATIVE_TABLES}
 NORMALIZED.update({
@@ -272,7 +278,7 @@ def export(root, output, force=False, *, build=BUILD):
                         "contentPolicy": "Target dungeon/ecosystem templates only; no absent landscape or donor placements synthesized."},
                     "gameplayCapabilitiesEnabled": [], "activeRuntime": False}
         helpers.write_json(work / "manifest.json", manifest)
-        validate_output(root, output, force)
+        validate_output(root, output, force, build=build)
         helpers.publish(work, output)
         return manifest
     finally:

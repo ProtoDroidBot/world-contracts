@@ -19,8 +19,10 @@ test("exact build selection rejects missing, traversal, fractional and unsafe va
 
 test("profiles keep exact cycle identity and reject conflicting inherited overrides", () => {
   assert.equal(resolveBuildProfile(REPO, "3640684", {}).clientCodename, "cycle-7");
+  assert.equal(resolveBuildProfile(REPO, "3767371", {}).runtimeProfileId, "frontier-3767371");
   assert.equal(resolveBuildProfile(REPO, "3502403", {}).runtimeProfileId, "auto");
   assert.throws(() => resolveBuildProfile(REPO, "3640683", {}), /No exact/);
+  assert.throws(() => resolveBuildProfile(REPO, "3767371", { EVEJS_CLIENT_BUILD_PROFILE: "frontier-3712181" }), /conflicts/);
   assert.throws(() => resolveBuildProfile(REPO, "3640684", { EVEJS_CLIENT_BUILD: "3502403" }), /conflicts/);
   assert.throws(() => resolveBuildProfile(REPO, "3640684", { EVEJS_CLIENT_BUILD_PROFILE: "frontier-3551616" }), /conflicts/);
 });
@@ -47,7 +49,7 @@ test("server-only Linux setup installs server native modules before compiling", 
 });
 
 test("Windows and Linux server dispatch share catalogued identity for every selected build", () => {
-  for (const build of ["3366068", "3388875", "3502403", "3551616", "3572727", "3640684", "3693609", "3712181"]) {
+  for (const build of ["3366068", "3388875", "3502403", "3551616", "3572727", "3640684", "3693609", "3712181", "3767371"]) {
     const plan = windowsServerPlan(REPO, parseServerArgs(["start", "--build", build]));
     const profile = resolveBuildProfile(REPO, build);
     const linux = serverEnvironment(serverPaths(REPO, build), profile);

@@ -4,8 +4,9 @@ const { getShipFuelPropertyAttributeEntries, usesNativeShipFuelPropertyAttribute
   require("../src/services/frontier/fuelPropertyCompatibility");
 const target = { compatibilityProfile: "frontier", clientBuild: 3693609 };
 
-test("3693609 and 3712181 project raw FIFO fuel properties onto separate ship attributes", () => {
-  for (const options of [target, { ...target, clientBuild: 3712181 }]) {
+test("supported cycle-7 builds project raw FIFO fuel properties onto separate ship attributes", () => {
+  for (const clientBuild of [3693609, 3712181, 3767371]) {
+    const options = { ...target, clientBuild };
     assert.equal(usesNativeShipFuelPropertyAttributes(options), true);
     assert.deepEqual(getShipFuelPropertyAttributeEntries(options), [
       [6493, "fuelEfficiency"],
@@ -14,11 +15,28 @@ test("3693609 and 3712181 project raw FIFO fuel properties onto separate ship at
       [6496, "fuelVolatility"],
     ]);
   }
-  for (const options of [{}, { ...target, clientBuild: 3640684 }, { ...target, clientBuild: 3693608 },
+  for (const options of [{}, { ...target, clientBuild: 3640684 }, { ...target, clientBuild: 3693608 }, { ...target, clientBuild: 3767372 },
     { compatibilityProfile: "tranquility", clientBuild: 3712181 }]) {
     assert.equal(usesNativeShipFuelPropertyAttributes(options), false);
     assert.deepEqual(getShipFuelPropertyAttributeEntries(options).map(row => row[0]), [5607, 6123, 6124, 6311]);
   }
+});
+
+test("3767371 uses structured Creation layouts and the Stillness ability IDs", () => {
+  const { buildCreationLayout, buildCreationModules } = require("../src/services/frontier/creationCompatibility");
+  const { unwrapMarshalValue } = require("../src/services/_shared/serviceHelpers");
+  const template = { parts: { 0: { type_id: 95718, position: [1, 2, 3], rotation: [0, 0, 0, 1] } } };
+  const state = { modules: [{ itemID: 1, typeID: 95718, abilities: ["power", "custom_adapter_command"] }] };
+  const options = { ...target, clientBuild: 3767371 };
+  const layout = unwrapMarshalValue(buildCreationLayout(template, options));
+  const modules = unwrapMarshalValue(buildCreationModules(state, options));
+  assert.deepEqual(layout.parts[0], {
+    type_id: 95718, position: { x: 1, y: 2, z: 3 }, rotation: { x: 0, y: 0, z: 0, w: 1 }, mirrored: false,
+  });
+  assert.deepEqual(modules[1].abilities, ["power"]);
+  assert.deepEqual(unwrapMarshalValue(buildCreationLayout(template, { ...options, clientBuild: 3767372 })).parts, {});
+  assert.deepEqual(unwrapMarshalValue(buildCreationModules(state, target))[1].abilities,
+    ["power", "custom_adapter_command"]);
 });
 
 test("actual369 Reiver repairs only owned attached thrusters, follows engine power, flies and stops, and recharges from real fuel", {

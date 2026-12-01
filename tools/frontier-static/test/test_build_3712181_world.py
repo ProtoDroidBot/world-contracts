@@ -18,11 +18,13 @@ class World3712181Tests(unittest.TestCase):
             path.write_text('{"targetBuild":3693609}', encoding="utf-8")
             with self.assertRaisesRegex(ValueError, "historical world receipt"):
                 world371.read_donor_world(path)
+            with self.assertRaisesRegex(ValueError, "historical world receipt"):
+                world371.read_donor_world(path, 3767371)
 
     def test_target_catalog_claims_are_bound_to_exact_file_bytes(self):
         with tempfile.TemporaryDirectory() as directory:
             catalog = Path(directory)
-            archive = world371.TARGET_ARCHIVE
+            archive = world371.TARGET_ARCHIVES[3712181]
             source_files = {"files": {"stillness/code.ccp": {"sha256": archive}}}
             manifest = {
                 "format": "evejs-frontier-native-catalogs-v1", "build": 3712181, "archiveSHA256": archive,
@@ -37,6 +39,8 @@ class World3712181Tests(unittest.TestCase):
             proof, tables = world371.read_target_catalog(catalog)
             self.assertEqual(proof["outputs"]["types.jsonl"]["bytes"], len(payload))
             self.assertEqual(tables[0][1], {"_key": 1})
+            with self.assertRaisesRegex(ValueError, "Exact 3767371"):
+                world371.read_target_catalog(catalog, 3767371)
             (catalog / "graphics.jsonl").write_bytes(b'{"_key":2}\n')
             with self.assertRaisesRegex(ValueError, "graphics.jsonl"):
                 world371.read_target_catalog(catalog)

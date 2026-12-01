@@ -1242,17 +1242,19 @@ test(
   },
 );
 
-test("3712181 sync binds the legacy and modular deployments to one chain and energy catalog",
-  { skip: !canRunPowerShell }, (t) => {
-    const fixture = fs.mkdtempSync(path.join(os.tmpdir(), "evejs 3712181 world sync "));
+for (const build of [3712181, 3767371]) {
+  test(`${build} sync binds both world deployments and the shared energy catalog`, { skip: !canRunPowerShell }, (t) => {
+    const fixture = fs.mkdtempSync(path.join(os.tmpdir(), `evejs ${build} world sync `));
     t.after(() => fs.rmSync(fixture, { force: true, recursive: true }));
     const source = writeFixture(fixture);
     const contracts = path.join(source, "world-contracts");
     const destination = path.join(fixture, "world");
     const privatePath = path.join(destination, "world.private.json");
     const modularPath = path.join(contracts, "deployments", "localnet", "world.json");
-    fs.writeFileSync(path.join(contracts, "config", "assembly-energy.json"),
-      JSON.stringify({ ...ENERGY_MANIFEST, compatibleClientBuilds: [3712181] }));
+    const energyManifestPath = path.join(REPO_ROOT, "world-contracts", "config", "assembly-energy.json");
+    const sourceEnergy = JSON.parse(fs.readFileSync(energyManifestPath, "utf8"));
+    const energyEntries = sourceEnergy.assemblies.map(({ typeID, energyRequired }) => ({ typeID, energyRequired }));
+    fs.copyFileSync(energyManifestPath, path.join(contracts, "config", "assembly-energy.json"));
     const packages = Object.fromEntries(
       ["core", "character", "metadata", "creation", "variant", "power", "inventory", "generic_module", "killmail"]
         .map((name, index) => {
@@ -1269,7 +1271,7 @@ test("3712181 sync binds the legacy and modular deployments to one chain and ene
         variantRegistry: { id: ACCESS_TYPE_ORIGIN, initialSharedVersion: "1", type: `${packages.variant.originalId}::variant::VariantRegistry` },
       },
     };
-    const run = () => runWorld(["sync", "-Build", "3712181", "-SourceRoot", source,
+    const run = () => runWorld(["sync", "-Build", String(build), "-SourceRoot", source,
       "-DestinationRoot", destination, "-EfctlPath", writeFakeEfctl(fixture),
       "-SkipRpcValidation", "-SkipDockerOwnershipCheck"], {});
     assert.match(run().stderr, /Modular world deployment manifest is missing/);
@@ -1280,16 +1282,26 @@ test("3712181 sync binds the legacy and modular deployments to one chain and ene
     assert.equal(successful.status, 0, successful.stderr || successful.stdout);
     const config = JSON.parse(fs.readFileSync(privatePath, "utf8"));
     assert.equal(config.world.packageId, PACKAGE_ID);
-    assert.equal(config.assemblyEnergy.clientBuild, 3712181);
+    assert.equal(config.assemblyEnergy.clientBuild, build);
     assert.equal(config.assemblyEnergy.sourceClientBuild, 3502403);
     assert.equal(config.assemblyEnergy.compatibilityMode, "shared-world-contract");
+    assert.deepEqual(config.assemblyEnergy.entries, energyEntries);
+    assert.equal(energyEntries.find(entry => entry.typeID === 88070).energyRequired, 200);
 
     const { readSyncedSuiWorldConfig } = require("../../server/src/services/frontier/suiCharacterProvisioning");
-    const env = { EVEJS_SUI_WORLD_CONFIG_PATH: privatePath, EVEJS_CLIENT_BUILD: "3712181" };
-    assert.equal(readSyncedSuiWorldConfig(env).modularManifestSha256, config.artifacts.modularManifestSha256);
+    const env = { EVEJS_SUI_WORLD_CONFIG_PATH: privatePath, EVEJS_CLIENT_BUILD: String(build) };
+    const synced = readSyncedSuiWorldConfig(env);
+    assert.equal(synced.modularManifestSha256, config.artifacts.modularManifestSha256);
+    assert.deepEqual(synced.assemblyEnergy, energyEntries);
+    delete config.artifacts.modularManifestSha256;
+    fs.writeFileSync(privatePath, JSON.stringify(config));
+    assert.throws(() => readSyncedSuiWorldConfig(env), /incomplete modular world manifest metadata/);
+    config.artifacts.modularManifestSha256 = synced.modularManifestSha256;
+    fs.writeFileSync(privatePath, JSON.stringify(config));
     fs.appendFileSync(modularPath, "\n");
     assert.throws(() => readSyncedSuiWorldConfig(env), /stale relative to its modular world manifest/);
   });
+}
 
 test(
   "Frontier world dry-run includes equal NPC faction wallet funding",

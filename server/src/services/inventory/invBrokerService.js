@@ -5032,15 +5032,18 @@ class InvBrokerService extends BaseService {
     }
     Handle_GetVariantDetails(args, session) {
         const config = require("../../config");
-        if (config.clientCompatibilityProfile !== "frontier" || Number(config.clientBuild) !== 3712181)
+        const { isRaspBerth3767371Profile, raspBerth3767371Catalog } = require("../frontier/raspBerth3767371");
+        const target3767371 = isRaspBerth3767371Profile(config);
+        if (!target3767371 && (config.clientCompatibilityProfile !== "frontier" || Number(config.clientBuild) !== 3712181))
             return null;
         const characterID = this._getCharacterId(session);
         const request = args?.[0];
         const ids = request?.type === "list" ? request.items : request;
         if (!characterID || !Array.isArray(ids) || ids.length > 1000)
             return buildDict([]);
-        const catalog = require("../frontier/data/chemistry3712181.json");
-        const { plainConvertedInputs } = require("../frontier/digitalChemistry3712181Catalog");
+        const catalog = target3767371 ? require("../frontier/digitalChemistry3767371Catalog").chemistry3767371Catalog :
+            require("../frontier/data/chemistry3712181.json");
+        const plainConvertedInputs = target3767371 ? null : require("../frontier/digitalChemistry3712181Catalog").plainConvertedInputs;
         const { getChemistryMaterialFacts, chemistryVariantID } = require("../frontier/digitalChemistry3712181Plan");
         const entries = [];
         const seen = new Set();
@@ -5054,9 +5057,12 @@ class InvBrokerService extends BaseService {
             const item = findItemById(id);
             if (!item || Number(item.ownerID) !== characterID)
                 continue;
-            const facts = getChemistryMaterialFacts(catalog, item) ?? (
+            // Existing variants remain readable for withdrawal and inventory use when new printer work is disabled.
+            const itemCatalog = target3767371 && !config.frontier3767371RetailChemistryEnabled && !item.chemistryVariant
+                ? raspBerth3767371Catalog : catalog;
+            const facts = getChemistryMaterialFacts(itemCatalog, item) ?? (
             // Some converted recipes take ordinary stacks outside the neotype catalog.
-            plainConvertedInputs.has(item.typeID) && !item.singleton && !item.chemistryVariant &&
+            plainConvertedInputs?.has(item.typeID) && !item.singleton && !item.chemistryVariant &&
                 Number.isSafeInteger(item.stacksize) && item.stacksize > 0
                 ? { type_id: item.typeID, quantity_kind: "discrete", quantity: item.stacksize, properties: {} }
                 : null);

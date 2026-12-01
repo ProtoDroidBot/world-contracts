@@ -1708,7 +1708,15 @@ const CONFIG_ENTRY_DEFINITIONS = [
         defaultValue: true,
         envVar: "EVEJS_FRONTIER_LOCAL_SHIPYARD_ENABLED",
         envType: "boolean",
-        description: "On client build 3712181, enables the local Berth shipyard recipe catalogs. Paid runs and escrow remain recoverable when disabled.",
+        description: "Enables new local Berth jobs on 3712181 and the single RASP Berth recipe on 3767371. Paid runs and escrow remain recoverable when disabled.",
+        validValues: "true or false.",
+    },
+    {
+        key: "frontier3767371RetailChemistryEnabled",
+        defaultValue: false,
+        envVar: "EVEJS_FRONTIER_3767371_RETAIL_CHEMISTRY_ENABLED",
+        envType: "boolean",
+        description: "Enables new retail Digital Chemistry jobs at deployed Mini Printers and Printers on 3767371. Paid jobs remain recoverable when disabled.",
         validValues: "true or false.",
     },
     {

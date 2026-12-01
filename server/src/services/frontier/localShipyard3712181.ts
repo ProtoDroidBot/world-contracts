@@ -40,10 +40,11 @@ export function getLocalShipyardBlueprintIDs(typeID: number): readonly number[] 
   return FACILITIES[typeID]?.blueprintIDs || [];
 }
 
-export function getLocalShipyardRecipeDefinition(facilityTypeID: number, blueprintID: number) {
+// The 3712181 Chemistry catalog is composed at module load for its own build.
+export function getLocalShipyardRecipeDefinition(facilityTypeID: number, blueprintID: number, clientBuild = 3712181) {
   if (!getLocalShipyardBlueprintIDs(facilityTypeID).includes(blueprintID)) return null;
   if (facilityTypeID === MINI_BERTH_TYPE_ID && blueprintID === RUNNER_BLUEPRINT_ID) return RUNNER_BLUEPRINT;
-  const creation = getCreationShipyardBlueprint(blueprintID);
+  const creation = getCreationShipyardBlueprint(blueprintID, clientBuild);
   if (creation) return creation;
   const assignmentTypeID = shipyard.legacyAssignmentSources[facilityTypeID]?.[blueprintID] ?? facilityTypeID;
   const configuration = historical.facilities[assignmentTypeID]?.blueprints.find(row => row.blueprintID === blueprintID);

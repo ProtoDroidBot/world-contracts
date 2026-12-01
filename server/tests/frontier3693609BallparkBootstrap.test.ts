@@ -102,17 +102,17 @@ async function assertNativeBallparkBootstrap(t, build) {
   assert.equal(destinyActions(f.sent).filter(name => name === "SetState").length, 1);
 }
 
-for (const build of [3693609, 3712181]) {
+for (const build of [3693609, 3712181, 3767371]) {
   test(`${build} waits for the native ballpark bind and sends one complete bootstrap`,
     t => assertNativeBallparkBootstrap(t, build));
 }
 
 test("the initial park bind policy selects only Frontier builds with the verified native ordering", () => {
-  for (const build of [3693609, 3712181]) {
+  for (const build of [3693609, 3712181, 3767371]) {
     assert.equal(requiresInitialBallparkBind("frontier", build), true);
     assert.equal(requiresInitialBallparkBind("tranquility", build), false);
   }
-  for (const build of [undefined, 3551616, 3640684, 3693608, 3693610, 3712180, 3712182]) {
+  for (const build of [undefined, 3551616, 3640684, 3693608, 3693610, 3712180, 3712182, 3767370, 3767372]) {
     assert.equal(requiresInitialBallparkBind("frontier", build), false);
   }
 });

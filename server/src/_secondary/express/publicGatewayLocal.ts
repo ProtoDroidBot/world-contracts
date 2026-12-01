@@ -2473,7 +2473,7 @@ function handleEventsPublishStream(stream) {
       const identity = resolveExplorationIdentity(envelope, transport, sessionRegistry.getSessions());
       if (!identity) throw Object.assign(new Error("AUTHENTICATION_REQUIRED"), { grpcStatus: "16" });
       eventType = extractTypeName(envelope.payload?.type_url);
-      const isStillness = Number(config.clientBuild) === 3712181;
+      const isStillness = [3712181, 3767371].includes(Number(config.clientBuild));
       if (!(isStillness && STILLNESS_CLIENT_TELEMETRY_TYPES.has(eventType))) {
         const isStillnessWalletReport = isStillness && eventType === "eve_public.wallet.api.Reported";
         let result;

@@ -24,10 +24,20 @@ function staticExtractionState(staticRoot: string, build: string, forceData = fa
   return { manifestPath, required: !exists || forceData || upgrade, force: forceData || upgrade };
 }
 
+function requirePreparedComposition(paths: ReturnType<typeof resolveHostPaths>, forceData?: boolean) {
+  const required = [paths.composedWorldPath, path.join(paths.staticRoot, "composition-manifest.json"),
+    path.join(paths.contractsRoot, "frontier-contract-manifest.json"), path.join(paths.generatedRoot, "manifest.json")];
+  if (forceData || required.some(file => !fs.statSync(file, { throwIfNoEntry: false })?.isFile())) {
+    throw new Error(`Prepare the Frontier ${paths.build} composition, seed and contracts using docs/FRONTIER_BUILD_3767371_PORT_PLAN.md before setup.`);
+  }
+}
+
 export function setupPlan(repoRoot: string, options: SetupOptions, platform = process.platform): SetupStep[] {
   const paths = resolveHostPaths(repoRoot, options.build);
   const profile = resolveBuildProfile(repoRoot, options.build);
   if (!["linux", "win32"].includes(platform)) throw new Error("The portable setup command currently targets Windows and Linux x64.");
+  const composed = Boolean(paths.composedWorldPath);
+  if (composed) requirePreparedComposition(paths, options.forceData);
   const steps: SetupStep[] = [
     { label: "Install locked root packages without the premature postinstall build", program: "npm", args: ["ci", "--include=dev", "--ignore-scripts"], cwd: repoRoot },
     { label: "Install native server packages and SQLite binding", program: "npm", args: ["ci"], cwd: path.join(repoRoot, "server") },
@@ -36,7 +46,8 @@ export function setupPlan(repoRoot: string, options: SetupOptions, platform = pr
     { label: "Generate or verify game and dApp certificate pairs", action: "certificates" },
   ];
   if (!options.skipDapp) steps.push({ label: "Install the pinned Smart Assembly dApp packages", program: "pnpm", args: ["--dir", path.join(repoRoot, "smart-assembly-control"), "install", "--frozen-lockfile"], cwd: repoRoot });
-  if (options.serverOnly) return steps;
+  if (composed) steps.unshift({ label: "Verify the exact composed world, game store and contracts", action: "validate-data" });
+  if (options.serverOnly || (composed && options.skipStage)) return steps;
   if (!options.clientRoot) throw new Error("Client preparation requires --client-root, or use --server-only with already prepared data.");
   const windows = platform === "win32";
   const python = options.python || process.env.EVEJS_FRONTIER_NATIVE_PYTHON312 || (windows ? "python" : "python3.12");
@@ -46,41 +57,43 @@ export function setupPlan(repoRoot: string, options: SetupOptions, platform = pr
   if (!fs.existsSync(venvPython)) steps.push({ label: "Create native CPython 3.12 analysis environment", program: python, args: ["-m", "venv", environment], cwd: repoRoot });
   steps.push({ label: "Verify the native CPython 3.12 analysis environment", action: "python", program: venvPython });
   steps.push({ label: "Install pinned client analysis dependencies", program: venvPython, args: ["-m", "pip", "install", "-r", path.join(repoRoot, "tools/frontier-client/requirements-windows-frontier.txt")], cwd: repoRoot });
-  const commonArgs = ["--client-root", path.resolve(options.clientRoot), "--build", paths.build];
-  const force = options.forceData ? ["--force"] : [];
-  const node = (label: string, file: string, args: string[], env?: NodeJS.ProcessEnv) => steps.push({ label, program: process.execPath, args: [path.join(repoRoot, file), ...args], cwd: repoRoot, env });
-  const extraction = staticExtractionState(paths.staticRoot, paths.build, options.forceData);
-  for (const [file, kind] of [
-    [extraction.manifestPath, "static"],
-    [path.join(paths.contractsRoot, "frontier-contract-manifest.json"), "contracts"],
-    [path.join(paths.generatedRoot, "manifest.json"), "database"],
-  ] as [string, "static" | "contracts" | "database"][]) {
-    if (fs.existsSync(file) && !options.forceData) readBuildManifest(file, paths.build, kind);
-  }
-  if (extraction.required) {
-    if (!windows && (!options.wineRunner || !options.winePython || !options.winePrefix)) throw new Error("Static extraction requires --wine-runner, --wine-prefix and --wine-python; Wine is used only for Windows loaders.");
-    const extractionEnv = windows ? { ...process.env, EVEJS_FRONTIER_PYTHON312: venvPython } : {
-      ...process.env, EVEJS_FRONTIER_WINE: path.resolve(options.wineRunner), EVEJS_FRONTIER_PYTHON312: path.resolve(options.winePython), WINEPREFIX: path.resolve(options.winePrefix),
-    };
-    node("Extract exact Windows static data", "tools/frontier-static/extract-frontier-static.mjs", [...commonArgs, ...(extraction.force ? ["--force"] : [])], extractionEnv);
-  }
-  node("Validate the selected static snapshot", "tools/frontier-static/validate-frontier-static.mjs", ["--snapshot", paths.staticRoot]);
-  if (!fs.existsSync(path.join(paths.contractsRoot, "frontier-contract-manifest.json")) || options.forceData) {
-    node("Export exact public contracts using native Python", "tools/frontier-contracts/export-frontier-contracts.mjs", [...commonArgs, ...force], { ...process.env, EVEJS_FRONTIER_PYTHON312: venvPython });
-  }
-  const upgradeDatabase = fs.existsSync(paths.generatedData) && resolveStaticSchema(paths.build).collisionBundle && !fs.existsSync(path.join(paths.generatedAssets, "collision/bundle.collision"));
-  if (!fs.existsSync(path.join(paths.generatedRoot, "frontier-database-validation.json")) || options.forceData || upgradeDatabase) {
-    node("Generate the build's immutable server baseline", "tools/frontier-static/build-frontier-database.mjs", ["--snapshot", paths.staticRoot, "--out", paths.generatedData, ...(options.forceData || upgradeDatabase ? ["--force"] : [])]);
-  }
-  steps.push({ label: "Verify exact static data, contracts and generated database", action: "validate-data" });
-  if (profile.blockchain?.protocol === "evm") {
-    steps.push({ label: "Prepare the exact build's private EVM-to-Sui backend", action: "evm-bridge" });
+  if (!composed) {
+    const commonArgs = ["--client-root", path.resolve(options.clientRoot), "--build", paths.build];
+    const force = options.forceData ? ["--force"] : [];
+    const node = (label: string, file: string, args: string[], env?: NodeJS.ProcessEnv) => steps.push({ label, program: process.execPath, args: [path.join(repoRoot, file), ...args], cwd: repoRoot, env });
+    const extraction = staticExtractionState(paths.staticRoot, paths.build, options.forceData);
+    for (const [file, kind] of [
+      [extraction.manifestPath, "static"],
+      [path.join(paths.contractsRoot, "frontier-contract-manifest.json"), "contracts"],
+      [path.join(paths.generatedRoot, "manifest.json"), "database"],
+    ] as [string, "static" | "contracts" | "database"][]) {
+      if (fs.existsSync(file) && !options.forceData) readBuildManifest(file, paths.build, kind);
+    }
+    if (extraction.required) {
+      if (!windows && (!options.wineRunner || !options.winePython || !options.winePrefix)) throw new Error("Static extraction requires --wine-runner, --wine-prefix and --wine-python; Wine is used only for Windows loaders.");
+      const extractionEnv = windows ? { ...process.env, EVEJS_FRONTIER_PYTHON312: venvPython } : {
+        ...process.env, EVEJS_FRONTIER_WINE: path.resolve(options.wineRunner), EVEJS_FRONTIER_PYTHON312: path.resolve(options.winePython), WINEPREFIX: path.resolve(options.winePrefix),
+      };
+      node("Extract exact Windows static data", "tools/frontier-static/extract-frontier-static.mjs", [...commonArgs, ...(extraction.force ? ["--force"] : [])], extractionEnv);
+    }
+    node("Validate the selected static snapshot", "tools/frontier-static/validate-frontier-static.mjs", ["--snapshot", paths.staticRoot]);
+    if (!fs.existsSync(path.join(paths.contractsRoot, "frontier-contract-manifest.json")) || options.forceData) {
+      node("Export exact public contracts using native Python", "tools/frontier-contracts/export-frontier-contracts.mjs", [...commonArgs, ...force], { ...process.env, EVEJS_FRONTIER_PYTHON312: venvPython });
+    }
+    const upgradeDatabase = fs.existsSync(paths.generatedData) && resolveStaticSchema(paths.build).collisionBundle && !fs.existsSync(path.join(paths.generatedAssets, "collision/bundle.collision"));
+    if (!fs.existsSync(path.join(paths.generatedRoot, "frontier-database-validation.json")) || options.forceData || upgradeDatabase) {
+      node("Generate the build's immutable server baseline", "tools/frontier-static/build-frontier-database.mjs", ["--snapshot", paths.staticRoot, "--out", paths.generatedData, ...(options.forceData || upgradeDatabase ? ["--force"] : [])]);
+    }
+    steps.push({ label: "Verify exact static data, contracts and generated database", action: "validate-data" });
+    if (profile.blockchain?.protocol === "evm") {
+      steps.push({ label: "Prepare the exact build's private EVM-to-Sui backend", action: "evm-bridge" });
+    }
   }
   if (!options.skipStage) {
     if (!windows && !options.stagingBase) throw new Error("Linux client staging requires an explicit --staging-base outside the source installation.");
     const stage = clientPlan(repoRoot, ["stage", "--build", paths.build, "--python", venvPython,
       "--source-root", path.resolve(options.clientRoot), ...(options.stagingBase ? ["--staging-base", path.resolve(options.stagingBase)] : []),
-      ...(options.copyResfiles ? ["--copy-resfiles"] : []), ...(options.cleanStage ? ["--clean"] : []),
+      ...(options.copyResfiles || composed ? ["--copy-resfiles"] : []), ...(options.cleanStage ? ["--clean"] : []),
     ], platform);
     if (stage.help) throw new Error("Unexpected help while planning client staging.");
     steps.push({ label: "Copy and patch an isolated Windows client stage", ...stage });
@@ -90,11 +103,12 @@ export function setupPlan(repoRoot: string, options: SetupOptions, platform = pr
 
 export async function setup(repoRoot: string, options: SetupOptions) {
   assertNodeVersion();
+  const paths = resolveHostPaths(repoRoot, options.build);
   if (options.clientRoot && !options.serverOnly) {
     const client = selectBuild(discoverFrontierClients({ clientRoot: options.clientRoot }), Number(options.build));
     if (client.platform !== "windows") throw new Error("Select a Windows Frontier client for Windows/Wine setup.");
     options.clientRoot = client.buildRoot;
-    if (staticExtractionState(resolveHostPaths(repoRoot, options.build).staticRoot, options.build, options.forceData).required) {
+    if (!paths.composedWorldPath && staticExtractionState(paths.staticRoot, options.build, options.forceData).required) {
       // Discovery accepts historical layouts; extraction has stricter schema
       // requirements. Check those before Python, package installs or TLS writes.
       buildRequest(client, client.clientRoot);
@@ -102,7 +116,7 @@ export async function setup(repoRoot: string, options: SetupOptions) {
   }
   const steps = setupPlan(repoRoot, options);
   if (options.dryRun) return { build: options.build, dryRun: true, steps: steps.map(({ env, ...step }) => ({ ...step, ...(env ? { environmentOverrides: Object.keys(env).filter(key => ["EVEJS_FRONTIER_WINE", "EVEJS_FRONTIER_PYTHON312", "EVEJS_FRONTIER_NATIVE_PYTHON312", "WINEPREFIX"].includes(key)) } : {}) })) };
-  if (!options.serverOnly) options.python = resolvePython312(options.python, repoRoot);
+  if (!options.serverOnly && !(paths.composedWorldPath && options.skipStage)) options.python = resolvePython312(options.python, repoRoot);
   // Resolve the interpreter before installing anything; reconstruct the plan
   // with its verified executable so PATH changes cannot select Python 3.13.
   for (const step of setupPlan(repoRoot, options)) {
@@ -127,6 +141,6 @@ export async function setup(repoRoot: string, options: SetupOptions) {
     }
     else runNative(step.program, step.args, { cwd: step.cwd, env: step.env });
   }
-  return { build: options.build, dependenciesPrepared: true, dataPrepared: !options.serverOnly, worldStarted: false,
+  return { build: options.build, dependenciesPrepared: true, dataPrepared: Boolean(paths.composedWorldPath) || !options.serverOnly, worldStarted: false,
     trustInstalled: process.platform === "win32" && !options.serverOnly && !options.skipStage };
 }

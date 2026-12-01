@@ -13,7 +13,9 @@ const RECIPES = [
   { typeID: 98269, site: 98460, cost: { 98214: 1200, 98376: 40, 98210: 240, 98381: 4, 98176: 12 } },
   { typeID: 98324, site: 98461, cost: { 98214: 1500, 98376: 50, 98210: 300, 98381: 4, 98176: 16, 98185: 20 } },
 ];
-const templates = RECIPES.map(recipe => ({ typeID: recipe.typeID,
+const RASP_RECIPE = { typeID: 98323, site: 99396, cost: { 98176: 12, 98210: 240, 98214: 1200, 98376: 40, 98381: 4 } };
+const FIXTURE_RECIPES = [...RECIPES, RASP_RECIPE];
+const templates = FIXTURE_RECIPES.map(recipe => ({ typeID: recipe.typeID,
   parts: { 0: { type_id: 79001, graphic_id: 3301, position: [0, 0, 0], rotation: [0, 0, 0, 1] },
     1: { type_id: 79001, graphic_id: 3301, position: [1.5, 2.25, -0.1], rotation: [0, 0, 0, 1] } },
   interior_modules: [
@@ -41,10 +43,10 @@ function fixture(t, clientBuild = 3693609) {
   config.clientCompatibilityProfile = "frontier";
   // The fixture supplies its own templates and module metadata.
   t.mock.method(require("../src/services/frontier/remoteRepair3712181Static"), "getRemoteRepair3712181Data", () => null);
-  const materialIDs = [...new Set(RECIPES.flatMap(recipe => Object.keys(recipe.cost).map(Number)))];
+  const materialIDs = [...new Set(FIXTURE_RECIPES.flatMap(recipe => Object.keys(recipe.cost).map(Number)))];
   const metadata = [
     { typeID: 670, groupID: 29, categoryID: 6, name: "Capsule", volume: 1, radius: 2 },
-    ...RECIPES.flatMap(recipe => [
+    ...FIXTURE_RECIPES.flatMap(recipe => [
       { typeID: recipe.typeID, groupID: 5128, categoryID: 6, name: `Hull ${recipe.typeID}`, volume: 1000, radius: 1 },
       { typeID: recipe.site, groupID: 5021, categoryID: 22, name: `Site ${recipe.site}`, volume: 1, radius: 100 },
     ]),
@@ -142,6 +144,44 @@ test("3712181 deployment RPC places and completes the Reiver with a target build
   });
   assert.equal(updated.success, true, updated.errorMsg);
   assert.equal(deployment.completeConstruction(depot.itemID).data.alreadyComplete, true);
+});
+
+test("3767371 builds the RASP at its field site and matches its regular Berth material cost", t => {
+  const f = fixture(t, 3712181);
+  const recipe = RASP_RECIPE;
+  const blueprintID = 10098323;
+  const { BERTH_TYPE_ID, getLocalShipyardRecipeDefinition } = require("../src/services/frontier/localShipyard3712181");
+  const getCost = blueprint => Object.fromEntries(blueprint.source.inputs.map(({ typeID, quantity }) => [typeID, quantity]));
+
+  assert.equal(definitions.getCreationShipBuildDefinition(recipe.typeID), null);
+  const originalBerth = getLocalShipyardRecipeDefinition(BERTH_TYPE_ID, blueprintID, 3712181);
+  assert.deepEqual(getCost(originalBerth), { 98176: 18, 98210: 360, 98214: 1800, 98376: 60, 98381: 6 });
+
+  config.clientBuild = 3767371;
+  const definition = definitions.getCreationShipBuildDefinition(recipe.typeID);
+  assert.equal(definition.constructionSiteTypeID, recipe.site);
+  assert.deepEqual(definition.constructionCost, recipe.cost);
+  const berth = getLocalShipyardRecipeDefinition(BERTH_TYPE_ID, blueprintID, 3767371);
+  assert.deepEqual(getCost(berth), definition.constructionCost);
+  assert.deepEqual(berth.source.outputs, [{ typeID: recipe.typeID, quantity: 1 }]);
+  assert.equal(berth.source.runTime, originalBerth.source.runTime);
+  assert.deepEqual(getLocalShipyardRecipeDefinition(BERTH_TYPE_ID, blueprintID), originalBerth);
+
+  const DeploymentMgrService = require("../src/services/frontier/deploymentMgrService");
+  assert.equal(new DeploymentMgrService().Handle_build_deployable([recipe.typeID, [1000, 0, 0], [0, 0, 0]], f.session), null);
+  const depot = itemStore.listOwnedItems(OWNER).find(item => item.typeID === recipe.site);
+  assert.ok(depot);
+  assert.equal(deployment.completeConstruction(depot.itemID).errorMsg, "CONSTRUCTION_MATERIALS_INCOMPLETE");
+  f.fill(depot.itemID, recipe);
+  const completed = deployment.completeConstruction(depot.itemID, { session: f.session });
+  assert.equal(completed.success, true, completed.errorMsg);
+  const ship = itemStore.findItemById(depot.itemID);
+  assert.equal(ship.typeID, recipe.typeID);
+  assert.equal(creation.readCreationState(ship).templateTypeID, recipe.typeID);
+  assert.equal(JSON.parse(ship.customInfo).evejsFrontierCreationBuild.build, 3767371);
+  const stable = inventory();
+  assert.equal(deployment.completeConstruction(depot.itemID).data.alreadyComplete, true);
+  assert.deepEqual(inventory(), stable);
 });
 
 test("completion preserves the depot ID, atomically consumes exact materials and seeds a real Creation ship", t => {

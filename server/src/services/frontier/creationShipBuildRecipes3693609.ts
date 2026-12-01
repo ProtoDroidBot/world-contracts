@@ -12,18 +12,28 @@ for (const recipe of Object.values<{ siteTypeID: number; cost: Record<number, nu
   Object.freeze(recipe);
 }
 
+const rasp = require("./data/raspBerth3767371.json");
+const RASP_HULL_TYPE_ID = rasp.hullTypeID;
+// Stillness 3767371 adds the RASP as its fifth field construction recipe.
+// Evidence: docs/FRONTIER_BUILD_3767371_COMPARISON_EVIDENCE.json.
+const RASP_FIELD_RECIPE = Object.freeze({
+  siteTypeID: rasp.siteTypeID,
+  cost: Object.freeze(rasp.cost),
+});
+
 function supportsCreationShipConstruction(clientBuild) {
-  return clientBuild === 3693609 || clientBuild === 3712181;
+  return clientBuild === 3693609 || clientBuild === 3712181 || clientBuild === 3767371;
 }
 
-function getAuthoredCreationShipBuildRecipe(typeID) {
+function getAuthoredCreationShipBuildRecipe(typeID, clientBuild?: number) {
+  if (clientBuild === 3767371 && Number(typeID) === RASP_HULL_TYPE_ID) return RASP_FIELD_RECIPE;
   return RECIPES[Number(typeID)] || null;
 }
 
 function getCreationShipBuildDefinition(typeID) {
   const clientBuild = Number(require("../../config").clientBuild);
   if (!supportsCreationShipConstruction(clientBuild)) return null;
-  const recipe = getAuthoredCreationShipBuildRecipe(typeID);
+  const recipe = getAuthoredCreationShipBuildRecipe(typeID, clientBuild);
   if (!recipe) return null;
   const inventory = require("../inventory/itemStore");
   const metadata = inventory.getItemMetadata(Number(typeID));
@@ -50,4 +60,4 @@ function getCreationShipBuildDefinition(typeID) {
   };
 }
 
-module.exports = { getAuthoredCreationShipBuildRecipe, getCreationShipBuildDefinition, supportsCreationShipConstruction };
+module.exports = { RASP_HULL_TYPE_ID, getAuthoredCreationShipBuildRecipe, getCreationShipBuildDefinition, supportsCreationShipConstruction };

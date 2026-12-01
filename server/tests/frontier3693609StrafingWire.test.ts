@@ -67,7 +67,7 @@ test("only Frontier builds with the native tuple contract translate Destiny noti
   const source = notification(strafe());
   const before = marshalEncode(source, { compatibilityProfile: "frontier" });
   for (const options of [{}, { ...target, clientBuild: 3640684 }, { ...target, clientBuild: 3693608 },
-    { ...target, clientBuild: 3693610 }, { ...target, clientBuild: 3712182 },
+    { ...target, clientBuild: 3693610 }, { ...target, clientBuild: 3712182 }, { ...target, clientBuild: 3767372 },
     { ...target, compatibilityProfile: "tranquility" }]) {
     assert.equal(translate("DoDestinyUpdate", source, options), source);
     assert.deepEqual(marshalEncode(source, { compatibilityProfile: "frontier" }), before);
@@ -145,9 +145,11 @@ test("the session marshal boundary sends the native strafe tuple while preservin
   assert.equal(getPayloadPrimaryEntityID(source[0].items[0][1]), ID);
   assert.equal(source[0].items[0][1][1].length, 4);
   assert.equal(h.captures[0].payload[0].items[0][1][1].length, 2, "wire-shape capture sees actual native arguments");
-  h.config.clientBuild = 3712181;
-  h.send("DoDestinyUpdate", source);
-  assert.deepEqual(h.sends.at(-1).inner, h.sends[0].inner);
+  for (const build of [3712181, 3767371]) {
+    h.config.clientBuild = build;
+    h.send("DoDestinyUpdate", source);
+    assert.deepEqual(h.sends.at(-1).inner, h.sends[0].inner);
+  }
   h.config.clientBuild = 3640684;
   h.send("DoDestinyUpdate", source);
   const historical = marshalDecodeExact(h.sends.at(-1).inner, { compatibilityProfile: "frontier" });

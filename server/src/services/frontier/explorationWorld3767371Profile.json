@@ -1,0 +1,266 @@
+{
+  "format": "evejs-frontier-world-profile-v1",
+  "id": "3551616-fsd-for-3767371-v1",
+  "label": "3551616-CANONICAL-FSD",
+  "conversionPolicyRevision": "3551616-fsd-to-3767371-v1",
+  "source": {
+    "build": 3551616,
+    "kind": "canonical-client-geography",
+    "branch": "//frontier/2026-px-events",
+    "digests": {
+      "code.ccp": {
+        "md5": "d6ff1ee0b42ec1f0cfebf3daee8c51d6",
+        "sha256": "77538f08bfa798fc87846606570dc09fd22d14a9781af3c6106758c78b4c1426",
+        "size": 118673614
+      },
+      "res:/staticdata/constellations.schema": {
+        "md5": "84649555cdc070c4813145537e616b49",
+        "sha256": "4c36c5231f5809c92bc15eab6e455a1d96f8621437807a2e44b8067a40a4d56a",
+        "size": 1751
+      },
+      "res:/staticdata/constellations.static": {
+        "md5": "750de1af66eaac9bd0bd6ba122e348ef",
+        "sha256": "b832c6b9c7b8dea2229358b607151255cad8cd5ef3856a10a0ca2cb252ba6345",
+        "size": 308534
+      },
+      "res:/staticdata/jumps.schema": {
+        "md5": "9071e9a31887111d671102adec23fa30",
+        "sha256": "8ea9a9afe9ef0e37a68a42038bf695c93386a8b1e49929334ab6582204f1d297",
+        "size": 1029
+      },
+      "res:/staticdata/jumps.static": {
+        "md5": "8efdd009475f86d36ac7cf5a8dfbd398",
+        "sha256": "ffad1ef6d09866b96bb0f7e07f3a99093ce346971bf171eb732e174fb40656aa",
+        "size": 229844
+      },
+      "res:/staticdata/regions.schema": {
+        "md5": "f196b295b0dcfcb70e903f97f3c3218b",
+        "sha256": "ecd3e71624482283ef6fc7c2d49011d9c4995439672edb5945fb8c4b41da167d",
+        "size": 2474
+      },
+      "res:/staticdata/regions.static": {
+        "md5": "d938f93af1b4c143440905b105cd765d",
+        "sha256": "1e9327eb699f7acec62d1d67e3af93dbd67237736ad8dd296ad85a5a5b86caae",
+        "size": 157937
+      },
+      "res:/staticdata/solarsystemcontent.static": {
+        "md5": "4b6ccb8d81053220b01bc332b927e9c6",
+        "sha256": "fca8f804a44ecab2f6732e51531575b1810dfece6192786fe19d127e9e21acdb",
+        "size": 91588128
+      },
+      "res:/staticdata/systems.schema": {
+        "md5": "1fbf931945bc585fa6aec5147689e784",
+        "sha256": "05369416d8a66a416ca3aaf28c0184ffb01adc10e7bed54285d307dd842b3296",
+        "size": 4012
+      },
+      "res:/staticdata/systems.static": {
+        "md5": "cfbae026ecc73c50e8c96952984382c5",
+        "sha256": "f760d1795aa47f40896cb1a6c06437f1f4fe006327d83e7c0442f9c745762f9d",
+        "size": 5190306
+      },
+      "resfileindex.txt": {
+        "md5": "41e61de9727f75c91020974cf4932777",
+        "sha256": "af115d92359386334262bb6599198880f8114944aebdca63e67b3add245551e7",
+        "size": 8941436
+      },
+      "start.ini": {
+        "md5": "021e78affe8b1bc4c365a3604261c255",
+        "sha256": "b9ed1f899e9955624c29d9ae9ab3a7adb47a3a0d26ea617f4fe7fd258a2f7c2b",
+        "size": 324
+      }
+    },
+    "importManifestSHA256": "2626933408d8bbbd76ca3ddce2a0d4e62ca540a98f51529018520a91feb1b8a1",
+    "recoveredWorld": {
+      "build": 3712181,
+      "sha256": "e89afac62202aa9a440852fcb9aa48e9eb940419ecb6e3990b17514cc337d8d6",
+      "bytes": 244546648,
+      "contentRevision": "b4fcb09ddc4b86f467b683675ed40822ebbbee8299a1bed1272a352e06f25bbe",
+      "upstreamWorld": {
+        "build": 3693609,
+        "bytes": 244546107,
+        "contentRevision": "a255638a8765646e40d011fc037b5edc38aa62f189a7564d34b0d6aff4de0156",
+        "sha256": "701e3405b86c5e797974c44ee0ba40e572e08aded4a2b713a9aa4d892cf81544"
+      }
+    }
+  },
+  "targetCatalogProof": {
+    "build": 3767371,
+    "archiveSHA256": "7c43d81db6d05c3f3984fda56c896195687716734cd875b9691bba09ea18afc4",
+    "manifestSHA256": "5a6fc90e520d025864d7b2ba14afce964341d261230aea9cbed4d3bb8b81de02",
+    "outputs": {
+      "types.jsonl": {
+        "sha256": "ecb20dea115d6d7be2646e101359820813e500e389abcf5781f34a57bdc468df",
+        "bytes": 16825728
+      },
+      "groups.jsonl": {
+        "sha256": "4ff8fa61853e7e422a43f73fc9069f2d9c7ad82e49f093af63e3b89e751c5d0a",
+        "bytes": 310405
+      },
+      "categories.jsonl": {
+        "sha256": "7e1651d90250686b0cbf88fa9cdb9daeb2b0c52786848eb947991914604193fc",
+        "bytes": 4740
+      },
+      "graphics.jsonl": {
+        "sha256": "b14d1eff47106835c811d9582ce87b7f07ec5a667f719fff22fea9fe1aded1e4",
+        "bytes": 380997
+      }
+    }
+  },
+  "typeCrosswalk": {
+    "11": {
+      "sourceGroupID": 7,
+      "sourceGraphicID": 3832,
+      "targetGroupID": 7,
+      "targetGraphicID": 3832,
+      "targetCategoryID": 2,
+      "targetRadius": 10000.0
+    },
+    "12": {
+      "sourceGroupID": 7,
+      "sourceGraphicID": 3834,
+      "targetGroupID": 7,
+      "targetGraphicID": 3834,
+      "targetCategoryID": 2,
+      "targetRadius": 10000.0
+    },
+    "13": {
+      "sourceGroupID": 7,
+      "sourceGraphicID": 3833,
+      "targetGroupID": 7,
+      "targetGraphicID": 3833,
+      "targetCategoryID": 2,
+      "targetRadius": 10000.0
+    },
+    "14": {
+      "sourceGroupID": 8,
+      "sourceGraphicID": 10,
+      "targetGroupID": 8,
+      "targetGraphicID": 10,
+      "targetCategoryID": 2,
+      "targetRadius": 10000.0
+    },
+    "2014": {
+      "sourceGroupID": 7,
+      "sourceGraphicID": 3835,
+      "targetGroupID": 7,
+      "targetGraphicID": 3835,
+      "targetCategoryID": 2,
+      "targetRadius": 10000.0
+    },
+    "2015": {
+      "sourceGroupID": 7,
+      "sourceGraphicID": 3836,
+      "targetGroupID": 7,
+      "targetGraphicID": 3836,
+      "targetCategoryID": 2,
+      "targetRadius": 10000.0
+    },
+    "2016": {
+      "sourceGroupID": 7,
+      "sourceGraphicID": 3837,
+      "targetGroupID": 7,
+      "targetGraphicID": 3837,
+      "targetCategoryID": 2,
+      "targetRadius": 10000.0
+    },
+    "2063": {
+      "sourceGroupID": 7,
+      "sourceGraphicID": 3941,
+      "targetGroupID": 7,
+      "targetGraphicID": 3941,
+      "targetCategoryID": 2,
+      "targetRadius": 10000.0
+    },
+    "45031": {
+      "sourceGroupID": 6,
+      "sourceGraphicID": 21460,
+      "targetGroupID": 6,
+      "targetGraphicID": 21460,
+      "targetCategoryID": 2,
+      "targetRadius": 10000.0
+    },
+    "79787": {
+      "sourceGroupID": 10,
+      "sourceGraphicID": 26317,
+      "targetGroupID": 10,
+      "targetGraphicID": 26317,
+      "targetCategoryID": 2,
+      "targetRadius": 1.0
+    },
+    "79881": {
+      "sourceGroupID": 10,
+      "sourceGraphicID": 26511,
+      "targetGroupID": 10,
+      "targetGraphicID": 26511,
+      "targetCategoryID": 2,
+      "targetRadius": 1.0
+    },
+    "85226": {
+      "sourceGroupID": 15,
+      "sourceGraphicID": 27819,
+      "targetGroupID": 15,
+      "targetGraphicID": 27819,
+      "targetCategoryID": 3,
+      "targetRadius": 33811.0
+    },
+    "88163": {
+      "sourceGroupID": 4870,
+      "sourceGraphicID": 10026,
+      "targetGroupID": 4870,
+      "targetGraphicID": 10026,
+      "targetCategoryID": 2,
+      "targetRadius": 105000.0
+    },
+    "88164": {
+      "sourceGroupID": 4870,
+      "sourceGraphicID": 10026,
+      "targetGroupID": 4870,
+      "targetGraphicID": 10026,
+      "targetCategoryID": 2,
+      "targetRadius": 105000.0
+    },
+    "88165": {
+      "sourceGroupID": 4870,
+      "sourceGraphicID": 10026,
+      "targetGroupID": 4870,
+      "targetGraphicID": 10026,
+      "targetCategoryID": 2,
+      "targetRadius": 105000.0
+    },
+    "88166": {
+      "sourceGroupID": 4870,
+      "sourceGraphicID": 10026,
+      "targetGroupID": 4870,
+      "targetGraphicID": 10026,
+      "targetCategoryID": 2,
+      "targetRadius": 105000.0
+    },
+    "88167": {
+      "sourceGroupID": 4870,
+      "sourceGraphicID": 10026,
+      "targetGroupID": 4870,
+      "targetGraphicID": 10026,
+      "targetCategoryID": 2,
+      "targetRadius": 105000.0
+    }
+  },
+  "conversionPolicy": {
+    "donorRecovery": "Carry 3551616 FSD geometry from the byte-verified 3712181 composition, preserving its declared conversion rules.",
+    "excludedSources": [
+      "SQLite",
+      "locationcache",
+      "legacy fsdbinary geography",
+      "landscape placements"
+    ],
+    "gateRadius": "Stargate has no radius slot in Universe schema14; omit radius from wire and retain exact target type radius in the crosswalk for server scene construction.",
+    "generatedNames": "Missing planet/moon names use source system name plus P<authored celestialIndex>/M<display ordinal>; source station names are retained.",
+    "lagrangeIdentity": "pointID=planetID+360000000+index*10000000; index1..5 maps to target type88162+index. All source IDs and five-point geometry are checked.",
+    "moonDisplayOrdinal": "One-based ascending source moon ID within its planet; display metadata only, maximum255; positions and orbital fields are unchanged.",
+    "moonSystem": "The enclosing FSD planet/system hierarchy supplies absent moon system metadata; authored orbitID must agree.",
+    "nonfiniteMetadata": "Nonfinite stellar masses remain in the pinned raw import only. They are omitted from finite wire metadata; no replacement mass is invented.",
+    "planetHost": "An absent stellar host is the sole primary only; ambiguous/missing multi-star hosts reject. Authored hosts must resolve in the same FSD system.",
+    "primaryPosition": "An absent position in this single-primary FSD format maps to the system-local origin (0,0,0); authored positions are preserved. No SQLite coordinate is consulted.",
+    "stationRadius": "Absent station radius uses the exact target type radius; authored station positions and IDs are unchanged.",
+    "targetCatalog": "Validate every used type against the 3767371 group, category, graphic and radius. Retain authored coordinates and radii, use the target type radius for stations and scene markers."
+  }
+}

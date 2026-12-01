@@ -363,7 +363,8 @@ function readSyncedSuiWorldConfig(
     ? artifacts.assemblyEnergySha256.trim().toLowerCase()
     : "";
   const modularManifestSha256 = artifacts?.modularManifestSha256;
-  const hasModularManifest = expectedBuild === 3712181 || modularManifestSha256 !== undefined;
+  const hasModularManifest = expectedBuild === 3712181 || expectedBuild === 3767371 ||
+    modularManifestSha256 !== undefined;
   const hasArtifactSnapshot = Boolean(
     sourceWorkspace || deploymentSha256 || publicationSha256,
   );

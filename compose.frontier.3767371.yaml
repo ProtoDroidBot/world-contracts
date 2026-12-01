@@ -1,0 +1,36 @@
+name: evejs-frontier-3767371
+
+x-frontier-input: &frontier-input
+  type: bind
+  read_only: true
+  bind:
+    create_host_path: false
+
+services:
+  server:
+    image: evejs-frontier-local:3767371
+    environment:
+      EVEJS_CLIENT_BUILD: "3767371"
+      EVEJS_CLIENT_BUILD_PROFILE: frontier-3767371
+      EVEJS_FRONTIER_LOCAL_SHIPYARD_ENABLED: ${EVEJS_FRONTIER_LOCAL_SHIPYARD_ENABLED:-false}
+      EVEJS_FRONTIER_3767371_RETAIL_CHEMISTRY_ENABLED: ${EVEJS_FRONTIER_3767371_RETAIL_CHEMISTRY_ENABLED:-false}
+    volumes:
+      - frontier-3767371-data:/var/lib/evejs
+      - <<: *frontier-input
+        source: ./_local/frontier-gameStore/3767371
+        target: /frontier/seed
+      - <<: *frontier-input
+        source: ./_local/frontier-sde/3767371
+        target: /frontier/sde
+      - <<: *frontier-input
+        source: ./_local/frontier-worlds/3551616-for-3767371/candidate/world.json
+        target: /frontier/world.json
+      - <<: *frontier-input
+        source: ./_local/frontier-contracts/3767371/frontier-contract-index.json
+        target: /frontier/contract-index.json
+      - <<: *frontier-input
+        source: ./_local/frontier-world/3767371
+        target: /frontier/sui
+
+volumes:
+  frontier-3767371-data:

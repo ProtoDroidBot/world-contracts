@@ -1,4 +1,5 @@
-const { getAuthoredCreationShipBuildRecipe } = require("./creationShipBuildRecipes3693609");
+const { getAuthoredCreationShipBuildRecipe, RASP_HULL_TYPE_ID } = require("./creationShipBuildRecipes3693609");
+const rasp = require("./data/raspBerth3767371.json");
 
 const LOCAL_BLUEPRINT_ID_OFFSET = 10_000_000;
 const RECIPES_BY_HULL_TYPE_ID: Readonly<Record<number, {
@@ -19,18 +20,22 @@ export function getCreationShipyardHullTypeID(blueprintID: number): number | nul
   return isCreationShipyardHullType(hullTypeID) ? hullTypeID : null;
 }
 
-export function getCreationShipyardBlueprint(blueprintID: number) {
+export function getCreationShipyardBlueprint(blueprintID: number, clientBuild = 3712181) {
   const hullTypeID = getCreationShipyardHullTypeID(blueprintID);
   if (hullTypeID === null) return null;
   const recipe = RECIPES_BY_HULL_TYPE_ID[hullTypeID];
-  const cost = recipe.localCost ?? getAuthoredCreationShipBuildRecipe(hullTypeID)?.cost;
+  const fieldCost = getAuthoredCreationShipBuildRecipe(hullTypeID, clientBuild)?.cost;
+  // New 3767371 Berth work uses the corresponding field recipe for the RASP.
+  const targetRasp = clientBuild === rasp.build && hullTypeID === RASP_HULL_TYPE_ID;
+  const cost = targetRasp ? fieldCost : recipe.localCost ?? fieldCost;
   if (!cost) return null;
+  const maxRuns = targetRasp ? rasp.maxMultiplier : 1;
   return {
-    configuration: { blueprintID, maxInputRuns: 1, maxOutputRuns: 1 },
+    configuration: { blueprintID, maxInputRuns: maxRuns, maxOutputRuns: maxRuns },
     source: {
       inputs: Object.entries<number>(cost).map(([typeID, quantity]) => ({ typeID: Number(typeID), quantity })),
       outputs: [{ typeID: hullTypeID, quantity: 1 }],
-      runTime: recipe.runTime,
+      runTime: targetRasp ? rasp.duration : recipe.runTime,
       primaryTypeID: hullTypeID,
     },
   };
