@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Install the Digital Chemistry lane selector into the verified 3712181 archive."""
+"""Install the Digital Chemistry lane selector into the verified Stillness archive."""
 
 import argparse
 import hashlib
@@ -22,6 +22,12 @@ MEMBERS = {
     "frontier/digitalchemistry/client/ui/page.pyc": (
         "page", "6b2c49ac4a64d1d4f51c76b0d64a78da9b240519ae09dbd410f8c26bab3be873",
     ),
+}
+SOURCE_3767371_SHA256 = {
+    "frontier/digitalchemistry/client/facility.pyc":
+        "46c443d90bfae5c554eda5bb08633f7effdc3ceabea498c7f612f10938be3f84",
+    "frontier/digitalchemistry/client/ui/page.pyc":
+        "a69242d694e30dcf1766b86cd3535141de2f25cd8f43efe93f5278a09a40bd33",
 }
 SOURCE_SENTINEL = b"EVEJS_3712181_CHEMISTRY_LANES_ORIGINAL_V1"
 ADAPTER_SENTINEL = b"EVEJS_3712181_CHEMISTRY_LANES_ADAPTER_V1"
@@ -55,15 +61,17 @@ def _inspect_member(data, member, expected):
                      and hashlib.sha256(value).hexdigest() == expected]
         if len(originals) == 1 and patched_member(originals[0], member) == data:
             return "patched", originals[0]
-    raise ValueError("Digital Chemistry module differs from the exact 3712181 source and patch")
+    raise ValueError("Digital Chemistry module differs from the exact Stillness source and patch")
 
 
 def _inspect_archive(archive, build):
-    if build != BUILD or sys.version_info[:2] != (3, 12):
-        raise ValueError("Digital Chemistry lanes require build 3712181 and Python 3.12")
+    if build not in (BUILD, 3767371) or sys.version_info[:2] != (3, 12):
+        raise ValueError("Digital Chemistry lanes require Python 3.12 for builds 3712181 and 3767371")
     members = {}
     with zipfile.ZipFile(archive) as source:
         for name, (member, expected) in MEMBERS.items():
+            if build == 3767371:
+                expected = SOURCE_3767371_SHA256[name]
             entries = [entry for entry in source.infolist() if entry.filename == name]
             if len(entries) != 1:
                 raise ValueError(f"Expected exactly one {name}")
@@ -92,7 +100,7 @@ def patch_archive(archive, build=BUILD):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--archive", type=Path, required=True)
-    parser.add_argument("--build", type=int, choices=[BUILD], required=True)
+    parser.add_argument("--build", type=int, choices=[BUILD, 3767371], required=True)
     parser.add_argument("--check", action="store_true")
     args = parser.parse_args()
     if args.check:

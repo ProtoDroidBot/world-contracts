@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Install Creation Presets and local inventory data on build 3712181."""
+"""Install Creation Presets and local inventory data in a verified archive."""
 
 import argparse
 import hashlib
@@ -67,6 +67,13 @@ MEMBERS = {
     TYPE_MEMBER: (TYPE_MODULE, TYPE_SUPPORT_SOURCES),
     DOGMA_MEMBER: (DOGMA_MODULE, DOGMA_SUPPORT_SOURCES),
 }
+# The target's Python payloads match 3712181, but its bytecode headers differ.
+TARGET_MEMBERS = {
+    MEMBER: (("37c5e4f214ea3de366095f0a528162012410a2d2247ba945396492213d213868", *MODULE[1:]), SUPPORT_SOURCES),
+    TYPE_MEMBER: (("472b7089275609004314e59e71a23e2e96f948427728fd219d2bffda7d3f12ac", *TYPE_MODULE[1:]), TYPE_SUPPORT_SOURCES),
+    DOGMA_MEMBER: (("30ad25218d997a42d7ca5e70b6b1750b381113876a33164f2c3bb5d78485712b", *DOGMA_MODULE[1:]), DOGMA_SUPPORT_SOURCES),
+}
+BUILD_MEMBERS = {BUILD: MEMBERS, 3767371: TARGET_MEMBERS}
 
 
 def _module_data():
@@ -85,11 +92,11 @@ def _module_data():
     }
 
 
-def inspect_archive(archive):
+def inspect_archive(archive, build=BUILD):
     found = {}
     data = _module_data()
     with ZipFile(archive) as source:
-        for name, (module, support_sources) in MEMBERS.items():
+        for name, (module, support_sources) in BUILD_MEMBERS[build].items():
             entries = [entry for entry in source.infolist() if entry.filename == name]
             if len(entries) != 1:
                 raise CreationTransformPatchError(f"Expected exactly one {name}")
@@ -99,46 +106,46 @@ def inspect_archive(archive):
     return (next(iter(states)) if len(states) == 1 else "outdated"), found
 
 
-def _updated_member(name, original, data):
-    module, support_sources = MEMBERS[name]
+def _updated_member(name, original, data, build):
+    module, support_sources = BUILD_MEMBERS[build][name]
     return patched_member(original, *module[1:], support_sources=support_sources, adapter_data=data.get(name))
 
 
-def expected_member_hashes(archive):
-    _, members = inspect_archive(archive)
+def expected_member_hashes(archive, build=BUILD):
+    _, members = inspect_archive(archive, build)
     data = _module_data()
     return {
-        name: hashlib.sha256(_updated_member(name, original, data)).hexdigest()
+        name: hashlib.sha256(_updated_member(name, original, data, build)).hexdigest()
         for name, (_, original) in members.items()
     }
 
 
-def patch_archive(archive):
-    state, members = inspect_archive(archive)
+def patch_archive(archive, build=BUILD):
+    state, members = inspect_archive(archive, build)
     if state in {"source", "outdated"}:
         data = _module_data()
         replacements = {
-            name: _updated_member(name, original, data)
+            name: _updated_member(name, original, data, build)
             for name, (member_state, original) in members.items()
             if member_state != "patched"
         }
         rewrite_archive(archive, replacements)
-    if inspect_archive(archive)[0] != "patched":
+    if inspect_archive(archive, build)[0] != "patched":
         raise CreationTransformPatchError("Creation Presets patch verification failed")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--archive", type=Path, required=True)
-    parser.add_argument("--build", type=int, choices=[BUILD], required=True)
+    parser.add_argument("--build", type=int, choices=BUILD_MEMBERS, required=True)
     parser.add_argument("--check", action="store_true")
     args = parser.parse_args()
     if sys.version_info[:2] != (3, 12):
         raise CreationTransformPatchError("Python 3.12 exactly is required for client bytecode")
     if args.check:
-        print(inspect_archive(args.archive)[0])
+        print(inspect_archive(args.archive, args.build)[0])
     else:
-        patch_archive(args.archive)
+        patch_archive(args.archive, args.build)
         print("patched")
 
 

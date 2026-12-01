@@ -331,7 +331,7 @@ class LegacyChemistryArchiveTests(unittest.TestCase):
             from neotype import recipereport
             from neotype.rangecheck import RangeValidationError, validate_properties_in_range
 
-            catalog_source = {"archiveSHA256": verify_source(RETAIL.parent), "tables": {}}
+            catalog_source = {"archiveSHA256": verify_source(RETAIL.parent, patcher.BUILD), "tables": {}}
             io.dump.install_blue_stub()
             tables, _ = load_tables(RETAIL.parent, catalog_source)
             resource_index = io.helpers.index_rows(RETAIL.parent / "resfileindex.txt")

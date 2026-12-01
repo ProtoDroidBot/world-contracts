@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import { createHash } from "node:crypto";
 import os from "node:os";
 import path from "node:path";
 
@@ -145,6 +146,41 @@ function describeLayoutRoot(cacheRoot: string): string {
     : cacheRoot;
 }
 
+function resolveWindowsChannel(buildRoot: string, channel: string, files: Record<string, string>): string {
+  // A launcher-managed channel keeps its existing parent-index ownership.
+  if (isFile(path.join(path.dirname(buildRoot), `index_${path.basename(buildRoot)}.txt`))) {
+    return channel;
+  }
+  // Standalone retail copies may have a descriptive folder name and carry the
+  // launcher index beside start.ini. Infer its channel only from matching files.
+  const indexes = fs.readdirSync(buildRoot, { withFileTypes: true })
+    .filter(entry => entry.isFile() && /^index_([a-z0-9_-]+)\.txt$/i.test(entry.name));
+  if (indexes.length === 0) return channel;
+  if (indexes.length !== 1) {
+    throw new Error(`Ambiguous copied Frontier channel indexes: ${buildRoot}`);
+  }
+  const indexPath = path.join(buildRoot, indexes[0].name);
+  const rows = fs.readFileSync(indexPath, "utf8").replace(/^\uFEFF/, "").split(/\r?\n/)
+    .filter(line => line.trim()).map(line => line.trim().split(","));
+  for (const [logicalPath, filePath] of [
+    ["app:/start.ini", files.startIni],
+    ["app:/code.ccp", files.codeArchive],
+    [`app:/bin64/${path.basename(files.nativeBlue).toLowerCase()}`, files.nativeBlue],
+  ]) {
+    const matches = rows.filter(row => row[0].replaceAll("\\", "/").toLowerCase() === logicalPath);
+    if (matches.length !== 1 || matches[0].length !== 6 ||
+        !/^[0-9a-f]{32}$/i.test(matches[0][2]) || !/^\d+$/.test(matches[0][3])) {
+      throw new Error(`Invalid copied Frontier channel index entry for ${logicalPath}: ${indexPath}`);
+    }
+    const row = matches[0], contents = fs.readFileSync(filePath);
+    if (Number(row[3]) !== contents.length ||
+        row[2].toLowerCase() !== createHash("md5").update(contents).digest("hex")) {
+      throw new Error(`Copied Frontier channel index does not match ${logicalPath}: ${indexPath}`);
+    }
+  }
+  return /^index_([a-z0-9_-]+)\.txt$/i.exec(indexes[0].name)![1].toLowerCase();
+}
+
 function validateClientLayout(layout: ClientLayout) {
   const buildRoot = canonicalPath(layout.buildRoot);
   const startIniPath = path.join(buildRoot, "start.ini");
@@ -218,7 +254,9 @@ function validateClientLayout(layout: ClientLayout) {
     layout: platform === "windows" ? "windows-channel" : "macos-app",
     clientRoot: canonicalPath(layout.clientRoot || describeLayoutRoot(cacheRoot)),
     cacheRoot,
-    channel: String(layout.channel || path.basename(buildRoot)),
+    channel: platform === "windows"
+      ? resolveWindowsChannel(buildRoot, String(layout.channel || path.basename(buildRoot)), files)
+      : String(layout.channel || path.basename(buildRoot)),
     build,
     buildRoot,
     resFilesRoot,

@@ -803,10 +803,12 @@ class CreationService extends BaseService {
 
   async Handle_get_assembly_fitted_chemistry_storage_inventory(args, session) {
     const [assemblyID, moduleID, storageID] = unpackArgs(args).map(normalizePositiveInteger);
-    const { nativeChemistry3712181Value, throwChemistryError } = require("./digitalChemistryService");
+    const { nativeChemistry3712181Value, nativeChemistry3767371Value, throwChemistryError } = require("./digitalChemistryService");
     try {
       const { listSmartAssemblyFittedChemistryStorage } = require("./digitalChemistry3712181Runtime");
-      return nativeChemistry3712181Value(await listSmartAssemblyFittedChemistryStorage(
+      const native = require("./raspBerth3767371").isRaspBerth3767371Profile()
+        ? nativeChemistry3767371Value : nativeChemistry3712181Value;
+      return native(await listSmartAssemblyFittedChemistryStorage(
         session, assemblyID, moduleID, storageID,
       ));
     } catch (error) {

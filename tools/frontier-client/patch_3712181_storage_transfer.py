@@ -17,9 +17,19 @@ from patch_frontier_features import rewrite_archive
 BUILD = 3712181
 MEMBER = "frontier/smart_assemblies/client/storage/controller.pyc"
 SOURCE_SHA256 = "c95abc489789a6db62fb93361299c4375d1b10459f58ca6b7682de5799eabfae"
+SOURCE_3767371_SHA256 = "2002f77a6d5917de5c53bbc64eaa875afc45a24132272bc43764748c86eebfc6"
+
 PREVIOUS_WRAPPER_SHA256 = "4f2a6de46e02be6512d208bf70c088ac4f3f1b48f3a399e5c0164755a4faa45d"
 SOURCE_SENTINEL = b"EVEJS_3712181_STORAGE_TRANSFER_ORIGINAL_V1"
 ADAPTER_SENTINEL = b"EVEJS_3712181_STORAGE_TRANSFER_ADAPTER_V1"
+
+def source_sha256(build):
+    if build == BUILD:
+        return SOURCE_SHA256
+    if build == 3767371:
+        return SOURCE_3767371_SHA256
+    raise ValueError(f"Unsupported Stillness build: {build}")
+
 
 
 def _evejs_install_storage_transfer(namespace):
@@ -137,9 +147,9 @@ def _evejs_install_storage_transfer(namespace):
     controller._on_items_withdrawn = refresh_inventory
 
 
-def patched_member(source):
-    if hashlib.sha256(source).hexdigest() != SOURCE_SHA256:
-        raise ValueError("Smart Storage transfer source is not the audited 3712181 member")
+def patched_member(source, build=BUILD):
+    if hashlib.sha256(source).hexdigest() != source_sha256(build):
+        raise ValueError("Smart Storage transfer source is not the audited Stillness member")
     original = marshal.loads(source[16:])
     adapter = compile(inspect.getsource(_evejs_install_storage_transfer),
                       "evejs/storage_transfer_adapter.py", "exec", dont_inherit=True)
@@ -156,31 +166,32 @@ def patched_member(source):
     return source[:16] + marshal.dumps(wrapper.replace(co_consts=constants))
 
 
-def inspect_member(data):
+def inspect_member(data, build=BUILD):
+    expected = source_sha256(build)
     if len(data) < 16 or data[:4] != importlib.util.MAGIC_NUMBER:
         raise ValueError("Unexpected Smart Storage transfer bytecode header")
     digest = hashlib.sha256(data).hexdigest()
-    if digest == SOURCE_SHA256:
+    if digest == expected:
         return "source", data
     wrapper = marshal.loads(data[16:])
     if isinstance(wrapper, types.CodeType):
         for value in wrapper.co_consts:
-            if isinstance(value, bytes) and hashlib.sha256(value).hexdigest() == SOURCE_SHA256:
+            if isinstance(value, bytes) and hashlib.sha256(value).hexdigest() == expected:
                 if digest == PREVIOUS_WRAPPER_SHA256:
                     return "outdated", value
-                if patched_member(value) == data:
+                if patched_member(value, build) == data:
                     return "patched", value
     raise ValueError("Smart Storage transfer bytecode differs from the exact source and patch")
 
 
 def _inspect_archive(archive, build):
-    if build != BUILD or sys.version_info[:2] != (3, 12):
-        raise ValueError("Smart Storage transfers require build 3712181 and Python 3.12")
+    if sys.version_info[:2] != (3, 12):
+        raise ValueError("Smart Storage transfers require Python 3.12")
     with zipfile.ZipFile(archive) as source:
         entries = [entry for entry in source.infolist() if entry.filename == MEMBER]
         if len(entries) != 1:
             raise ValueError(f"Expected exactly one {MEMBER} entry")
-        return inspect_member(source.read(entries[0]))
+        return inspect_member(source.read(entries[0]), build)
 
 
 def inspect_archive(archive, build=BUILD):
@@ -190,7 +201,7 @@ def inspect_archive(archive, build=BUILD):
 def patch_archive(archive, build=BUILD):
     state, original = _inspect_archive(archive, build)
     if state in {"source", "outdated"}:
-        rewrite_archive(archive, {MEMBER: patched_member(original)})
+        rewrite_archive(archive, {MEMBER: patched_member(original, build)})
     if inspect_archive(archive, build) != "patched":
         raise ValueError("Smart Storage transfer patch verification failed")
 
@@ -198,7 +209,7 @@ def patch_archive(archive, build=BUILD):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--archive", type=Path, required=True)
-    parser.add_argument("--build", type=int, choices=[BUILD], required=True)
+    parser.add_argument("--build", type=int, choices=[BUILD, 3767371], required=True)
     parser.add_argument("--check", action="store_true")
     args = parser.parse_args()
     if not args.check:

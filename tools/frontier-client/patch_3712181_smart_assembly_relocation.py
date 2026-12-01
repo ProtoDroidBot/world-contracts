@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Install the Smart Assembly context actions for Stillness 3712181."""
+"""Install the Smart Assembly context actions for Stillness."""
 
 import argparse
 from pathlib import Path
@@ -25,34 +25,39 @@ MODULE = (
 )
 
 
-def inspect_archive(archive):
+PROFILES = {BUILD: MODULE, 3767371: ("e1624d291e6093f0f60bb782fac7e71ae0d5093173daaf2db0a0510b9847911f", *MODULE[1:])}
+
+
+def inspect_archive(archive, build=BUILD):
+    if build not in PROFILES:
+        raise CreationTransformPatchError(f"Unsupported Stillness build: {build}")
     if sys.version_info[:2] != (3, 12):
         raise CreationTransformPatchError("Smart Assembly relocation requires CPython 3.12")
     with ZipFile(archive) as source:
         entries = [entry for entry in source.infolist() if entry.filename == MEMBER]
         if len(entries) != 1:
             raise CreationTransformPatchError(f"Expected exactly one {MEMBER}")
-        return inspect_member(source.read(entries[0]), MODULE)
+        return inspect_member(source.read(entries[0]), PROFILES[build])
 
 
-def patch_archive(archive):
-    state, original = inspect_archive(archive)
+def patch_archive(archive, build=BUILD):
+    state, original = inspect_archive(archive, build)
     if state in {"source", "outdated"}:
-        rewrite_archive(archive, {MEMBER: patched_member(original, *MODULE[1:])})
-    if inspect_archive(archive)[0] != "patched":
+        rewrite_archive(archive, {MEMBER: patched_member(original, *PROFILES[build][1:])})
+    if inspect_archive(archive, build)[0] != "patched":
         raise CreationTransformPatchError("Smart Assembly relocation patch verification failed")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--archive", type=Path, required=True)
-    parser.add_argument("--build", type=int, choices=[BUILD], required=True)
+    parser.add_argument("--build", type=int, choices=PROFILES, required=True)
     parser.add_argument("--check", action="store_true")
     args = parser.parse_args()
     if args.check:
-        print(inspect_archive(args.archive)[0])
+        print(inspect_archive(args.archive, args.build)[0])
     else:
-        patch_archive(args.archive)
+        patch_archive(args.archive, args.build)
         print("patched")
 
 

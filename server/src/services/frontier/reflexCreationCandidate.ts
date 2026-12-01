@@ -56,7 +56,8 @@ const validationProfile = {
 
 export function supportsLegacyShipCreationFitting() {
   const config = require("../../config");
-  return Number(config.clientBuild) === validationProfile.clientBuild &&
+  const build = Number(config.clientBuild);
+  return (build === validationProfile.clientBuild || build === 3767371) &&
     config.clientCompatibilityProfile === validationProfile.compatibilityProfile;
 }
 

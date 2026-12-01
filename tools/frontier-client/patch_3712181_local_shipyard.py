@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Install the Smart Assembly building and shipyard UI for 3712181."""
+"""Install the Smart Assembly building and shipyard UI for verified Stillness builds."""
 
 import argparse
 import hashlib
@@ -11,9 +11,15 @@ import types
 import zipfile
 
 from patch_frontier_features import rewrite_archive
+from prepare_3767371_rasp_berth_catalog import (
+    DEPLOYMENT_MEMBER,
+    DEPLOYMENT_MEMBER_SHA256,
+    patched_deployment_member,
+)
 
 
 BUILD = 3712181
+TARGET_BUILD = 3767371
 ADAPTER = Path(__file__).with_name("local_shipyard_3712181_adapter.py")
 CONSTRUCTION_ADAPTER = Path(__file__).with_name("assembly_construction_3712181_adapter.py")
 CONSTRUCTION_ROLES = frozenset(("rendering", "details"))
@@ -30,6 +36,21 @@ MEMBERS = {
     "frontier/base_building/client/construction_site/controllers.pyc": (
         "details", "a4818fd6d6f98a02c0b0c75368cb52207fb4c455cf183d1bdda74cd9f27af830",
     ),
+}
+SOURCE_HASHES = {
+    BUILD: {name: digest for name, (_, digest) in MEMBERS.items()},
+    TARGET_BUILD: {
+        DEPLOYMENT_MEMBER: DEPLOYMENT_MEMBER_SHA256,
+        "frontier/industry/common/data_loader.pyc": (
+            "d526def424af964f6c2d5772030d975c66c2f1ca6f94e97201864d914a248649"
+        ),
+        "eve/client/script/environment/spaceObject/spaceObject.pyc": (
+            "d685a4b4759d034eef7b8ca05c35b0917dcfacdd97c53fda2c7426f4d22374b1"
+        ),
+        "frontier/base_building/client/construction_site/controllers.pyc": (
+            "3c85beef8ccd466ca6dc52ebe8425385062eb14a1bc71ca98ff24e30cfac88aa"
+        ),
+    },
 }
 PREVIOUS_SHA256 = {
     "build": frozenset((
@@ -51,18 +72,29 @@ SOURCE_SENTINEL = b"EVEJS_3712181_LOCAL_SHIPYARD_ORIGINAL"
 ADAPTER_SENTINEL = b"EVEJS_3712181_LOCAL_SHIPYARD_ADAPTER"
 
 
-def patched_member(source, member):
+def patched_member(source, member, build=BUILD):
     original = marshal.loads(source[16:])
     construction_member = member in CONSTRUCTION_ROLES
     adapter_source = CONSTRUCTION_ADAPTER if construction_member else ADAPTER
     installer = "_evejs_install_assembly_construction" if construction_member else "_evejs_install_local_shipyard"
+    install = f"{installer}(globals(), {member!r})\n"
+    if build == TARGET_BUILD and member == "build":
+        # Keep the native building-pack refresh used by the target Berth stage.
+        install = (
+            "_evejs_stock_claimed_packs = BrowseViewMode._update_claimed_packs\n"
+            "try:\n"
+            f"    {install}"
+            "finally:\n"
+            "    BrowseViewMode._update_claimed_packs = _evejs_stock_claimed_packs\n"
+            "del _evejs_stock_claimed_packs\n"
+        )
     adapter = compile(adapter_source.read_text(encoding="utf-8"), f"evejs/{adapter_source.name}",
                       "exec", dont_inherit=True)
     wrapper = compile(
         "import marshal as _evejs_shipyard_marshal\n"
         "exec(_evejs_shipyard_marshal.loads(b'EVEJS_3712181_LOCAL_SHIPYARD_ORIGINAL'[16:]))\n"
         "exec(_evejs_shipyard_marshal.loads(b'EVEJS_3712181_LOCAL_SHIPYARD_ADAPTER'))\n"
-        f"{installer}(globals(), {member!r})\n"
+        f"{install}"
         "del _evejs_shipyard_marshal\n",
         original.co_filename, "exec", dont_inherit=True,
     )
@@ -71,7 +103,7 @@ def patched_member(source, member):
     return source[:16] + marshal.dumps(wrapper.replace(co_consts=constants))
 
 
-def _inspect_member(data, member, expected):
+def _inspect_member(data, member, expected, build=BUILD):
     if len(data) < 16 or data[:4] != importlib.util.MAGIC_NUMBER:
         raise ValueError("Unexpected local shipyard module header")
     digest = hashlib.sha256(data).hexdigest()
@@ -83,28 +115,32 @@ def _inspect_member(data, member, expected):
                      and hashlib.sha256(value).hexdigest() == expected]
         if len(originals) == 1:
             original = originals[0]
-            if digest in PREVIOUS_SHA256.get(member, ()):
+            if build == BUILD and digest in PREVIOUS_SHA256.get(member, ()):
                 return "outdated", original
-            if patched_member(original, member) == data:
+            if build == TARGET_BUILD and member == "build" and patched_deployment_member(original) == data:
+                return "outdated", original
+            if patched_member(original, member, build) == data:
                 return "patched", original
-    raise ValueError("Local shipyard module differs from the exact 3712181 source and patch")
+    raise ValueError(f"Local shipyard module differs from the exact {build} source and patch")
 
 
 def _inspect_archive(archive, build):
-    if build != BUILD or sys.version_info[:2] != (3, 12):
-        raise ValueError("Local shipyards require build 3712181 and Python 3.12")
+    if build not in SOURCE_HASHES or sys.version_info[:2] != (3, 12):
+        raise ValueError("Local shipyards require an exact Stillness build and Python 3.12")
     members = {}
     with zipfile.ZipFile(archive) as source:
-        for name, (member, expected) in MEMBERS.items():
+        for name, (member, _) in MEMBERS.items():
             entries = [entry for entry in source.infolist() if entry.filename == name]
             if len(entries) != 1:
                 raise ValueError(f"Expected exactly one {name} entry")
-            members[name] = _inspect_member(source.read(entries[0]), member, expected)
+            members[name] = _inspect_member(source.read(entries[0]), member, SOURCE_HASHES[build][name], build)
     menu_states = {state for name, (state, _) in members.items() if MEMBERS[name][0] not in CONSTRUCTION_ROLES}
     site_states = {state for name, (state, _) in members.items() if MEMBERS[name][0] in CONSTRUCTION_ROLES}
     if menu_states == site_states and len(menu_states) == 1:
         return menu_states.pop(), members
     if menu_states == {"outdated"} and site_states in ({"source"}, {"patched"}):
+        return "outdated", members
+    if build == TARGET_BUILD and menu_states == {"source", "outdated"} and site_states == {"source"}:
         return "outdated", members
     raise ValueError("Smart Assembly building and shipyard support is only partially installed")
 
@@ -113,11 +149,17 @@ def inspect_archive(archive, build=BUILD):
     return _inspect_archive(archive, build)[0]
 
 
+def expected_member_hashes(archive, build=BUILD):
+    _, originals = _inspect_archive(archive, build)
+    return {name: hashlib.sha256(patched_member(source, MEMBERS[name][0], build)).hexdigest()
+            for name, (_, source) in originals.items()}
+
+
 def patch_archive(archive, build=BUILD):
     state, originals = _inspect_archive(archive, build)
     if state in {"source", "outdated"}:
         rewrite_archive(archive, {
-            name: patched_member(source, MEMBERS[name][0])
+            name: patched_member(source, MEMBERS[name][0], build)
             for name, (_, source) in originals.items()
         })
     if inspect_archive(archive, build) != "patched":
@@ -127,7 +169,7 @@ def patch_archive(archive, build=BUILD):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--archive", type=Path, required=True)
-    parser.add_argument("--build", type=int, choices=[BUILD], required=True)
+    parser.add_argument("--build", type=int, choices=SOURCE_HASHES, required=True)
     parser.add_argument("--check", action="store_true")
     args = parser.parse_args()
     if not args.check:

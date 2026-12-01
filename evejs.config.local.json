@@ -1210,13 +1210,13 @@
 
   "smartAssemblyBaseDappUrl": "https://dev.dapps.evefrontier.com",
 
-  // Enables new local Berth jobs on 3712181 and the single RASP Berth recipe on 3767371. Paid runs and escrow remain recoverable when disabled.
+  // Enables new local Mini Berth, Berth and Heavy Berth jobs on 3712181 and 3767371. Paid runs and escrow remain recoverable when disabled.
   // Valid values: true or false.
   // Default: true.
 
   "frontierLocalShipyardEnabled": true,
 
-  // Enables new retail Digital Chemistry jobs at deployed Mini Printers and Printers on 3767371. Paid jobs remain recoverable when disabled.
+  // Enables new retail and converted Digital Chemistry jobs at the deployed and fitted facilities on 3767371. Local shipyards use their separate production setting. Paid jobs remain recoverable when disabled.
   // Valid values: true or false.
   // Default: false.
 

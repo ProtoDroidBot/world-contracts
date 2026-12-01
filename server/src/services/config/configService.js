@@ -447,7 +447,7 @@ class ConfigService extends BaseService {
     }
     Handle_GetOldStationData(args, session) {
         log.debug("[ConfigService] GetOldStationData");
-        if (Number(config.clientBuild) !== 3712181)
+        if (![3712181, 3767371].includes(Number(config.clientBuild)))
             return buildList();
         const columns = [
             "stationID", "stationName", "x", "y", "z", "stationTypeID",

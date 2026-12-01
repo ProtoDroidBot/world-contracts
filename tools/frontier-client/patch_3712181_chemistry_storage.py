@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Install the SSU inventory picker into the verified 3712181 recipe UI."""
+"""Install the SSU inventory picker into the verified Stillness recipe UI."""
 
 import argparse
 import hashlib
@@ -22,6 +22,12 @@ MEMBERS = {
     "frontier/digitalchemistry/client/ui/active_recipe_panel.pyc": (
         "panel", "803c92b1dd406696a6c0c8f62e20a1a373938f3eaa3ff23b3239882e557a4558",
     ),
+}
+SOURCE_3767371_SHA256 = {
+    "frontier/digitalchemistry/client/controller.pyc":
+        "d624ee6ff5d4a4f257e4edc2664e9ceb4387b46f263187f3fd7ebd5f2e9dec9b",
+    "frontier/digitalchemistry/client/ui/active_recipe_panel.pyc":
+        "b422ed358109f112bc8a274b3079759f27af71a90f10d28a98e0888163667883",
 }
 PREVIOUS_SHA256 = {
     "controller": {
@@ -83,15 +89,17 @@ def _inspect_member(data, member, expected):
                 return "outdated", originals[0]
             if patched_member(originals[0], member) == data:
                 return "patched", originals[0]
-    raise ValueError("Digital Chemistry storage module differs from the exact 3712181 source and patch")
+    raise ValueError("Digital Chemistry storage module differs from the exact Stillness source and patch")
 
 
 def _inspect_archive(archive, build):
-    if build != BUILD or sys.version_info[:2] != (3, 12):
-        raise ValueError("Digital Chemistry storage requires build 3712181 and Python 3.12")
+    if build not in (BUILD, 3767371) or sys.version_info[:2] != (3, 12):
+        raise ValueError("Digital Chemistry storage requires Python 3.12 for builds 3712181 and 3767371")
     members = {}
     with zipfile.ZipFile(archive) as source:
         for name, (member, expected) in MEMBERS.items():
+            if build == 3767371:
+                expected = SOURCE_3767371_SHA256[name]
             entries = [entry for entry in source.infolist() if entry.filename == name]
             if len(entries) != 1:
                 raise ValueError(f"Expected exactly one {name} entry")
@@ -120,7 +128,7 @@ def patch_archive(archive, build=BUILD):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--archive", type=Path, required=True)
-    parser.add_argument("--build", type=int, choices=[BUILD], required=True)
+    parser.add_argument("--build", type=int, choices=[BUILD, 3767371], required=True)
     parser.add_argument("--check", action="store_true")
     args = parser.parse_args()
     if not args.check:

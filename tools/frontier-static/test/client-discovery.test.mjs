@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import { createHash } from "node:crypto";
 import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
@@ -51,6 +52,16 @@ function makeMacFixture(root, channel, build) {
     populateBuild(buildRoot, { build, platform: "macos" });
     return buildRoot;
 }
+function writeCopiedChannelIndex(buildRoot, channel = "stillness") {
+    const rows = ["start.ini", "code.ccp", "bin64/blue.pyd"].map(relative => {
+        const contents = fs.readFileSync(path.join(buildRoot, relative));
+        const digest = createHash("md5").update(contents).digest("hex");
+        return `app:/${relative},00/fixture_${digest},${digest},${contents.length},1,33188`;
+    });
+    const indexPath = path.join(buildRoot, `index_${channel}.txt`);
+    writeFile(indexPath, `${rows.join("\n")}\n`);
+    return indexPath;
+}
 test("discovers the Windows channel layout and records exact metadata", (t) => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "Frontier Client With Spaces "));
     t.after(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -79,6 +90,59 @@ test("accepts an explicit Windows build directory with sibling ResFiles", (t) =>
     assert.equal(selected.channel, "stillness");
     assert.equal(selected.nativeBlueName, "blue.dll");
     assert.equal(selected.clientRoot, fs.realpathSync.native(root));
+});
+test("identifies a renamed standalone Windows copy by its matching launcher index", t => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "frontier-copied-channel-"));
+    t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+    const buildRoot = path.join(root, "EF-3767371-Staging");
+    populateBuild(buildRoot, { build: 3767371, platform: "windows", codename: "cycle-7" });
+    fs.mkdirSync(path.join(buildRoot, "ResFiles"));
+    writeCopiedChannelIndex(buildRoot);
+    for (const clientRoot of [root, buildRoot]) {
+        const [selected] = discoverFrontierClients({ clientRoot });
+        assert.equal(selected.channel, "stillness");
+        assert.equal(selected.build, 3767371);
+        assert.equal(selected.buildRoot, fs.realpathSync.native(buildRoot));
+        assert.equal(selected.resFilesRoot, fs.realpathSync.native(path.join(buildRoot, "ResFiles")));
+    }
+});
+test("copied Windows channel inference rejects ambiguous, duplicate and mismatched index evidence", t => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "frontier-copied-channel-invalid-"));
+    t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+    const buildRoot = makeWindowsFixture(root, "renamed-copy", 3767371);
+    const indexPath = writeCopiedChannelIndex(buildRoot);
+    const original = fs.readFileSync(indexPath, "utf8");
+    const otherIndex = writeCopiedChannelIndex(buildRoot, "utopia");
+    assert.throws(() => discoverFrontierClients({ clientRoot: buildRoot }), /Ambiguous copied Frontier channel/);
+    fs.unlinkSync(otherIndex);
+    for (const relative of ["start.ini", "code.ccp", "bin64/blue.pyd"]) {
+        const lines = original.trimEnd().split("\n");
+        const rowIndex = lines.findIndex(line => line.startsWith(`app:/${relative},`));
+        writeFile(indexPath, `${lines.filter((_, index) => index !== rowIndex).join("\n")}\n`);
+        assert.throws(() => discoverFrontierClients({ clientRoot: buildRoot }), /Invalid copied Frontier channel index entry/);
+        writeFile(indexPath, `${original}${lines[rowIndex]}\n`);
+        assert.throws(() => discoverFrontierClients({ clientRoot: buildRoot }), /Invalid copied Frontier channel index entry/);
+        const fields = lines[rowIndex].split(",");
+        fields[3] = String(Number(fields[3]) + 1);
+        lines[rowIndex] = fields.join(",");
+        writeFile(indexPath, `${lines.join("\n")}\n`);
+        assert.throws(() => discoverFrontierClients({ clientRoot: buildRoot }), /Copied Frontier channel index does not match/);
+        fields[3] = String(Number(fields[3]) - 1);
+        fields[2] = "0".repeat(32);
+        lines[rowIndex] = fields.join(",");
+        writeFile(indexPath, `${lines.join("\n")}\n`);
+        assert.throws(() => discoverFrontierClients({ clientRoot: buildRoot }), /Copied Frontier channel index does not match/);
+    }
+});
+test("Windows channel discovery retains unnamed-copy fallback and launcher parent-index precedence", t => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "frontier-channel-defaults-"));
+    t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+    const buildRoot = makeWindowsFixture(root, "custom-copy", 3767371);
+    assert.equal(discoverFrontierClients({ clientRoot: buildRoot })[0].channel, "custom-copy");
+    writeCopiedChannelIndex(buildRoot);
+    writeCopiedChannelIndex(buildRoot, "utopia");
+    writeFile(path.join(root, "index_custom-copy.txt"), "launcher-owned channel");
+    assert.equal(discoverFrontierClients({ clientRoot: buildRoot })[0].channel, "custom-copy");
 });
 test("preserves discovery of the existing macOS SharedCache app layout", (t) => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "frontier-macos-"));

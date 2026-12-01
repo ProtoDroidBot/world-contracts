@@ -13,9 +13,6 @@ const TARGET_LANE_ARITIES = {
   listOptionalInputs: 1, previewWithOptionalInputs: 4, startWithOptionalInputs: 4,
   listOptionalInputSlots: 1, previewWithOptionalInputSlots: 4, startWithOptionalInputSlots: 4,
 };
-const TARGET_3767371_ACTIONS = new Set([
-  "listRecipes", "preview", "start", "getJobLanes", "getFacilityJob", "discontinue", "complete",
-]);
 function native(value, key = "", catalog = null) {
   if (value == null) return null;
   if (["start_time", "end_time", "completed_time", "discontinued_time"].includes(key)) return BigInt(value);
@@ -82,11 +79,6 @@ class DigitalChemistryService extends BaseService {
       const target3767371 = isRaspBerth3767371Profile();
       if (target3767371 || this.targetBuild()) {
         if (action === "getJobs") return null;
-        if (target3767371 && !TARGET_3767371_ACTIONS.has(action)) {
-          if (action === "listOptionalInputs" || action === "listOptionalInputSlots") return null;
-          if (action === "jettison") throw new Error("DigitalChemistryJobError_DestinationRefused");
-          throw new Error("DigitalChemistryFacilityError_NotAFacility");
-        }
         const [facilityID, ...parameters] = args;
         const laneArity = TARGET_LANE_ARITIES[action];
         const acceptsLane = laneArity !== undefined;

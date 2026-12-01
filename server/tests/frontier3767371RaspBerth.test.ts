@@ -99,7 +99,7 @@ function loadFixture(t, clock, optIn) {
     }
     seed(FOREIGN_STACK, 98176, { ownerID: OWNER + 1, locationID: SHIP, flagID: CARGO_HOLD,
       singleton: 0, quantity: 12 });
-    seed(UNRELATED_STACK, 98325, { locationID: SHIP, flagID: CARGO_HOLD, singleton: 0, quantity: 1 });
+    seed(UNRELATED_STACK, 82430, { locationID: SHIP, flagID: CARGO_HOLD, singleton: 0, quantity: 1 });
     checked(database.flushAllSync());
     inventory.resetInventoryStoreForTests();
   }
@@ -142,26 +142,30 @@ if (PHASE === "start") {
       type_id: 88070, construction_site_type_id: 91706,
       construction_cost: { 89088: 1, 89089: 20 }, build_enabled: true,
     };
-    assert.deepEqual(buildCatalog(), [berthBuild]);
+    const readBerthBuild = () => buildCatalog().find(row => row.type_id === 88070);
+    assert.deepEqual(readBerthBuild(), berthBuild);
     const berthDefinition = f.deployment.getBuildDefinition(88070);
     assert.equal(berthDefinition.createOnChain, true);
     assert.equal(berthDefinition.durationSeconds, 1440);
     assert.equal(deploymentMgr.Handle_get_local_smart_assembly_build_catalog([], {}), null);
     const originalClaimsPolicy = f.config.frontierClaimsPolicy;
     f.config.frontierClaimsPolicy = { buildingPackRequirements: { 88070: 11 } };
-    assert.deepEqual(buildCatalog(), [{ ...berthBuild, build_enabled: false }]);
+    assert.deepEqual(readBerthBuild(), { ...berthBuild, build_enabled: false });
     f.config.frontierClaimsPolicy = { buildingPackRequirements: { 88070: 11 }, packEntitlements: { [OWNER]: [11] } };
-    assert.deepEqual(buildCatalog(), [berthBuild]);
+    assert.deepEqual(readBerthBuild(), berthBuild);
     f.config.frontierClaimsPolicy = originalClaimsPolicy;
     f.config.frontierLocalShipyardEnabled = false;
-    assert.equal(buildCatalog(), null);
+    assert.deepEqual(readBerthBuild(), berthBuild);
     f.config.frontierLocalShipyardEnabled = true;
 
     const service = new f.DigitalChemistryService();
     const args = [BERTH, RECIPE, f.inputArgs(), 1];
-    assert.deepEqual(f.read(service.Handle_list_recipes([BERTH], f.session)), [{ recipe_id: RECIPE, name: "RASP" }]);
-    await assert.rejects(async () => service.Handle_list_recipes([MINI_BERTH], f.session), /NotAFacility/);
-    await assert.rejects(async () => service.Handle_get_facility_job([BERTH, 2], f.session), /InvalidJobLane/);
+    assert.ok(f.read(service.Handle_list_recipes([BERTH], f.session)).some(row =>
+      row.recipe_id === RECIPE && row.name === "RASP"));
+    assert.ok(f.read(service.Handle_list_recipes([MINI_BERTH], f.session)).some(row =>
+      row.recipe_id === 10084216));
+    assert.equal(service.Handle_get_facility_job([BERTH, 2], f.session), null);
+    await assert.rejects(async () => service.Handle_get_facility_job([BERTH, 3], f.session), /InvalidJobLane/);
     await assert.rejects(async () => service.Handle_preview([BERTH, 12, f.inputArgs(), 1], f.session), /RecipeNot/);
     await assert.rejects(async () => service.Handle_start([BERTH, RECIPE, f.inputArgs(), 2], f.session), /MultiplierOutOfRange/);
     await assert.rejects(async () => service.Handle_start([BERTH, RECIPE,

@@ -45,7 +45,11 @@ export function setupPlan(repoRoot: string, options: SetupOptions, platform = pr
     { label: "Open and query native SQLite", action: "sqlite" },
     { label: "Generate or verify game and dApp certificate pairs", action: "certificates" },
   ];
-  if (!options.skipDapp) steps.push({ label: "Install the pinned Smart Assembly dApp packages", program: "pnpm", args: ["--dir", path.join(repoRoot, "smart-assembly-control"), "install", "--frozen-lockfile"], cwd: repoRoot });
+  if (!options.skipDapp) {
+    // Corepack resolves packageManager from the working directory before pnpm starts.
+    steps.push({ label: "Install the pinned Smart Assembly dApp packages", program: "pnpm",
+      args: ["install", "--frozen-lockfile"], cwd: path.join(repoRoot, "smart-assembly-control") });
+  }
   if (composed) steps.unshift({ label: "Verify the exact composed world, game store and contracts", action: "validate-data" });
   if (options.serverOnly || (composed && options.skipStage)) return steps;
   if (!options.clientRoot) throw new Error("Client preparation requires --client-root, or use --server-only with already prepared data.");

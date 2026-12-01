@@ -19,7 +19,7 @@ export const OPTIONAL_INPUT_UPGRADE_3712181: Readonly<OptionalInputUpgrade> =
 
 export function getOptionalInputUpgrade3712181() {
   const config = require("../../config");
-  return config.clientCompatibilityProfile === "frontier" && Number(config.clientBuild) === 3712181
+  return config.clientCompatibilityProfile === "frontier" && [3712181, 3767371].includes(Number(config.clientBuild))
     ? OPTIONAL_INPUT_UPGRADE_3712181 : null;
 }
 

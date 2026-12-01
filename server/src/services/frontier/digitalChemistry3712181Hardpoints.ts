@@ -18,7 +18,7 @@ const { CARGO_HOLD, CREATION_FITTING, CHEMISTRY_HARDPOINT } = inventory.ITEM_FLA
 
 export function usesChemistryHardpointProfile() {
   const config = require("../../config");
-  return config.clientCompatibilityProfile === "frontier" && Number(config.clientBuild) === 3712181;
+  return config.clientCompatibilityProfile === "frontier" && [3712181, 3767371].includes(Number(config.clientBuild));
 }
 
 export function chemistryHardpointPilotEnabled() {

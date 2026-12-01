@@ -2083,7 +2083,7 @@ function resolveItemTypeReference(itemType) {
 }
 function isPackagedCreationShipyardHull(item) {
     return item?.singleton === 0 && Number(item.categoryID) === SHIP_CATEGORY_ID &&
-        Number(require("../../config").clientBuild) === 3712181 &&
+        require("../frontier/localShipyard3712181").usesLocalShipyardProfile() &&
         require("../frontier/creationShipyardRecipes3712181").isCreationShipyardHullType(item.typeID);
 }
 function initializeCreationTemplatesForGrantedItems(characterID, createdItems = [], changes = []) {

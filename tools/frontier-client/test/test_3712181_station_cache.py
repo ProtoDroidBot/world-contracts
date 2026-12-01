@@ -75,14 +75,16 @@ class StationCacheTest(unittest.TestCase):
 class StageUpgradeTest(unittest.TestCase):
     def test_existing_stage_upgrade_verifies_or_restores_all_three_files(self):
         workspace = Path(__file__).resolve().parents[3]
-        for station_patched, dapp_patched, presets_state, chemistry_patched, storage_patched, fail_verification in [
-            (False, False, "source", False, False, False), (True, False, "source", True, False, False),
-            (True, True, "source", True, True, False), (True, True, "source", True, True, True),
-            (True, True, "outdated", True, True, False), (True, True, "outdated", True, True, True),
-            (True, True, "patched", False, True, False), (True, True, "patched", False, True, True),
-            (True, True, "patched", True, False, False), (True, True, "patched", True, False, True),
+        for build, station_patched, dapp_patched, presets_state, chemistry_patched, storage_patched, fail_verification in [
+            (3767371, False, False, "source", False, False, False),
+            (3767371, False, False, "source", False, False, True),
+            (3712181, False, False, "source", False, False, False), (3712181, True, False, "source", True, False, False),
+            (3712181, True, True, "source", True, True, False), (3712181, True, True, "source", True, True, True),
+            (3712181, True, True, "outdated", True, True, False), (3712181, True, True, "outdated", True, True, True),
+            (3712181, True, True, "patched", False, True, False), (3712181, True, True, "patched", False, True, True),
+            (3712181, True, True, "patched", True, False, False), (3712181, True, True, "patched", True, False, True),
         ]:
-            with (self.subTest(station_patched=station_patched, dapp_patched=dapp_patched,
+            with (self.subTest(build=build, station_patched=station_patched, dapp_patched=dapp_patched,
                                presets_state=presets_state, chemistry_patched=chemistry_patched,
                                storage_patched=storage_patched,
                                fail_verification=fail_verification),
@@ -90,10 +92,10 @@ class StageUpgradeTest(unittest.TestCase):
                 scratch = Path(mocks.enter_context(tempfile.TemporaryDirectory(dir=workspace)))
                 source = scratch / "retail"
                 source.mkdir()
-                stage = scratch / "3712181"
+                stage = scratch / str(build)
                 stage.mkdir()
                 marker = {
-                    "format": windows.STAGE_FORMAT, "platform": "windows", "build": 3712181,
+                    "format": windows.STAGE_FORMAT, "platform": "windows", "build": build,
                     "patchState": "complete", "stagePath": str(stage), "stagingBase": str(scratch),
                     "sourceRoot": str(source), "nativeBlue": "blue.pyd", "manifestTrailerSha256": "trailer",
                 }
@@ -152,8 +154,8 @@ class StageUpgradeTest(unittest.TestCase):
                 }
                 writes = []
 
-                def check_stage(root, *, allow_3712181_upgrade_sources=False, **check_options):
-                    if allow_3712181_upgrade_sources:
+                def check_stage(root, *, allow_stillness_upgrade_sources=False, **check_options):
+                    if allow_stillness_upgrade_sources:
                         return {
                             "codeStates": initial_states,
                             "codeCcpSha256": marker["currentHashes"]["code.ccp"],
@@ -163,8 +165,8 @@ class StageUpgradeTest(unittest.TestCase):
                         raise windows.FrontierWindowsError("injected post-write verification failure")
                     return {"codeStates": dict.fromkeys(initial_states, "patched"), "valid": True}
 
-                def patch_candidate(script, archive, build, *, check):
-                    self.assertEqual((build, check), (3712181, False))
+                def patch_candidate(script, archive, selected_build, *, check):
+                    self.assertEqual((selected_build, check), (build, False))
                     self.assertNotEqual(archive, paths["code"])
                     self.assertEqual(archive.read_bytes(), b"patched code" if writes else b"original code")
                     writes.append(script)

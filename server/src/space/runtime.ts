@@ -22371,7 +22371,7 @@ function smartAssemblyDirectionFromRotation(rotation) {
 }
 
 function hydrateSmartAssemblyMotion(entity, item, metadata) {
-  if (Number(config.clientBuild) !== 3712181 || !item.spaceState?.position ||
+  if (![3712181, 3767371].includes(Number(config.clientBuild)) || !item.spaceState?.position ||
       ![1, 2].includes(entity.assembly_status)) return;
   entity.assemblyAnchoredMass = entity.mass;
   const authoredMass = toFiniteNumber(metadata?.mass, 0);

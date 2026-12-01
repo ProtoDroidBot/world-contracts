@@ -333,6 +333,62 @@ Worksheet row numbers locate the original quantities and target design notes.
 | 91 | Ant `85157` | `78423`, `84209`, `84702`, `84703` | `77801`, `77802`, `77804`, `77805`, `78423` |
 | 92 | Usojnica `85158` | `78423`, `84209`, `84702`, `84703` | `77801`, `77802`, `77804`, `77805`, `78423` |
 
+## Stage 1 candidate for 3767371
+
+The isolated candidate under `_local/nebula-content-conversion/3767371-stage1`
+uses the 3767371 seed and includes Clay Pigeon, Light Metal Sheets, Catalytic
+Dust, and Unstable Fuel. The added item is the unpublished Clay Pigeon Blueprint
+`27039`, with its group, category, and Dogma rank. The other recipe materials and
+products use their existing 3767371 definitions.
+
+Use Windows CPython 3.12 and Node 24.11 or later. From the repository root,
+prepare a fresh candidate and build the server.
+
+```powershell
+$python = './_local/frontier-python312/Scripts/python.exe'
+$donor = Resolve-Path '../EveJS-Frontier/clientbuilds/EVE Frontier Phase 4 Closed Alpha - Mod'
+$candidate = Join-Path (Get-Location) '_local/nebula-content-conversion/3767371-stage1'
+& $python -B tools/frontier-static/prepare-nebula-3712181.py --build 3767371 `
+  --candidate $candidate --donor-root $donor
+npm run build:server
+& ./tools/frontier-static/Start-Nebula3767371.ps1 -CandidateRoot $candidate
+```
+
+Use a new candidate directory when repeating preparation. The launcher uses
+loopback game port `26310`, HTTP health at `http://127.0.0.1:26312/health`, TLS
+gateway port `26313`, and the client's native XMPP port `5222`. Keep those ports
+free when starting the candidate. The launcher enables Chemistry and uses the
+candidate's own store, configuration, and logs.
+
+The prepared client stage is `stage/3767371` inside the candidate. It has its own
+resource cache and an archive receipt bound to the candidate store. To rebuild
+and verify it from the exact Windows source, use a new stage and the following
+commands from the repository root.
+
+```powershell
+$stage = Join-Path $candidate 'stage/3767371'
+& ./StageFrontierClient.ps1 -Build 3767371 -SourceRoot 'clientbuilds/EF-3767371-Staging' `
+  -StagingBase (Join-Path $candidate 'stage') -NoPatch
+& $python -B tools/frontier-client/frontier_windows_client.py patch --staged-root $stage
+$nebulaArgs = @('--build', '3767371', '--staged-root', $stage,
+  '--catalog', (Join-Path $candidate 'store/nebula-item-evidence.json'), '--type-id', '27039',
+  '--recipes', (Join-Path $candidate 'store/nebula-recipe-overlay.json'))
+& $python -B tools/frontier-client/patch_3712181_nebula_items.py @nebulaArgs
+& $python -B tools/frontier-client/patch_3712181_nebula_items.py @nebulaArgs --check
+```
+
+Start the candidate server first. The manual client launch uses a dedicated
+settings profile and logs. `PlayFrontier.ps1` requires the checkout's development
+CA in the Windows CurrentUser root store. If it is missing, run
+`PatchFrontierClientTrust.ps1 -StagedRoot $stage` from your Windows session.
+
+```powershell
+& ./PlayFrontier.ps1 -Build 3767371 -StagedRoot $stage -ServerPort 26310 -GatewayPort 26313 `
+  -SettingsProfile EveJSFrontierNebula3767371 -LogRoot (Join-Path $candidate 'client-logs')
+```
+
+The survey belt uses a separate voxel-mining workflow.
+
 ## Follow-on inventory
 
 The follow-on inventory lists additional donor type IDs, blueprints, and

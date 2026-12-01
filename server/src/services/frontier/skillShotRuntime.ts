@@ -218,7 +218,7 @@ function getProfile(typeID) {
 function resolveLegacyTurretAuthority(session, scene, entity, moduleItem) {
   const config = require("../../config");
   const characterID = toPositiveInt(session.characterID || session.charID || session.charid);
-  if (!characterID || Number(session.clientBuild ?? config.clientBuild) !== 3712181 ||
+  if (!characterID || ![3712181, 3767371].includes(Number(session.clientBuild ?? config.clientBuild)) ||
     (session.compatibilityProfile ?? config.clientCompatibilityProfile) !== "frontier" ||
     session._characterControlDisconnected || session.socket?.destroyed ||
     session.stationid || session.stationid2 || entity.kind !== "ship" || entity.session !== session ||

@@ -25,7 +25,8 @@ export const LOCAL_SHIPYARD_RECIPE_LABELS: Readonly<Record<number, {name: string
 const RUNNER_BLUEPRINT = shipyard.runner;
 
 export function usesLocalShipyardProfile(): boolean {
-  return Number(config.clientBuild) === 3712181;
+  return Number(config.clientBuild) === 3712181 ||
+    (config.clientCompatibilityProfile === "frontier" && Number(config.clientBuild) === 3767371);
 }
 
 export function localShipyardProductionEnabled(): boolean {

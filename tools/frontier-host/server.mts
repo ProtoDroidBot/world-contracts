@@ -520,7 +520,7 @@ export async function main(args: string[], repoRoot = REPO_ROOT): Promise<number
       if (!result.enabled || !result.worldReady) throw new Error("Exact-build EVM-to-Sui backend is not ready.");
       environment.EVEJS_LEGACY_EVM_SUI_BRIDGE_PATH = result.manifestPath;
     }
-    run("pnpm", ["--dir", layout.dappRoot, "build"], layout.repoRoot);
+    run("pnpm", ["build"], layout.dappRoot);
     startupAbort.signal.throwIfAborted();
     await startOwned(layout, "dapp", environment); childrenStarted = true;
     await waitReady(layout, "dapp", [443], 30_000, startupAbort.signal);

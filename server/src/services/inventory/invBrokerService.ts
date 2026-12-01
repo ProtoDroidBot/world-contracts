@@ -854,12 +854,12 @@ class InvBrokerService extends BaseService {
   _assertCreationInventoryOwner(session, inventoryID) {
     const config = require("../../config");
     const build = Number(config.clientBuild);
-    if (![3693609, 3712181].includes(build) ||
+    if (![3693609, 3712181, 3767371].includes(build) ||
         String(config.clientCompatibilityProfile).trim().toLowerCase() !== "frontier") return;
     const itemID = this._normalizeInventoryId(inventoryID, 0);
     if (itemID <= 0) return;
     const ship = findShipItemById(itemID);
-    if (build === 3712181) {
+    if (build === 3712181 || build === 3767371) {
       const { CREATION_MODULE_CHARGE_FLAG_ID } = require("../frontier/creationChargeRuntime");
       const host = ship || getLegacyShipCreationFittingHost(itemID, CREATION_MODULE_CHARGE_FLAG_ID);
       if (isLegacyShipCreationFitting(host) && Number(host.ownerID) !== this._getCharacterId(session)) {
@@ -6153,7 +6153,7 @@ class InvBrokerService extends BaseService {
   _getCreationShipHoldCapacity(session, shipRecord, flagID) {
     const config = require("../../config");
     const characterID = this._getCharacterId(session);
-    if (![3693609, 3712181].includes(Number(config.clientBuild)) ||
+    if (![3693609, 3712181, 3767371].includes(Number(config.clientBuild)) ||
         String(config.clientCompatibilityProfile).trim().toLowerCase() !== "frontier" ||
         Number(shipRecord.ownerID) !== characterID) {
       return null;
@@ -7259,7 +7259,9 @@ class InvBrokerService extends BaseService {
 
     const catalog = target3767371 ? require("../frontier/digitalChemistry3767371Catalog").chemistry3767371Catalog :
       require("../frontier/data/chemistry3712181.json");
-    const plainConvertedInputs = target3767371 ? null : require("../frontier/digitalChemistry3712181Catalog").plainConvertedInputs;
+    const plainConvertedInputs = target3767371
+      ? require("../frontier/digitalChemistry3767371Catalog").plainConvertedInputs3767371
+      : require("../frontier/digitalChemistry3712181Catalog").plainConvertedInputs;
     const { getChemistryMaterialFacts, chemistryVariantID } = require("../frontier/digitalChemistry3712181Plan");
     const entries = [];
     const seen = new Set<number>();
@@ -7271,7 +7273,8 @@ class InvBrokerService extends BaseService {
       const item = findItemById(id);
       if (!item || Number(item.ownerID) !== characterID) continue;
       // Existing variants remain readable for withdrawal and inventory use when new printer work is disabled.
-      const itemCatalog = target3767371 && !config.frontier3767371RetailChemistryEnabled && !item.chemistryVariant
+      const itemCatalog = target3767371 && !config.frontier3767371RetailChemistryEnabled &&
+        !config.frontierLocalShipyardEnabled && !item.chemistryVariant
         ? raspBerth3767371Catalog : catalog;
       const facts = getChemistryMaterialFacts(itemCatalog, item) ?? (
         // Some converted recipes take ordinary stacks outside the neotype catalog.

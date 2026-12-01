@@ -41,14 +41,15 @@ function constructItemSlots(items, maxRuns) {
   }]));
 }
 
-function getStoredBlueprintForFacility(facilityTypeID, blueprintID) {
+function getStoredBlueprintForFacility(facilityTypeID, blueprintID,
+  localBuild = Number(config.clientBuild) === 3712181 ? 3712181 : undefined) {
   const numericFacilityTypeID = Number(facilityTypeID);
   const numericBlueprintID = Number(blueprintID);
   if (!isPositiveInteger(numericBlueprintID)) {
     return null;
   }
-  const localRecipe = usesLocalShipyardProfile()
-    ? getLocalShipyardRecipeDefinition(numericFacilityTypeID, numericBlueprintID) : null;
+  const localRecipe = localBuild === undefined ? null :
+    getLocalShipyardRecipeDefinition(numericFacilityTypeID, numericBlueprintID, localBuild);
   const configuration = localRecipe?.configuration ?? staticData.facilities[numericFacilityTypeID]?.blueprints.find(
     (entry) => entry.blueprintID === numericBlueprintID,
   );
@@ -74,11 +75,18 @@ function getBlueprintForFacility(facilityTypeID, blueprintID) {
   const numericFacilityTypeID = Number(facilityTypeID);
   const numericBlueprintID = Number(blueprintID);
   const localShipyard = isLocalShipyardPolicyType(numericFacilityTypeID);
-  // The converted 3712181 facilities start new work in Digital Chemistry.
+  const converted = CHEMISTRY_ONLY_PRODUCTION_TYPES_3712181.has(numericFacilityTypeID);
+  const build = Number(config.clientBuild);
+  // Converted facilities start new work in Digital Chemistry.
   // Stored Industry definitions still support paid runs and escrow recovery.
-  if ((CHEMISTRY_ONLY_PRODUCTION_TYPES_3712181.has(numericFacilityTypeID) || localShipyard) &&
-      config.clientCompatibilityProfile === "frontier" &&
-      Number(config.clientBuild) === 3712181) return null;
+  if (config.clientCompatibilityProfile === "frontier") {
+    if (build === 3712181 && (converted || localShipyard)) return null;
+    if (build === 3767371) {
+      const chemistryEnabled = localShipyard ? localShipyardProductionEnabled()
+        : converted && config.frontier3767371RetailChemistryEnabled === true;
+      return chemistryEnabled ? null : getStoredBlueprintForFacility(numericFacilityTypeID, numericBlueprintID);
+    }
+  }
   if (!localShipyard) {
     return getStoredBlueprintForFacility(numericFacilityTypeID, numericBlueprintID);
   }
@@ -90,7 +98,8 @@ function getBlueprintForFacility(facilityTypeID, blueprintID) {
 
 function listBlueprintsForFacility(facilityTypeID) {
   const typeID = Number(facilityTypeID);
-  const blueprintIDs = isLocalShipyardPolicyType(typeID) ? getLocalShipyardBlueprintIDs(typeID) :
+  const blueprintIDs = Number(config.clientBuild) === 3712181 && isLocalShipyardPolicyType(typeID)
+    ? getLocalShipyardBlueprintIDs(typeID) :
     staticData.facilities[typeID]?.blueprints.map(assignment => assignment.blueprintID) || [];
   return blueprintIDs.map(blueprintID => getBlueprintForFacility(typeID, blueprintID)).filter(Boolean).map(withPrimaryTypeID);
 }
@@ -110,7 +119,8 @@ function getLocalShipyardBlueprints(facilityTypeID) {
 }
 
 function getValidatedLocalShipyardBlueprint(facilityTypeID, blueprintID) {
-  const blueprint = getStoredBlueprintForFacility(facilityTypeID, blueprintID);
+  const localBuild = usesLocalShipyardProfile() ? Number(config.clientBuild) : undefined;
+  const blueprint = getStoredBlueprintForFacility(facilityTypeID, blueprintID, localBuild);
   const { getItemMetadata } = require("../inventory/itemStore");
   const facility = getItemMetadata(facilityTypeID);
   if (!blueprint || facility.categoryID !== 22 || facility.groupID !== 4848 ||

@@ -1,0 +1,223 @@
+{
+  "format": "evejs-frontier-native-verifier-evidence-v1",
+  "build": 3767371,
+  "source": {
+    "relativeClientPath": "stillness/bin64/blue.pyd",
+    "size": 6690992,
+    "sha256": "77d16f4f52ab749da0d716dc99a50bd4255218b126ff6f47b3ae018dc9ef0e30",
+    "md5": "738427a4d8d6ae67e1c211eac9f77cd9"
+  },
+  "derivation": "Locate this PE's unique UnpackManifest invalid-signature string and executable RIP-relative reference. Bound the caller using PE exception/unwind entries. Among its direct callees, select the unique bounded call/test eax/jns/setne/result-byte-store wrapper. Verify output initialization, negative-path bypass, caller error-string and result-byte consumers. No offsets or function bounds are copied from another build.",
+  "tool": "tools/frontier-client/derive_3693609_native.py",
+  "analysisDependencies": {
+    "capstoneDistribution": "5.0.9",
+    "capstoneBindings": "5.0.7",
+    "pefile": "2024.8.26"
+  },
+  "functions": [
+    {
+      "name": "VerifySignature wrapper",
+      "startRvaHex": "0x1c8bd0",
+      "endRvaHex": "0x1c8e59",
+      "unwindRvaHex": "0x5c408c",
+      "sha256": "611cd1896ede480677e1e597042380b5d909d73f950362d635b324e150eed81b"
+    },
+    {
+      "name": "UnpackManifest",
+      "startRvaHex": "0x1cdcb0",
+      "endRvaHex": "0x1cea70",
+      "unwindRvaHex": "0x5c4750",
+      "sha256": "9a651de95098ae512e8d928a7f1b1705f553c2810f3a7ecbf64feb33fc4d0bb5"
+    }
+  ],
+  "instructions": [
+    {
+      "rvaHex": "0x1c8c06",
+      "bytesHex": "4533ed",
+      "mnemonic": "xor",
+      "operands": "r13d, r13d",
+      "meaning": "Clear r13d before initializing the output byte."
+    },
+    {
+      "rvaHex": "0x1c8c09",
+      "bytesHex": "45882c24",
+      "mnemonic": "mov",
+      "operands": "byte ptr [r12], r13b",
+      "meaning": "Initialize the output byte to false."
+    },
+    {
+      "rvaHex": "0x1c8d31",
+      "bytesHex": "e85ab30e00",
+      "mnemonic": "call",
+      "operands": "0x2b4090",
+      "meaning": "Invoke the signature-verification callee.",
+      "relativeTargetRvaHex": "0x2b4090",
+      "displacementOffset": 1,
+      "displacementSize": 4
+    },
+    {
+      "rvaHex": "0x1c8d36",
+      "bytesHex": "85c0",
+      "mnemonic": "test",
+      "operands": "eax, eax",
+      "meaning": "Set sign and zero flags from verifier eax."
+    },
+    {
+      "rvaHex": "0x1c8d38",
+      "bytesHex": "0f8983000000",
+      "mnemonic": "jns",
+      "operands": "0x1c8dc1",
+      "meaning": "Only nonnegative verifier results branch to normalization.",
+      "relativeTargetRvaHex": "0x1c8dc1",
+      "displacementOffset": 2,
+      "displacementSize": 4
+    },
+    {
+      "rvaHex": "0x1c8dbf",
+      "bytesHex": "eb63",
+      "mnemonic": "jmp",
+      "operands": "0x1c8e24",
+      "meaning": "Negative verifier errors bypass normalization and enter existing cleanup.",
+      "relativeTargetRvaHex": "0x1c8e24",
+      "displacementOffset": 1,
+      "displacementSize": 1
+    },
+    {
+      "rvaHex": "0x1c8dc1",
+      "bytesHex": "0f95c0",
+      "mnemonic": "setne",
+      "operands": "al",
+      "meaning": "Source result normalization; the only code instruction changed."
+    },
+    {
+      "rvaHex": "0x1c8dc4",
+      "bytesHex": "41880424",
+      "mnemonic": "mov",
+      "operands": "byte ptr [r12], al",
+      "meaning": "Store al through the output pointer; this store is preserved."
+    },
+    {
+      "rvaHex": "0x1ce942",
+      "bytesHex": "e889a2ffff",
+      "mnemonic": "call",
+      "operands": "0x1c8bd0",
+      "meaning": "UnpackManifest invokes this independently bounded wrapper.",
+      "relativeTargetRvaHex": "0x1c8bd0",
+      "displacementOffset": 1,
+      "displacementSize": 4
+    },
+    {
+      "rvaHex": "0x1ce947",
+      "bytesHex": "4883781000",
+      "mnemonic": "cmp",
+      "operands": "qword ptr [rax + 0x10], 0",
+      "meaning": "Consume returned error-string length and output byte, preserving the failure flag."
+    },
+    {
+      "rvaHex": "0x1ce94c",
+      "bytesHex": "750b",
+      "mnemonic": "jne",
+      "operands": "0x1ce959",
+      "meaning": "Consume returned error-string length and output byte, preserving the failure flag.",
+      "relativeTargetRvaHex": "0x1ce959",
+      "displacementOffset": 1,
+      "displacementSize": 1
+    },
+    {
+      "rvaHex": "0x1ce94e",
+      "bytesHex": "807c243000",
+      "mnemonic": "cmp",
+      "operands": "byte ptr [rsp + 0x30], 0",
+      "meaning": "Consume returned error-string length and output byte, preserving the failure flag."
+    },
+    {
+      "rvaHex": "0x1ce953",
+      "bytesHex": "7404",
+      "mnemonic": "je",
+      "operands": "0x1ce959",
+      "meaning": "Consume returned error-string length and output byte, preserving the failure flag.",
+      "relativeTargetRvaHex": "0x1ce959",
+      "displacementOffset": 1,
+      "displacementSize": 1
+    },
+    {
+      "rvaHex": "0x1ce955",
+      "bytesHex": "32db",
+      "mnemonic": "xor",
+      "operands": "bl, bl",
+      "meaning": "Consume returned error-string length and output byte, preserving the failure flag."
+    },
+    {
+      "rvaHex": "0x1ce957",
+      "bytesHex": "eb02",
+      "mnemonic": "jmp",
+      "operands": "0x1ce95b",
+      "meaning": "Consume returned error-string length and output byte, preserving the failure flag.",
+      "relativeTargetRvaHex": "0x1ce95b",
+      "displacementOffset": 1,
+      "displacementSize": 1
+    },
+    {
+      "rvaHex": "0x1ce959",
+      "bytesHex": "b301",
+      "mnemonic": "mov",
+      "operands": "bl, 1",
+      "meaning": "Consume returned error-string length and output byte, preserving the failure flag."
+    },
+    {
+      "rvaHex": "0x1ce96b",
+      "bytesHex": "84db",
+      "mnemonic": "test",
+      "operands": "bl, bl",
+      "meaning": "The combined failure flag controls construction of the invalid-signature error."
+    },
+    {
+      "rvaHex": "0x1ce96d",
+      "bytesHex": "746f",
+      "mnemonic": "je",
+      "operands": "0x1ce9de",
+      "meaning": "The combined failure flag controls construction of the invalid-signature error.",
+      "relativeTargetRvaHex": "0x1ce9de",
+      "displacementOffset": 1,
+      "displacementSize": 1
+    },
+    {
+      "rvaHex": "0x1ce98d",
+      "bytesHex": "0f100554933b00",
+      "mnemonic": "movups",
+      "operands": "xmm0, xmmword ptr [rip + 0x3b9354]",
+      "meaning": "Copy the unique invalid-signature string through a RIP-relative load.",
+      "relativeTargetRvaHex": "0x587ce8",
+      "displacementOffset": 3,
+      "displacementSize": 4
+    }
+  ],
+  "invalidSignatureString": {
+    "rvaHex": "0x587ce8",
+    "text": "UnpackManifest: Invalid manifest signature"
+  },
+  "negativeErrorPathPreserved": true,
+  "resultByteConsumerVerified": true,
+  "target": {
+    "size": 6680576,
+    "sha256": "8d17dba6c0f7317e0a241eb89cb90032fda5ea847452a7b18dafd79b5f45823c",
+    "peChecksumHex": "0x661db5",
+    "authenticode": {
+      "state": "stripped-after-content-mutation",
+      "securityDirectoryOffset": 0,
+      "securityDirectorySize": 0
+    }
+  },
+  "resourceCache": {
+    "logicalPath": "app:/bin64/blue.pyd",
+    "cachePath": "5b/5baa6098ac19f0c6_738427a4d8d6ae67e1c211eac9f77cd9",
+    "sourceMd5": "738427a4d8d6ae67e1c211eac9f77cd9"
+  },
+  "sourceManifestTargetsMatch": true,
+  "acceptance": {
+    "sourceAuthenticodeTrustValidated": false,
+    "fullClientStageValidated": false,
+    "nativeLaunchValidated": false,
+    "gameplayValidated": false
+  }
+}

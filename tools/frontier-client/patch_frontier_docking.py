@@ -93,6 +93,14 @@ BUILD_PROFILES[3712181] = {
     "patched_member_sha256": "f89df6b07aa62fed629dbc5f6885db37a551a57b926b26b9e61657d0faab7c75",
 }
 
+# 3767371 has the same normalized docking code and its own archive member hashes.
+BUILD_PROFILES[3767371] = {
+    **BUILD_PROFILES[3712181],
+    "source_member_sha256": "d9f0f4249e50bbd3b246168f9504271a35f1ccf4fbcc0f5441f807624656e9c4",
+    "patched_member_sha256": "22f5f0cdef203d99018bdefc594d2dc26c0b20596fda641242b4936f9aaed9f5",
+}
+
+
 class DockingPatchError(RuntimeError):
     pass
 

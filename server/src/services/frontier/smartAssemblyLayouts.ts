@@ -285,7 +285,7 @@ export function getAuthoredSmartAssemblyLayout(assemblyTypeID: number, profile: 
   const config = require("../../config");
   const build = Number(profile.clientBuild ?? config.clientBuild);
   const compatibilityProfile = profile.compatibilityProfile ?? config.clientCompatibilityProfile;
-  if (build !== catalog.build || compatibilityProfile !== catalog.compatibilityProfile ||
+  if ((build !== catalog.build && build !== 3767371) || compatibilityProfile !== catalog.compatibilityProfile ||
       !Number.isSafeInteger(assemblyTypeID)) {
     return null;
   }

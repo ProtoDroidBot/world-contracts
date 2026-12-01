@@ -134,15 +134,30 @@ function loadRegistry() {
     }
     const dbRegistry = loadDbRegistry();
     const config = require("../../config");
-    if (config.clientCompatibilityProfile === "frontier" && Number(config.clientBuild) === 3712181) {
+    const build = Number(config.clientBuild);
+    if (config.clientCompatibilityProfile === "frontier" && (build === 3712181 || build === 3767371)) {
         const registry = dbRegistry || buildFallbackRegistry();
-        const chemistry = require("../frontier/data/chemistry3712181.json");
-        for (const entry of chemistry.types) {
-            addEntry(registry, { ...registry.byTypeID.get(entry.typeID), ...entry,
-                defaultMaterialDensity: chemistry.defaultProperties[entry.typeID]?.[4] });
+        if (build === 3712181) {
+            const chemistry = require("../frontier/data/chemistry3712181.json");
+            for (const entry of chemistry.types) {
+                addEntry(registry, { ...registry.byTypeID.get(entry.typeID), ...entry,
+                    defaultMaterialDensity: chemistry.defaultProperties[entry.typeID]?.[4] });
+            }
+            for (const entry of require("../frontier/data/remoteRepair3712181.json").inventoryTypes) {
+                addEntry(registry, { ...registry.byTypeID.get(entry.typeID), ...entry });
+            }
         }
-        for (const entry of require("../frontier/data/remoteRepair3712181.json").inventoryTypes) {
-            addEntry(registry, { ...registry.byTypeID.get(entry.typeID), ...entry });
+        else {
+            // The exact target seed omits neotype fields used by variant debits and cargo volume.
+            const chemistry = require("../frontier/data/chemistry3767371.json");
+            for (const { typeID, quantityKind, fallbackDensity } of chemistry.types) {
+                const entry = registry.byTypeID.get(typeID);
+                if (!entry || quantityKind == null)
+                    continue;
+                entry.quantityKind = quantityKind;
+                entry.fallbackDensity = fallbackDensity;
+                entry.defaultMaterialDensity = chemistry.defaultProperties[typeID]?.[4];
+            }
         }
         for (const { typeID, sourceTypeID, name, description, graphicID, iconID, mass, volume } of require("../frontier/heavyCreationModules3712181").HEAVY_CREATION_MODULES_3712181) {
             addEntry(registry, {
@@ -165,18 +180,6 @@ function loadRegistry() {
         });
         cachedRegistry = registry;
         return registry;
-    }
-    if (dbRegistry && config.clientCompatibilityProfile === "frontier" && Number(config.clientBuild) === 3767371) {
-        // The seed omits neotype metadata used for variant debits and cargo volume.
-        const chemistry = require("../frontier/data/chemistry3767371.json");
-        for (const { typeID, quantityKind, fallbackDensity } of chemistry.types) {
-            const entry = dbRegistry.byTypeID.get(typeID);
-            if (!entry || quantityKind == null)
-                continue;
-            entry.quantityKind = quantityKind;
-            entry.fallbackDensity = fallbackDensity;
-            entry.defaultMaterialDensity = chemistry.defaultProperties[typeID]?.[4];
-        }
     }
     if (Number(config.clientBuild) === 3640684) {
         const registry = dbRegistry || buildFallbackRegistry();

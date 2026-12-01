@@ -1708,7 +1708,7 @@ const CONFIG_ENTRY_DEFINITIONS = [
         defaultValue: true,
         envVar: "EVEJS_FRONTIER_LOCAL_SHIPYARD_ENABLED",
         envType: "boolean",
-        description: "Enables new local Berth jobs on 3712181 and the single RASP Berth recipe on 3767371. Paid runs and escrow remain recoverable when disabled.",
+        description: "Enables new local Mini Berth, Berth and Heavy Berth jobs on 3712181 and 3767371. Paid runs and escrow remain recoverable when disabled.",
         validValues: "true or false.",
     },
     {
@@ -1716,7 +1716,7 @@ const CONFIG_ENTRY_DEFINITIONS = [
         defaultValue: false,
         envVar: "EVEJS_FRONTIER_3767371_RETAIL_CHEMISTRY_ENABLED",
         envType: "boolean",
-        description: "Enables new retail Digital Chemistry jobs at deployed Mini Printers and Printers on 3767371. Paid jobs remain recoverable when disabled.",
+        description: "Enables new retail and converted Digital Chemistry jobs at the deployed and fitted facilities on 3767371. Local shipyards use their separate production setting. Paid jobs remain recoverable when disabled.",
         validValues: "true or false.",
     },
     {

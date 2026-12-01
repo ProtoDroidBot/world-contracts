@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify the 3693609 PE profile and patch/check/restore disposable native copies.
+"""Verify exact Stillness PE profiles and patch/check/restore disposable copies.
 
 No installed files are modified. Native launch, complete staging and external
 Authenticode/TLS trust remain separate acceptance gates.
@@ -21,6 +21,7 @@ import tempfile
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent.parent
 BUILD = 3693609
+SUPPORTED_BUILDS = (3693609, 3767371)
 EVIDENCE = REPO / "docs/client-builds/E6C7mc-Stillness-3693609/native-pe-evidence.json"
 
 
@@ -47,8 +48,13 @@ def require(condition, message):
 
 
 def inspect_control_flow(data: bytes, profile: dict) -> dict:
-    require(windows.inspect_blue_bytes(data, profile) == "source", "Native input is not the exact 3693609 source.")
-    evidence = windows.read_json(EVIDENCE)
+    build = profile["build"]
+    require(build in SUPPORTED_BUILDS, f"Unsupported exact native verification build: {build}.")
+    require(windows.inspect_blue_bytes(data, profile) == "source", f"Native input is not the exact {build} source.")
+    evidence_path = EVIDENCE if build == BUILD else REPO / f"docs/client-builds/E6C7mc-Stillness-{build}/native-pe-evidence.json"
+    evidence = windows.read_json(evidence_path)
+    require(evidence.get("build") == build and evidence.get("source", {}).get("sha256") == profile["source"]["sha256"],
+            "Native evidence does not match the exact profile build and source.")
     pe = windows.read_u32(data, 0x3c)
     optional = pe + 24
     sections = []
@@ -92,9 +98,10 @@ def inspect_control_flow(data: bytes, profile: dict) -> dict:
             "negativeErrorPathPreserved": True, "errorStringAndResultByteConsumerVerified": True}
 
 
-def verify(client_root: Path) -> dict:
+def verify(client_root: Path, build: int = BUILD) -> dict:
+    require(build in SUPPORTED_BUILDS, f"Unsupported exact native verification build: {build}.")
     client_root = client_root.resolve()
-    _, profile = windows.resolve_profile(BUILD, "blue.pyd")
+    _, profile = windows.resolve_profile(build, "blue.pyd")
     require(client_root.name == profile["sourceChannel"], "Client channel does not match the exact profile.")
     blue = client_root / "bin64/blue.pyd"
     index = client_root.parent / f"index_{client_root.name}.txt"
@@ -111,7 +118,7 @@ def verify(client_root: Path) -> dict:
     require(hashlib.md5(source).hexdigest() == profile["resourceCache"]["sourceMd5"], "Native launcher cache MD5 differs.")
     require(windows.manifest_hashes_match(client_root / "manifest.dat", client_root, profile), "Source manifest targets differ.")
 
-    with tempfile.TemporaryDirectory(prefix="evejs-3693609-native-copy-") as temporary:
+    with tempfile.TemporaryDirectory(prefix=f"evejs-{build}-native-copy-") as temporary:
         root = Path(temporary)
         copy_root = root / client_root.name
         copied_blue = copy_root / "bin64/blue.pyd"
@@ -120,11 +127,11 @@ def verify(client_root: Path) -> dict:
                                       (index, root / index.name), (client_root / "start.ini", copy_root / "start.ini")]:
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(original, destination)
-        require(cache_patch.process_pair("check", copy_root, BUILD)["state"] == "source", "Copied native source check failed.")
-        patched = cache_patch.process_pair("patch", copy_root, BUILD)
+        require(cache_patch.process_pair("check", copy_root, build)["state"] == "source", "Copied native source check failed.")
+        patched = cache_patch.process_pair("patch", copy_root, build)
         require(patched["state"] == "target", "Copied native pair patch failed.")
-        require(cache_patch.process_pair("check", copy_root, BUILD)["state"] == "target", "Copied target check failed.")
-        require(cache_patch.process_pair("patch", copy_root, BUILD).get("alreadyPatched") is True, "Native patch is not idempotent.")
+        require(cache_patch.process_pair("check", copy_root, build)["state"] == "target", "Copied target check failed.")
+        require(cache_patch.process_pair("patch", copy_root, build).get("alreadyPatched") is True, "Native patch is not idempotent.")
         target = copied_blue.read_bytes()
         require(target == copied_cache.read_bytes(), "Copied patched native/cache pair differs.")
         layout = windows.parse_pe_layout(target)
@@ -150,13 +157,13 @@ def verify(client_root: Path) -> dict:
                 pass
             else:
                 raise windows.FrontierWindowsError("Altered PE was eligible for mutation.")
-        restored = cache_patch.process_pair("restore", copy_root, BUILD, backup=Path(patched["backup"]))
+        restored = cache_patch.process_pair("restore", copy_root, build, backup=Path(patched["backup"]))
         require(restored["state"] == "source" and copied_blue.read_bytes() == copied_cache.read_bytes() == source,
                 "Copied pair did not restore exact source bytes.")
         require((root / index.name).read_bytes() == index.read_bytes(), "Copied launcher index changed.")
     after = {str(file): windows.sha256_file(file) for file in originals}
     require(before == after, "Installed source files changed during copy verification.")
-    return {"format": "evejs-frontier-native-profile-verification-v1", "build": BUILD,
+    return {"format": "evejs-frontier-native-profile-verification-v1", "build": build,
             "sourceSha256": profile["source"]["sha256"], "targetSha256": profile["target"]["sha256"],
             "controlFlow": control_flow, "copiedPairPatchCheckRestore": True, "idempotent": True,
             "tamperedSourceAndTargetRejected": True, "partialPatchRejected": True, "onlyDeclaredPeChanges": True,
@@ -169,10 +176,11 @@ def verify(client_root: Path) -> dict:
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--client-root", type=Path, required=True)
+    parser.add_argument("--build", type=int, choices=SUPPORTED_BUILDS, default=BUILD)
     parser.add_argument("--report", type=Path, required=True)
     args = parser.parse_args()
     require(not args.report.resolve().is_relative_to(args.client_root.resolve().parent), "Report cannot be inside the retail/cache installation.")
-    report = verify(args.client_root)
+    report = verify(args.client_root, args.build)
     args.report.parent.mkdir(parents=True, exist_ok=True)
     args.report.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8", newline="\n")
     print(json.dumps(report))

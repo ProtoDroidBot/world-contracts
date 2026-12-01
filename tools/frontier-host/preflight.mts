@@ -9,9 +9,9 @@ import { certificatePaths, validatePair } from "./certificates.mjs";
 import { nativeCommand } from "./commands.mjs";
 import { validatePreparedData } from "./data.mjs";
 
-export function probe(command: string, args: string[]) {
+export function probe(command: string, args: string[], cwd?: string) {
   const invocation = nativeCommand(command, args);
-  const result = spawnSync(invocation.command, invocation.args, { encoding: "utf8", timeout: 15000, windowsHide: true });
+  const result = spawnSync(invocation.command, invocation.args, { cwd, encoding: "utf8", timeout: 15000, windowsHide: true });
   if (result.error) throw new Error(`${command}: ${result.error.message}`);
   if (result.status !== 0) throw new Error(`${command} exited ${result.status}: ${(result.stderr || result.stdout).trim().slice(0, 600)}`);
   return result.stdout.trim();
@@ -68,7 +68,7 @@ export async function doctor(repoRoot: string, options: DoctorOptions) {
   await check("pnpm", () => {
     const dappRoot = path.join(repoRoot, "smart-assembly-control");
     const expected = JSON.parse(fs.readFileSync(path.join(dappRoot, "package.json"), "utf8")).packageManager?.split("@")[1];
-    const actual = probe("pnpm", ["--dir", dappRoot, "--version"]);
+    const actual = probe("pnpm", ["--version"], dappRoot);
     if (actual !== expected) throw new Error(`Expected pnpm ${expected}; found ${actual}`);
     return actual;
   });

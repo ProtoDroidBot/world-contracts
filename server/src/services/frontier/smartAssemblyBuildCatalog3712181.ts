@@ -20,7 +20,8 @@ const LEGACY_ASSEMBLIES: Readonly<Record<number, { groupID: number; footprintRad
 });
 
 export function usesLocalSmartAssemblyBuildCatalog(): boolean {
-  return Number(config.clientBuild) === 3712181;
+  return Number(config.clientBuild) === 3712181 ||
+    (config.clientCompatibilityProfile === "frontier" && Number(config.clientBuild) === 3767371);
 }
 
 export function getLegacySmartAssemblyBuild(typeID: number) {

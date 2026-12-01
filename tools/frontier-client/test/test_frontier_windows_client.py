@@ -171,6 +171,34 @@ class PePatchTests(unittest.TestCase):
 
 
 class ManifestTests(unittest.TestCase):
+    def test_retail_manifest_checks_root_and_app_digests_and_pins_the_trailer(self):
+        with tempfile.TemporaryDirectory(prefix="frontier retail manifest ") as raw:
+            root = Path(raw)
+            code = root / "code.ccp"
+            start = root / "start.ini"
+            code.write_bytes(b"retail archive")
+            start.write_bytes(b"retail startup")
+            payload = manifest_bytes([
+                (0, "root:/code.ccp", hashlib.sha256(code.read_bytes()).digest()),
+                (0, "app:/start.ini", hashlib.sha256(start.read_bytes()).digest()),
+                (1, "lib:root:/code.ccp", None),
+            ])
+            manifest = root / "manifest.dat"
+            manifest.write_bytes(payload)
+            with mock.patch.object(
+                windows_client, "RETAIL_3767371_MANIFEST_SHA256", hashlib.sha256(payload).hexdigest()
+            ):
+                report = windows_client.verify_retail_3767371_manifest(root)
+                self.assertEqual(report["manifestEntries"], 3)
+                self.assertEqual(report["verifiedFiles"], 2)
+                self.assertEqual(manifest.read_bytes(), payload)
+                start.write_bytes(b"other startup!")
+                with self.assertRaisesRegex(windows_client.FrontierWindowsError, "app:/start.ini"):
+                    windows_client.verify_retail_3767371_manifest(root)
+                manifest.write_bytes(payload[:-1] + b"x")
+                with self.assertRaisesRegex(windows_client.FrontierWindowsError, "exact retail build 3767371"):
+                    windows_client.verify_retail_3767371_manifest(root)
+
     def test_refresh_changes_only_target_digests_and_preserves_trailer(self):
         with tempfile.TemporaryDirectory(prefix="frontier manifest ") as raw:
             root = Path(raw)

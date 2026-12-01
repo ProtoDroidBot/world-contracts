@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import base64
 import configparser
+import csv
 import datetime
 import hashlib
 import json
@@ -29,6 +30,7 @@ STAGE_MARKER_NAME = ".evejs-frontier-stage.json"
 STAGE_FORMAT = "evejs-frontier-stage-v2"
 BASE_SYNC_FORMAT = "evejs-frontier-base-sync-v1"
 PE_PROFILE_FORMAT = "evejs-frontier-windows-pe-patch-v1"
+RETAIL_3767371_MANIFEST_SHA256 = "83fd0fea470b23ec91720c261313bcfe585fddcf7bc402fcc665b515d6d4eab2"
 DEFAULT_CA = REPO_ROOT / "server/certs/xmpp-ca-cert.pem"
 DEFAULT_XMPP_LEAF = REPO_ROOT / "server/certs/xmpp-dev-cert.pem"
 DEFAULT_GATEWAY_LEAF = (
@@ -818,11 +820,12 @@ CODE_PATCH_ADAPTERS = {
 }
 
 _BASE_CODE_PATCHES = ("docking", "features")
-_3712181_UPGRADE_PATCHES = ("stationCache", "dappConfig", "creationPresets", "chemistryLanes",
+_STILLNESS_UPGRADE_PATCHES = ("stationCache", "dappConfig", "creationPresets", "chemistryLanes",
                           "chemistryStorage", "storageTransfer", "storageSingletons", "assemblyFitting",
                           "optionalProduction", "assemblyRelocation", "localShipyard", "legacyChemistry",
                           "smartNetworkLinks")
-_3712181_CODE_PATCHES = (*_BASE_CODE_PATCHES, *_3712181_UPGRADE_PATCHES)
+_STILLNESS_CODE_PATCHES = (*_BASE_CODE_PATCHES, *_STILLNESS_UPGRADE_PATCHES)
+_STILLNESS_ADAPTER_UPGRADE_BUILDS = (3712181, 3767371)
 _3502403_CHECK_PATCHES = (*_BASE_CODE_PATCHES, "industryStorage", "mapViewLifecycle", "fittingCompatibility",
     "inventoryView", "collisionVfx", "asteroidVisualScale", "creationTransform", "dungeonPropHologram", "physicsGun", "turretTracking")
 _3502403_WRITE_PATCHES = (*_BASE_CODE_PATCHES, "industryStorage", "mapViewLifecycle", "fittingCompatibility",
@@ -838,7 +841,8 @@ CODE_PATCH_PLANS = {
     3502403: (_3502403_CHECK_PATCHES, _3502403_WRITE_PATCHES),
     3640684: (_BASE_CODE_PATCHES, _BASE_CODE_PATCHES),
     3693609: (_BASE_CODE_PATCHES, _BASE_CODE_PATCHES),
-    3712181: (_3712181_CODE_PATCHES, _3712181_CODE_PATCHES),
+    3712181: (_STILLNESS_CODE_PATCHES, _STILLNESS_CODE_PATCHES),
+    3767371: (_STILLNESS_CODE_PATCHES, _STILLNESS_CODE_PATCHES),
 }
 
 
@@ -996,6 +1000,37 @@ def assert_protected_stage_paths(stage_root: Path, paths: dict[str, Path]) -> No
     ):
         assert_no_reparse_ancestors(stage_root, paths[key])
     assert_no_reparse_ancestors(stage_root, paths["resFiles"], allow_leaf=True)
+
+
+def verify_retail_3767371_manifest(stage_root: Path) -> dict:
+    manifest_path = stage_root / "manifest.dat"
+    assert_no_reparse_ancestors(stage_root, manifest_path)
+    data = manifest_path.read_bytes()
+    manifest_sha256 = sha256_bytes(data)
+    if manifest_sha256 != RETAIL_3767371_MANIFEST_SHA256:
+        raise FrontierWindowsError("manifest.dat does not match exact retail build 3767371.")
+
+    manifest = parse_manifest(data)
+    verified_files = 0
+    for entry in manifest["ordered"]:
+        offset = entry["digestOffset"]
+        if offset is None:
+            continue
+        scheme, relative = entry["normalized"].split(":/", 1)
+        if scheme not in {"root", "app"}:
+            raise FrontierWindowsError(f"Unsupported retail manifest file: {entry['name']}")
+        path = safe_relative_path(stage_root, relative)
+        assert_no_reparse_ancestors(stage_root, path)
+        if sha256_file(path) != data[offset : offset + entry["digestLength"]].hex():
+            raise FrontierWindowsError(f"Retail manifest digest mismatch: {entry['name']}")
+        verified_files += 1
+
+    return {
+        "build": 3767371,
+        "manifestSha256": manifest_sha256,
+        "manifestEntries": manifest["entryCount"],
+        "verifiedFiles": verified_files,
+    }
 
 
 def discover_official_resfiles(source_root: Path) -> Path:
@@ -1183,11 +1218,48 @@ def verify_start_ini(path: Path, build: int) -> None:
         raise FrontierWindowsError("Stage start.ini is not an EVE Frontier client.")
 
 
+def verify_profile_source_channel(marker: dict, profile: dict) -> None:
+    expected = profile.get("sourceChannel")
+    actual = marker.get("sourceChannel")
+    if expected is None or actual == expected:
+        return
+    source_root = Path(str(marker.get("sourceRoot", "")))
+    message = (
+        f"Stage source channel {actual!r} does not match the exact profile channel {expected!r}. "
+        f"A renamed source copy requires its matching index_{expected}.txt: {source_root}"
+    )
+    # Older discovery used a standalone copy's directory name as its channel.
+    # Recover only that specific layout, with an unambiguous launcher index;
+    # verify_profile_sources still enforces every pinned SHA-256 and identity.
+    anchors = ("start.ini", "code.ccp", f"bin64/{profile.get('name', '')}")
+    if (actual != source_root.name or not profile.get("clientIdentity")
+            or not set(anchors).issubset(profile.get("sourceFiles", {}))):
+        raise FrontierWindowsError(message)
+    indexes = list(source_root.glob("index_*.txt"))
+    if len(indexes) != 1 or indexes[0].name != f"index_{expected}.txt":
+        raise FrontierWindowsError(message)
+    assert_no_reparse_ancestors(source_root, indexes[0])
+    try:
+        with indexes[0].open(encoding="utf-8-sig", newline="") as handle:
+            rows = list(csv.reader(handle, strict=True))
+        for relative in anchors:
+            source = safe_relative_path(source_root, relative)
+            assert_no_reparse_ancestors(source_root, source)
+            data = source.read_bytes()
+            matches = [row for row in rows if row and
+                       row[0].replace("\\", "/").lower() == f"app:/{relative}".lower()]
+            if (len(matches) != 1 or len(matches[0]) != 6
+                    or matches[0][2].lower() != hashlib.md5(data).hexdigest()
+                    or int(matches[0][3]) != len(data)):
+                raise FrontierWindowsError(message)
+    except (OSError, UnicodeError, csv.Error, ValueError) as error:
+        raise FrontierWindowsError(f"{message}: {error}") from error
+
+
 def verify_profile_sources(stage_root: Path, marker: dict, profile: dict) -> None:
     """Enforce optional exact installation receipts in newer native profiles."""
     identity = profile.get("clientIdentity")
-    if profile.get("sourceChannel") is not None and marker.get("sourceChannel") != profile["sourceChannel"]:
-        raise FrontierWindowsError("Stage source channel does not match the exact profile.")
+    verify_profile_source_channel(marker, profile)
     if identity is not None:
         metadata = configparser.ConfigParser(interpolation=None, strict=True)
         try:
@@ -1541,19 +1613,22 @@ def verify_legacy_ship_fitting_receipt(stage_root, marker, paths, code_states, e
 
     from patch_3712181_reflex_creation import catalog_identity, is_previous_archive, previous_roster_fitting_state
 
-    if (marker.get("build") != 3712181 or not isinstance(receipt, dict)
+    build = marker.get("build")
+    if (build not in _STILLNESS_ADAPTER_UPGRADE_BUILDS or not isinstance(receipt, dict)
             or marker.get("reflexCreationFitting") is not None or marker.get("reflexCreationPreview") is not None):
         raise FrontierWindowsError("Invalid legacy ship Creation fitting stage receipt.")
-    previous_state = previous_roster_fitting_state(receipt)
+    previous_state = previous_roster_fitting_state(receipt) if build == 3712181 else None
     if previous_state is not None:
         archive_matches = is_previous_archive(paths["code"], previous_state)
-    elif all(receipt.get(key) == value for key, value in catalog_identity().items()):
-        archive_matches = run_python_patcher(LEGACY_SHIP_CREATION_PATCHER, paths["code"], 3712181, check=True) == "patched"
+    elif all(receipt.get(key) == value for key, value in catalog_identity(build=build).items()):
+        archive_matches = run_python_patcher(LEGACY_SHIP_CREATION_PATCHER, paths["code"], build, check=True) == "patched"
     else:
         archive_matches = False
     if not archive_matches:
         raise FrontierWindowsError("Invalid legacy ship Creation fitting stage receipt.")
     verify_backup(stage_root, receipt, [paths["code"], paths["manifest"], paths["marker"]])
+    if build != 3712181:
+        return receipt
     backup_code = Path(receipt["clientPatchBackup"]) / paths["code"].relative_to(stage_root)
     for key in ("optionalProduction", "legacyChemistry"):
         if code_states[key] == "source" and marker.get(f"{key}Upgrade") is None:
@@ -1589,7 +1664,7 @@ def check_stage(
     allow_physics_gun_outdated: bool = False,
     allow_turret_tracking_source: bool = False,
     allow_turret_tracking_outdated: bool = False,
-    allow_3712181_upgrade_sources: bool = False,
+    allow_stillness_upgrade_sources: bool = False,
 ) -> dict:
     stage_root = stage_root.resolve()
     marker_path, marker = load_stage(stage_root)
@@ -1664,8 +1739,8 @@ def check_stage(
     if (allow_turret_tracking_outdated and build == 3502403
             and code_states.get("turretTracking") == "outdated"):
         expected_states["turretTracking"] = "outdated"
-    if allow_3712181_upgrade_sources and build == 3712181:
-        for key in _3712181_UPGRADE_PATCHES:
+    if allow_stillness_upgrade_sources and build in _STILLNESS_ADAPTER_UPGRADE_BUILDS:
+        for key in _STILLNESS_UPGRADE_PATCHES:
             if code_states[key] in CODE_PATCH_ADAPTERS[key]["writeStates"]:
                 expected_states[key] = code_states[key]
     if code_states != expected_states:
@@ -1714,11 +1789,11 @@ def check_stage(
             raise FrontierWindowsError(f"Stage marker current hash mismatch: {relative}")
     backup_hashes = verify_backup(stage_root, marker, transaction_paths(paths))
     checked_upgrades = []
-    for key in _3712181_UPGRADE_PATCHES:
+    for key in _STILLNESS_UPGRADE_PATCHES:
         receipt = marker.get(f"{key}Upgrade")
         if receipt is None:
             continue
-        if build != 3712181 or code_states[key] not in {"patched", "outdated"} or not isinstance(receipt, dict):
+        if build not in _STILLNESS_ADAPTER_UPGRADE_BUILDS or code_states[key] not in {"patched", "outdated"} or not isinstance(receipt, dict):
             raise FrontierWindowsError(f"Invalid {CODE_PATCH_ADAPTERS[key]['label']} upgrade receipt.")
         if receipt not in checked_upgrades:
             verify_backup(stage_root, receipt, [paths["code"], paths["manifest"], marker_path])
@@ -2183,29 +2258,30 @@ def upgrade_industry_storage_stage(stage_root: Path, **check_options) -> dict:
         raise
 
 
-def upgrade_3712181_stage(stage_root: Path, *, adapter_keys: tuple[str, ...] | None = None, **check_options) -> dict:
-    """Apply missing or superseded adapters to a verified 3712181 stage."""
+def upgrade_stillness_stage(stage_root: Path, *, adapter_keys: tuple[str, ...] | None = None, **check_options) -> dict:
+    """Apply missing or superseded adapters to a verified Stillness stage."""
     stage_root = stage_root.resolve()
     marker_path, marker = load_stage(stage_root)
-    if int(marker["build"]) != 3712181 or marker.get("patchState") != "complete":
-        raise FrontierWindowsError("Client upgrade requires a completed build-3712181 stage.")
+    build = int(marker["build"])
+    if build not in _STILLNESS_ADAPTER_UPGRADE_BUILDS or marker.get("patchState") != "complete":
+        raise FrontierWindowsError("Client adapter upgrade requires a completed 3712181 or 3767371 stage.")
     marker_hash = sha256_file(marker_path)
-    report = check_stage(stage_root, allow_3712181_upgrade_sources=True, **check_options)
-    selected = _3712181_UPGRADE_PATCHES if adapter_keys is None else adapter_keys
+    report = check_stage(stage_root, allow_stillness_upgrade_sources=True, **check_options)
+    selected = _STILLNESS_UPGRADE_PATCHES if adapter_keys is None else adapter_keys
     upgrades = [key for key in selected
                 if report["codeStates"][key] in CODE_PATCH_ADAPTERS[key]["writeStates"]]
     if not upgrades:
         return report
-    operation = "3712181 client adapter upgrade"
+    operation = f"{build} client adapter upgrade"
     assert_stage_stopped(stage_root, operation)
     paths = stage_paths(stage_root, marker)
     touched = [paths["code"], paths["manifest"], marker_path]
     verified_hashes = dict(zip(touched, [report["codeCcpSha256"], report["manifestSha256"], marker_hash]))
     if any(sha256_file(path) != expected for path, expected in verified_hashes.items()):
-        raise FrontierWindowsError("Stage changed during 3712181 client verification.")
+        raise FrontierWindowsError(f"Stage changed during {build} client verification.")
     backup_root, hashes = backup_transaction_files(stage_root, touched)
     if any(hashes[path.relative_to(stage_root).as_posix()] != expected for path, expected in verified_hashes.items()):
-        raise FrontierWindowsError("Stage changed during 3712181 client backup.")
+        raise FrontierWindowsError(f"Stage changed during {build} client backup.")
     stage_write_started = False
     try:
         with tempfile.TemporaryDirectory(dir=backup_root) as scratch:
@@ -2213,51 +2289,52 @@ def upgrade_3712181_stage(stage_root: Path, *, adapter_keys: tuple[str, ...] | N
             shutil.copy2(backup_root / paths["code"].relative_to(stage_root), candidate)
             for key in upgrades:
                 adapter = CODE_PATCH_ADAPTERS[key]
-                if run_python_patcher(adapter["script"], candidate, 3712181, check=False) != "patched":
+                if run_python_patcher(adapter["script"], candidate, build, check=False) != "patched":
                     raise FrontierWindowsError(f"{adapter['label']} patch did not reach the verified state.")
             assert_stage_stopped(stage_root, operation)
             assert_protected_stage_paths(stage_root, paths)
             if any(sha256_file(path) != expected for path, expected in verified_hashes.items()):
-                raise FrontierWindowsError("Stage changed during 3712181 client preparation.")
+                raise FrontierWindowsError(f"Stage changed during {build} client preparation.")
             stage_write_started = True
             copy_file_atomic(candidate, paths["code"])
-        _, profile = resolve_profile(3712181, str(marker["nativeBlue"]), check_options.get("profile_path"))
+        _, profile = resolve_profile(build, str(marker["nativeBlue"]), check_options.get("profile_path"))
         manifest = refresh_manifest_atomic(paths["manifest"], stage_root, profile)
         if manifest["trailerSha256"] != marker["manifestTrailerSha256"]:
-            raise FrontierWindowsError("Manifest trailer changed during 3712181 client update.")
+            raise FrontierWindowsError(f"Manifest trailer changed during {build} client update.")
         for path in touched[:-1]:
             marker["currentHashes"][path.relative_to(stage_root).as_posix()] = sha256_file(path)
         for key in upgrades:
             marker[f"{key}Upgrade"] = {"clientPatchBackup": str(backup_root), "prePatchHashes": hashes}
         write_stage_marker(marker_path, marker)
-        return check_stage(stage_root, allow_3712181_upgrade_sources=adapter_keys is not None, **check_options)
+        return check_stage(stage_root, allow_stillness_upgrade_sources=adapter_keys is not None, **check_options)
     except Exception as error:
         if stage_write_started:
             try:
                 restore_transaction_files(stage_root, backup_root, touched, hashes)
             except Exception as rollback_error:
                 raise FrontierWindowsError(
-                    f"3712181 client update failed ({error}); rollback also failed ({rollback_error}). "
+                    f"{build} client update failed ({error}); rollback also failed ({rollback_error}). "
                     f"Backup retained at {backup_root}"
                 ) from rollback_error
         outcome = "was rolled back" if stage_write_started else "stopped before stage writes"
-        raise FrontierWindowsError(f"3712181 client update failed and {outcome}; backup {backup_root}: {error}") from error
+        raise FrontierWindowsError(f"{build} client update failed and {outcome}; backup {backup_root}: {error}") from error
 
 
 def configure_legacy_ship_creation_fitting(stage_root: Path, profile_path: Path | None = None) -> dict:
-    """Install or upgrade legacy ship fitting on a stopped 3712181 stage."""
+    """Install or upgrade legacy ship fitting on a stopped Stillness stage."""
     from patch_3712181_reflex_creation import PREVIOUS_ROSTER_RECEIPTS, catalog_identity, is_previous_receipt
 
     stage_root = stage_root.resolve()
     marker_path, marker = load_stage(stage_root)
-    if (marker.get("build") != 3712181 or marker.get("patchState") != "complete"
+    build = marker.get("build")
+    if (build not in _STILLNESS_ADAPTER_UPGRADE_BUILDS or marker.get("patchState") != "complete"
             or marker.get("sourceSync") is not None):
-        raise FrontierWindowsError("Legacy ship fitting requires an isolated, completed 3712181 stage.")
+        raise FrontierWindowsError("Legacy ship fitting requires an isolated, completed 3712181 or 3767371 stage.")
     operation = "legacy ship Creation fitting"
     assert_stage_stopped(stage_root, operation)
     paths = stage_paths(stage_root, marker)
     assert_protected_stage_paths(stage_root, paths)
-    _, profile = resolve_profile(3712181, str(marker["nativeBlue"]), profile_path)
+    _, profile = resolve_profile(build, str(marker["nativeBlue"]), profile_path)
 
     touched = [paths["code"], paths["manifest"], marker_path]
     verified = {path.relative_to(stage_root).as_posix(): sha256_file(path) for path in touched}
@@ -2268,8 +2345,11 @@ def configure_legacy_ship_creation_fitting(stage_root: Path, profile_path: Path 
     ):
         raise FrontierWindowsError("Stage marker hashes do not match the code archive and manifest.")
 
-    identity = catalog_identity()
-    state = run_python_patcher(LEGACY_SHIP_CREATION_PATCHER, paths["code"], 3712181, check=True)
+    if build == 3767371 and code_patch_states(paths["code"], build) != expected_code_states(build, "patched"):
+        raise FrontierWindowsError("Apply the 3767371 stage adapters before installing legacy ship fitting.")
+
+    identity = catalog_identity(build=build)
+    state = run_python_patcher(LEGACY_SHIP_CREATION_PATCHER, paths["code"], build, check=True)
     receipt = marker.get("legacyShipCreationFitting")
     previous_fitting = marker.get("reflexCreationFitting")
     previous_preview = marker.get("reflexCreationPreview")
@@ -2278,7 +2358,9 @@ def configure_legacy_ship_creation_fitting(stage_root: Path, profile_path: Path 
                 or any(receipt.get(key) != value for key, value in identity.items())):
             raise FrontierWindowsError("Legacy ship fitting archive and stage receipt disagree.")
         return {"stage": str(stage_root), "legacyShipCreationFitting": receipt, "updated": False}
-    if state in PREVIOUS_ROSTER_RECEIPTS:
+    if build == 3767371:
+        upgrade_allowed = state == "source" and all(value is None for value in (receipt, previous_fitting, previous_preview))
+    elif state in PREVIOUS_ROSTER_RECEIPTS:
         upgrade_allowed = (previous_fitting is None and previous_preview is None
                            and is_previous_receipt(state, receipt))
     elif state == "previous-preview":
@@ -2298,11 +2380,11 @@ def configure_legacy_ship_creation_fitting(stage_root: Path, profile_path: Path 
         with tempfile.TemporaryDirectory(dir=backup_root) as scratch:
             candidate = Path(scratch) / "code.ccp"
             shutil.copy2(backup_root / "code.ccp", candidate)
-            if run_python_patcher(LEGACY_SHIP_CREATION_PATCHER, candidate, 3712181, check=False) != "patched":
+            if run_python_patcher(LEGACY_SHIP_CREATION_PATCHER, candidate, build, check=False) != "patched":
                 raise FrontierWindowsError("Legacy ship Creation fitting archive was not prepared.")
             assert_stage_stopped(stage_root, operation)
             assert_protected_stage_paths(stage_root, paths)
-            if (catalog_identity() != identity or any(
+            if (catalog_identity(build=build) != identity or any(
                 sha256_file(path) != verified[path.relative_to(stage_root).as_posix()] for path in touched
             )):
                 raise FrontierWindowsError("Stage or legacy ship Creation catalogs changed during preparation.")
@@ -2342,8 +2424,8 @@ def patch_stage(
                 stage_root, profile_path=profile_path, node_path=node_path,
                 ca_path=ca_path, xmpp_leaf=xmpp_leaf, gateway_leaf=gateway_leaf,
             )
-        if int(marker["build"]) == 3712181:
-            return upgrade_3712181_stage(
+        if int(marker["build"]) in _STILLNESS_ADAPTER_UPGRADE_BUILDS:
+            return upgrade_stillness_stage(
                 stage_root, profile_path=profile_path, node_path=node_path,
                 ca_path=ca_path, xmpp_leaf=xmpp_leaf, gateway_leaf=gateway_leaf,
             )
@@ -2393,6 +2475,8 @@ def patch_stage(
                 paths["commonIni"],
             ]
         }
+        if profile.get("sourceChannel") is not None:
+            marker["sourceChannel"] = profile["sourceChannel"]
         marker.update(
             {
                 "caFingerprintSha256": ca_fingerprint,
@@ -2618,8 +2702,15 @@ def main() -> int:
     )
     legacy_creation.add_argument("--staged-root", type=Path, required=True)
     legacy_creation.add_argument("--profile", type=Path)
+    retail_manifest = subparsers.add_parser(
+        "check-retail-3767371-manifest", help="Verify the exact retail manifest and its file digests."
+    )
+    retail_manifest.add_argument("--staged-root", type=Path, required=True)
     args = parser.parse_args()
     try:
+        if args.command == "check-retail-3767371-manifest":
+            print(json.dumps(verify_retail_3767371_manifest(args.staged_root), sort_keys=True))
+            return 0
         if args.command in {"legacy-ship-creation-fitting", "reflex-creation-fitting", "reflex-creation-preview"}:
             report = configure_legacy_ship_creation_fitting(args.staged_root, args.profile)
             print(json.dumps(report, sort_keys=True))
@@ -2639,7 +2730,10 @@ def main() -> int:
             print(json.dumps(report, sort_keys=True))
             return 0
         if args.command == "adapters-upgrade":
-            report = upgrade_industry_storage_stage(
+            _, marker = load_stage(args.staged_root.resolve())
+            upgrade = (upgrade_stillness_stage if int(marker["build"]) in _STILLNESS_ADAPTER_UPGRADE_BUILDS
+                       else upgrade_industry_storage_stage)
+            report = upgrade(
                 args.staged_root,
                 profile_path=args.profile,
                 node_path=args.node,
@@ -2650,7 +2744,7 @@ def main() -> int:
             print(json.dumps(report, sort_keys=True))
             return 0
         if args.command == "legacy-ship-publication":
-            report = upgrade_3712181_stage(
+            report = upgrade_stillness_stage(
                 args.staged_root, adapter_keys=("creationPresets",), profile_path=args.profile,
                 node_path=args.node, ca_path=args.ca, xmpp_leaf=args.xmpp_leaf, gateway_leaf=args.gateway_leaf,
             )

@@ -1,10 +1,10 @@
 # Port Stillness 3767371 to the custom Frontier server
 
-**Status, 2026-12-01.** This worktree has the `frontier-3767371` profile, generated catalogs and contracts, composed world, SDE snapshot and initialized game store. The target Docker image and standalone client archive are prepared. The RASP field route, scoped Berth job and initial Mini Printer and Printer workflows passed offline checks. Sui deployment is blocked by the sibling world on this host. Live validation is paused. [Measured build comparison](FRONTIER_BUILD_3767371_COMPARISON_EVIDENCE.json)
+**Status, 2026-12-01.** This worktree has the `frontier-3767371` profile, generated catalogs and contracts, composed world, SDE snapshot and initialized game store. The target Docker image and standalone client archive are prepared. The RASP field route, scoped Berth job and initial Mini Printer and Printer workflows passed offline checks. The separate Sui world is published and synchronized. The exact Windows native profile and all 15 standard Stillness code adapters pass offline verification on the isolated stage. The separate legacy ship Creation fitting transaction also passed. Native launch and gameplay qualification remain pending. [Measured build comparison](FRONTIER_BUILD_3767371_COMPARISON_EVIDENCE.json)
 
 ## Rebase decision
 
-**Keep the existing merge and port the build-specific differences in place.** The `3767371custom` merge commit `4af35ff` has `3712181` at `64dffe3` as its second parent. The committed trees differ only in `README.md`, this port plan and the comparison evidence. The 3712181 Chemistry source, data, tests, client adapters and submodule pins are already present. Git reports zero donor-only commits. The remaining work is to qualify that implementation against the 3767371 client, data and world.
+**Keep the existing merge and port the build-specific differences in place.** The `3767371custom` merge commit `4af35ff` has `3712181` at `64dffe3` as its second parent. The merge already included the 3712181 Chemistry source, data, tests, client adapters and submodule pins. Git reports zero donor-only commits. The adapter port uses the exact 3767371 archive and target retail data.
 
 Use the current target worktree as the implementation starting point. Before the assessment, 45 tracked files had content changes after ignoring end-of-line whitespace, and the Compose override, composed-world profile and RASP assessment were untracked. Capture the reviewed target changes as a separate integration checkpoint before Chemistry work. Retain the build receipts and generation steps for the ignored `_local` artifacts. The `d88b858` snapshot in the comparison baseline below remains the reference for the retail comparison. [Target Compose override](../compose.frontier.3767371.yaml) · [Composed-world profile](../server/src/services/frontier/explorationWorld3767371Profile.json) · [RASP assessment](FRONTIER_3767371_RASP_BERTH_CHEMISTRY_ASSESSMENT.md)
 
@@ -17,9 +17,89 @@ Use the current target worktree as the implementation starting point. Before the
 | Composed world | `_local/frontier-worlds/3551616-for-3767371/candidate/world.json`. The exact 3712181 composition supplied the 3551616 geography. The output records both upstream receipts and the verified target catalog crosswalk. Its world revision is `bc2740e43ca5629f524cfd7dd0ded5dce9176ffe2f53cb2a70be465947df3706`. [Registered world profile](../server/src/services/frontier/explorationWorld3767371Profile.json) |
 | Static snapshot and seed | `_local/frontier-sde/3767371` and `_local/frontier-gameStore/3767371`. The seed binds to the world revision and collision bundle. It has 24,026 systems, 670,973 celestial objects, 7,072 gates and 103 stations. The bootstrap starts at station `64000001` in `UR7-5FN`. The independent verifier checked all 40 snapshot files and 155 game-store files. The world loader resolved the starting station and encoded both chart and detail data offline. Evidence is under `_local/frontier-evidence/3767371`. |
 
-The profile selects the verified cycle-7 gateway, initial scene and Destiny framing, Creation layout/power and native fuel attributes. The Windows and shared host paths select the target world, seed and contracts. The [Compose override](../compose.frontier.3767371.yaml) renders a separate project and data volume and builds `evejs-frontier-local:3767371`. Windows staging was checked in dry-run mode, including path and source hash checks. The standalone Berth archive has passed offline checks and needs a compatible Windows stage. The local `world-contracts` checkout lists 3767371 as compatible after an offline comparison of all 25 chain-backed assembly component records against 3712181. Integrating this edit requires updating the submodule revision. The Sui wrapper rejected the target deployment dry run because the stopped `sui-playground` belongs to the sibling checkout and uses the same fixed container name. The target needs its own Sui deployment before server startup. Target qualification of existing 3712181-only customizations, including legacy hull layouts, remote repair and Smart Assembly extensions, is pending.
+The profile selects the verified cycle-7 gateway, initial scene and Destiny framing, Creation layout/power and native fuel attributes. The Windows and shared host paths select the target world, seed and contracts. The [Compose override](../compose.frontier.3767371.yaml) selects `evejs-frontier-local:3767371` and the target game data volume and Sui network. The deployment used local `world-contracts` revision `ff2e743`, which lists 3767371 as compatible after an offline comparison of all 25 chain-backed assembly component records against 3712181. The parent repository pins `6913737`. Target qualification of existing 3712181-only customizations, including legacy hull layouts, remote repair and Smart Assembly extensions, is pending.
 
 A second export produced the same catalog manifest, world, registered profile and SDE composition manifest. Of 155 regenerated game-store data files, 117 matched byte for byte. The other files differed only in generation timestamps, bootstrap timestamps or the output snapshot's directory name. The focused profile, wire, host, RASP and 3712181 Berth tests passed. The broader static suite has a pre-existing failure in `legacy-universe.test.mts`, which calls the unexported `solarSystemRecord` helper.
+
+### Separate localnet and Windows stage
+
+The [Sui Compose project](../compose.sui.3767371.yaml) uses the external `evejs-sui-3767371` ledger volume and a dedicated indexer. On this host, the RPC, faucet and GraphQL ports are `19000`, `19123` and `19125` on loopback. To start the existing ledger, run `docker compose --env-file _local/frontier-sui/3767371/compose.env -f compose.sui.3767371.yaml up --detach`. Keep the private environment file and the ledger volume together. Set `EVEJS_SUI_DOCKER_NETWORK=evejs-sui-3767371` when rendering the game Compose files. Set `EVEJS_SUI_RPC_URL=http://127.0.0.1:19000` when running the host-side world sync. [Persistent localnet workflow](FRONTIER_WORLD_SYNC.md#run-sui-in-docker-with-persistent-storage)
+
+The stage at `_local/frontier-windows-stage/3767371` was created with `StageFrontierClient.ps1 -Build 3767371 -NoPatch` and a copied resource cache, then patched with the exact target native profile and the docking/features archive plan. Stage verification passed for the native target, archive members, refreshed manifest, certificate chains and all 49,078 resource-index entries. Retail fingerprints are unchanged, and transaction backups remain under the stage's `.evejs-backups`. The standalone Berth archive at `_local/frontier-client-catalog/3767371/berth-deployment/code.ccp` remains a separate artifact; installing it and validating gameplay are pending.
+
+Standalone retail copies such as `clientbuilds/EF-3767371-Staging` retain their release channel through a single co-located `index_stillness.txt`. Discovery validates its `start.ini`, `code.ccp` and native-blue entries before reporting `stillness`; the folder name is not the release identity. Existing stage markers that recorded the folder name can recover through the same index checks plus every exact profile SHA-256, identity and isolation check. A successful patch records the canonical channel inside the existing backup/rollback transaction. The previously blocked `clientbuilds/stage2/3767371` stage now passes full patch verification with `sourceChannel: stillness`; its source copy remains unchanged. The report is `_local/frontier-evidence/3767371/stage2-verification.json`.
+
+The [native profile](../tools/frontier-client/blue-pyd.3767371.patch.json) was derived from the exact source binary's string references and unwind bounds. Its [source receipt](client-builds/E6C7mc-Stillness-3767371/source-manifest.json) and [control-flow evidence](client-builds/E6C7mc-Stillness-3767371/native-pe-evidence.json) pin the build, input hashes and negative-error path. Independent disposable-copy checks passed patch/check/repeat/restore, tamper rejection and byte-change limits for both the binary and its cache entry. Reports are in `_local/frontier-evidence/3767371/native-pe-verification.json` and `stage-verification.json`.
+
+Reproduce the native checks with the pinned analysis dependencies, or check the existing stage through the Windows wrapper. In the Codex sandbox, the current-user CA trust count is zero, so only staged-bundle trust is qualified here; normal launch still requires the checkout's CA in the Windows current-user root store. A short temporary directory avoids Windows path limits during the disposable-copy verifier.
+
+```powershell
+$python = './_local/frontier-python312/Scripts/python.exe'
+$source = '../EveJS-Frontier/clientbuilds/EF-3767371/EVE Frontier/stillness'
+& $python -B tools/frontier-client/derive_3693609_native.py --build 3767371 --client-root $source
+$savedTemp, $savedTmp = $env:TEMP, $env:TMP
+New-Item -ItemType Directory -Force './_local/tmp' | Out-Null
+try {
+  $env:TEMP = $env:TMP = (Resolve-Path './_local/tmp').Path
+  & $python -B tools/frontier-client/verify_3693609_native.py --build 3767371 --client-root $source `
+    --report '_local/frontier-evidence/3767371/native-pe-verification.json'
+} finally { $env:TEMP = $savedTemp; $env:TMP = $savedTmp }
+./PatchFrontierClientTrust.ps1 -StagedRoot './_local/frontier-windows-stage/3767371' -Build 3767371 -Check -SkipRootTrust
+```
+
+The focused native-profile, archive, patch-plan and Windows-helper Python tests passed. The broader Node Windows suites recorded 13 passes and nine failures: seven Windows sandbox/fixture failures and two pre-existing assertions that still expect hard-coded server ports. The 3767371 copied-cache staging regression passed.
+
+The stock copy at `clientbuilds/EF-3767371-Staging` retains the retail boot configuration and signed manifest. The read-only checker pins the full manifest SHA-256 and validates all 427 file digests recorded in it.
+
+```powershell
+python -B tools/frontier-client/frontier_windows_client.py check-retail-3767371-manifest `
+  --staged-root 'clientbuilds/EF-3767371-Staging'
+```
+
+### Upgrade a staged client
+
+The existing `clientbuilds/stage2/3767371` stage was upgraded in place and verified with all 15 standard adapters plus legacy ship Creation fitting. The archive audit accounted for all 12,350 entries, with changes confined to the 40 selected members. The retail archive matched its original SHA-256. Each transaction recorded a backup of the staged archive, manifest and marker. [Archive audit](../_local/frontier-evidence/3767371/stage2-adapter-archive-audit.json)
+
+Fresh Windows stages receive the standard adapters through `StageFrontierClient.ps1`. For an existing stopped stage, the same command upgrades its archive, or use the direct upgrade below. Legacy ship Creation fitting is a separate opt-in transaction.
+
+```powershell
+$python = './_local/frontier-python312/Scripts/python.exe'
+$stage = 'clientbuilds/stage2/3767371'
+& $python -B tools/frontier-client/frontier_windows_client.py adapters-upgrade --staged-root $stage
+& $python -B tools/frontier-client/frontier_windows_client.py legacy-ship-creation-fitting --staged-root $stage
+& $python -B tools/frontier-client/frontier_windows_client.py check --staged-root $stage
+```
+
+On the 3767371 server, enable `EVEJS_FRONTIER_3767371_RETAIL_CHEMISTRY_ENABLED` for new retail and converted Chemistry jobs and `EVEJS_FRONTIER_LOCAL_SHIPYARD_ENABLED` for new Berth jobs. The 3767371 Compose override defaults both flags to false. The corresponding legacy Industry recipe selection remains available while each flag is off. Paid jobs retain their recovery paths.
+
+The Nebula pilot still uses its separately audited 2703993 content, store and 3712181 deployment. [Nebula candidate](FRONTIER_2703993_CONTENT_CONVERSION_PLAN.md)
+
+### Build standalone client archives
+
+The 3767371 standard stage installs the same 15 adapter families as 3712181. Each adapter verifies the exact 3767371 source members. Production overlays use the target retail catalog and its own default properties, including the regular Berth's 3767371 RASP recipe. The standalone commands below still build the scoped research variants from retail. [RASP archive and tests](FRONTIER_3767371_RASP_BERTH_CHEMISTRY_ASSESSMENT.md#use-and-verify-the-scoped-port)
+
+Use CPython 3.12 and choose a fresh output directory for each build.
+
+```powershell
+$stock = '../EveJS-Frontier/clientbuilds/EF-3767371/EVE Frontier/stillness/code.ccp'
+$profiles = '_local/frontier-client-catalog/3767371/patch-profiles-rebuild'
+$expectedStock = '7C43D81DB6D05C3F3984FDA56C896195687716734CD875B9691BBA09EA18AFC4'
+if ((Get-FileHash -Algorithm SHA256 -LiteralPath $stock).Hash -ne $expectedStock) { throw 'Unexpected stock archive SHA-256' }
+if (Test-Path -LiteralPath $profiles) { throw 'Choose a fresh output directory' }
+New-Item -ItemType Directory -Path "$profiles/baseline", "$profiles/rasp-catalog", "$profiles/berth-deployment" | Out-Null
+
+$baseline = "$profiles/baseline/code.ccp"
+Copy-Item -LiteralPath $stock -Destination $baseline
+python -I -B tools/frontier-client/patch_frontier_docking.py --build 3767371 --archive $baseline
+python -I -B tools/frontier-client/patch_frontier_features.py --build 3767371 --archive $baseline
+python -I -B tools/frontier-client/patch_frontier_docking.py --build 3767371 --archive $baseline --check
+python -I -B tools/frontier-client/patch_frontier_features.py --build 3767371 --archive $baseline --check
+
+python -I -B tools/frontier-client/prepare_3767371_rasp_berth_catalog.py --source-archive $stock `
+  --output-archive "$profiles/rasp-catalog/code.ccp"
+python -I -B tools/frontier-client/prepare_3767371_rasp_berth_catalog.py --source-archive $stock `
+  --output-archive "$profiles/berth-deployment/code.ccp" --berth-deployment
+```
 
 ### Regenerate the target artifacts
 
@@ -79,7 +159,7 @@ The target publishes hull `98323` (group `5128`, previously unpublished) and add
 
 The [Digital Chemistry and RASP Berth assessment](FRONTIER_3767371_RASP_BERTH_CHEMISTRY_ASSESSMENT.md) records the offline planner comparisons, target recipe and remaining server, client and persistence work.
 
-The target export retains the full retail tables and sidecars. The first retail release slice uses the Mini Printer and Printer, whose stock catalogs include the five RASP material recipes. Set `EVEJS_FRONTIER_3767371_RETAIL_CHEMISTRY_ENABLED=true` for new work in that slice and `EVEJS_FRONTIER_LOCAL_SHIPYARD_ENABLED=true` for the regular Berth and its new RASP jobs. The Compose override accepts both settings independently and defaults both to `false`. The offline comparison matched 205 of 205 default single-run plans for each build using that build's data. The remaining retail facilities, fitted workflows, wider multi-run property and refund checks, and native staging remain pending. [Service dispatch](../server/src/services/frontier/digitalChemistryService.ts) · [Offline results](FRONTIER_3767371_RASP_BERTH_CHEMISTRY_ASSESSMENT.md#offline-checks-performed)
+The target export retains the full retail tables and sidecars. The Mini Printer and Printer stock catalogs include the five RASP material recipes. The adapter port composes 294 local recipes alongside 207 target retail recipes, with 18 deployed and fitted facility type assignments. The earlier retail comparison matched 205 of 205 default single-run plans for each build using that build's data. Live facility, multi-run, property and refund checks remain pending. [Service dispatch](../server/src/services/frontier/digitalChemistryService.ts) · [Offline results](FRONTIER_3767371_RASP_BERTH_CHEMISTRY_ASSESSMENT.md#offline-checks-performed)
 
 | Confirmed change | Worktree conflict and resolution |
 | --- | --- |
@@ -94,9 +174,9 @@ Catalog and server work can proceed offline while the exact Windows stage is pre
 
 1. **Build a versioned 3767371 catalog.** Add a repeatable export with exact target archive and table receipts for recipes, facilities, quantity kinds, properties, transforms and yields. Keep the retail catalog and local assignments distinct so each overlay can be checked for ID, facility and input-slot conflicts. Reuse the existing planner and run both builds' reference plans with their own data. Start with the local Berth assignment only. [Reference exporter](../tools/frontier-static/export_chemistry_3712181.py) · [Existing catalog composer](../server/src/services/frontier/digitalChemistry3712181Catalog.ts)
 2. **Qualify one RASP job on a disposable target seed.** Admit recipe `10098323` only at an authorized online regular Berth (`88070`), under the local shipyard opt-in, on lane 1 with a one-run cap. Reuse the facility job lifecycle with explicit build selection for service dispatch, inventory and variant access, wire serialization and assembly occupancy. Give 3767371 its own job keys and sequence. Persist the accepted debit, outputs and quantity interpretation, and recover paid jobs with the admission flag off. Verify atomic debit and job creation, restart, discontinue, full or unauthorized destination, dismantle protection and exactly-once delivery to eligible owner cargo. Keep legacy Industry settlement available for its paid runs. [Server and persistence gates](FRONTIER_3767371_RASP_BERTH_CHEMISTRY_ASSESSMENT.md#what-needs-to-be-ported) · [Offline acceptance](FRONTIER_3767371_RASP_BERTH_CHEMISTRY_ASSESSMENT.md#offline-acceptance-before-enabling-new-target-jobs)
-3. **Qualify the exact Windows client.** Register the 3767371 `blue.pyd` profile and a minimal archive patch plan, then reach a playable baseline on a fresh stage. Add the single Berth assignment from the same versioned recipe used by the server. Check the owner panel, slot order, discrete quantities, previews, job notifications, batched variant details and withdrawal. Assemble, board and fly the delivered RASP. Verify the field site separately. Confirm a player can acquire all five materials and deploy and activate a usable Berth before exposing the job in a player-facing build. [Windows patch plan](../tools/frontier-client/frontier_windows_client.py) · [Recipe, materials and Berth requirements](FRONTIER_3767371_RASP_BERTH_CHEMISTRY_ASSESSMENT.md)
-4. **Port the remaining retail behavior by facility.** Test added, removed and reassigned recipes, variable yield, continuous quantities, mixed variant lookups, multi-run settlement, and property bounds and refunds. Compare with the exact target planner and confirm client call sites before adding any server behavior for rederivation. Validate that paid jobs settle with their accepted terms when a recipe has changed or disappeared. [Retail differences](FRONTIER_3767371_RASP_BERTH_CHEMISTRY_ASSESSMENT.md#what-changed-in-retail-digital-chemistry)
-5. **Port the remaining fork features in groups.** Qualify historical recipes and facility assignments, then fitted and field equivalents and storage custody, then additional lanes and destinations, other Berth tiers, optional inputs, Heavy modules and the Cycle Controller pilot. For each group, compare menu visibility, authorization, item accounting and restart recovery against the 3712181 control on its own seed. Scope the Legacy Industry cutover to the converted facilities. Schedule Creation presets and legacy hulls, remote repair, and Smart Assembly fitting, signatures, Sui synchronization and dApp features as separate acceptance groups. Keep the Nebula conversion on its existing candidate path. [3712181 staging inventory](FRONTIER_3712181_STAGING_INTEGRATION.md#implemented-changes-and-staging-coverage) · [Production assignments](FRONTIER_3712181_SMART_ASSEMBLY_PRODUCTION_AUDIT.md) · [Hardpoints pilot](FRONTIER_DIGITAL_CHEMISTRY_HARDPOINTS_PLAN.md)
+3. **Qualify the exact Windows client.** The 3767371 `blue.pyd` profile and minimal archive patch plan are registered and verified offline. Reach a playable baseline on the isolated stage, then add the single Berth assignment from the same versioned recipe used by the server. Check the owner panel, slot order, discrete quantities, previews, job notifications, batched variant details and withdrawal. Assemble, board and fly the delivered RASP. Verify the field site separately. Confirm a player can acquire all five materials and deploy and activate a usable Berth before exposing the job in a player-facing build. [Windows patch plan](../tools/frontier-client/frontier_windows_client.py) · [Recipe, materials and Berth requirements](FRONTIER_3767371_RASP_BERTH_CHEMISTRY_ASSESSMENT.md)
+4. **Qualify retail behavior by facility.** Test added, removed and reassigned recipes, variable yield, continuous quantities, mixed variant lookups, multi-run settlement, and property bounds and refunds. Compare with the exact target planner and confirm client call sites before adding any server behavior for rederivation. Validate that paid jobs settle with their accepted terms when a recipe has changed or disappeared. [Retail differences](FRONTIER_3767371_RASP_BERTH_CHEMISTRY_ASSESSMENT.md#what-changed-in-retail-digital-chemistry)
+5. **Qualify the integrated adapters in groups.** Qualify historical recipes and facility assignments, then fitted and field equivalents and storage custody, then additional lanes and destinations, other Berth tiers, optional inputs, Heavy modules and the Cycle Controller pilot. For each group, compare menu visibility, authorization, item accounting and restart recovery against the 3712181 control on its own seed. Scope the Legacy Industry cutover to the converted facilities. Schedule Creation presets and legacy hulls, remote repair, and Smart Assembly fitting, signatures, Sui synchronization and dApp features as separate acceptance groups. Keep the Nebula conversion on its existing candidate path. [3712181 staging inventory](FRONTIER_3712181_STAGING_INTEGRATION.md#implemented-changes-and-staging-coverage) · [Production assignments](FRONTIER_3712181_SMART_ASSEMBLY_PRODUCTION_AUDIT.md) · [Hardpoints pilot](FRONTIER_DIGITAL_CHEMISTRY_HARDPOINTS_PLAN.md)
 
 ## Integration conflicts observed before the port
 

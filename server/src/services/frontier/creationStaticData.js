@@ -92,7 +92,7 @@ function getCapsuleCreation3712181(typeID) {
     if (toInt(typeID, 0) !== 670)
         return null;
     const config = require("../../config");
-    if (Number(config.clientBuild) !== 3712181 || config.clientCompatibilityProfile !== "frontier")
+    if (![3712181, 3767371].includes(Number(config.clientBuild)) || config.clientCompatibilityProfile !== "frontier")
         return null;
     return require("./data/capsuleCreation3712181.json");
 }

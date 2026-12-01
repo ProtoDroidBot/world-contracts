@@ -297,7 +297,7 @@ function mapRequestResult(result, mapper) {
 
 async function readNativePowerBindingCandidate(args, session, action: "link" | "delink") {
   const unavailable = buildAccessValue({ success: false });
-  if (Number(require("../../config").clientBuild) !== 3712181) return unavailable;
+  if (![3712181, 3767371].includes(Number(require("../../config").clientBuild))) return unavailable;
   const rawID = args?.[0];
   if (!(typeof rawID === "number" || typeof rawID === "bigint" ||
       (typeof rawID === "string" && /^[1-9][0-9]*$/.test(rawID)))) return unavailable;

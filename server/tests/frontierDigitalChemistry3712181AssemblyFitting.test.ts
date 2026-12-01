@@ -1,20 +1,23 @@
 import assert = require("node:assert/strict");
 import test = require("node:test");
 
-process.env.EVEJS_CLIENT_BUILD_PROFILE = "frontier-3712181";
+const target3767371 = process.env.EVEJS_CLIENT_BUILD_PROFILE === "frontier-3767371";
+const build = target3767371 ? 3767371 : 3712181;
+process.env.EVEJS_CLIENT_BUILD_PROFILE = `frontier-${build}`;
+if (target3767371) process.env.EVEJS_FRONTIER_3767371_RETAIL_CHEMISTRY_ENABLED = "true";
 
 const db = require("../src/gameStore");
 const inventory = require("../src/services/inventory/itemStore");
 const creation = require("../src/services/frontier/creationRuntime");
 const CreationService = require("../src/services/frontier/creationService");
 const {
-  getDigitalChemistry3712181Runtime,
+  getConfiguredDigitalChemistryRuntime,
   getActiveDigitalChemistryJobForFacility,
 } = require("../src/services/frontier/digitalChemistry3712181Runtime");
 const { unwrapMarshalValue } = require("../src/services/_shared/serviceHelpers");
 const { registerSuiAssemblyStateRunner, registerSuiAssemblyStatesRunner } = require("../src/services/frontier/suiAssemblyState");
 const space = require("../src/space/runtime");
-const catalog = require("../src/services/frontier/data/chemistry3712181.json");
+const catalog = require(`../src/services/frontier/data/chemistry${build}.json`);
 const historical = require("../src/services/frontier/industryStaticData.json");
 
 test("an assembly-fitted Emergency Printer runs its native recipes through Creation abilities", async t => {
@@ -76,7 +79,7 @@ test("an assembly-fitted Emergency Printer runs its native recipes through Creat
   assert.equal(fitted.typeID, printerTypeID);
   assert.ok(snapshot().modules[fitted.itemID].abilities.includes("digital_chemistry_preview"));
 
-  const facility = (actor = session) => getDigitalChemistry3712181Runtime().forFacility(actor, fitted.itemID, { assemblyID });
+  const facility = (actor = session) => getConfiguredDigitalChemistryRuntime().forFacility(actor, fitted.itemID, { assemblyID });
   assert.throws(() => facility(), /DigitalChemistryFacilityError_FacilityOffline/);
   const updateAssemblyStatus = status => assert.equal(inventory.updateInventoryItem(assemblyID, item => ({
     ...item, customInfo: JSON.stringify({ ...JSON.parse(item.customInfo), evejsFrontierConstruction: {
@@ -203,7 +206,7 @@ test("an assembly-fitted Emergency Printer runs its native recipes through Creat
     await setModulePower(true);
     assert.equal(emSignature(), 1);
 
-    const stockFacility = () => getDigitalChemistry3712181Runtime().forFacility(session, assemblyID);
+    const stockFacility = () => getConfiguredDigitalChemistryRuntime().forFacility(session, assemblyID);
     const stockJob = await stockFacility().start(workOrder.recipe_id, workOrder.input_item_ids,
       1, destination.destination_id, destination.destination_flag_id);
     now += 5_000;
@@ -259,7 +262,7 @@ test("an assembly-fitted Emergency Printer runs its native recipes through Creat
 
   const storage = require("../src/services/frontier/smartStorageUnitRuntime");
   await t.test("fallback SSU reads, input debits and output deposits share the host refresh", {
-    skip: !storage.getStorageComponent(77917) && "requires the 3712181 space-component catalog",
+    skip: !storage.getStorageComponent(77917) && `requires the ${build} space-component catalog`,
   }, async subtest => {
     const storageID = shipID + 10;
     const storageFlag = storage.SMART_STORAGE_FLAG;

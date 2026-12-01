@@ -1,8 +1,8 @@
 const config = require("../../config");
 const { registerCreationTypeAbilityHandler } = require("./creationAbilityRuntime");
-const { getDigitalChemistry3712181Runtime } = require("./digitalChemistry3712181Runtime");
-const { nativeChemistry3712181Value, throwChemistryError } = require("./digitalChemistryService");
-const { HEAVY_CREATION_MODULES_3712181 } = require("./heavyCreationModules3712181");
+const { getConfiguredDigitalChemistryRuntime } = require("./digitalChemistry3712181Runtime");
+const { nativeChemistry3712181Value, nativeChemistry3767371Value, throwChemistryError } = require("./digitalChemistryService");
+const { getHeavyCreationModules3712181 } = require("./heavyCreationModules3712181");
 
 // CreationModuleClientFacility reads these result keys. Start reads the job
 // fields directly from the ability result alongside Creation's server_time.
@@ -24,10 +24,13 @@ const actions = {
 };
 
 function registerCreationDigitalChemistryAbilities() {
-  if (config.clientCompatibilityProfile !== "frontier" || Number(config.clientBuild) !== 3712181) return;
-  const catalog = require("./data/chemistry3712181.json");
+  const build = Number(config.clientBuild);
+  if (config.clientCompatibilityProfile !== "frontier" || (build !== 3712181 && build !== 3767371)) return;
+  const catalog = build === 3767371 ? require("./digitalChemistry3767371Catalog").chemistry3767371Catalog :
+    require("./data/chemistry3712181.json");
+  const toNative = build === 3767371 ? nativeChemistry3767371Value : nativeChemistry3712181Value;
   const moduleTypes = catalog.types.filter(type => type.categoryID === 7 && catalog.facilities[type.typeID]);
-  for (const { typeID } of [...moduleTypes, ...HEAVY_CREATION_MODULES_3712181]) {
+  for (const { typeID } of [...moduleTypes, ...getHeavyCreationModules3712181()]) {
     for (const [name, action] of Object.entries(actions)) {
       registerCreationTypeAbilityHandler(typeID, "digital_chemistry_" + name, {
         execute({ session, moduleItemID, creationItem, assemblyHostID, kwargs }) {
@@ -35,10 +38,10 @@ function registerCreationDigitalChemistryAbilities() {
             ? creationItem.itemID
             : { assemblyID: assemblyHostID };
           const execute = () => {
-            const facility = getDigitalChemistry3712181Runtime().forFacility(session, moduleItemID, fittedHost);
+            const facility = getConfiguredDigitalChemistryRuntime().forFacility(session, moduleItemID, fittedHost);
             const result = action(facility, kwargs);
             const toWire = value => {
-              const wire = nativeChemistry3712181Value(value);
+              const wire = toNative(value);
               return { success: true, data: Object.fromEntries(wire.entries) };
             };
             return result instanceof Promise ? result.then(toWire) : toWire(result);

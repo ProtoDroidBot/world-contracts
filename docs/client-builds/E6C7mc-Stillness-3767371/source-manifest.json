@@ -1,0 +1,119 @@
+{
+  "format": "evejs-frontier-source-evidence-v1",
+  "source": {
+    "channel": "stillness",
+    "identity": {
+      "version": "20.04",
+      "build": "3767371",
+      "codename": "cycle-7",
+      "region": "ccp",
+      "cryptopack": "CryptoAPI",
+      "sync": "3767371",
+      "branch": "//frontier/cycle-7",
+      "appname": "FRONTIER",
+      "usescriptindexfiles": "1",
+      "socketio": "iocp",
+      "role": "client",
+      "resfromstuffonly": "0",
+      "aid": "0",
+      "server": "Tranquility",
+      "port": "26000",
+      "edition": "premium"
+    },
+    "resourceCache": "../ResFiles",
+    "rootRelativeToRepository": "../EveJS-Frontier/clientbuilds/EF-3767371/EVE Frontier/stillness"
+  },
+  "files": {
+    "../index_stillness.txt": {
+      "bytes": 60150,
+      "md5": "77ef5e5eba5fd43b8ec6d7e19cc5c14a",
+      "sha256": "e9b6b18deaf6125ccf849c6f59e7272cea749da1f2c7c1798832da835e677987"
+    },
+    "bin64/_destiny.pyd": {
+      "bytes": 24363184,
+      "md5": "389609372293bdf3c95fa55d3bed86af",
+      "sha256": "ec617b7499a4eefd271f84e862610092d3205e341adbd79dd8c79163f78fe619"
+    },
+    "bin64/_pyfsd.pyd": {
+      "bytes": 149168,
+      "md5": "4cd5a029c289a77efd6ecb961e994fb6",
+      "sha256": "7b74532da16ad878132e1be34ddc4283fa13adf030090c2abebabd20a02b28f2"
+    },
+    "bin64/blue.pyd": {
+      "bytes": 6690992,
+      "md5": "738427a4d8d6ae67e1c211eac9f77cd9",
+      "sha256": "77d16f4f52ab749da0d716dc99a50bd4255218b126ff6f47b3ae018dc9ef0e30"
+    },
+    "bin64/bundle.collision": {
+      "bytes": 58289472,
+      "md5": "a325687030aee723c09ab1f69a879c26",
+      "sha256": "46efc59bf7c39206e00547413f6e5d6c78846e009b437eb87379b02df4190c20"
+    },
+    "bin64/cacert.pem": {
+      "bytes": 288740,
+      "md5": "3cc8232eaaec8d48f6931578cf302fa4",
+      "sha256": "54abc073292ab1b3ea95361d7e9fbc0fdf3c2b74777f0a4e2b6ec26670f0a453"
+    },
+    "bin64/exefile.exe": {
+      "bytes": 744112,
+      "md5": "b2e8d2c8562955ab9dc7589f8dee0a01",
+      "sha256": "0d810fb0c8a9cd99f1c5ab8696ad0a4fcc60c0ca69a13e0950ba4ab0ba8db0e6"
+    },
+    "bin64/packages/certifi/cacert.pem": {
+      "bytes": 288740,
+      "md5": "3cc8232eaaec8d48f6931578cf302fa4",
+      "sha256": "54abc073292ab1b3ea95361d7e9fbc0fdf3c2b74777f0a4e2b6ec26670f0a453"
+    },
+    "bin64/python312.dll": {
+      "bytes": 7921328,
+      "md5": "eb427ba1b1365d054bc61f4a2b74140c",
+      "sha256": "2fc4fb16f922eadfab666ea8ffc69b023df7fef0ffbf89434ad4ad49d178277b"
+    },
+    "carbon.json": {
+      "bytes": 919,
+      "md5": "ffc207867594dda27d167a78d65474e0",
+      "sha256": "fa8902cb20a63365a04765031d1f387ac04c626c751d2bc9ce90f83ba66f9b7c"
+    },
+    "code.ccp": {
+      "bytes": 118297455,
+      "md5": "565c0d84a422cf89519a8d4a15503a2e",
+      "sha256": "7c43d81db6d05c3f3984fda56c896195687716734cd875b9691bba09ea18afc4"
+    },
+    "manifest.dat": {
+      "bytes": 35236,
+      "md5": "bf4c0c0a7089edb4283b72bfcbeb738f",
+      "sha256": "83fd0fea470b23ec91720c261313bcfe585fddcf7bc402fcc665b515d6d4eab2"
+    },
+    "resfileindex.txt": {
+      "bytes": 8199057,
+      "md5": "59686a851897e86b3b915aabf3a1366c",
+      "sha256": "d34760d5fb70698a543225b22c330b4a6707668144a8564a8e698dde81b44d93"
+    },
+    "resfileindex_Windows.txt": {
+      "bytes": 569397,
+      "md5": "69ef349ab0f602d0706962f565c62eb1",
+      "sha256": "cdf3022d4f64c63b0b809298e2c40b77192f906020ea555eb800d24761655903"
+    },
+    "resfileindex_prefetch.txt": {
+      "bytes": 6580364,
+      "md5": "16eb4da72985e3575f35e6417f1dbfb7",
+      "sha256": "f7533c7d2faec85a6ec3af219e7aca75bcbfae6d70717a2f535f97395a8e8d6e"
+    },
+    "start.ini": {
+      "bytes": 310,
+      "md5": "181afc01b717e84965afda4b2293fda1",
+      "sha256": "2216adb08861dce684ded79c26b2509c8319c364a5f4bb7053b0dc757db8e50a"
+    }
+  },
+  "verification": {
+    "scope": "Exact native-profile inputs only; full resource and gameplay qualification are separate.",
+    "retailManifest": {
+      "build": 3767371,
+      "manifestSha256": "83fd0fea470b23ec91720c261313bcfe585fddcf7bc402fcc665b515d6d4eab2",
+      "manifestEntries": 429,
+      "verifiedFiles": 427
+    },
+    "selectedApplicationIndexFilesVerified": 15,
+    "comparisonEvidence": "../../FRONTIER_BUILD_3767371_COMPARISON_EVIDENCE.json"
+  }
+}

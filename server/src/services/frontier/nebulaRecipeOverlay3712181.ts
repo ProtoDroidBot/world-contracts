@@ -4,11 +4,13 @@ import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 
 const SOURCE_BUILD = 2703993;
-const TARGET_BUILD = 3712181;
+const DONOR_TARGET_BUILD = 3712181;
+const STILLNESS_TARGET_BUILD = 3767371;
 const OVERLAY_FILE = "nebula-recipe-overlay.json";
 const PILOT_FORMAT = "evejs-nebula-3712181-recipe-overlay-v1";
 const PRINTER_STAGE_FORMAT = "evejs-nebula-3712181-recipe-overlay-v2";
 const REFINERY_STAGE_FORMAT = "evejs-nebula-3712181-recipe-overlay-v3";
+const STILLNESS_REFINERY_STAGE_FORMAT = "evejs-nebula-3767371-recipe-overlay-v3";
 export const NEBULA_PRINTER_STAGE_CATALYTIC_DUST = { recipeID: 10083899, facilityTypeID: 87120 } as const;
 
 type RecipeSlot = { typeID: number; quantity: number };
@@ -73,13 +75,25 @@ export function nebulaRecipeFacilityTypeIDs(recipe: NebulaRecipe): readonly numb
   return recipe.facilityTypeIDs ?? [recipe.facilityTypeID];
 }
 
-function invalid(detail: string): never {
-  throw new Error(`Invalid Nebula 3712181 recipe overlay (${detail})`);
-}
-
-function verifyHash(bytes: Buffer, expected: unknown, label: string): void {
-  if (typeof expected !== "string" || createHash("sha256").update(bytes).digest("hex") !== expected) {
-    invalid(label);
+function verifyCatalyticDustDefaults(invalid: (detail: string) => never): void {
+  const catalog = require("./data/chemistry3767371.json");
+  const { defaultProperties, matchingTraits, quantityKind } = require("./digitalChemistry3712181Plan");
+  const recipe = stageOneRecipes.find(row => row.recipeID === NEBULA_PRINTER_STAGE_CATALYTIC_DUST.recipeID);
+  for (const { inputIndex, traitID } of recipe.inputTraits) {
+    const { typeID } = recipe.inputs[inputIndex];
+    if (quantityKind(catalog, typeID) !== "discrete" ||
+        !matchingTraits(catalog, typeID, defaultProperties(catalog, typeID)).includes(traitID)) {
+      invalid(`target ore ${typeID} lacks the reviewed Catalytic Dust trait`);
+    }
+  }
+  const { typeID } = recipe.outputs[0];
+  const defaults = Object.fromEntries(recipe.transforms.map(({ propertyID, fixedValue }) => [propertyID, fixedValue]));
+  const ranges = catalog.propertyRanges[typeID];
+  if (quantityKind(catalog, typeID) !== "discrete" ||
+      !isDeepStrictEqual(defaults, defaultProperties(catalog, typeID)) ||
+      Object.keys(defaults).length !== Object.keys(ranges ?? {}).length ||
+      Object.entries(defaults).some(([id, value]) => !ranges[id] || value < ranges[id].min || value > ranges[id].max)) {
+    invalid("target Catalytic Dust properties differ from the reviewed recipe");
   }
 }
 
@@ -87,9 +101,18 @@ export function loadNebulaRecipeOverlay(
   reservedRecipeIDs: ReadonlySet<number>,
   neotypeIDs: ReadonlySet<number>,
   facilities: Readonly<Record<number, unknown>>,
+  targetBuild = DONOR_TARGET_BUILD,
 ): NebulaRecipe[] {
-  const overlayPath = process.env.EVEJS_NEBULA_3712181_RECIPE_OVERLAY;
+  const target3767371 = targetBuild === STILLNESS_TARGET_BUILD;
+  const overlayPath = target3767371 ? process.env.EVEJS_NEBULA_3767371_RECIPE_OVERLAY :
+    process.env.EVEJS_NEBULA_3712181_RECIPE_OVERLAY;
   if (!overlayPath) return [];
+  function invalid(detail: string): never {
+    throw new Error(`Invalid Nebula ${targetBuild} recipe overlay (${detail})`);
+  }
+  function verifyHash(bytes: Buffer, expected: unknown, label: string): void {
+    if (typeof expected !== "string" || createHash("sha256").update(bytes).digest("hex") !== expected) invalid(label);
+  }
   const directory = process.env.EVEJS_GAMESTORE_DATA_DIR;
   if (!directory) invalid("an explicit candidate game store is required");
   const candidateData = realpathSync(directory);
@@ -100,14 +123,16 @@ export function loadNebulaRecipeOverlay(
   }
 
   const config = require("../../config");
-  if (config.clientCompatibilityProfile !== "frontier" || Number(config.clientBuild) !== TARGET_BUILD) {
-    invalid("requires the Frontier 3712181 profile");
+  if (config.clientCompatibilityProfile !== "frontier" || Number(config.clientBuild) !== targetBuild) {
+    invalid(`requires the Frontier ${targetBuild} profile`);
   }
   const overlay = JSON.parse(readFileSync(candidateOverlay, "utf8"));
-  const profile = supportedProfiles.get(overlay?.format);
-  if (!profile || overlay.sourceBuild !== SOURCE_BUILD || overlay.targetBuild !== TARGET_BUILD ||
+  const profile = target3767371
+    ? (overlay?.format === STILLNESS_REFINERY_STAGE_FORMAT ? { version: 3, recipes: stageOneRecipes } : undefined)
+    : supportedProfiles.get(overlay?.format);
+  if (!profile || overlay.sourceBuild !== SOURCE_BUILD || overlay.targetBuild !== targetBuild ||
       !isDeepStrictEqual(overlay.recipes, profile.recipes)) {
-    invalid(profile?.version > 1 ? "recipe is outside reviewed Stage 1" : "recipe is outside the reviewed pilot");
+    invalid(target3767371 || profile?.version > 1 ? "recipe is outside reviewed Stage 1" : "recipe is outside the reviewed pilot");
   }
   for (const recipe of profile.recipes) {
     const facilityIDs = nebulaRecipeFacilityTypeIDs(recipe);
@@ -120,18 +145,33 @@ export function loadNebulaRecipeOverlay(
   const manifestBytes = readFileSync(path.join(candidateRoot, "manifest.json"));
   verifyHash(manifestBytes, overlay.storeManifestSHA256, "game store manifest fingerprint");
   const manifest = JSON.parse(manifestBytes.toString("utf8"));
-  if (manifest?.build !== TARGET_BUILD || manifest.profile !== "frontier" ||
-      manifest.nebulaContent?.candidate !== true || manifest.nebulaContent.sourceBuild !== SOURCE_BUILD ||
-      manifest.nebulaContent.targetBuild !== TARGET_BUILD || typeof manifest.outputDataDir !== "string" ||
+  const content = manifest?.nebulaContent;
+  if (manifest?.build !== targetBuild || manifest.profile !== "frontier" ||
+      content?.candidate !== true || content.sourceBuild !== SOURCE_BUILD ||
+      content.targetBuild !== targetBuild || typeof manifest.outputDataDir !== "string" ||
       realpathSync(manifest.outputDataDir) !== candidateData) invalid("game store candidate identity");
-  if (profile.version > 1 && manifest.nebulaContent.recipeOverlayVersion !== profile.version) {
+  if (profile.version > 1 && content.recipeOverlayVersion !== profile.version) {
     invalid("requires the matching Stage 1 candidate store version");
+  }
+  if (target3767371) {
+    const recipeIDs = profile.recipes.map(recipe => recipe.recipeID);
+    if (!Array.isArray(content.recipeIDsAdded) || content.recipeIDsAdded.length !== recipeIDs.length ||
+        !recipeIDs.every(id => content.recipeIDsAdded.includes(id)) ||
+        !isDeepStrictEqual(content.itemTypesAdded, [CLAY_PIGEON.sourceBlueprintTypeID]) ||
+        !isDeepStrictEqual(content.assetPayloadsAdded, []) ||
+        content.voxelMining !== undefined ||
+        manifest.dataFiles?.["itemTypes/data.json"]?.sha256 !== overlay.itemTypesSHA256) {
+      invalid("unexpected Stage 1 store receipt");
+    }
+    verifyHash(readFileSync(path.join(candidateRoot, "nebula-item-evidence.json")), content.itemEvidence?.sha256,
+      "item evidence fingerprint");
+    verifyCatalyticDustDefaults(invalid);
   }
 
   const itemTypeBytes = readFileSync(path.join(candidateData, "itemTypes", "data.json"));
   verifyHash(itemTypeBytes, overlay.itemTypesSHA256, "item type fingerprint");
   const items = JSON.parse(itemTypeBytes.toString("utf8"));
-  if (items?.source?.buildNumber !== TARGET_BUILD || !Array.isArray(items.types)) invalid("candidate item types");
+  if (items?.source?.buildNumber !== targetBuild || !Array.isArray(items.types)) invalid("candidate item types");
   const requiredTypes: { typeID: number; categoryID: number; name?: string; neotype?: boolean }[] = [...PILOT_TYPES];
   if (profile.version > 1) requiredTypes.push(...ADDITIONAL_STAGE_ONE_TYPES);
   if (profile.version === 2) requiredTypes.push(HEAVY_PRINTER);

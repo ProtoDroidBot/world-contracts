@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Install the exact 3712181 Smart Storage singleton inventory and wire support."""
+"""Install the exact Stillness Smart Storage singleton inventory and wire support."""
 
 import argparse
 import hashlib
@@ -28,6 +28,16 @@ MEMBERS = {
     "frontier/smart_assemblies/client/storage/smart_storage_inventory.pyc": (
         "inventory", "13d12793f39f8b8fae788639bfd65ad05a29d7929af028382fc3e59dd2d03b9f",
     ),
+}
+SOURCE_3767371_SHA256 = {
+    "eveProto/generated/eve_public/assembly/container_pb2.pyc":
+        "cfec800161ef3a0d54bda379eb5accbfa337e63427d32b78b1673ac2ddc8c23e",
+    "eveProto/generated/eve_public/assembly/storageunit/api/requests_pb2.pyc":
+        "435229dd82f6b92f23f12c9834e50c646d0fcf216e4a79c7ad2a529b61e66aaf",
+    "frontier/smart_assemblies/client/proto_messenger.pyc":
+        "cb12eeb12aad7ff64cf7c6e39e8e5cc16e2d35c31d4d2ab8c1a315f0e9022195",
+    "frontier/smart_assemblies/client/storage/smart_storage_inventory.pyc":
+        "19bedf529027db871ee5a5cf4ff2f1fe73185449949dae2b10e53edf862a20d7",
 }
 PREVIOUS_SHA256 = {
     "messenger": "ab65841a56f9b3aeb825402c4be4b6b5c2e1002e734b0257fc5c5813fd61428b",
@@ -179,11 +189,13 @@ def inspect_member(data, member, expected):
 
 
 def _inspect_archive(archive, build):
-    if build != BUILD or sys.version_info[:2] != (3, 12):
-        raise ValueError("Smart Storage singleton support requires build 3712181 and Python 3.12")
+    if build not in (BUILD, 3767371) or sys.version_info[:2] != (3, 12):
+        raise ValueError("Smart Storage singleton support requires Python 3.12 for builds 3712181 and 3767371")
     with zipfile.ZipFile(archive) as source:
         states = {}
         for name, (member, expected) in MEMBERS.items():
+            if build == 3767371:
+                expected = SOURCE_3767371_SHA256[name]
             entries = [entry for entry in source.infolist() if entry.filename == name]
             if len(entries) != 1:
                 raise ValueError(f"Expected exactly one {name} entry")
@@ -214,7 +226,7 @@ def patch_archive(archive, build=BUILD):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--archive", type=Path, required=True)
-    parser.add_argument("--build", type=int, choices=[BUILD], required=True)
+    parser.add_argument("--build", type=int, choices=[BUILD, 3767371], required=True)
     parser.add_argument("--check", action="store_true")
     args = parser.parse_args()
     if not args.check:

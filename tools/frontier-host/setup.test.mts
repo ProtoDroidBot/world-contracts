@@ -43,6 +43,8 @@ test("Windows and Linux setup share dependency ordering and the standalone stage
     assert.equal(plan[1].cwd, path.join(root, "server"));
     assert.deepEqual(plan.slice(3, 5).map(step => step.action), ["sqlite", "certificates"]);
     assert.equal(plan[5].program, "pnpm");
+    assert.equal(plan[5].cwd, path.join(root, "smart-assembly-control"));
+    assert.deepEqual(plan[5].args, ["install", "--frozen-lockfile"]);
     const python = path.join(root, platform === "win32" ? "_local/frontier-python312/Scripts/python.exe" : "_local/frontier-python312-linux/bin/python");
     const stage = clientPlan(root, ["stage", "--build", "3502403", "--python", python,
       "--source-root", source, "--staging-base", staging, "--copy-resfiles", "--clean"], platform);

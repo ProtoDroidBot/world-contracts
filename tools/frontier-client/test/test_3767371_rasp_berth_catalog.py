@@ -13,6 +13,9 @@ import zipfile
 
 TOOLS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(TOOLS))
+import patch_3712181_legacy_chemistry as legacy
+import patch_3712181_local_shipyard as shipyard
+import patch_3712181_optional_production as production
 import prepare_3767371_rasp_berth_catalog as preparer
 
 
@@ -40,6 +43,66 @@ class RaspCatalogPreparationTests(unittest.TestCase):
 @unittest.skipUnless(sys.version_info[:2] == (3, 12) and RETAIL.is_file(),
                      "Requires CPython 3.12 and the retail 3767371 archive")
 class RaspNativeCatalogTests(unittest.TestCase):
+    def test_standard_production_adapters_upgrade_the_scoped_archive(self):
+        build = preparer.BUILD
+        patchers = (legacy, shipyard, production)
+        names = {name for patcher in patchers for name in patcher.MEMBERS}
+        with tempfile.TemporaryDirectory() as scratch, zipfile.ZipFile(RETAIL) as retail:
+            candidate = Path(scratch) / "code.ccp"
+            support = {name for name in retail.namelist() if name.startswith("neotype/")}
+            originals = {name: retail.read(name) for name in sorted(names | support)}
+            with zipfile.ZipFile(candidate, "w") as archive:
+                for name, payload in originals.items():
+                    archive.writestr(name, payload)
+                archive.writestr("untouched.pyc", b"untouched")
+
+            expected = {}
+            for patcher in patchers:
+                self.assertEqual(patcher.inspect_archive(candidate, build), "source")
+                with self.assertRaises(ValueError):
+                    patcher.inspect_archive(candidate, 3712181)
+                expected.update(patcher.expected_member_hashes(candidate, build))
+
+            prepared = {
+                legacy.MEMBER: preparer.patched_member(originals[legacy.MEMBER], preparer.read_recipe()),
+                preparer.DEPLOYMENT_MEMBER: preparer.patched_deployment_member(originals[preparer.DEPLOYMENT_MEMBER]),
+            }
+            with zipfile.ZipFile(candidate, "w") as archive:
+                for name, payload in originals.items():
+                    archive.writestr(name, prepared.get(name, payload))
+                archive.writestr("untouched.pyc", b"untouched")
+
+            self.assertEqual(legacy.inspect_archive(candidate, build), "outdated")
+            self.assertEqual(shipyard.inspect_archive(candidate, build), "outdated")
+            for patcher in patchers:
+                patcher.patch_archive(candidate, build)
+                self.assertEqual(patcher.inspect_archive(candidate, build), "patched")
+            with zipfile.ZipFile(candidate) as archive:
+                self.assertEqual(archive.read("untouched.pyc"), b"untouched")
+                self.assertEqual({name: hashlib.sha256(archive.read(name)).hexdigest() for name in names}, expected)
+
+            patched_hash = self.digest(candidate)
+            for patcher in patchers:
+                patcher.patch_archive(candidate, build)
+            self.assertEqual(self.digest(candidate), patched_hash)
+
+            stock = self.stock_tables()
+            aliases = legacy._read_catalog("data/fieldChemistryEquivalentFacilities3712181.json")
+            for source in aliases.values():
+                stock["RecipeFacilitiesData"].setdefault(source, SimpleNamespace(recipes=[]))
+            with self.native_environment(candidate, stock):
+                from neotype import data, recipecatalog
+
+                self.assertIs(data.get_recipe(31), stock["RecipeData"][31])
+                self.assertIn(1010, data.get_recipe_ids_for_facility(87119))
+                self.assertTrue(data.is_recipe_facility(88069))
+                self.assertTrue(data.is_recipe_facility(88071))
+                self.assertEqual(data.get_recipe_max_multiplier(88070, 10098323), 1)
+                rows = recipecatalog.read_recipe_rows(10098323)
+                self.assertEqual(rows["inputs"], [(i, key, qty) for i, (key, qty) in enumerate(COST.items())])
+                transforms = data.RecipeOutputTransformData.GetData()[1010].transforms
+                self.assertEqual(next(row.fixedValue for row in transforms if row.propertyID == 142), 447.3265)
+
     def test_exact_archive_adds_one_native_recipe_and_preserves_stock(self):
         row = preparer.read_recipe()
         with tempfile.TemporaryDirectory() as scratch:

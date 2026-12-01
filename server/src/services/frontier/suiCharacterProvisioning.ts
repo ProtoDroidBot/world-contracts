@@ -371,7 +371,7 @@ function readSyncedSuiWorldConfig(
   const travelRelocation = config.travelRelocation as SuiWorldSyncConfig["travelRelocation"];
   const travelFields = ["packageId", "typeOrigin", "travelTypeOrigin", "gateRouteTypeOrigin",
     "catapultTravelTypeOrigin", "catapultPackageId"] as const;
-  if (travelRelocation !== undefined && (expectedBuild !== 3712181 || !hasArtifactSnapshot ||
+  if (travelRelocation !== undefined && ((expectedBuild !== 3712181 && expectedBuild !== 3767371) || !hasArtifactSnapshot ||
       !travelRelocation || typeof travelRelocation !== "object" || Array.isArray(travelRelocation) ||
       travelFields.some(field => typeof travelRelocation[field] !== "string" ||
         !/^0x[0-9a-f]{64}$/.test(travelRelocation[field]) || BigInt(travelRelocation[field]) === 0n))) {

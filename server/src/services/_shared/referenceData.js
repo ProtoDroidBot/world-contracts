@@ -209,7 +209,7 @@ function normalizeDogmaEffectType(row) {
 }
 function getLegacyShipDogmaPrecision(source) {
     const config = require("../../config");
-    if (config.clientCompatibilityProfile !== "frontier" || Number(config.clientBuild) !== 3712181)
+    if (config.clientCompatibilityProfile !== "frontier" || ![3712181, 3767371].includes(Number(config.clientBuild)))
         return null;
     const { build, roundedToAuthoredByTypeID } = require("../frontier/data/legacyShipDogmaPrecision3712181.json");
     return {

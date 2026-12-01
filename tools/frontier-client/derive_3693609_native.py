@@ -27,7 +27,7 @@ import pefile
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent.parent
 BUILD = 3693609
-SUPPORTED_BUILDS = (3693609, 3712181)
+SUPPORTED_BUILDS = (3693609, 3712181, 3767371)
 IDENTITY = {"appname": "FRONTIER", "version": "20.04",
             "codename": "cycle-7", "branch": "//frontier/cycle-7", "region": "ccp"}
 
@@ -207,7 +207,7 @@ def derive(client_root: Path, build: int = BUILD):
     source_files = {}
     selected_files = ["start.ini", "code.ccp", "manifest.dat", "resfileindex.txt", "bin64/blue.pyd", "bin64/exefile.exe",
                       "bin64/cacert.pem", "bin64/packages/certifi/cacert.pem"]
-    if build == 3712181:
+    if build in (3712181, 3767371):
         selected_files += ["bin64/_destiny.pyd", "bin64/bundle.collision", "bin64/python312.dll",
                            "resfileindex_Windows.txt", "resfileindex_prefetch.txt"]
     for relative in selected_files:
@@ -291,9 +291,9 @@ def main():
     parser.add_argument("--write", action="store_true", help="Write the derived repository profile and evidence; default compares them")
     args = parser.parse_args()
     profile, evidence, disassembly = derive(args.client_root, args.build)
-    if args.build == BUILD:
-        evidence_root = REPO / f"docs/client-builds/E6C7mc-Stillness-{BUILD}"
-        disassembly_path = HERE / f"evidence/blue-pyd.{BUILD}.disassembly.txt"
+    if args.build in (BUILD, 3767371):
+        evidence_root = REPO / f"docs/client-builds/E6C7mc-Stillness-{args.build}"
+        disassembly_path = HERE / f"evidence/blue-pyd.{args.build}.disassembly.txt"
     else:
         evidence_root = REPO / f"_local/frontier-evidence/{args.build}"
         disassembly_path = evidence_root / "blue-pyd.disassembly.txt"

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Install legacy ship Creation fitting in a staged Stillness 3712181 archive."""
+"""Install legacy ship Creation fitting in a verified Stillness archive."""
 
 import argparse
 import hashlib
@@ -17,6 +17,7 @@ from patch_frontier_features import FeaturePatchError
 
 
 BUILD = 3712181
+TARGET_BUILD = 3767371
 REFLEX_TYPE_ID = 87847
 CAPSULE_TYPE_ID = 670
 CAPSULE_CATALOG_REVISION = 1
@@ -183,6 +184,25 @@ MODULES = {
         TURRET_AIM_ADAPTER,
         "_evejs_route_legacy_turret_godma_activation",
     ),
+}
+# 3767371 retained the 3712181 Python payloads with distinct member headers.
+TARGET_MEMBER_SHA256 = {
+    CATALOG_MEMBER: "55358d137e8a7ba192e629268d97cce1f75504f941d9d9fb616ea728d20f6e2f",
+    MESH_MEMBER: "9e10b953007104db804401039cb41233688b97b962d7dae46aabcdffcd75ae77",
+    MENU_MEMBER: "ea3ce95dc57bc1573d4e67ef35ff482e3e3ff2dffd14c44d48b05127afe56849",
+    INVENTORY_MEMBER: "1783e5480852bf6a021a2d6c5014952029afe2554fe272dfa01df6c6292858d9",
+    COMMAND_MEMBER: "641e46938a6b05c7c72e9731ff5f82d7117fcc0044b716bde9f7d23afec196cd",
+    SANDBOX_MEMBER: "8d1213ca3534023a0726838dc6dd2d1f4b6afe5d8071cf3714ea249ae1fba768",
+    SHIP_MEMBER: "8db875c44980513cbb8b8421b5ab37e267776ae82f43cb1d40fac12779e37f32",
+    CR_CLASS_MAP_MEMBER: "7b594fefc05a093f659bb4a8ba2234732210b1d37584eab85de81e10046eee5f",
+    CREATION_SERVICE_MEMBER: "f4518125b06656bc1c565b692a82dc53eb9e2eae5865b1dd284c24a6f6fc2ab4",
+    AIM_PROFILE_MEMBER: "6c27588ad7e0bc1a88ebdc325fcf437f814fd32ab37a897181d42581b54f8a03",
+    AIM_HELD_BEAM_MEMBER: "4547108889326d12ce549c0c5fea72323defe468eed6056f469b7e13bf195c72",
+    AIM_GODMA_MEMBER: "ab782879371d52e09820409ec6260ba0c715e8d55bd6d1b370af35014ec965db",
+}
+BUILD_MODULES = {
+    BUILD: MODULES,
+    TARGET_BUILD: {name: (digest, *MODULES[name][1:]) for name, digest in TARGET_MEMBER_SHA256.items()},
 }
 PREVIEW_ONLY_SHA256 = {
     CATALOG_MEMBER: "c1a04591aee53050ea39731d1ab5f57aaed5e1760e5081fadf3b4da7696ce358",
@@ -409,11 +429,13 @@ def _read_catalogs():
     return raw, _load_catalog(raw["layout"]), _load_roster_catalog(raw["roster"]), _load_box_catalog(raw["boxes"])
 
 
-def catalog_identity():
+def catalog_identity(build=BUILD):
+    if build not in BUILD_MODULES:
+        raise CreationTransformPatchError(f"Unsupported build for legacy ship Creation fitting: {build}")
     raw, reflex, roster, boxes = _read_catalogs()
     unpublished_raw, unpublished = _read_unpublished_catalog(boxes)
     capsule_raw, capsule = _read_capsule_catalog()
-    return {
+    receipt = {
         "format": ROSTER_RECEIPT_FORMAT,
         "layoutRevision": reflex["revision"],
         "layoutSha256": _digest(raw["layout"]),
@@ -426,6 +448,9 @@ def catalog_identity():
         "legacyBoxRevision": boxes["revision"],
         "legacyBoxSha256": _digest(raw["boxes"]),
     }
+    if build == TARGET_BUILD:
+        receipt["clientBuild"] = build
+    return receipt
 
 
 def is_previous_receipt(state, receipt):
@@ -451,7 +476,7 @@ def previous_roster_fitting_state(receipt):
     return next((state for state in PREVIOUS_ROSTER_RECEIPTS if is_previous_receipt(state, receipt)), None)
 
 
-def _retail_member(name, member, expected):
+def _retail_member(name, member, expected, build=BUILD):
     if len(member) < 16 or member[:4] != importlib.util.MAGIC_NUMBER:
         raise CreationTransformPatchError(f"Unexpected Python bytecode header for {name}")
     if _digest(member) == expected:
@@ -468,7 +493,7 @@ def _retail_member(name, member, expected):
     except (EOFError, TypeError, ValueError) as error:
         raise CreationTransformPatchError(f"Invalid wrapped bytecode for {name}") from error
     if len(originals) != 1:
-        raise CreationTransformPatchError(f"Unsupported 3712181 source or patch for {name}")
+        raise CreationTransformPatchError(f"Unsupported {build} source or patch for {name}")
     return originals[0]
 
 
@@ -505,10 +530,10 @@ def _build_member(original, adapter_path, installer, catalog=None):
     return original[:16] + marshal.dumps(wrapper.replace(co_consts=constants))
 
 
-def _archive_members(archive):
+def _archive_members(archive, build=BUILD):
     members = {}
     with ZipFile(archive) as source:
-        for name in MODULES:
+        for name in BUILD_MODULES[build]:
             entries = [entry for entry in source.infolist() if entry.filename == name]
             if len(entries) != 1:
                 raise CreationTransformPatchError(f"Expected exactly one {name}")
@@ -522,9 +547,13 @@ def is_previous_archive(archive, state):
                for name, member in _archive_members(archive).items())
 
 
-def _prepare_archive(archive):
+def _prepare_archive(archive, build=BUILD):
     if sys.version_info[:2] != (3, 12):
         raise CreationTransformPatchError("Legacy ship Creation fitting requires CPython 3.12")
+    if build not in BUILD_MODULES:
+        raise CreationTransformPatchError(f"Unsupported build for legacy ship Creation fitting: {build}")
+    modules = BUILD_MODULES[build]
+    previous_hashes = PREVIOUS_MEMBER_HASHES if build == BUILD else {}
     _, reflex, roster, boxes = _read_catalogs()
     _, unpublished = _read_unpublished_catalog(boxes)
     _, capsule = _read_capsule_catalog()
@@ -538,6 +567,8 @@ def _prepare_archive(archive):
     fitting_payload = {"layout_revisions": revisions, "legacy_box_revision": boxes["revision"]}
     aim = {key: boxes[key] for key in ("legacy_turret_type_ids", *AIM_ONLY_CATALOG_KEYS)}
     geometry = {key: value for key, value in boxes.items() if key not in AIM_ONLY_CATALOG_KEYS}
+    # The shared local catalog keeps its 3712181 provenance. The target has the
+    # same native Creation module, hull and graphics compatibility for this catalog.
     payloads = {
         CATALOG_MEMBER: {
             "build": BUILD, "ships": {**ships, str(CAPSULE_TYPE_ID): {
@@ -559,13 +590,13 @@ def _prepare_archive(archive):
     }
     patched = {}
     states = set()
-    previous_states = set(PREVIOUS_MEMBER_HASHES)
-    for name, member in _archive_members(archive).items():
-        retail_hash, adapter, installer = MODULES[name]
-        original = _retail_member(name, member, retail_hash)
+    previous_states = set(previous_hashes)
+    for name, member in _archive_members(archive, build).items():
+        retail_hash, adapter, installer = modules[name]
+        original = _retail_member(name, member, retail_hash, build)
         member_digest = _digest(member)
         previous_states.intersection_update(
-            state for state, hashes in PREVIOUS_MEMBER_HASHES.items()
+            state for state, hashes in previous_hashes.items()
             if member_digest == hashes.get(name, retail_hash)
         )
         payload = payloads.get(name)
@@ -575,7 +606,7 @@ def _prepare_archive(archive):
             states.add("source")
         elif member == replacement:
             states.add("patched")
-        elif any(member_digest == hashes.get(name) for hashes in PREVIOUS_MEMBER_HASHES.values()):
+        elif any(member_digest == hashes.get(name) for hashes in previous_hashes.values()):
             states.add("outdated")
         else:
             raise CreationTransformPatchError(f"Legacy ship Creation wrapper differs for {name}")
@@ -587,20 +618,20 @@ def _prepare_archive(archive):
     raise CreationTransformPatchError("Archive contains a partial legacy ship Creation patch")
 
 
-def inspect_archive(archive):
+def inspect_archive(archive, build=BUILD):
     """Return the exact source or complete patched state without writing."""
-    return _prepare_archive(archive)[0]
+    return _prepare_archive(archive, build)[0]
 
 
-def expected_member_hashes(archive):
+def expected_member_hashes(archive, build=BUILD):
     """Calculate deterministic post-patch member hashes without writing."""
-    _, members = _prepare_archive(archive)
+    _, members = _prepare_archive(archive, build)
     return {name: _digest(member) for name, member in members.items()}
 
 
-def patch_archive(archive, *, dry_run=False, backup=False):
+def patch_archive(archive, *, build=BUILD, dry_run=False, backup=False):
     archive = Path(archive)
-    state, members = _prepare_archive(archive)
+    state, members = _prepare_archive(archive, build)
     if dry_run or state == "patched":
         return state
     if backup:
@@ -609,7 +640,7 @@ def patch_archive(archive, *, dry_run=False, backup=False):
             shutil.copyfileobj(source, target)
         shutil.copystat(archive, backup_path)
     rewrite_archive(archive, members)
-    if inspect_archive(archive) != "patched":
+    if inspect_archive(archive, build) != "patched":
         raise CreationTransformPatchError("Legacy ship Creation patch verification failed")
     return "patched"
 
@@ -617,11 +648,11 @@ def patch_archive(archive, *, dry_run=False, backup=False):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--archive", type=Path, required=True)
-    parser.add_argument("--build", type=int, choices=[BUILD], required=True)
+    parser.add_argument("--build", type=int, choices=BUILD_MODULES, required=True)
     parser.add_argument("--check", "--dry-run", action="store_true", dest="dry_run")
     parser.add_argument("--backup", action="store_true")
     args = parser.parse_args()
-    print(patch_archive(args.archive, dry_run=args.dry_run, backup=args.backup))
+    print(patch_archive(args.archive, build=args.build, dry_run=args.dry_run, backup=args.backup))
 
 
 if __name__ == "__main__":

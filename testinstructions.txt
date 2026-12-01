@@ -1,0 +1,10 @@
+$build = 3767371
+$root = "C:\Users\ProtoDroid\Downloads\ce4\3767371custom\clientbuilds\EF-3767371-Staging"
+$stage = "C:\Users\ProtoDroid\Downloads\ce4\3767371custom\clientbuilds\stage3"
+npm run frontier:setup -- --build $build --client-root $root
+npm run frontier:world -- up --build $build
+# For a deployment already running, use frontier:sync instead of world up.
+npm run frontier:server -- start --build $build
+
+$build = 3767371
+npm run frontier:launch -- --build $build

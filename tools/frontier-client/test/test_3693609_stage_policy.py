@@ -1,6 +1,7 @@
 """Exact identity and source-isolation policy; no client modules are executed."""
 
 import hashlib
+import csv
 import os
 from pathlib import Path
 import sys
@@ -57,6 +58,64 @@ class ExactStagePolicyTests(unittest.TestCase):
     def test_wrong_channel_is_rejected(self):
         self.marker["sourceChannel"] = "utopia"
         with self.assertRaisesRegex(windows.FrontierWindowsError, "source channel"):
+            windows.verify_profile_sources(self.stage, self.marker, self.profile)
+
+    def renamed_source_index(self):
+        self.marker["sourceChannel"] = self.source.name
+        self.profile["name"] = "blue.pyd"
+        for root in (self.source, self.stage):
+            (root / "bin64").mkdir(exist_ok=True)
+            (root / "bin64/blue.pyd").write_bytes(b"exact-native-fixture")
+        native = self.source / "bin64/blue.pyd"
+        self.profile["sourceFiles"]["bin64/blue.pyd"] = {
+            "size": native.stat().st_size, "sha256": windows.sha256_file(native)}
+        rows = []
+        for relative in ("start.ini", "code.ccp", "bin64/blue.pyd"):
+            data = (self.source / relative).read_bytes()
+            rows.append([f"app:/{relative}", "00/fixture", hashlib.md5(data).hexdigest(), len(data), 0, 33188])
+        self.write_source_index(rows)
+        return rows
+
+    def write_source_index(self, rows):
+        with (self.source / "index_stillness.txt").open("w", encoding="utf-8", newline="") as handle:
+            csv.writer(handle).writerows(rows)
+
+    def test_renamed_source_copy_with_matching_launcher_index_is_accepted(self):
+        self.renamed_source_index()
+        windows.verify_profile_sources(self.stage, self.marker, self.profile)
+        # A read-only check must not silently rewrite provenance.
+        self.assertEqual(self.marker["sourceChannel"], self.source.name)
+
+    def test_renamed_source_rejects_missing_ambiguous_or_mismatched_index(self):
+        rows = self.renamed_source_index()
+        index = self.source / "index_stillness.txt"
+        index.unlink()
+        with self.assertRaisesRegex(windows.FrontierWindowsError, "source channel"):
+            windows.verify_profile_sources(self.stage, self.marker, self.profile)
+        self.write_source_index(rows)
+        other = self.source / "index_utopia.txt"
+        other.write_bytes(index.read_bytes())
+        with self.assertRaisesRegex(windows.FrontierWindowsError, "source channel"):
+            windows.verify_profile_sources(self.stage, self.marker, self.profile)
+        other.unlink()
+        for invalid in ([*rows, rows[0]], rows[:-1],
+                        [rows[0], rows[1], [*rows[2][:2], "0" * 32, *rows[2][3:]]],
+                        [rows[0], rows[1], [*rows[2][:3], "invalid-size", *rows[2][4:]]]):
+            with self.subTest(rows=invalid):
+                self.write_source_index(invalid)
+                with self.assertRaisesRegex(windows.FrontierWindowsError, "source channel"):
+                    windows.verify_profile_sources(self.stage, self.marker, self.profile)
+
+    def test_renamed_source_index_cannot_override_exact_sha256_or_identity(self):
+        rows = self.renamed_source_index()
+        altered = b"altered-archive-input"
+        (self.source / "code.ccp").write_bytes(altered)
+        rows[1][2:4] = [hashlib.md5(altered).hexdigest(), len(altered)]
+        self.write_source_index(rows)
+        with self.assertRaisesRegex(windows.FrontierWindowsError, "Official client differs"):
+            windows.verify_profile_sources(self.stage, self.marker, self.profile)
+        (self.stage / "start.ini").write_text("[main]\nappname=FRONTIER\nbuild=3693608\n", encoding="utf-8")
+        with self.assertRaisesRegex(windows.FrontierWindowsError, "exact profile identity"):
             windows.verify_profile_sources(self.stage, self.marker, self.profile)
 
     def test_modified_retail_archive_cannot_be_blessed_by_marker_hash(self):

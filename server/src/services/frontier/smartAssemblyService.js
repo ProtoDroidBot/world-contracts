@@ -279,7 +279,7 @@ function mapRequestResult(result, mapper) {
 }
 async function readNativePowerBindingCandidate(args, session, action) {
     const unavailable = buildAccessValue({ success: false });
-    if (Number(require("../../config").clientBuild) !== 3712181)
+    if (![3712181, 3767371].includes(Number(require("../../config").clientBuild)))
         return unavailable;
     const rawID = args?.[0];
     if (!(typeof rawID === "number" || typeof rawID === "bigint" ||
@@ -331,6 +331,12 @@ class SmartAssemblyService extends BaseService {
     }
     Handle_GetAssemblyPowerLinkCandidate(args, session) {
         return readNativePowerBindingCandidate(args, session, "link");
+    }
+    Handle_get_smart_network_links(args, session) {
+        const characterID = require("../chat/sessionRegistry").resolveSessionCharacterID(session);
+        const systemID = session?._space?.shipID ? Number(session._space.systemID) : 0;
+        const result = require("./networkNodeEnergyRuntime").getSmartNetworkLinks(characterID, Number(args?.[0]), systemID);
+        return buildAccessValue(requireRequestResult(result).data);
     }
     Handle_get_assembly_relocation_protocol(_args, session) {
         return buildAccessValue(require("./smartAssemblyRelocationRuntime").getAssemblyRelocationProtocol(session));

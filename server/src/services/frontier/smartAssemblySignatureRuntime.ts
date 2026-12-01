@@ -48,7 +48,7 @@ function fittedModuleEmBonus(moduleItem, attributes, running: boolean) {
 
 export function resolveSmartAssemblySignatureInputs(entity, wallNowMs = Date.now(), simNowMs = wallNowMs) {
   if (entity?.kind !== "deployable" || entity.assembly_status === undefined ||
-      config.clientCompatibilityProfile !== "frontier" || Number(config.clientBuild) !== 3712181) return null;
+      config.clientCompatibilityProfile !== "frontier" || ![3712181, 3767371].includes(Number(config.clientBuild))) return null;
   const item = inventory.findItemById(entity.itemID);
   if (!item || item.typeID !== entity.typeID || item.locationID !== entity.systemID) return null;
   const construction = readRealizedSmartAssembly(item);

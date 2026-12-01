@@ -14,7 +14,8 @@ import sys
 import tempfile
 import zipfile
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+if __name__ == "__main__":
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
 from patch_frontier_features import FeaturePatchError, rewrite_archive
 
 
@@ -37,9 +38,7 @@ def read_recipe():
     return row
 
 
-def patched_member(original, row):
-    adapter = compile(ADAPTER.read_text(encoding="utf-8"), "evejs/chemistry_catalog_adapter.py",
-                      "exec", dont_inherit=True)
+def recipe_catalog(row):
     recipe = {
         "duration": row["duration"], "nameID": row["nameID"], "name": row["name"],
         "recipeType": "manufacturing", "maxMultiplier": row["maxMultiplier"],
@@ -47,7 +46,13 @@ def patched_member(original, row):
                    for type_id, quantity in sorted((int(key), count) for key, count in row["cost"].items())],
         "outputs": [{"typeID": row["hullTypeID"], "quantity": 1}], "transforms": [],
     }
-    catalog = {row["facilityTypeID"]: {row["recipeID"]: recipe}}
+    return {row["facilityTypeID"]: {row["recipeID"]: recipe}}
+
+
+def patched_member(original, row):
+    adapter = compile(ADAPTER.read_text(encoding="utf-8"), "evejs/chemistry_catalog_adapter.py",
+                      "exec", dont_inherit=True)
+    catalog = recipe_catalog(row)
     wrapper = compile(
         "import marshal as _evejs_catalog_marshal\n"
         "exec(_evejs_catalog_marshal.loads(b'EVEJS_CATALOG_SOURCE'[16:]))\n"

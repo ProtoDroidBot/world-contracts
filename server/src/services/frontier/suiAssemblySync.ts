@@ -119,7 +119,7 @@ function readLocalTravelRelocationTypes(synced: SuiWorldSyncConfig): number[] {
 }
 
 function readRelocationDeployment(env: NodeJS.ProcessEnv, synced: SuiWorldSyncConfig) {
-  if (synced.build !== 3712181) return null;
+  if (![3712181, 3767371].includes(synced.build)) return null;
   const published = synced.travelRelocation;
   function address(variable: string, expected?: string) {
     const configured = env[variable]?.trim();
@@ -1109,7 +1109,7 @@ export function startSuiAssemblySync() {
       ],
       components: readStaticRows(TABLE.SPACE_COMPONENTS_BY_TYPE),
       itemTypes: readStaticRows(TABLE.ITEM_TYPES), solarSystems: readStaticRows(TABLE.SOLAR_SYSTEMS),
-      getStorageSingletonUnitVolume: Number(config.clientBuild) === 3712181
+      getStorageSingletonUnitVolume: [3712181, 3767371].includes(Number(config.clientBuild))
         ? itemStore.getInventoryItemUnitVolume : undefined,
       networkNodeBindings: Object.fromEntries((selected?.tracked ?? Object.values<AssemblySnapshot>(context?.state.assemblies || {}))
         .filter(a => a.networkNodeId).map(a => [a.itemId, a.networkNodeId])),
@@ -1381,7 +1381,8 @@ export function startSuiAssemblySync() {
         throw new Error(`Storage ${assembly.itemId} inventory changed during synchronization; retry the current snapshot`);
       }
     }
-    const storageBinding = Number(config.clientBuild) === 3712181 && world.serverAddressRegistryId && world.energyConfigId
+    const storageBinding = [3712181, 3767371].includes(Number(config.clientBuild)) &&
+      world.serverAddressRegistryId && world.energyConfigId
       ? createSuiStorageNetworkBinding({ client, world, deriveId: chain.deriveId, tenant: "dev", serverSigner: adminSigner }) : null;
     const supportedBindingFamilies = new Set<NetworkBindingAssemblyKind>();
     if (storageBinding) await probeBindingFamilies(storageBinding, supportedBindingFamilies);

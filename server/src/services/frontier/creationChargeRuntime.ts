@@ -106,7 +106,7 @@ function usesLiveCreationChargeRows(session) {
   const config = require("../../config");
   return Boolean(
     session &&
-    Number(session.clientBuild ?? config.clientBuild) === 3712181 &&
+    [3712181, 3767371].includes(Number(session.clientBuild ?? config.clientBuild)) &&
     (session.compatibilityProfile ?? config.clientCompatibilityProfile) === "frontier"
   );
 }

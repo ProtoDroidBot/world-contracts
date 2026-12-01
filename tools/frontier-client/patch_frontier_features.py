@@ -173,6 +173,21 @@ BUILD_PROFILES[3712181] = {
     },
 }
 
+# 3767371 retains the verified assignments and has distinct archive member hashes.
+BUILD_MODULE_PATCHES[3767371] = BUILD_MODULE_PATCHES[3712181]
+BUILD_PROFILES[3767371] = {
+    "frontier/beta.pyc": {
+        **BUILD_PROFILES[3712181]["frontier/beta.pyc"],
+        "source_member_sha256": "82b3eb342a6e90205449d2aef12d7d2e6b110f34e357ee22fbcc1081f8eb1370",
+        "patched_member_sha256": "6ea78edcb24fa83496821566fca5891448798960d1bf7f14d6d705deb69b056c",
+    },
+    "frontier/shell/common/const.pyc": {
+        **BUILD_PROFILES[3712181]["frontier/shell/common/const.pyc"],
+        "source_member_sha256": "1fb8639d9fe2629fa569a85fb997b1b721a57c83ba81e09de2915f57672ea6dd",
+        "patched_member_sha256": "61a525aa5a836cd439ec18be42f3293e5dfea8ea357f4fceb57becaaa36b9942",
+    },
+}
+
 # The Phase4 client has the legacy skills surface but no shell feature module
 # or the later map/safe-logoff/HUD switches. Change only its audited skills
 # assignment; the other Phase4 restrictions and service selections stay intact.

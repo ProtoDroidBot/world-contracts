@@ -69,7 +69,12 @@ function getOptionalProductionDefinition(kind: "chemistry" | "industry", id: num
   // Converted Chemistry recipes keep their original Industry blueprint IDs.
   const definition = definitions.find(entry => entry.industry_blueprint_id === id ||
     (kind === "chemistry" && entry.chemistry_recipe_id === id));
-  return definition && isOptionalProductionProfile() ? definition : null;
+  if (!definition) return null;
+  if (isOptionalProductionProfile()) return definition;
+  if (kind !== "chemistry" || !require("./raspBerth3767371").isRaspBerth3767371Profile()) return null;
+  const { propertyRanges } = require("./data/chemistry3767371.json");
+  const maximum = propertyRanges[definition.output_type_id]?.[definition.property_id]?.max;
+  return Number.isFinite(maximum) ? { ...definition, maximum_value: maximum } : null;
 }
 
 function getOptionalIndustryBlueprintIDs(): number[] {

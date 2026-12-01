@@ -358,6 +358,37 @@ test("stage clean can replace a verified stage from another source client", {
     assert.equal(path.resolve(marker.resFiles.target), path.resolve(sourceB.officialResFiles));
     assert.equal(fs.realpathSync(path.join(stageRoot, "ResFiles")), fs.realpathSync(sourceB.officialResFiles));
 });
+test("stage copies ResFiles inside the source build", {
+    skip: !canRunPowerShell,
+}, (t) => {
+    const fixtureBase = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "evejs frontier local resources ")));
+    t.after(() => fs.rmSync(fixtureBase, { force: true, recursive: true }));
+    const build = 3767371;
+    const { sourceRoot } = createFrontierDiscoveryFixture(fixtureBase, build);
+    const sourceCache = path.join(sourceRoot, "ResFiles");
+    const nestedRelativePath = path.join("bin64", "ResFiles");
+    const nestedDirectory = path.join(sourceRoot, nestedRelativePath);
+    fs.mkdirSync(sourceCache);
+    fs.mkdirSync(nestedDirectory);
+    fs.writeFileSync(path.join(sourceCache, "cache.txt"), "resource cache payload");
+    fs.writeFileSync(path.join(nestedDirectory, "nested.txt"), "build tree payload");
+    const stagingBase = path.join(fixtureBase, "staged-client");
+    const stageRoot = path.join(stagingBase, String(build));
+    const result = spawnSync(POWERSHELL, [
+        "-NoLogo", "-NoProfile", "-NonInteractive", "-File",
+        path.join(REPO_ROOT, "StageFrontierClient.ps1"),
+        "-SourceRoot", sourceRoot, "-Build", String(build),
+        "-StagingBase", stagingBase, "-NoPatch",
+    ], { encoding: "utf8" });
+    assert.equal(result.status, 0, result.stderr || result.stdout);
+    const marker = JSON.parse(fs.readFileSync(path.join(stageRoot, ".evejs-frontier-stage.json"), "utf8"));
+    const stagedCache = path.join(stageRoot, "ResFiles");
+    assert.equal(marker.resFiles.mode, "copy");
+    assert.equal(marker.resFiles.sourceTarget, sourceCache);
+    assert.equal(fs.lstatSync(stagedCache).isDirectory(), true);
+    assert.equal(fs.readFileSync(path.join(stagedCache, "cache.txt"), "utf8"), "resource cache payload");
+    assert.equal(fs.readFileSync(path.join(stageRoot, nestedRelativePath, "nested.txt"), "utf8"), "build tree payload");
+});
 test("stage preflight rejects a staging-base ancestor junction before writing", {
     skip: !canRunPowerShell,
 }, (t) => {

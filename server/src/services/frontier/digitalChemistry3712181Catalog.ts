@@ -40,10 +40,10 @@ function recipeSlots(items: BlueprintSlot[]) {
   return items.map(({ typeID, quantity }, index) => ({ index, typeID, quantity }));
 }
 
-function fixedOutputTransforms(outputs: ReturnType<typeof recipeSlots>) {
+function fixedOutputTransforms(catalog, outputs: ReturnType<typeof recipeSlots>) {
   return outputs.flatMap(({ index, typeID }) =>
-    Object.keys(retailCatalog.propertyRanges[typeID] || {}).map(key => {
-      const fixedValue = retailCatalog.defaultProperties[typeID]?.[key];
+    Object.keys(catalog.propertyRanges[typeID] || {}).map(key => {
+      const fixedValue = catalog.defaultProperties[typeID]?.[key];
       if (!Number.isFinite(fixedValue)) {
         throw new Error(`Missing default Chemistry property ${key} for type ${typeID}`);
       }
@@ -61,14 +61,14 @@ function legacyRecipeType(recipeID: number, source: BlueprintSource) {
     ? "reprocessing" : "manufacturing";
 }
 
-function composeCatalog() {
-  const recipes = [...retailCatalog.recipes];
+export function composeLocalChemistryCatalog(baseCatalog) {
+  const recipes = [...baseCatalog.recipes];
   const retailRecipeIDs = new Set(recipes.map(recipe => recipe.recipe_id));
-  const facilities = Object.fromEntries(Object.entries<Record<number, number>>(retailCatalog.facilities)
+  const facilities = Object.fromEntries(Object.entries<Record<number, number>>(baseCatalog.facilities)
     .map(([typeID, assignments]) => [typeID, { ...assignments }]));
   for (const { typeID } of HEAVY_CREATION_MODULES_3712181) facilities[typeID] = {};
   const localSources = new Map<number, BlueprintSource>();
-  const neotypeIDs = new Set<number>(retailCatalog.types.filter(type => type.quantityKind != null).map(type => type.typeID));
+  const neotypeIDs = new Set<number>(baseCatalog.types.filter(type => type.quantityKind != null).map(type => type.typeID));
   const plainConvertedInputs = new Set<number>();
 
   function addAssignment(facilityTypeID: number, recipeID: number, label: RecipeLabel,
@@ -91,7 +91,7 @@ function composeCatalog() {
         inputTraits: [],
         // The historical output had standard stats. Preserve the target
         // defaults for neotypes such as the Crude Extractor.
-        transforms: fixedOutputTransforms(outputs),
+        transforms: fixedOutputTransforms(baseCatalog, outputs),
         sources: [],
         breakpoints: [],
         yieldSources: [],
@@ -145,7 +145,7 @@ function composeCatalog() {
 
   for (const facilityTypeID of LOCAL_SHIPYARD_FACILITY_TYPE_IDS) {
     for (const recipeID of getLocalShipyardBlueprintIDs(facilityTypeID)) {
-      const blueprint = getLocalShipyardRecipeDefinition(facilityTypeID, recipeID);
+      const blueprint = getLocalShipyardRecipeDefinition(facilityTypeID, recipeID, baseCatalog.build);
       addAssignment(facilityTypeID, recipeID, LOCAL_SHIPYARD_RECIPE_LABELS[recipeID], blueprint?.source, blueprint?.configuration);
     }
   }
@@ -167,10 +167,11 @@ function composeCatalog() {
   addLocalManufacturingRecipe(processorRecipe, [processorRecipe.facilityTypeID]);
   addLocalManufacturingRecipe(optionalInputUpgradeRecipe, optionalInputUpgradeRecipe.facilityTypeIDs);
 
+  const catalog = { ...baseCatalog, recipes, facilities };
   const reservedRecipeIDs = new Set<number>([
     ...recipes.map(recipe => recipe.recipe_id), ...Object.keys(historicalIndustry.blueprints).map(Number),
   ]);
-  const nebulaRecipes = loadNebulaRecipeOverlay(reservedRecipeIDs, neotypeIDs, facilities);
+  const nebulaRecipes = loadNebulaRecipeOverlay(reservedRecipeIDs, neotypeIDs, facilities, baseCatalog.build);
   for (const recipe of nebulaRecipes) {
     recipes.push({
       recipe_id: recipe.recipeID, name: recipe.name, nameID: recipe.nameID, recipeType: "manufacturing",
@@ -187,14 +188,13 @@ function composeCatalog() {
   }
 
   const { recipeID, facilityTypeID } = NEBULA_PRINTER_STAGE_CATALYTIC_DUST;
-  const catalog = { ...retailCatalog, recipes, facilities };
-  if (facilities[facilityTypeID] && nebulaRecipes.some(recipe => recipe.recipeID === recipeID) &&
+  if (baseCatalog.build === 3712181 && facilities[facilityTypeID] && nebulaRecipes.some(recipe => recipe.recipeID === recipeID) &&
       !Object.hasOwn(facilities[facilityTypeID], recipeID)) {
     catalog.paidRecipeRecovery = { [facilityTypeID]: [recipeID] };
   }
   return { catalog, plainConvertedInputs };
 }
 
-const composed = composeCatalog();
+const composed = composeLocalChemistryCatalog(retailCatalog);
 export const chemistry3712181Catalog = composed.catalog;
 export const plainConvertedInputs: ReadonlySet<number> = composed.plainConvertedInputs;

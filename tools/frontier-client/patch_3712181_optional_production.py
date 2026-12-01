@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Install optional production controls into the verified 3712181 client."""
+"""Install optional production controls into a verified Stillness client."""
 
 import argparse
 import hashlib
@@ -14,6 +14,7 @@ from patch_frontier_features import rewrite_archive
 
 
 BUILD = 3712181
+TARGET_BUILD = 3767371
 ADAPTER = Path(__file__).with_name("optional_production_3712181_adapter.py")
 MEMBERS = {
     "frontier/digitalchemistry/client/ui/recipe_selection.pyc": (
@@ -22,6 +23,17 @@ MEMBERS = {
     "frontier/industry/client/ui/active_blueprint_panel.pyc": (
         "industry", "99899b22a94a92d26f2f793f57fd7fdc709cfa9cc8eb553968bfd7be21a12713",
     ),
+}
+SOURCE_HASHES = {
+    BUILD: {name: digest for name, (_, digest) in MEMBERS.items()},
+    TARGET_BUILD: {
+        "frontier/digitalchemistry/client/ui/recipe_selection.pyc": (
+            "8144832e7f2167eed012fd168ff1a2b69fd52197c9fe1d23dbf8063b0c9e61f9"
+        ),
+        "frontier/industry/client/ui/active_blueprint_panel.pyc": (
+            "f050e45665df5758ba2e8303d8ba5e482fc89ce9d2b6bcefef746f1c0cd6d5f0"
+        ),
+    },
 }
 PREVIOUS_SHA256 = {
     "chemistry": "9b3837825e5eccfff5172610b0164c3e68b8bb619ed9c7691a4ddccae755b6d0",
@@ -64,7 +76,7 @@ def patched_member(source, member):
     return source[:16] + marshal.dumps(wrapper.replace(co_consts=constants))
 
 
-def _inspect_member(data, member, expected):
+def _inspect_member(data, member, expected, build=BUILD):
     if len(data) < 16 or data[:4] != importlib.util.MAGIC_NUMBER:
         raise ValueError("Unexpected optional production module header")
     digest = hashlib.sha256(data).hexdigest()
@@ -75,24 +87,26 @@ def _inspect_member(data, member, expected):
         originals = [value for value in wrapper.co_consts if isinstance(value, bytes)
                      and hashlib.sha256(value).hexdigest() == expected]
         if len(originals) == 1:
-            if digest in (PREVIOUS_SHA256[member], PRE_HARDPOINT_SHA256[member], PRE_EMERGENCY_CUTOVER_SHA256[member],
-                          PRE_OPTIONAL_SLOTS_SHA256[member], PRE_OVERCLOCKER_SHA256[member]):
+            if build == BUILD and digest in (
+                PREVIOUS_SHA256[member], PRE_HARDPOINT_SHA256[member], PRE_EMERGENCY_CUTOVER_SHA256[member],
+                PRE_OPTIONAL_SLOTS_SHA256[member], PRE_OVERCLOCKER_SHA256[member],
+            ):
                 return "outdated", originals[0]
             if patched_member(originals[0], member) == data:
                 return "patched", originals[0]
-    raise ValueError("Optional production module differs from the exact 3712181 source and patch")
+    raise ValueError(f"Optional production module differs from the exact {build} source and patch")
 
 
 def _inspect_archive(archive, build):
-    if build != BUILD or sys.version_info[:2] != (3, 12):
-        raise ValueError("Optional production requires build 3712181 and Python 3.12")
+    if build not in SOURCE_HASHES or sys.version_info[:2] != (3, 12):
+        raise ValueError("Optional production requires an exact Stillness build and Python 3.12")
     members = {}
     with zipfile.ZipFile(archive) as source:
-        for name, (member, expected) in MEMBERS.items():
+        for name, (member, _) in MEMBERS.items():
             entries = [entry for entry in source.infolist() if entry.filename == name]
             if len(entries) != 1:
                 raise ValueError(f"Expected exactly one {name} entry")
-            members[name] = _inspect_member(source.read(entries[0]), member, expected)
+            members[name] = _inspect_member(source.read(entries[0]), member, SOURCE_HASHES[build][name], build)
     states = {state for state, _ in members.values()}
     if len(states) != 1:
         raise ValueError("Optional production is only partially installed")
@@ -123,7 +137,7 @@ def patch_archive(archive, build=BUILD):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--archive", type=Path, required=True)
-    parser.add_argument("--build", type=int, choices=[BUILD], required=True)
+    parser.add_argument("--build", type=int, choices=SOURCE_HASHES, required=True)
     parser.add_argument("--check", action="store_true")
     args = parser.parse_args()
     if not args.check:

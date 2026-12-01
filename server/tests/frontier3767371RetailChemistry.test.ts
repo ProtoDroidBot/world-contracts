@@ -14,21 +14,28 @@ const HEAT_FRAME_TYPE = 98176;
 const SUPPLY_RECIPES = [31, 65, 69, 156, 198];
 const RUN_PRINTER_FIXTURE = process.env.EVEJS_TEST_3767371_RETAIL_CHEMISTRY_FIXTURE === "1";
 
-if (!RUN_PRINTER_FIXTURE) test("3767371 admits the target printer assignments and the single local Berth recipe", () => {
+if (!RUN_PRINTER_FIXTURE) test("3767371 retains retail Chemistry and composes compatible local assignments", () => {
   const { chemistry3767371Catalog: target } = require("../src/services/frontier/digitalChemistry3767371Catalog");
   const retail = require("../src/services/frontier/data/chemistry3767371.json");
   assert.equal(retail.build, 3767371);
   assert.equal(retail.recipes.length, 207);
   assert.equal(Object.keys(retail.facilities).length, 9);
-  assert.deepEqual(Object.keys(target.facilities).map(Number), [MINI_PRINTER_TYPE, PRINTER_TYPE, 88070]);
-  for (const [typeID, count] of [[MINI_PRINTER_TYPE, 88], [PRINTER_TYPE, 98]]) {
-    assert.equal(Object.keys(target.facilities[typeID]).length, count);
+  for (const [typeID, assignments] of Object.entries<Record<string, number>>(retail.facilities)) {
+    for (const [recipeID, cap] of Object.entries(assignments)) assert.equal(target.facilities[typeID][recipeID], cap);
+  }
+  for (const typeID of [MINI_PRINTER_TYPE, PRINTER_TYPE]) {
     for (const recipeID of SUPPLY_RECIPES) assert.ok(target.facilities[typeID][recipeID] > 0);
     for (const recipeID of [258, 260, 10098323]) assert.equal(target.facilities[typeID][recipeID], undefined);
   }
+  assert.deepEqual(target.recipes.slice(0, retail.recipes.length), retail.recipes);
   assert.equal(target.facilities[MINI_PRINTER_TYPE][33], 5);
   assert.equal(target.facilities[MINI_PRINTER_TYPE][143], 5);
-  assert.deepEqual(target.facilities[88070], { 10098323: 1 });
+  assert.equal(target.facilities[88070][10098323], 1);
+  assert.equal(target.facilities[88069][10084216], 1);
+  assert.ok(target.facilities[88071][1234] > 0);
+  const recipe1010 = target.recipes.find(recipe => recipe.recipe_id === 1010);
+  assert.equal(recipe1010.transforms.find(transform => transform.propertyID === 142).fixedValue,
+    retail.defaultProperties[82128][142]);
 });
 
 if (!RUN_PRINTER_FIXTURE) test("3767371 printer jobs use exact-build variants, preserve paid runs, and refund unused continuous inputs", {
@@ -104,14 +111,23 @@ if (RUN_PRINTER_FIXTURE) test("target printer job lifecycle", async t => {
   inventory.resetInventoryStoreForTests();
 
   const service = new DigitalChemistryService();
+  const industry = require("../src/services/frontier/industryBlueprints");
   const args = [miniPrinter, HEAT_FRAME_RECIPE, buildDict([[0, buildList([input])]]), 2];
+  assert.ok(industry.getBlueprintForFacility(MINI_PRINTER_TYPE, 1010));
   assert.deepEqual(read(service.Handle_list_recipes([miniPrinter], session)), []);
   await assert.rejects(async () => service.Handle_start(args, session), /FacilityOffline/);
   config.frontier3767371RetailChemistryEnabled = true;
-  assert.equal(read(service.Handle_list_recipes([miniPrinter], session)).length, 88);
-  assert.equal(read(service.Handle_list_recipes([printer], session)).length, 98);
-  assert.throws(() => service.Handle_list_recipes([refinery], session), /NotAFacility/);
-  assert.throws(() => service.Handle_get_facility_job([printer, 2], session), /InvalidJobLane/);
+  config.frontierSmartIndustryJobLaneCount = 2;
+  assert.equal(industry.getBlueprintForFacility(MINI_PRINTER_TYPE, 1010), null);
+  assert.ok(industry.getStoredBlueprintForFacility(MINI_PRINTER_TYPE, 1010));
+  const { chemistry3767371Catalog: target } = require("../src/services/frontier/digitalChemistry3767371Catalog");
+  for (const [itemID, typeID] of [[miniPrinter, MINI_PRINTER_TYPE], [printer, PRINTER_TYPE], [refinery, 88063]]) {
+    const recipes = read(service.Handle_list_recipes([itemID], session));
+    assert.deepEqual(recipes.map(recipe => recipe.recipe_id).sort((a, b) => a - b),
+      Object.keys(target.facilities[typeID]).map(Number).sort((a, b) => a - b));
+  }
+  assert.equal(service.Handle_get_facility_job([printer, 2], session), null);
+  assert.throws(() => service.Handle_get_facility_job([printer, 3], session), /InvalidJobLane/);
   assert.throws(() => service.Handle_preview([miniPrinter, 258, ...args.slice(2)], session), /RecipeNotFound/);
 
   const preview = read(service.Handle_preview(args, session));

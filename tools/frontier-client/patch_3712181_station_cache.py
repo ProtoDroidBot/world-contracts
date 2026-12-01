@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Make the audited 3712181 config expose its server-supplied stations."""
+"""Make Stillness expose its server-supplied stations."""
 
 import argparse
 import hashlib
@@ -17,8 +17,18 @@ from patch_frontier_features import rewrite_archive
 BUILD = 3712181
 MEMBER = "eve/common/script/sys/eveCfg.pyc"
 SOURCE_MEMBER_SHA256 = "8e8feabf4e6f25df8f67e3d61095546fe8ede1b1667c72a64a9703cda51e7c91"
+SOURCE_3767371_SHA256 = "2dcb3ab652b6a768f1ec9fecaa9dd6bf4ae9c5c63fdeee0ad9853234d1a6376a"
+
 ORIGINAL_SENTINEL = b"EVEJS_3712181_STATION_CACHE_ORIGINAL_V1"
 ADAPTER_SENTINEL = b"EVEJS_3712181_STATION_CACHE_ADAPTER_V1"
+
+def source_sha256(build):
+    if build == BUILD:
+        return SOURCE_MEMBER_SHA256
+    if build == 3767371:
+        return SOURCE_3767371_SHA256
+    raise ValueError(f"Unsupported Stillness build: {build}")
+
 
 
 def _evejs_install_station_cache(namespace):
@@ -57,9 +67,9 @@ def _evejs_install_station_cache(namespace):
     config_type._LoadOldStationsInfo = _LoadOldStationsInfo
 
 
-def prepare_member(original):
-    if hashlib.sha256(original).hexdigest() != SOURCE_MEMBER_SHA256:
-        raise ValueError("Station cache source is not the audited 3712181 member")
+def prepare_member(original, build=BUILD):
+    if hashlib.sha256(original).hexdigest() != source_sha256(build):
+        raise ValueError("Station cache source is not the audited Stillness member")
     code = marshal.loads(original[16:])
     adapter = compile(
         inspect.getsource(_evejs_install_station_cache), "evejs/station_cache_adapter.py", "exec",
@@ -83,16 +93,17 @@ def prepare_member(original):
     return original[:16] + marshal.dumps(wrapper.replace(co_consts=constants))
 
 
-def inspect_member(member):
+def inspect_member(member, build=BUILD):
+    expected = source_sha256(build)
     if len(member) < 16 or member[:4] != importlib.util.MAGIC_NUMBER:
         raise ValueError("Unexpected station cache bytecode header")
-    if hashlib.sha256(member).hexdigest() == SOURCE_MEMBER_SHA256:
+    if hashlib.sha256(member).hexdigest() == expected:
         return "source", member
     wrapper = marshal.loads(member[16:])
     if isinstance(wrapper, types.CodeType):
         for value in wrapper.co_consts:
-            if (isinstance(value, bytes) and hashlib.sha256(value).hexdigest() == SOURCE_MEMBER_SHA256
-                    and prepare_member(value) == member):
+            if (isinstance(value, bytes) and hashlib.sha256(value).hexdigest() == expected
+                    and prepare_member(value, build) == member):
                 return "patched", value
     raise ValueError("Station cache bytecode differs from the exact source and patch")
 
@@ -100,21 +111,21 @@ def inspect_member(member):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--archive", type=Path, required=True)
-    parser.add_argument("--build", type=int, choices=[BUILD], required=True)
+    parser.add_argument("--build", type=int, choices=[BUILD, 3767371], required=True)
     parser.add_argument("--check", action="store_true")
     args = parser.parse_args()
     if sys.version_info[:2] != (3, 12):
-        raise ValueError("Python 3.12 exactly is required for 3712181 client bytecode")
+        raise ValueError("Python 3.12 exactly is required for Stillness client bytecode")
     with zipfile.ZipFile(args.archive) as archive:
         members = [entry for entry in archive.infolist() if entry.filename == MEMBER]
         if len(members) != 1:
             raise ValueError(f"Expected exactly one {MEMBER} entry")
-        state, original = inspect_member(archive.read(members[0]))
+        state, original = inspect_member(archive.read(members[0]), args.build)
     if not args.check and state == "source":
-        patched = prepare_member(original)
+        patched = prepare_member(original, args.build)
         rewrite_archive(args.archive, {MEMBER: patched})
         with zipfile.ZipFile(args.archive) as archive:
-            state, _ = inspect_member(archive.read(MEMBER))
+            state, _ = inspect_member(archive.read(MEMBER), args.build)
         if state != "patched":
             raise ValueError("Station cache patch verification failed")
     print(state)

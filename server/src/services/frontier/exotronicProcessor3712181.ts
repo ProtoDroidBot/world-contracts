@@ -17,7 +17,7 @@ export const EXOTRONIC_PROCESSOR_3712181: Readonly<ExotronicProcessor> =
 
 export function getExotronicProcessor3712181() {
   const config = require("../../config");
-  return config.clientCompatibilityProfile === "frontier" && Number(config.clientBuild) === 3712181
+  return config.clientCompatibilityProfile === "frontier" && [3712181, 3767371].includes(Number(config.clientBuild))
     ? EXOTRONIC_PROCESSOR_3712181
     : null;
 }

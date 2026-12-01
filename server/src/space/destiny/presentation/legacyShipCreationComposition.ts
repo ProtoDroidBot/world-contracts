@@ -19,7 +19,7 @@ type CompositionCacheEntry = {
 const compositions = new WeakMap<object, CompositionCacheEntry>();
 
 function usesLegacyShipCreationComposition(compatibilityProfile, clientBuild) {
-  return Number(clientBuild) === 3712181 &&
+  return [3712181, 3767371].includes(Number(clientBuild)) &&
     String(compatibilityProfile).trim().toLowerCase() === "frontier";
 }
 

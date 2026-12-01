@@ -394,7 +394,8 @@ if ($existingMarker) {
     if ($marker.patchState -eq 'complete') {
         $null = Get-ValidatedStageMarker -StageRoot $StageRoot `
             -ExpectedBuild $Build -ExpectedResFilesTarget $SourceResFiles
-        & (Join-Path $RepoRoot 'PatchFrontierClientTrust.ps1') -StagedRoot $StageRoot -Check -SkipRootTrust:$SkipRootTrust
+        $checkOnly = $Build -ne 3767371 -or $NoPatch
+        & (Join-Path $RepoRoot 'PatchFrontierClientTrust.ps1') -StagedRoot $StageRoot -Check:$checkOnly -SkipRootTrust:$SkipRootTrust
         return
     }
 } else {
@@ -410,7 +411,9 @@ if ($existingMarker) {
     try {
         New-Item -ItemType Directory -Path $initializing | Out-Null
         Write-Host "[evejs-frontier] Copying the immutable build tree into $StageRoot ..."
-        & robocopy.exe $SourceBuild $initializing /E /COPY:DAT /DCOPY:DAT /R:2 /W:1 /XJ /NFL /NDL /NP /NJH /NJS
+        # The dedicated cache step also handles builds that contain their own ResFiles.
+        $buildResFiles = Join-Path $SourceBuild 'ResFiles'
+        & robocopy.exe $SourceBuild $initializing /E /COPY:DAT /DCOPY:DAT /R:2 /W:1 /XJ /NFL /NDL /NP /NJH /NJS /XD $buildResFiles
         $copyExit = $LASTEXITCODE
         if ($copyExit -lt 0 -or $copyExit -gt 7) { throw "robocopy failed with exit code $copyExit" }
 

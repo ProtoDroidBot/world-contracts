@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Install the local Digital Chemistry recipes into the exact 3712181 archive."""
+"""Install local Digital Chemistry recipes into a verified Stillness archive."""
 
 import argparse
 import hashlib
@@ -12,14 +12,25 @@ import types
 import zipfile
 
 from patch_frontier_features import rewrite_archive
+from prepare_3767371_rasp_berth_catalog import (
+    MEMBER_SHA256 as TARGET_SOURCE_SHA256,
+    patched_member as patched_rasp_berth_member,
+    read_recipe as read_rasp_berth_recipe,
+    recipe_catalog as rasp_berth_catalog,
+)
 
 
 BUILD = 3712181
+TARGET_BUILD = 3767371
 MEMBER = "neotype/data.pyc"
 SOURCE_SHA256 = "fe5202d7226ef8822978982c433e386315c6c5bb8ed5d56a00e0ab031cb55643"
 RECIPE_MEMBER = "neotype/recipecatalog.pyc"
 RECIPE_SOURCE_SHA256 = "044eeb665b8a3acd2390c822e2f9a8f81e4affb2522c29e128514288c99957d1"
 MEMBERS = (MEMBER, RECIPE_MEMBER)
+SOURCE_HASHES = {
+    BUILD: (SOURCE_SHA256, RECIPE_SOURCE_SHA256),
+    TARGET_BUILD: (TARGET_SOURCE_SHA256, "64c44b9572c4a84dcd7e9f9c6ccf430cfa3cafd1ee46404e1c62192efc8e04ae"),
+}
 PREVIOUS_SHA256 = frozenset((
     "eb9e06ecc304abbf5ecc211f41d293a191e1fad0e2cab998cb7fde3eb8919884",
     "094d826e13de8d168dcc00a8d6e395f96578c50944f62f1e58cd875a06fd85cd",
@@ -87,12 +98,13 @@ def _legacy_recipe_type(selected, recipe_id, definition):
     return "reprocessing" if input_primary and not output_primary else "manufacturing"
 
 
-def local_recipe_catalog():
+def local_recipe_catalog(build=BUILD):
     selected = _read_catalog("data/legacyChemistryBlueprints3712181.json")
     legacy = _read_catalog("industryStaticData.json")
-    retail = _read_catalog("data/chemistry3712181.json")
+    retail = _read_catalog(f"data/chemistry{build}.json")
     shipyards = _read_catalog("data/localShipyardBlueprints3712181.json")
     depots = _read_catalog("data/creationShipBuildRecipes3693609.json")
+    rasp_berth = rasp_berth_catalog(read_rasp_berth_recipe()) if build == TARGET_BUILD else {}
     retail_ids = {row["recipe_id"] for row in retail["recipes"]}
     definitions = {}
     catalog = {}
@@ -101,9 +113,14 @@ def local_recipe_catalog():
         is_shipyard = facility_id in shipyards["facilities"]
         labels = shipyards["labels"] if is_shipyard else selected[facility_id]
         recipe_ids = (shipyards["facilities"][facility_id]["blueprintIDs"] if is_shipyard else map(int, labels))
+        target_recipes = rasp_berth.get(int(facility_id), {})
         for recipe_id in recipe_ids:
             if recipe_id in retail_ids or recipe_id in recipes:
                 raise ValueError(f"Duplicate Digital Chemistry recipe {recipe_id} at {facility_id}")
+            if recipe_id in target_recipes:
+                row = target_recipes[recipe_id]
+                recipes[recipe_id] = {**row, "primaryTypeID": row["outputs"][0]["typeID"]}
+                continue
             assignment, definition = (_shipyard_blueprint(legacy, shipyards, depots, facility_id, recipe_id)
                                       if is_shipyard else _legacy_blueprint(legacy, facility_id, recipe_id))
             transforms = []
@@ -155,7 +172,7 @@ def local_recipe_catalog():
     return catalog
 
 
-def patched_member(source):
+def patched_member(source, build=BUILD):
     original = marshal.loads(source[16:])
     adapter = compile(ADAPTER.read_text(encoding="utf-8"), "evejs/legacy_chemistry_3712181_adapter.py",
                       "exec", dont_inherit=True)
@@ -170,7 +187,7 @@ def patched_member(source):
     )
     aliases = _read_catalog("data/fieldChemistryEquivalentFacilities3712181.json")
     overlay = {
-        "catalog": local_recipe_catalog(),
+        "catalog": local_recipe_catalog(build),
         "facility_aliases": {int(key): val for key, val in aliases.items()},
     }
     replacements = {SOURCE_SENTINEL: source, ADAPTER_SENTINEL: marshal.dumps(adapter),
@@ -206,8 +223,9 @@ def _embedded_original(member, source_hash):
 
 
 def _inspect_archive(archive, build):
-    if build != BUILD or sys.version_info[:2] != (3, 12):
-        raise ValueError("Local Digital Chemistry recipes require build 3712181 and Python 3.12")
+    if build not in SOURCE_HASHES or sys.version_info[:2] != (3, 12):
+        raise ValueError("Local Digital Chemistry recipes require an exact Stillness build and Python 3.12")
+    source_hash, recipe_source_hash = SOURCE_HASHES[build]
     payloads = {}
     with zipfile.ZipFile(archive) as handle:
         for member in MEMBERS:
@@ -222,44 +240,51 @@ def _inspect_archive(archive, build):
     catalog, recipe = (payloads[member] for member in MEMBERS)
     catalog_hash = hashlib.sha256(catalog).hexdigest()
     recipe_hash = hashlib.sha256(recipe).hexdigest()
-    if recipe_hash == RECIPE_SOURCE_SHA256:
-        if catalog_hash == SOURCE_SHA256:
+    if recipe_hash == recipe_source_hash:
+        if catalog_hash == source_hash:
             return "source", payloads
-        if catalog_hash in PREVIOUS_SHA256:
-            original = _embedded_original(catalog, SOURCE_SHA256)
+        if build == BUILD and catalog_hash in PREVIOUS_SHA256:
+            original = _embedded_original(catalog, source_hash)
             if original is not None:
                 return "outdated", {MEMBER: original, RECIPE_MEMBER: recipe}
-    elif catalog_hash != SOURCE_SHA256:
-        original = _embedded_original(catalog, SOURCE_SHA256)
-        recipe_original = _embedded_original(recipe, RECIPE_SOURCE_SHA256)
+        if build == TARGET_BUILD:
+            original = _embedded_original(catalog, source_hash)
+            if original is not None and patched_rasp_berth_member(original, read_rasp_berth_recipe()) == catalog:
+                return "outdated", {MEMBER: original, RECIPE_MEMBER: recipe}
+    elif catalog_hash != source_hash:
+        original = _embedded_original(catalog, source_hash)
+        recipe_original = _embedded_original(recipe, recipe_source_hash)
         if original is not None and recipe_original is not None:
             originals = {MEMBER: original, RECIPE_MEMBER: recipe_original}
-            if patched_member(original) == catalog and patched_recipe_member(recipe_original) == recipe:
+            if _replacements(originals, build) == payloads:
                 return "patched", originals
-            if (catalog_hash, recipe_hash) in PREVIOUS_PATCHED_PAIRS:
+            if build == BUILD and (catalog_hash, recipe_hash) in PREVIOUS_PATCHED_PAIRS:
                 return "outdated", originals
-    raise ValueError("Digital Chemistry catalog differs from the exact 3712181 source and patch")
+    raise ValueError(f"Digital Chemistry catalog differs from the exact {build} source and patch")
 
 
 def inspect_archive(archive, build=BUILD):
     return _inspect_archive(archive, build)[0]
 
 
-def expected_member_hashes(source_archive):
-    state, source = _inspect_archive(source_archive, BUILD)
+def expected_member_hashes(source_archive, build=BUILD):
+    state, source = _inspect_archive(source_archive, build)
     if state != "source":
         raise ValueError("Expected the retail Digital Chemistry catalog")
-    return {name: hashlib.sha256(payload).hexdigest() for name, payload in _replacements(source).items()}
+    return {name: hashlib.sha256(payload).hexdigest() for name, payload in _replacements(source, build).items()}
 
 
-def _replacements(source):
-    return {MEMBER: patched_member(source[MEMBER]), RECIPE_MEMBER: patched_recipe_member(source[RECIPE_MEMBER])}
+def _replacements(source, build=BUILD):
+    return {
+        MEMBER: patched_member(source[MEMBER], build),
+        RECIPE_MEMBER: patched_recipe_member(source[RECIPE_MEMBER]),
+    }
 
 
 def patch_archive(archive, build=BUILD):
     state, source = _inspect_archive(archive, build)
     if state in ("source", "outdated"):
-        rewrite_archive(archive, _replacements(source))
+        rewrite_archive(archive, _replacements(source, build))
     if inspect_archive(archive, build) != "patched":
         raise ValueError("Local Digital Chemistry catalog patch verification failed")
 
@@ -267,7 +292,7 @@ def patch_archive(archive, build=BUILD):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--archive", type=Path, required=True)
-    parser.add_argument("--build", type=int, choices=[BUILD], required=True)
+    parser.add_argument("--build", type=int, choices=SOURCE_HASHES, required=True)
     parser.add_argument("--check", action="store_true")
     args = parser.parse_args()
     if not args.check:

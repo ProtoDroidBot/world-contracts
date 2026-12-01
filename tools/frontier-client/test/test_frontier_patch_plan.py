@@ -56,8 +56,10 @@ class PatchPlanTests(unittest.TestCase):
         return run
 
     def test_registered_plans_have_exact_docking_and_feature_profiles(self):
-        self.assertEqual(set(core.CODE_PATCH_PLANS), {2703993, 3467658, 3474408, 3488090, 3502403, 3640684, 3693609, 3712181})
-        self.assertEqual(set(core.CODE_PATCH_PLANS), set(docking.BUILD_PROFILES) & set(features.BUILD_PROFILES))
+        plans = set(core.CODE_PATCH_PLANS)
+        archive_profiles = set(docking.BUILD_PROFILES) & set(features.BUILD_PROFILES)
+        self.assertEqual(plans, {2703993, 3467658, 3474408, 3488090, 3502403, 3640684, 3693609, 3712181, 3767371})
+        self.assertEqual(archive_profiles, plans)
 
     def test_registered_modern_base_builds_select_only_their_two_adapters(self):
         for build in [3467658, 3474408, 3488090, 3640684, 3693609]:
@@ -86,6 +88,9 @@ class PatchPlanTests(unittest.TestCase):
                                   core.LOCAL_SHIPYARD_PATCHER, core.LEGACY_CHEMISTRY_PATCHER,
                                   core.SMART_NETWORK_LINKS_PATCHER])
         self.assertEqual([call.args[0] for call in run.call_args_list if call.kwargs["check"]], writes + writes)
+
+    def test_3767371_selects_the_full_stillness_adapter_plan(self):
+        self.assertEqual(core._resolve_code_patch_plan(3767371), core._resolve_code_patch_plan(3712181))
 
     def test_3712181_refuses_unrecognized_chemistry_state_before_any_writers(self):
         states = core.expected_code_states(3712181, "source")
@@ -193,7 +198,7 @@ class PatchPlanTests(unittest.TestCase):
                 self.assertTrue(all(call.kwargs["check"] for call in run.call_args_list))
 
     def test_unknown_exact_builds_fail_before_child_inspection_or_mutation(self):
-        for build in [0, 2703994, 3502404, 3450341, None, "3502403", True]:
+        for build in [0, 2703994, 3502404, 3450341, 3767372, None, "3502403", True]:
             with self.subTest(build=build), mock.patch.object(core, "run_python_patcher") as run:
                 for action in [lambda: core.code_patch_states(ARCHIVE, build),
                                lambda: core.expected_code_states(build, "source"),

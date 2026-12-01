@@ -5,7 +5,7 @@ import type { FittedChemistryHost } from "./digitalChemistry3712181Access";
 import { chemistry3712181Catalog } from "./digitalChemistry3712181Catalog";
 import { chemistry3767371Catalog } from "./digitalChemistry3767371Catalog";
 import { isLocalShipyardPolicyType, localShipyardProductionEnabled } from "./localShipyard3712181";
-import { isRaspBerth3767371Profile, RASP_BERTH_BUILD, RASP_BERTH_TYPE_ID, raspBerth3767371Catalog } from "./raspBerth3767371";
+import { isRaspBerth3767371Profile, RASP_BERTH_BUILD, RASP_BERTH_RECIPE_ID } from "./raspBerth3767371";
 
 const TABLE = "digitalChemistryState";
 const FILETIME_EPOCH = 116444736000000000n;
@@ -52,7 +52,7 @@ function isPlainStorageStack(item): boolean {
 
 function createFacilityChemistryRuntime(options: Record<string, any>, target3767371: boolean) {
   const prefix = `${target3767371 ? RASP_BERTH_BUILD : 3712181}:`;
-  const maxLanes = target3767371 ? 1 : MAX_JOB_LANES;
+  const maxLanes = MAX_JOB_LANES;
   const profileCatalog = target3767371 ? chemistry3767371Catalog : options.catalog || chemistry3712181Catalog;
   const repo = options.repo || require("../../gameStore/tableRepository")
     .createTableRepository("service:frontier-economy", { strict: true });
@@ -187,19 +187,17 @@ function createFacilityChemistryRuntime(options: Record<string, any>, target3767
   }
   function forFacility(session, facilityID, fittedHost: FittedChemistryHost = null, requestedLaneID = 1) {
     const laneID = parseLaneID(requestedLaneID, maxLanes);
-    if (target3767371 && fittedHost !== null) fail("DigitalChemistryFacilityError_NotAFacility");
     const assemblyHostID = typeof fittedHost === "object" ? fittedHost?.assemblyID : null;
     const resolve = options.resolveAccess || require("./digitalChemistry3712181Access")[target3767371
       ? "resolveChemistry3767371Access" : "resolveChemistryAccess"];
     const access = resolve(session, facilityID, fittedHost);
-    const raspBerth = target3767371 && Number(access.facilityTypeID) === RASP_BERTH_TYPE_ID;
-    const catalog = raspBerth ? raspBerth3767371Catalog : profileCatalog;
+    const catalog = profileCatalog;
     const suiAssemblyHostID = assemblyHostID &&
       require("./smartAssemblyFittingRuntime").smartAssemblyFittingUsesSui(assemblyHostID) ? assemblyHostID : null;
     function admitsNewWork() {
       if (target3767371) {
         const config = require("../../config");
-        return isRaspBerth3767371Profile(config) && (raspBerth
+        return isRaspBerth3767371Profile(config) && (isLocalShipyardPolicyType(Number(access.facilityTypeID))
           ? config.frontierLocalShipyardEnabled === true
           : config.frontier3767371RetailChemistryEnabled === true);
       }
@@ -209,7 +207,6 @@ function createFacilityChemistryRuntime(options: Record<string, any>, target3767
       if (!admitsNewWork()) fail("DigitalChemistryFacilityError_FacilityOffline");
     }
     function laneCapacity(currentAccess) {
-      if (target3767371) return { count: 1, extraLaneModuleID: null };
       const configured = Number(currentAccess.laneCount);
       const base = fittedHost === null && Number.isSafeInteger(configured) &&
         configured >= 1 && configured <= MAX_JOB_LANES ? configured : 1;
@@ -218,6 +215,9 @@ function createFacilityChemistryRuntime(options: Record<string, any>, target3767
       return { count: moduleID ? base + 1 : base, extraLaneModuleID: laneID === base + 1 ? moduleID : null };
     }
     const key = jobKey(access.facilityID, laneID);
+    if (target3767371 && laneID > laneCapacity(access).count && !hasPendingJob(read(key))) {
+      fail("DigitalChemistryFacilityError_InvalidJobLane");
+    }
     function currentJob() {
       const job = advance(key, read(key));
       if (job && job.character_id !== access.characterID) {
@@ -298,9 +298,6 @@ function createFacilityChemistryRuntime(options: Record<string, any>, target3767
     }
     function prepare(recipeID, inputs, multiplier, optionalInputItemID, readItem = resolveItem, currentAccess = access,
       optionalInputSlots = null) {
-      if (target3767371 && (optionalInputItemID != null || readOptionalInputSlots(optionalInputSlots).length)) {
-        fail("DigitalChemistryInputError_SlotMismatch");
-      }
       const optionalInputModuleIDs = currentAccess.optionalInputModuleIDs ?? [];
       if (optionalInputItemID != null && !optionalInputModuleIDs.length) fail("DigitalChemistryInputError_SlotMismatch");
       const prepared = preparePlan(catalog, { recipeID, facilityTypeID: currentAccess.facilityTypeID, inputs, multiplier,
@@ -364,7 +361,6 @@ function createFacilityChemistryRuntime(options: Record<string, any>, target3767
       return capacity;
     }
     function getStorageInventory(rawStorageID) {
-      if (target3767371) fail("DigitalChemistryInputError_AccessDenied");
       const storageID = ["number", "bigint"].includes(typeof rawStorageID) ? Number(rawStorageID) : NaN;
       if (!Number.isSafeInteger(storageID) || storageID <= 0 || typeof access.resolveStorageSource !== "function") {
         fail("DigitalChemistryInputError_AccessDenied");
@@ -464,7 +460,7 @@ function createFacilityChemistryRuntime(options: Record<string, any>, target3767
         startedPoweredMs: require("./creationRuntime").getCreationOverclockerWorkMs(
           inventory.findItemById?.(fittedHost), currentAccess.facilityID, true),
       } : null;
-      const settlementTypes = target3767371 && !raspBerth ? Object.fromEntries(
+      const settlementTypes = target3767371 ? Object.fromEntries(
         [...Object.values<any>(plan.inputs), ...Object.values<any>(plan.outputs)].map(({ type_id: typeID }) =>
           [typeID, { quantityKind: quantityKind(catalog, typeID), neotype: isNeotype(catalog, typeID) }]),
       ) : null;
@@ -492,7 +488,8 @@ function createFacilityChemistryRuntime(options: Record<string, any>, target3767
         // units. A partial debit must not convert them to a variant singleton.
         const plainStorageStack = isPlainStorageStack(item);
         // Berth materials are discrete. Retain ordinary cargo stacks after a partial debit.
-        const plainBerthStack = raspBerth && !item.singleton && !item.chemistryVariant;
+        const plainBerthStack = target3767371 && plan.recipe_id === RASP_BERTH_RECIPE_ID &&
+          !item.singleton && !item.chemistryVariant;
         if (storage && (plainStorageStack ? !Number.isSafeInteger(entry.quantity) : entry.quantity !== facts?.quantity)) {
           fail("DigitalChemistryInputError_SlotMismatch");
         }
@@ -585,7 +582,7 @@ function createFacilityChemistryRuntime(options: Record<string, any>, target3767
           ...output.refundVariant, quantity: storageDelivery ? 1 : quantity, properties,
           ...(!output.refund && job.optionalProduction?.outputIndex === Number(output.index) ? { optionalProduction: true } : {}),
         } };
-        if (storageDelivery && (quantityKind(catalog, typeID) !== "discrete" ||
+        if (storageDelivery && ((job.settlementTypes?.[typeID]?.quantityKind ?? quantityKind(catalog, typeID)) !== "discrete" ||
             !Number.isSafeInteger(quantity) ||
             !isStorageModuleSingleton({ ...inventory.getItemMetadata(typeID), ...grant }))) {
           fail("DigitalChemistryJobError_DestinationRefused");
@@ -634,7 +631,6 @@ function createFacilityChemistryRuntime(options: Record<string, any>, target3767
       return visibleJob;
     }
     function complete(destinationID, flagID) {
-      if (target3767371) return completeLocal(destinationID, flagID, access);
       const storageDelivery = (fittedHost === null || assemblyHostID) && Number(flagID) === SMART_STORAGE_FLAG;
       if (!storageDelivery && !suiAssemblyHostID) return completeLocal(destinationID, flagID, access);
       const authorityIDs = suiAssemblyHostID ? [suiAssemblyHostID] : [];
@@ -649,7 +645,6 @@ function createFacilityChemistryRuntime(options: Record<string, any>, target3767
         resolve(session, facilityID, fittedHost), storageDelivery));
     }
     function jettison() {
-      if (target3767371) fail("DigitalChemistryJobError_DestinationRefused");
       readyJob();
       const withCan = options.withJettison || require("./digitalChemistry3712181Access").withChemistryJettison;
       return withCan(session, access, completeLocal);
@@ -721,13 +716,16 @@ let targetSingleton;
 function getDigitalChemistry3767371Runtime() {
   return targetSingleton ??= createDigitalChemistry3767371Runtime();
 }
+function getConfiguredDigitalChemistryRuntime() {
+  return isRaspBerth3767371Profile() ? getDigitalChemistry3767371Runtime() : getDigitalChemistry3712181Runtime();
+}
 
 function getActiveFittedChemistryWorkStart(facilityID: number, at: number) {
-  return getDigitalChemistry3712181Runtime().getActiveFittedWorkStart(facilityID, at);
+  return getConfiguredDigitalChemistryRuntime().getActiveFittedWorkStart(facilityID, at);
 }
 function hasPoweredOverclockedChemistryWork(facilityID: number, at: number) {
   try {
-    return getDigitalChemistry3712181Runtime().hasPoweredOverclockedWork(facilityID, at);
+    return getConfiguredDigitalChemistryRuntime().hasPoweredOverclockedWork(facilityID, at);
   } catch {
     // A temperature sample must still process the base hull heat and cooling.
     return false;
@@ -735,7 +733,7 @@ function hasPoweredOverclockedChemistryWork(facilityID: number, at: number) {
 }
 
 function listSmartAssemblyFittedChemistryStorage(session, assemblyID: number, moduleID: number, storageID: number) {
-  return getDigitalChemistry3712181Runtime().forFacility(session, moduleID, { assemblyID })
+  return getConfiguredDigitalChemistryRuntime().forFacility(session, moduleID, { assemblyID })
     .getStorageInventory(storageID);
 }
 function configuredFacilityRuntime(typeID: number) {
@@ -759,5 +757,6 @@ function getExecutingDigitalChemistryLanes(item, at: number) {
 }
 module.exports = { createDigitalChemistry3712181Runtime, getDigitalChemistry3712181Runtime,
   createDigitalChemistry3767371Runtime, getDigitalChemistry3767371Runtime,
+  getConfiguredDigitalChemistryRuntime,
   getActiveDigitalChemistryJobForFacility, getActiveFittedChemistryWorkStart, getExecutingDigitalChemistryLanes,
   hasPoweredOverclockedChemistryWork, listSmartAssemblyFittedChemistryStorage };

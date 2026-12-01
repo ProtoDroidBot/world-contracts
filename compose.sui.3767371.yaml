@@ -1,0 +1,60 @@
+name: evejs-sui-3767371
+
+services:
+  sui:
+    image: localhost/efctl-sui-dev@sha256:b8204e5cf29debf7b938e270d8c4e315d89a1fd11656b262f98ee4d0739158fd
+    pull_policy: never
+    environment:
+      HOME: /var/lib/sui
+      SUI_CONFIG_DIR: /var/lib/sui/.sui/sui_config
+      INDEXER_DATABASE_URL: postgresql://frontier:${FRONTIER_3767371_INDEXER_PASSWORD:?Set the local indexer password}@indexer-db:5432/frontier
+    entrypoint:
+      - /bin/bash
+      - -euc
+      - |
+        test -s "$$SUI_CONFIG_DIR/genesis.blob" && test -s "$$SUI_CONFIG_DIR/network.yaml" || {
+          echo 'The 3767371 localnet state must be initialized or restored before startup.' >&2
+          exit 1
+        }
+        exec sui start --network.config "$$SUI_CONFIG_DIR" \
+          --with-faucet=0.0.0.0:9123 --with-indexer="$$INDEXER_DATABASE_URL" \
+          --with-graphql=0.0.0.0:9125
+    volumes:
+      - sui-state:/var/lib/sui
+      - type: bind
+        source: ./world-contracts
+        target: /workspace/world-contracts
+        bind:
+          create_host_path: false
+    ports:
+      - "127.0.0.1:19000:9000"
+      - "127.0.0.1:19123:9123"
+      - "127.0.0.1:19125:9125"
+    depends_on:
+      indexer-db:
+        condition: service_healthy
+    stop_grace_period: 45s
+
+  indexer-db:
+    image: postgres@sha256:ce81150802644ddfac1db4da9e63be6f2a3818aa6ee98a7a28838aeea65dc37a
+    environment:
+      POSTGRES_DB: frontier
+      POSTGRES_USER: frontier
+      POSTGRES_PASSWORD: ${FRONTIER_3767371_INDEXER_PASSWORD:?Set the local indexer password}
+    volumes:
+      - indexer-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "frontier", "-d", "frontier"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+networks:
+  default:
+    name: evejs-sui-3767371
+
+volumes:
+  sui-state:
+    name: evejs-sui-3767371
+    external: true
+  indexer-data:

@@ -12,6 +12,7 @@ services:
     environment:
       EVEJS_CLIENT_BUILD: "3767371"
       EVEJS_CLIENT_BUILD_PROFILE: frontier-3767371
+      EVEJS_SUI_RPC_URL: http://sui:9000
       EVEJS_FRONTIER_LOCAL_SHIPYARD_ENABLED: ${EVEJS_FRONTIER_LOCAL_SHIPYARD_ENABLED:-false}
       EVEJS_FRONTIER_3767371_RETAIL_CHEMISTRY_ENABLED: ${EVEJS_FRONTIER_3767371_RETAIL_CHEMISTRY_ENABLED:-false}
     volumes:
@@ -34,3 +35,7 @@ services:
 
 volumes:
   frontier-3767371-data:
+
+networks:
+  sui:
+    name: evejs-sui-3767371

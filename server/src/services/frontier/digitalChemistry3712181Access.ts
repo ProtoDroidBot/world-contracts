@@ -56,13 +56,13 @@ export function readSmartAssemblyChemistryCargoBay(assembly) {
   } : null;
 }
 
-function resolveAssemblyHostedFacility(session, facilityID, assemblyID: number) {
+function resolveAssemblyHostedFacility(session, facilityID, assemblyID: number, catalog) {
   const { resolveSmartAssemblyFittingHost, findSmartAssemblyFittedModule } = require("./smartAssemblyFittingRuntime");
   const host = resolveSmartAssemblyFittingHost(session, assemblyID);
   if (!host.success) return host;
   const { item: assembly, ship } = host.data;
   const facility = findSmartAssemblyFittedModule(assembly, facilityID);
-  if (!facility || !chemistry3712181Catalog.facilities[facility.typeID]) {
+  if (!facility || !catalog.facilities[facility.typeID]) {
     return { success: false, errorMsg: "FACILITY_NOT_FOUND" };
   }
   return { success: true, data: { facility, ship, assembly } };
@@ -75,7 +75,7 @@ function resolveChemistryAccess(session, facilityID, fittedHost: FittedChemistry
   const options = typeof fittedHost === "number"
     ? { creationHost: { creationID: fittedHost, moduleItemID: facilityID, characterID } } : {};
   const valid = fittedHost && typeof fittedHost === "object"
-    ? resolveAssemblyHostedFacility(session, facilityID, fittedHost.assemblyID)
+    ? resolveAssemblyHostedFacility(session, facilityID, fittedHost.assemblyID, catalog)
     : industry.validateFacility(session, facilityID, options, typeID => Object.hasOwn(catalog.facilities, typeID));
   if (!valid.success) {
     if (["FACILITY_OUT_OF_RANGE", "FACILITY_NOT_IN_CURRENT_SYSTEM", "ASSEMBLY_OUT_OF_RANGE",
@@ -96,9 +96,9 @@ function resolveChemistryAccess(session, facilityID, fittedHost: FittedChemistry
   const stationID = Number(session.stationid2 || session.stationid || 0);
   const anchorID = assembly?.itemID ?? (fitted ? ship.itemID : facility.itemID);
   const onboardCargo = assembly ? readSmartAssemblyChemistryCargoBay(assembly) : null;
-  const assemblyLaneEffect = fitted || target3767371 ? null : require("./smartAssemblyFittingRuntime")
+  const assemblyLaneEffect = fitted ? null : require("./smartAssemblyFittingRuntime")
     .readSmartAssemblyChemistryLaneEffect(facility);
-  const optionalInputModuleIDs: number[] = target3767371 ? [] : fitted && !assembly
+  const optionalInputModuleIDs: number[] = fitted && !assembly
     ? require("./creationRuntime").readCreationOptionalInputModuleIDs(ship, characterID)
     : require("./smartAssemblyFittingRuntime").readSmartAssemblyOptionalInputModuleIDs(assembly || facility);
   // Unfitted facilities measure from the pilot's ship. A fitted facility uses
@@ -107,11 +107,8 @@ function resolveChemistryAccess(session, facilityID, fittedHost: FittedChemistry
   const locations = new Set<number>(), flags = new Set<number>();
   const capacities = new Map<string, number>();
   const destinationOwners = new Map<string, number>();
-  const isOwnCargo = (locationID: number, flagID: number) =>
-    Number(ship.itemID) === locationID && flagID === inventory.ITEM_FLAGS.CARGO_HOLD;
   function container(locationID: number, flagID: number, rangeError: string,
     storageSource = false, refreshingStatus = false) {
-    if (target3767371 && !isOwnCargo(locationID, flagID)) return null;
     if (onboardCargo) {
       if (locationID !== onboardCargo.location_id || flagID !== onboardCargo.flag_id ||
           !(storageSource ? onboardCargo.allow_take : onboardCargo.allow_add)) return null;
@@ -184,7 +181,7 @@ function resolveChemistryAccess(session, facilityID, fittedHost: FittedChemistry
   }
   return {
     characterID, facilityID: facility.itemID, facilityTypeID: facility.typeID,
-    laneCount: target3767371 || fitted || isPortableAssemblyType(facility.typeID) ? 1 : industry.configuredLaneCountForType(facility.typeID),
+    laneCount: fitted || isPortableAssemblyType(facility.typeID) ? 1 : industry.configuredLaneCountForType(facility.typeID),
     assemblyLaneEffect,
     optionalInputModuleIDs,
     assemblyCargoOriginID: assembly?.itemID,
@@ -206,9 +203,6 @@ function resolveChemistryAccess(session, facilityID, fittedHost: FittedChemistry
       if (locationID == null || flagID == null || !Number.isSafeInteger(Number(locationID)) ||
           Number(locationID) <= 0 || !Number.isSafeInteger(Number(flagID)) || Number(flagID) < 0)
         deny("DigitalChemistryJobError_DestinationNotFound");
-      if (target3767371 && !isOwnCargo(Number(locationID), Number(flagID))) {
-        deny("DigitalChemistryJobError_DestinationRefused");
-      }
       const destinationItem = inventory.findItemById(Number(locationID));
       if (isShelterInventoryType(destinationItem?.typeID)) {
         const shelter = resolveShelterDestination(destinationItem, Number(flagID), outputs);
@@ -232,8 +226,8 @@ function resolveChemistryAccess(session, facilityID, fittedHost: FittedChemistry
   };
 }
 
-function resolveChemistry3767371Access(session, facilityID) {
-  return resolveChemistryAccess(session, facilityID, null, true);
+function resolveChemistry3767371Access(session, facilityID, fittedHost: FittedChemistryHost = null) {
+  return resolveChemistryAccess(session, facilityID, fittedHost, true);
 }
 
 function withChemistryJettison(session, access, deliver) {
