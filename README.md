@@ -71,6 +71,10 @@ Initial setup and `FrontierWorld.ps1 up`, `restart`, or `sync` prepare the priva
 bridge configuration automatically for the selected build. The manual
 `frontier:convert-evm` command remains available for custom configurations.
 
+Stillness **3767371** has been compared with retail 3712181 and this fork's
+custom gameplay. Exact-build registration, target data generation and native
+Windows acceptance are pending. [3767371 port plan and conflict inventory](docs/FRONTIER_BUILD_3767371_PORT_PLAN.md)
+
 Stillness 3712181 now has exact client discovery, a verified 949-file protobuf
 export, and a selectable `frontier-3712181` server identity. Digital Chemistry
 supports the target's 205 facility-assigned recipes through ship modules and
