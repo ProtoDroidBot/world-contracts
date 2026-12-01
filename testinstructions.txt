@@ -1,6 +1,7 @@
 $build = 3767371
 $root = "C:\Users\ProtoDroid\Downloads\ce4\3767371custom\clientbuilds\EF-3767371-Staging"
 $stage = "C:\Users\ProtoDroid\Downloads\ce4\3767371custom\clientbuilds\stage3"
+# Prior Images/Volumes/Containers NEED TO BE DELETED ON fresh world build and after ANY server/client changes
 npm run frontier:setup -- --build $build --client-root $root
 npm run frontier:world -- up --build $build
 # For a deployment already running, use frontier:sync instead of world up.

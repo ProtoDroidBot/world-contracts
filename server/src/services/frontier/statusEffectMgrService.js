@@ -70,6 +70,11 @@ class StatusEffectMgrService extends BaseService {
         const effect = getEffectState(args, session, kwargs);
         return effect ? effect.grace : 0.0;
     }
+    Handle_get_temporal_drift_map_data() {
+        // The Gravity map reads drift by solar system ID. Local rift exposure
+        // is position-dependent, and there are no system-wide values to publish.
+        return buildDict();
+    }
     Handle_get_effect_config(args, _session, kwargs) {
         const result = buildNeutralStatusEffectConfig();
         if (Number(require("../../config").clientBuild) === 3640684 && extractEffectKey(args, kwargs)) {
