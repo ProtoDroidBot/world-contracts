@@ -96,7 +96,7 @@ function parseProduction(raw) {
     ...(raw.executorKey ? { executorKey: raw.executorKey } : {}),
     ...(raw.optionalOutput ? { optionalOutput: raw.optionalOutput } : {}) };
 }
-function getProduction(facility, requestedLaneID = 1, nowMs = Date.now()) {
+function getProduction(facility, requestedLaneID = 1, nowMs = Date.now(), { readOnly = false } = {}) {
   const numericLaneID = laneID(requestedLaneID);
   if (!numericLaneID) return null;
   const info = industryInfo(facility);
@@ -104,7 +104,7 @@ function getProduction(facility, requestedLaneID = 1, nowMs = Date.now()) {
   const raw = lane?.production ?? (numericLaneID === 1 ? info?.production : null);
   const production = parseProduction(raw);
   if (!production || production.state === "STOPPED") return production;
-  const { delayMs } = getAssemblyWorkClock(facility, nowMs);
+  const { delayMs } = getAssemblyWorkClock(facility, nowMs, { readOnly });
   const shift = Math.max(0, delayMs - (production.relocationDelayMs ?? 0));
   return shift === 0 ? production : {
     ...production, relocationDelayMs: delayMs,
@@ -127,15 +127,15 @@ function visibleLaneIDs(facility) {
   for (let current = 1; current <= getFacilityLaneCount(facility); current += 1) result.add(current);
   return [...result].sort((left, right) => left - right);
 }
-function getProductions(facility, nowMs = Date.now()) {
+function getProductions(facility, nowMs = Date.now(), options: { readOnly?: boolean } = {}) {
   return visibleLaneIDs(facility).map((currentLaneID) => ({
     laneID: currentLaneID,
-    production: getProduction(facility, currentLaneID, nowMs),
+    production: getProduction(facility, currentLaneID, nowMs, options),
   }));
 }
-function getExecutingProductionLaneCount(facility, nowMs: number): number {
+function getExecutingProductionLaneCount(facility, nowMs: number, options: { readOnly?: boolean } = {}): number {
   if (!blueprints.isIndustryFacilityType(facility?.typeID)) return 0;
-  return getProductions(facility, nowMs).filter(({ production }) =>
+  return getProductions(facility, nowMs, options).filter(({ production }) =>
     production && production.state !== "STOPPED" &&
     production.runStartedAtMs <= nowMs && nowMs < production.runEndAtMs).length;
 }

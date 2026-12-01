@@ -46,6 +46,7 @@ LEGACY_SHIP_CREATION_PATCHER = SCRIPT_DIR / "patch_3712181_reflex_creation.py"
 ASSEMBLY_FITTING_PATCHER = SCRIPT_DIR / "patch_3712181_smart_assembly_fitting.py"
 ASSEMBLY_RELOCATION_PATCHER = SCRIPT_DIR / "patch_3712181_smart_assembly_relocation.py"
 SMART_NETWORK_LINKS_PATCHER = SCRIPT_DIR / "patch_3712181_smart_network_links.py"
+MAP_CHANNELS_PATCHER = SCRIPT_DIR / "patch_stillness_map_channels.py"
 CHEMISTRY_LANES_PATCHER = SCRIPT_DIR / "patch_3712181_chemistry_lanes.py"
 CHEMISTRY_STORAGE_PATCHER = SCRIPT_DIR / "patch_3712181_chemistry_storage.py"
 LEGACY_CHEMISTRY_PATCHER = SCRIPT_DIR / "patch_3712181_legacy_chemistry.py"
@@ -782,6 +783,8 @@ CODE_PATCH_ADAPTERS = {
         "Smart Assembly context actions", ("source", "patched", "outdated"), ("source", "outdated")),
     "smartNetworkLinks": _code_patch_adapter("smartNetworkLinks", SMART_NETWORK_LINKS_PATCHER,
         "Smart Network tactical links", ("source", "patched", "outdated"), ("source", "outdated")),
+    "mapChannels": _code_patch_adapter("mapChannels", MAP_CHANNELS_PATCHER,
+        "Assembly map channels", ("source", "patched", "outdated"), ("source", "outdated")),
     "chemistryLanes": _code_patch_adapter("chemistryLanes", CHEMISTRY_LANES_PATCHER, "Digital Chemistry lanes",
         ("source", "patched")),
     "chemistryStorage": _code_patch_adapter("chemistryStorage", CHEMISTRY_STORAGE_PATCHER, "Digital Chemistry storage",
@@ -823,7 +826,7 @@ _BASE_CODE_PATCHES = ("docking", "features")
 _STILLNESS_UPGRADE_PATCHES = ("stationCache", "dappConfig", "creationPresets", "chemistryLanes",
                           "chemistryStorage", "storageTransfer", "storageSingletons", "assemblyFitting",
                           "optionalProduction", "assemblyRelocation", "localShipyard", "legacyChemistry",
-                          "smartNetworkLinks")
+                          "smartNetworkLinks", "mapChannels")
 _STILLNESS_CODE_PATCHES = (*_BASE_CODE_PATCHES, *_STILLNESS_UPGRADE_PATCHES)
 _STILLNESS_ADAPTER_UPGRADE_BUILDS = (3712181, 3767371)
 _3502403_CHECK_PATCHES = (*_BASE_CODE_PATCHES, "industryStorage", "mapViewLifecycle", "fittingCompatibility",

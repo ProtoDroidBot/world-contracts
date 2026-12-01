@@ -142,7 +142,7 @@ export function readCompleteSmartAssemblyFittedItems(assembly, state = readSmart
   return state.modules.map(module => childrenByID.get(module.itemID));
 }
 
-export function readRealizedSmartAssemblyFittedItems(assembly) {
+export function readRealizedSmartAssemblyFittedItems(assembly, options: { readOnly?: boolean } = {}) {
   const layout = getPlayerSmartAssemblyLayout(assembly.typeID);
   const stored = layout && readStoredSmartAssemblyFitting(assembly, layout);
   if (!stored || stored.modules.length === 0 || validateAuthoredSmartAssemblyLayout(stored).length > 0) {
@@ -150,7 +150,7 @@ export function readRealizedSmartAssemblyFittedItems(assembly) {
   }
   const children = new Map();
   for (const { itemID, typeID } of stored.modules) {
-    const child = inventory.findItemById(itemID);
+    const child = inventory.findItemById(itemID, options);
     if (fittedChildMatches(child, assembly, typeID)) children.set(itemID, child);
   }
   return [...children.values()];

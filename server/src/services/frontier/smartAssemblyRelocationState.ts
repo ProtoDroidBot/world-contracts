@@ -52,9 +52,9 @@ export function isAssemblyRelocationSuspended(item: { customInfo?: string } | nu
   return getAssemblyRelocationState(item).phase !== "anchored";
 }
 
-export function getAssemblyWorkClock(facility, nowMs = Date.now()) {
+export function getAssemblyWorkClock(facility, nowMs = Date.now(), { readOnly = false } = {}) {
   const host = facility && facility.flagID === require("./creationRuntime").CREATION_FITTING_FLAG_ID
-    ? require("../inventory/itemStore").findItemById(facility.locationID) : facility;
+    ? require("../inventory/itemStore").findItemById(facility.locationID, { readOnly }) : facility;
   const relocation = getAssemblyRelocationState(host);
   return {
     suspended: relocation.phase !== "anchored",

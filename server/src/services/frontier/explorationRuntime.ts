@@ -234,6 +234,9 @@ function createExplorationRuntime(options: Record<string, any>) {
       synchronize(identity);
       return bundle([id], true, state);
     },
+    hasVisitedSystem(identity: Identity, systemID: number, revision: string) {
+      return revision === world.revision && readState(identity).visited.includes(systemID);
+    },
     revealSystem,
     recordScanDiscovery,
     subscribe(listener: (event: any) => void) {

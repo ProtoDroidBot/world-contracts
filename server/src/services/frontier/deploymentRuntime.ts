@@ -558,11 +558,12 @@ function prunePendingAssemblyTransitions(nowMs = Date.now()) {
   }
 }
 
-function hasPendingAssemblyStateTransition(itemID) {
+function hasPendingAssemblyStateTransition(itemID, { readOnly = false, nowMs = Date.now() } = {}) {
   const numericItemID = toInt(itemID, 0);
-  prunePendingAssemblyTransitions();
+  if (!readOnly) prunePendingAssemblyTransitions(nowMs);
   for (const transition of pendingAssemblyTransitions.values()) {
     if (
+      transition?.expiresAtMs > nowMs &&
       transition.itemID === numericItemID &&
       (transition.targetStatus === ASSEMBLY_STATUS_OFFLINE ||
         transition.targetStatus === ASSEMBLY_STATUS_ONLINE)
@@ -1238,8 +1239,8 @@ function validateOwnedSmartGateForCharacter(characterID, itemID, options: { read
   return { success: true as const, characterID, definition, item, state };
 }
 
-function validateSmartGate(itemID) {
-  const item = itemStore.findItemById(itemID);
+function validateSmartGate(itemID, findItem = itemStore.findItemById) {
+  const item = findItem(itemID);
   const state = readConstructionState(item);
   if (!item || !state) {
     return { success: false as const, errorMsg: "ASSEMBLY_NOT_FOUND" };
@@ -1323,11 +1324,11 @@ function validateCatapultDestination(source, destinationSolarSystemID) {
   return { success: true as const, destinationSystemID, distanceLightYears };
 }
 
-function validateConfiguredGateRoute(source) {
+function validateConfiguredGateRoute(source, findItem = itemStore.findItemById) {
   if (source.state.targetSolarSystemID <= 0 || source.state.destinationGateID <= 0) {
     return { success: false as const, errorMsg: "SMART_GATE_NOT_LINKED" };
   }
-  const destination = validateSmartGate(source.state.destinationGateID);
+  const destination = validateSmartGate(source.state.destinationGateID, findItem);
   if (destination.success === false) return destination;
   if (
     toInt(source.item.ownerID, 0) <= 0 ||
@@ -1398,6 +1399,31 @@ function getSmartTravelRouteState(item, state, definition) {
     return { routeVerified: false, routeAvailable: false, routeUnavailableReason: "SMART_TRAVEL_CHAIN_ROUTE_PENDING" };
   }
   return { routeVerified: true, routeAvailable: true, routeUnavailableReason: null };
+}
+
+/** Read configured travel endpoints through the caller's authorized item view. */
+function readAssemblyMapTravelRoute(item, state, findItem) {
+  if (state.targetSolarSystemID <= 0) return null;
+  const definition = getBuildDefinition(state.assemblyTypeID);
+  if (!isSmartGateDefinition(definition) || isAssemblyRelocationSuspended(item) ||
+      isAssemblyActivationPending(item)) return null;
+  const source = { item, state, definition };
+  if (isSlingshotGateType(state.assemblyTypeID)) {
+    const route = validateConfiguredCatapultRoute(source);
+    if (!route.success || !isSuiTravelRouteConfirmed(source, null)) return null;
+    return {
+      kind: "catapult" as const, destinationSystemID: route.destinationSystemID, destinationItemID: null,
+      available: state.assemblyStatus === ASSEMBLY_STATUS_ONLINE,
+    };
+  }
+  const route = validateConfiguredGateRoute(source, findItem);
+  if (!route.success || !isSuiTravelRouteConfirmed(source, route.destination)) return null;
+  return {
+    kind: "gate" as const, destinationSystemID: route.destination.state.solarSystemID,
+    destinationItemID: route.destination.item.itemID,
+    available: state.assemblyStatus === ASSEMBLY_STATUS_ONLINE &&
+      route.destination.state.assemblyStatus === ASSEMBLY_STATUS_ONLINE,
+  };
 }
 
 function getAvailableCatapultSystems(session, gateID) {
@@ -5580,6 +5606,7 @@ module.exports = {
   // transition transaction/signature conventions and construction state.
   buildAssemblyTransitionTransactionData,
   isValidAssemblyTransitionSignature,
+  readAssemblyMapTravelRoute,
   readConstructionState,
   _testing: {
     buildDismantleCargoPlan,

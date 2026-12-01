@@ -1,6 +1,6 @@
 # Frontier galaxy map assembly channels plan
 
-**Target build** Stillness `3712181`. **Status** Proposed.
+**Target build** Stillness `3712181`. **Status** Owned Smart Assembly pilot implemented for `3712181` and `3767371`. Live client verification is pending.
 
 Add an assembly channel selector to the native galaxy map. Pilots can find their own infrastructure, see routes their tribe has shared, and consult infrastructure they have personally discovered. The first two channels show current authorized state. Discoveries show the latest qualifying observation for each asset or route, with its observation time.
 

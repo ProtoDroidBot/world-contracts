@@ -2121,7 +2121,6 @@ function getAllItems() {
 }
 
 function listOwnedItems(ownerId, options: Record<string, any> = {}) {
-  ensureMigrated();
   const numericOwnerId = toNumber(ownerId, 0);
   const locationID =
     options.locationID === undefined || options.locationID === null
@@ -2140,7 +2139,7 @@ function listOwnedItems(ownerId, options: Record<string, any> = {}) {
       ? null
       : toNumber(options.typeID, 0);
 
-  return (ensureItemIndexes().byOwner.get(numericOwnerId) || [])
+  return (ensureItemIndexes({ readOnly: options.readOnly === true }).byOwner.get(numericOwnerId) || [])
     .filter(
       (entry) =>
         entry &&
@@ -2196,13 +2195,13 @@ function findShipItemById(shipId, options: ItemIndexReadOptions = {}) {
   return entry && entry.categoryID === SHIP_CATEGORY_ID ? cloneValue(entry) : null;
 }
 
-function findItemById(itemId) {
+function findItemById(itemId, options: ItemIndexReadOptions = {}) {
   const numericItemId = toNumber(itemId, 0);
   if (numericItemId <= 0) {
     return null;
   }
 
-  const entry = ensureItemIndexes().byID.get(numericItemId) || null;
+  const entry = ensureItemIndexes(options).byID.get(numericItemId) || null;
   return entry ? cloneValue(entry) : null;
 }
 

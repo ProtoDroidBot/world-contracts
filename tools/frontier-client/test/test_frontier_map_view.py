@@ -279,6 +279,7 @@ class MapViewPatchTests(unittest.TestCase):
                     "fittingCompatibility": "patched",
                     "inventoryView": "patched",
                     "collisionVfx": "patched",
+                    "asteroidVisualScale": "patched",
                     "creationTransform": "patched",
                     "dungeonPropHologram": "patched",
                     "physicsGun": "patched",

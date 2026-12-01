@@ -6,9 +6,9 @@ const { getExecutingDigitalChemistryLanes } = require("./digitalChemistry3712181
 // Initial emulator tuning in the shared temperature solver's heat-rate units.
 export const PRODUCTION_HEAT_RATE_PER_LANE = 10;
 
-function readChemistryLanes(facility, wallNowMs: number): Array<{ extraLaneModuleID?: number }> {
+function readChemistryLanes(facility, wallNowMs: number, readOnly: boolean): Array<{ extraLaneModuleID?: number }> {
   try {
-    return getExecutingDigitalChemistryLanes(facility, wallNowMs);
+    return getExecutingDigitalChemistryLanes(facility, wallNowMs, readOnly);
   } catch {
     // An unavailable Chemistry observation should leave other signals readable.
     return [];
@@ -20,10 +20,11 @@ export function readSmartAssemblyProductionActivity(
   fittedItems: readonly any[],
   online: boolean,
   wallNowMs: number,
+  { readOnly = false } = {},
 ): { continuousHeat: number, activeModuleIDs: Set<number> } {
   const activeModuleIDs = new Set<number>();
   if (!online || !Number.isFinite(wallNowMs)) return { continuousHeat: 0, activeModuleIDs };
-  const clock = getAssemblyWorkClock(assembly, wallNowMs);
+  const clock = getAssemblyWorkClock(assembly, wallNowMs, { readOnly });
   if (clock.paused || (clock.suspended && !clock.retainedPower)) {
     return { continuousHeat: 0, activeModuleIDs };
   }
@@ -35,8 +36,8 @@ export function readSmartAssemblyProductionActivity(
     if (module.moduleState?.online !== false) onlineModules.set(module.itemID, module);
   }
 
-  let activeLaneCount = getExecutingProductionLaneCount(assembly, wallNowMs);
-  for (const { extraLaneModuleID } of readChemistryLanes(assembly, wallNowMs)) {
+  let activeLaneCount = getExecutingProductionLaneCount(assembly, wallNowMs, { readOnly });
+  for (const { extraLaneModuleID } of readChemistryLanes(assembly, wallNowMs, readOnly)) {
     if (extraLaneModuleID !== undefined) {
       // A stock extra lane requires the explicitly powered module that granted it.
       if (onlineModules.get(extraLaneModuleID)?.moduleState?.online !== true) continue;
@@ -46,8 +47,8 @@ export function readSmartAssemblyProductionActivity(
   }
 
   for (const [moduleID, module] of onlineModules) {
-    const industryLanes = getExecutingProductionLaneCount(module, wallNowMs);
-    const chemistryLanes = readChemistryLanes(module, wallNowMs).length;
+    const industryLanes = getExecutingProductionLaneCount(module, wallNowMs, { readOnly });
+    const chemistryLanes = readChemistryLanes(module, wallNowMs, readOnly).length;
     if (industryLanes + chemistryLanes > 0) activeModuleIDs.add(moduleID);
     activeLaneCount += industryLanes + chemistryLanes;
   }

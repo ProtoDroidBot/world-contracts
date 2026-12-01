@@ -64,7 +64,7 @@ function createFacilityChemistryRuntime(options: Record<string, any>, target3767
   // jobs saved before the server exposed additional lanes.
   const jobKey = (facilityID: number, laneID = 1) =>
     prefix + "facility:" + facilityID + (laneID === 1 ? "" : ":lane:" + laneID);
-  if (repo.ensureTable(TABLE)?.success === false) fail("CHEMISTRY_STORE_UNAVAILABLE");
+  if (options.initializeTable !== false && repo.ensureTable(TABLE)?.success === false) fail("CHEMISTRY_STORE_UNAVAILABLE");
 
   function read(key: string) {
     const result = repo.read(TABLE, "/" + key);
@@ -101,12 +101,12 @@ function createFacilityChemistryRuntime(options: Record<string, any>, target3767
     const power = getCreationOverclockerPowerState(host, characterID);
     return power?.powered && power.overclockerModuleIDs.includes(facilityID);
   }
-  function jobClock(job, at) {
+  function jobClock(job, at, readOnly = false) {
     if (job.overclockerWork) {
       // Count only power actually supplied by the generator tick. This keeps a
       // paid job's clock recoverable across disconnects, outages and restart.
       const { shipID, startedPoweredMs } = job.overclockerWork;
-      const host = inventory.findItemById?.(shipID);
+      const host = inventory.findItemById?.(shipID, { readOnly });
       const { getCreationOverclockerWorkMs } = require("./creationRuntime");
       const suppliedMs = Math.max(0, Math.floor(getCreationOverclockerWorkMs(host, job.facility_id) - startedPoweredMs));
       const startMs = at - suppliedMs;
@@ -116,8 +116,8 @@ function createFacilityChemistryRuntime(options: Record<string, any>, target3767
         job: { ...job, start_time: timeStamp(startMs), end_time: timeStamp(endMs) },
       };
     }
-    const facility = inventory.findItemById?.(Number(job.facility_id));
-    const clock = require("./smartAssemblyRelocationState").getAssemblyWorkClock(facility, at);
+    const facility = inventory.findItemById?.(Number(job.facility_id), { readOnly });
+    const clock = require("./smartAssemblyRelocationState").getAssemblyWorkClock(facility, at, { readOnly });
     const shift = Math.max(0, clock.delayMs - (job.relocationDelayMs ?? 0));
     return {
       paused: clock.paused || (clock.suspended && !clock.retainedPower),
@@ -671,11 +671,11 @@ function createFacilityChemistryRuntime(options: Record<string, any>, target3767
     return null;
   }
   // Scans observe committed work without advancing jobs or publishing completion.
-  function getExecutingWork(facilityID: number, laneID: number, at: number, overclockedOnly = false) {
+  function getExecutingWork(facilityID: number, laneID: number, at: number, overclockedOnly = false, readOnly = false) {
     const saved = read(jobKey(facilityID, laneID));
     if (!saved || (saved.state !== RUNNING && saved.state !== DISCONTINUING) ||
         (overclockedOnly && !saved.overclockerWork)) return null;
-    const { paused, job } = jobClock(saved, at);
+    const { paused, job } = jobClock(saved, at, readOnly);
     const startMs = wallTime(job.start_time);
     return !paused && startMs <= at && at < wallTime(job.end_time) ? { saved, startMs } : null;
   }
@@ -685,11 +685,11 @@ function createFacilityChemistryRuntime(options: Record<string, any>, target3767
   function hasPoweredOverclockedWork(facilityID: number, at = now()) {
     return getExecutingWork(facilityID, 1, at, true) !== null;
   }
-  function getExecutingWorkLanes(facilityID: number, fitted: boolean, at: number) {
+  function getExecutingWorkLanes(facilityID: number, fitted: boolean, at: number, readOnly = false) {
     const lanes: Array<{ extraLaneModuleID?: number }> = [];
     const laneLimit = fitted ? 1 : maxLanes;
     for (let laneID = 1; laneID <= laneLimit; laneID += 1) {
-      const executing = getExecutingWork(facilityID, laneID, at);
+      const executing = getExecutingWork(facilityID, laneID, at, false, readOnly);
       if (Number(executing?.saved.facility_id) === facilityID) {
         lanes.push({ extraLaneModuleID: executing.saved.extraLaneModuleID });
       }
@@ -736,27 +736,42 @@ function listSmartAssemblyFittedChemistryStorage(session, assemblyID: number, mo
   return getConfiguredDigitalChemistryRuntime().forFacility(session, moduleID, { assemblyID })
     .getStorageInventory(storageID);
 }
-function configuredFacilityRuntime(typeID: number) {
+function configuredFacilityBuild(typeID: number) {
   const config = require("../../config");
   if (isRaspBerth3767371Profile(config)) {
-    return Object.hasOwn(chemistry3767371Catalog.facilities, typeID) ? getDigitalChemistry3767371Runtime() : null;
+    return Object.hasOwn(chemistry3767371Catalog.facilities, typeID) ? RASP_BERTH_BUILD : null;
   }
   if (config.clientCompatibilityProfile === "frontier" && Number(config.clientBuild) === 3712181 &&
-      chemistry3712181Catalog.facilities[typeID]) return getDigitalChemistry3712181Runtime();
+      Object.hasOwn(chemistry3712181Catalog.facilities, typeID)) return 3712181;
   return null;
+}
+function isDigitalChemistryFacilityType(typeID: number) {
+  return configuredFacilityBuild(typeID) !== null;
+}
+function configuredFacilityRuntime(typeID: number, readOnly = false) {
+  const build = configuredFacilityBuild(typeID);
+  if (build === null) return null;
+  const target = build === RASP_BERTH_BUILD;
+  if (!readOnly) return target ? getDigitalChemistry3767371Runtime() : getDigitalChemistry3712181Runtime();
+  const runtime = target ? targetSingleton : singleton;
+  if (runtime) return runtime;
+  if (!require("../../gameStore").tableExists(TABLE)) return null;
+  return target
+    ? targetSingleton = createDigitalChemistry3767371Runtime({ initializeTable: false })
+    : singleton = createDigitalChemistry3712181Runtime({ initializeTable: false });
 }
 function getActiveDigitalChemistryJobForFacility(item, extraLaneModuleID?: number) {
   const facilityID = Number(item?.itemID);
   if (!Number.isSafeInteger(facilityID) || facilityID <= 0) return null;
   return configuredFacilityRuntime(Number(item.typeID))?.getActiveJob(facilityID, extraLaneModuleID) ?? null;
 }
-function getExecutingDigitalChemistryLanes(item, at: number) {
+function getExecutingDigitalChemistryLanes(item, at: number, readOnly = false) {
   const facilityID = Number(item?.itemID);
   if (!Number.isSafeInteger(facilityID) || facilityID <= 0) return [];
-  return configuredFacilityRuntime(Number(item.typeID))?.getExecutingWorkLanes(facilityID, Number(item.categoryID) === 7, at) ?? [];
+  return configuredFacilityRuntime(Number(item.typeID), readOnly)?.getExecutingWorkLanes(facilityID, Number(item.categoryID) === 7, at, readOnly) ?? [];
 }
 module.exports = { createDigitalChemistry3712181Runtime, getDigitalChemistry3712181Runtime,
   createDigitalChemistry3767371Runtime, getDigitalChemistry3767371Runtime,
-  getConfiguredDigitalChemistryRuntime,
+  getConfiguredDigitalChemistryRuntime, isDigitalChemistryFacilityType,
   getActiveDigitalChemistryJobForFacility, getActiveFittedChemistryWorkStart, getExecutingDigitalChemistryLanes,
   hasPoweredOverclockedChemistryWork, listSmartAssemblyFittedChemistryStorage };

@@ -1,0 +1,226 @@
+"""Exercise the System View assembly panel without the game renderer."""
+
+from pathlib import Path
+import sys
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import solar_system_map_channels_adapter as adapter
+
+
+SYSTEM = 30000012
+NEIGHBOR = 30000013
+NODE_ID = "9007199254740993"
+ASSEMBLY_ID = "9007199254740994"
+
+
+def asset(item_id=NODE_ID, category="node", status="online", context=False):
+    return dict(itemID=item_id, typeID=88092, systemID=SYSTEM, category=category,
+                status=status, context=context, name="Test asset")
+
+
+def link(destination_system_id=SYSTEM):
+    return dict(id="route-1", kind="gate", status="active", sourceSystemID=SYSTEM,
+                sourceItemID=NODE_ID, destinationSystemID=destination_system_id,
+                destinationItemID=ASSEMBLY_ID if destination_system_id is not None else None)
+
+
+def page(assets=(), links=(), cursor=None):
+    return dict(assets=list(assets), links=list(links), nextCursor=cursor)
+
+
+class Signal:
+    def __init__(self):
+        self.callbacks = []
+
+    def connect(self, callback):
+        self.callbacks.append(callback)
+
+    def disconnect(self, callback):
+        self.callbacks.remove(callback)
+
+    def fire(self, *args):
+        for callback in self.callbacks[:]:
+            callback(*args)
+
+
+class Panel:
+    def __init__(self, *_args):
+        self.root = SimpleNamespace(destroyed=False, display=True)
+        self.rendered = []
+
+    def render(self, *args):
+        self.rendered.append(args)
+
+    def close(self):
+        self.root.destroyed = True
+
+
+class SolarSystemMapChannelsTests(unittest.TestCase):
+    def setUp(self):
+        self.session = SimpleNamespace(userid=11, charid=17)
+        self.state = SimpleNamespace(active=True, system_id=SYSTEM, on_active_changed=Signal())
+        self.system_changed = Signal()
+        self.notifications = {}
+        self.reads = []
+        self.tasks = []
+        self.response = page([asset()])
+        self.during_read = None
+        self.selections = {}
+        self.manager = SimpleNamespace(
+            RemoteSvc=lambda name: SimpleNamespace(GetAssemblyMapChannel=self.read),
+            RegisterForNotifyEvent=lambda instance, event: self.notifications.update({event: instance}),
+            UnregisterForNotifyEvent=lambda instance, event: self.notifications.pop(event),
+        )
+        self.panel_type = adapter._SolarMapPanel
+        self.enterContext(patch.object(adapter, "_SolarMapPanel", Panel))
+        self.overlay = adapter._SolarMapChannel(self.state, self.manager, lambda: self.session,
+                                                self.selections, self.enqueue, lambda _: None)
+
+    def enqueue(self, callback, *args):
+        if callback.__name__ != "_watch":
+            self.tasks.append((callback, args))
+
+    def run_next(self):
+        callback, args = self.tasks.pop(0)
+        callback(*args)
+
+    def read(self, view, channel, system_id, cursor):
+        self.reads.append((view, channel, system_id, cursor))
+        if self.during_read is not None:
+            change, self.during_read = self.during_read, None
+            change()
+        return self.response
+
+    def test_pages_keep_decimal_ids_and_prefer_primary_rows(self):
+        assets, links = adapter._solar_channel_pages(
+            lambda _channel, _system, cursor: {
+                None: page([asset(context=True), asset("0"), asset(status=[])], [link()], "second"),
+                "second": page([asset(), asset(ASSEMBLY_ID, "assembly")], [link()]),
+            }[cursor], lambda: True, "ownedActive", SYSTEM,
+        )
+        self.assertEqual(list(assets), [NODE_ID, ASSEMBLY_ID])
+        self.assertIs(assets[NODE_ID]["context"], False)
+        self.assertEqual(list(links), ["route-1"])
+        with self.assertRaisesRegex(ValueError, "Invalid System View channel cursor"):
+            adapter._solar_channel_pages(lambda *_args: page(cursor="repeat"), lambda: True,
+                                         "ownedActive", SYSTEM)
+
+    def test_inflight_channel_change_stops_pagination_and_uses_viewed_system(self):
+        self.overlay.open(object(), self.system_changed)
+        self.response = page([asset()], cursor="next")
+        self.during_read = lambda: self.overlay.select("ownedInactive")
+        self.run_next()
+        self.assertEqual(self.reads, [("system", "ownedActive", SYSTEM, None)])
+        self.assertEqual(self.overlay.panel.rendered[-1][0], "ownedInactive")
+        self.assertFalse(self.overlay.panel.rendered[-1][2])
+
+        self.state.system_id = NEIGHBOR
+        self.system_changed.fire(NEIGHBOR)
+        self.response = page()
+        self.run_next()
+        self.run_next()
+        self.assertEqual(self.reads[-1], ("system", "ownedInactive", NEIGHBOR, None))
+        self.assertEqual(self.selections, {17: "ownedInactive"})
+
+    def test_character_change_hide_and_failure_clear_owned_rows(self):
+        self.overlay.open(object(), self.system_changed)
+        self.run_next()
+        self.assertIn(NODE_ID, self.overlay.panel.rendered[-1][2])
+
+        self.response = None
+        self.overlay.refresh(background=True)
+        self.run_next()
+        self.assertEqual(self.overlay.panel.rendered[-1], (
+            "ownedActive", "System View channel is unavailable", {}, {},
+        ))
+
+        self.response = page([asset()])
+        self.overlay.select("ownedInactive")
+        self.session.charid = 18
+        self.notifications["OnSessionChanged"].OnSessionChanged(False, self.session, {"charid": (17, 18)})
+        self.run_next()
+        self.run_next()
+        self.assertEqual(self.reads[-1][1], "ownedActive")
+
+        self.overlay.set_hidden(True)
+        self.assertFalse(self.overlay.panel.root.display)
+        self.assertFalse(self.overlay.panel.rendered[-1][2])
+        self.overlay.set_hidden(False)
+        self.assertTrue(self.overlay.panel.root.display)
+        self.during_read = self.overlay.close
+        self.run_next()
+        self.assertTrue(self.overlay.panel.root.destroyed)
+        self.assertFalse(self.overlay.panel.rendered[-1][2])
+        self.assertEqual(self.notifications, {})
+        self.assertEqual(self.state.on_active_changed.callbacks, [])
+        self.assertEqual(self.system_changed.callbacks, [])
+
+    def test_counts_exclude_link_context_and_redacted_link_displays_without_arrow(self):
+        panel = object.__new__(self.panel_type)
+        lines = []
+        panel._buttons = {key: SimpleNamespace(enabled=True) for key in adapter._SOLAR_CHANNELS}
+        panel._body = SimpleNamespace(Flush=lines.clear)
+        panel._line = lines.append
+
+        def render_asset(row):
+            if row["category"] == "node":
+                raise RuntimeError("Optional row failed")
+            lines.append(row["itemID"])
+
+        panel._asset = render_asset
+        assets = {NODE_ID: asset(status="unknown"), ASSEMBLY_ID: asset(ASSEMBLY_ID, "assembly", context=True)}
+        panel.render("ownedInactive", "", assets, {"route-1": link(None)})
+        self.assertEqual(lines, ["Network Nodes (1) · 1 Status unknown", "Smart Assemblies (0)", ASSEMBLY_ID,
+                                 "Connections", "Smart Gate · Test asset · Destination unknown · Active"])
+        self.assertFalse(panel._buttons["ownedInactive"].enabled)
+
+    def test_install_preserves_stock_lifecycle_through_optional_panel_failure(self):
+        stock = []
+
+        class Layer:
+            def OnOpenView(self):
+                stock.append("open")
+
+            def OnCloseView(self):
+                stock.append("close")
+
+            def _set_hide_ui_display(self, visible):
+                stock.append(visible)
+
+        service = SimpleNamespace(get_system_view_state=lambda: self.state)
+        self.enterContext(patch.dict(sys.modules, {
+            "frontier.hud.service": SimpleNamespace(FrontierHudService=SimpleNamespace(instance=lambda: service)),
+            "frontier.hud.system_view.signals": SimpleNamespace(on_system_id_changed=self.system_changed),
+            "uthread2": SimpleNamespace(start_tasklet=self.enqueue, sleep=lambda _: None),
+        }))
+        adapter._evejs_install_solar_system_map_channels({
+            "SystemViewLayer": Layer, "sm": self.manager, "session": self.session,
+        })
+        layer = Layer()
+        with patch.object(adapter, "_SolarMapPanel", side_effect=RuntimeError("Rendering unavailable")):
+            layer.OnOpenView()
+        layer.OnCloseView()
+        self.assertEqual(stock, ["open", "close"])
+        self.assertEqual(self.tasks, [])
+
+        self.state.active = False
+        layer.OnOpenView()
+        self.assertEqual(self.tasks, [])
+        self.state.active = True
+        self.state.on_active_changed.fire()
+        self.run_next()
+        panel = layer._evejs_solar_map_channel.panel
+        self.assertIn(NODE_ID, panel.rendered[-1][2])
+        layer._set_hide_ui_display(False)
+        self.assertFalse(panel.root.display)
+        layer.OnCloseView()
+        self.assertTrue(panel.root.destroyed)
+        self.assertEqual(stock, ["open", "close", "open", False, "close"])
+
+
+if __name__ == "__main__":
+    unittest.main()

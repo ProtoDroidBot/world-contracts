@@ -40,6 +40,7 @@ SCRIPT_KEYS[core.ASSEMBLY_RELOCATION_PATCHER] = "assemblyRelocation"
 SCRIPT_KEYS[core.LOCAL_SHIPYARD_PATCHER] = "localShipyard"
 SCRIPT_KEYS[core.LEGACY_CHEMISTRY_PATCHER] = "legacyChemistry"
 SCRIPT_KEYS[core.SMART_NETWORK_LINKS_PATCHER] = "smartNetworkLinks"
+SCRIPT_KEYS[core.MAP_CHANNELS_PATCHER] = "mapChannels"
 
 
 class PatchPlanTests(unittest.TestCase):
@@ -76,7 +77,8 @@ class PatchPlanTests(unittest.TestCase):
         states = dict.fromkeys(["docking", "features", "stationCache", "dappConfig",
                                 "creationPresets", "chemistryLanes", "chemistryStorage",
                                 "storageTransfer", "storageSingletons", "assemblyFitting", "optionalProduction",
-                                "assemblyRelocation", "localShipyard", "legacyChemistry", "smartNetworkLinks"], "source")
+                                "assemblyRelocation", "localShipyard", "legacyChemistry", "smartNetworkLinks",
+                                "mapChannels"], "source")
         writes = []
         with mock.patch.object(core, "run_python_patcher", side_effect=self.dispatch(states, writes)) as run:
             self.assertEqual(core.patch_code_archive(ARCHIVE, 3712181), dict.fromkeys(states, "patched"))
@@ -86,7 +88,7 @@ class PatchPlanTests(unittest.TestCase):
                                   core.STORAGE_SINGLETONS_PATCHER, core.ASSEMBLY_FITTING_PATCHER,
                                   core.OPTIONAL_PRODUCTION_PATCHER, core.ASSEMBLY_RELOCATION_PATCHER,
                                   core.LOCAL_SHIPYARD_PATCHER, core.LEGACY_CHEMISTRY_PATCHER,
-                                  core.SMART_NETWORK_LINKS_PATCHER])
+                                  core.SMART_NETWORK_LINKS_PATCHER, core.MAP_CHANNELS_PATCHER])
         self.assertEqual([call.args[0] for call in run.call_args_list if call.kwargs["check"]], writes + writes)
 
     def test_3767371_selects_the_full_stillness_adapter_plan(self):
