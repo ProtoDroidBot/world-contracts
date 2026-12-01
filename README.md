@@ -83,6 +83,12 @@ smart assemblies. The 3712181 game database and Windows client stage are prepare
 The [Digital Chemistry hardpoint plan](docs/FRONTIER_DIGITAL_CHEMISTRY_HARDPOINTS_PLAN.md)
 defines removable upgrades for fitted Chemistry modules and the first Emergency Printer pilot.
 
+The [galaxy map assembly channels plan](docs/FRONTIER_GALAXY_MAP_CHANNELS_PLAN.md)
+covers personal and tribe assets, private discovery snapshots, and directional Smart Gate and Catapult links.
+
+The [solar system map assembly channels plan](docs/FRONTIER_SOLAR_SYSTEM_MAP_CHANNELS_PLAN.md)
+covers local infrastructure, production status, storage connections, and route handoff to the galaxy map.
+
 The [3693609 port plan](docs/FRONTIER_BUILD_3693609_PORT_PLAN.md) covers the supplied
 Stillness cycle-7 client, exact-build staging and protocol work, target catalogs,
 explicit world-data composition, gameplay carry-forward and Windows acceptance.
