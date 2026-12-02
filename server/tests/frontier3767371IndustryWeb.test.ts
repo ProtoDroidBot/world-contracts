@@ -12,7 +12,10 @@ const PRINTER = SHIP + 2;
 const FOREIGN = SHIP + 3;
 const BERTH = SHIP + 4;
 const FAR = SHIP + 5;
+const REFINERY = SHIP + 7;
+const FOREIGN_REFINERY = SHIP + 8;
 const KEY = `/3767371:facility:${MINI}`;
+const BERTH_KEY = `/3767371:facility:${BERTH}`;
 
 function write(store, table, key, data) {
   const result = store.write(table, key, data);
@@ -38,18 +41,21 @@ function routes(mount, runtime, profile = PROFILE) {
   };
 }
 
-test("3767371 Industry web reads reacquire owned facilities and never advance a paid job", async t => {
+test("3767371 Industry web discovers authorized Chemistry facilities and preserves saved jobs", async t => {
   assert.equal(process.env.EVEJS_TEST_STORE_ISOLATED, "1");
   const config = require("../src/config");
   assert.equal(config.clientBuild, PROFILE.clientBuild);
   const previousToken = process.env.EVEJS_WEB_GATEWAY_TOKEN;
   const previousAdmission = config.frontier3767371RetailChemistryEnabled;
+  const previousShipyardAdmission = config.frontierLocalShipyardEnabled;
   process.env.EVEJS_WEB_GATEWAY_TOKEN = TOKEN;
   config.frontier3767371RetailChemistryEnabled = false;
+  config.frontierLocalShipyardEnabled = false;
   t.after(() => {
     if (previousToken === undefined) delete process.env.EVEJS_WEB_GATEWAY_TOKEN;
     else process.env.EVEJS_WEB_GATEWAY_TOKEN = previousToken;
     config.frontier3767371RetailChemistryEnabled = previousAdmission;
+    config.frontierLocalShipyardEnabled = previousShipyardAdmission;
   });
 
   const store = require("../src/gameStore");
@@ -62,7 +68,8 @@ test("3767371 Industry web reads reacquire owned facilities and never advance a 
   for (const table of ["items", "digitalChemistryState"]) assert.equal(store.ensureTable(table), true);
 
   const rows = [[SHIP, 82430, OWNER, 0], [MINI, 87119, OWNER, 100], [PRINTER, 88067, OWNER, 200],
-    [FOREIGN, 87119, OTHER, 300], [BERTH, 88070, OWNER, 400], [FAR, 87119, OWNER, 6000]];
+    [FOREIGN, 87119, OTHER, 300], [BERTH, 88070, OWNER, 400], [FAR, 87119, OWNER, 6000],
+    [REFINERY, 87120, OWNER, 500], [FOREIGN_REFINERY, 87120, OTHER, 600]];
   const entities = new Map(rows.map(([itemID, typeID, ownerID, x]) => [itemID, {
     itemID, typeID, ownerID, position: { x, y: 0, z: 0 }, kind: itemID === SHIP ? "ship" : "structure",
   }]));
@@ -102,6 +109,7 @@ test("3767371 Industry web reads reacquire owned facilities and never advance a 
     getCommandTimeEntitySurfaceDistance: (first, second) => Math.abs(first.position.x - second.position.x),
   };
   t.mock.method(space, "getSceneForSession", () => sceneAvailable ? scene : null);
+  t.mock.method(space, "getEntity", (_session, itemID) => entities.get(itemID));
   let held;
   const runtime = createEvejsWebGatewayRuntime({ serviceManager: { lookup: () => ({
     callMethod(_method, _args, session) {
@@ -113,15 +121,20 @@ test("3767371 Industry web reads reacquire owned facilities and never advance a 
   const selected = await runtime.selectCharacter({ args: [OWNER], session: { userid: 3 } });
   const context = { bridgeSessionID: selected.bridgeSessionID, session: { userid: 3 } };
   const detailRequest = { ...context, facilityID: String(MINI) };
+  const berthRequest = { ...context, facilityID: String(BERTH) };
+  const refineryRequest = { ...context, facilityID: String(REFINERY) };
+  const modeRequest = { ...detailRequest, mode: "chemistry" };
   const call = routes(mountEvejsWebGateway, runtime);
 
   assert.equal((await call("/status", {}, "wrong-token")).status, 401);
   assert.equal((await call("/industry/detail", detailRequest, "wrong-token")).status, 401);
+  assert.equal((await call("/industry/mode", modeRequest, "wrong-token")).status, 401);
   const capabilities = (await call("/status")).data.capabilities;
-  assert.deepEqual(capabilities.industry, { version: 1, operations: ["industry_discover", "industry"], retailChemistry: false });
+  assert.deepEqual(capabilities.industry, { version: 1, operations: ["industry_discover", "industry", "industry_set_mode"], retailChemistry: false });
   const otherBuild = routes(mountEvejsWebGateway, runtime, { id: "frontier-3712181", clientBuild: 3712181 });
   assert.deepEqual((await otherBuild("/status")).data.capabilities, {});
   assert.equal((await otherBuild("/industry/detail", detailRequest)).status, 503);
+  assert.equal((await otherBuild("/industry/mode", modeRequest)).status, 503);
   delete process.env.EVEJS_WEB_GATEWAY_TOKEN;
   assert.deepEqual((await call("/status")).data.capabilities, {});
   assert.equal((await call("/industry/discover", context)).status, 503);
@@ -150,6 +163,7 @@ test("3767371 Industry web reads reacquire owned facilities and never advance a 
   assert.deepEqual(detail.chemistry.recipes.map(recipe => recipe.id), ["31"]);
   const offline = (await call("/industry/detail", { ...context, facilityID: String(PRINTER) })).data;
   assert.equal(offline.facility.availability, "offline");
+  assert.deepEqual(offline.facility.supportedModes, ["chemistry"]);
   assert.equal(offline.details.job_lanes[0].can_use, false);
 
   config.frontier3767371RetailChemistryEnabled = true;
@@ -159,20 +173,129 @@ test("3767371 Industry web reads reacquire owned facilities and never advance a 
   assert.equal(optIn.details.job_lanes[0].enabled, false);
   assert.equal(optIn.chemistry.lanes[0].enabled, true);
   assert.ok(optIn.chemistry.recipes.some(recipe => recipe.id === "33"));
+  const retailFacilities = (await call("/industry/discover", context)).data.facilities;
+  assert.deepEqual(retailFacilities.map(row => row.itemID), [String(MINI), String(PRINTER), String(REFINERY)]);
+  assert.deepEqual((await call("/space/snapshot", context)).data.space.entities.filter(row => row.industryFacility)
+    .map(row => row.industryFacilityID), [String(MINI), String(PRINTER), String(REFINERY)]);
+  const refinery = await call("/industry/detail", refineryRequest);
+  assert.equal(refinery.status, 200);
+  assert.equal(refinery.data.facility.mode, "chemistry");
+  assert.deepEqual(refinery.data.facility.supportedModes, []);
+  assert.equal(refinery.data.chemistry.admissionEnabled, true);
+  assert.equal(refinery.data.chemistry.lanes[0].can_use, true);
+  assert.ok(refinery.data.chemistry.recipes.some(recipe => recipe.id === "30"));
+  assert.equal((await call("/industry/detail", berthRequest)).status, 404);
+  assert.equal((await call("/industry/detail", { ...context, facilityID: String(FOREIGN_REFINERY) })).status, 404);
+  const refineryCustomInfo = inventory.findItemById(REFINERY).customInfo;
+  const refineryMode = await call("/industry/mode", { ...refineryRequest, mode: "chemistry" });
+  assert.equal(refineryMode.status, 409);
+  assert.equal(refineryMode.data.error, "INDUSTRY_MODE_UNAVAILABLE");
+  assert.equal(inventory.findItemById(REFINERY).customInfo, refineryCustomInfo);
   assert.deepEqual(store.read("digitalChemistryState", KEY).data, job);
+  config.frontier3767371RetailChemistryEnabled = false;
+
+  assert.equal((await call("/industry/mode", { ...modeRequest, mode: "legacy" })).status, 400);
+  assert.equal((await call("/industry/mode", { ...modeRequest, session: { userid: 4 } })).status, 404);
+  assert.equal((await call("/industry/mode", { ...modeRequest, facilityID: String(FOREIGN) })).status, 404);
+  assert.equal((await call("/industry/mode", { ...modeRequest, facilityID: String(BERTH) })).status, 404);
+  assert.equal((await call("/industry/mode", { ...modeRequest, facilityID: String(FAR) })).data.error, "INDUSTRY_FACILITY_OUT_OF_RANGE");
+
+  const printerModeRequest = { ...modeRequest, facilityID: String(PRINTER) };
+  const printerMode = await call("/industry/mode", printerModeRequest);
+  assert.equal(printerMode.status, 200);
+  assert.equal(printerMode.data.facility.mode, "chemistry");
+  assert.equal(printerMode.data.facility.availability, "offline");
+  assert.deepEqual(printerMode.data.facility.supportedModes, []);
+  assert.equal(printerMode.data.chemistry.admissionEnabled, true);
+  assert.deepEqual((await call("/industry/mode", printerModeRequest)).data, printerMode.data);
+  inventory.resetInventoryStoreForTests();
+  const rediscovered = (await call("/industry/discover", context)).data.facilities;
+  assert.deepEqual(rediscovered.map(({ itemID, mode }) => [itemID, mode]), [
+    [String(MINI), "legacy"], [String(PRINTER), "chemistry"],
+  ]);
+
+  const rememberProduction = state => {
+    assert.equal(inventory.updateInventoryItem(MINI, item => {
+      const info = JSON.parse(item.customInfo);
+      info.evejsFrontierIndustry.production = { version: 1, jobID: 100, state, requestedRuns: 1,
+        completedRuns: state === "STOPPED" ? 1 : 0, runStartedAtMs: 10000, runEndAtMs: 20000, stopReason: null };
+      return { ...item, customInfo: JSON.stringify(info) };
+    }, { durable: true }).success, true);
+  };
+  rememberProduction("RUNNING");
+  const busy = await call("/industry/mode", modeRequest);
+  assert.equal(busy.status, 409);
+  assert.equal(busy.data.error, "INDUSTRY_MODE_UNAVAILABLE");
+  assert.equal((await call("/industry/detail", detailRequest)).data.details.job_lanes[0].production.state, "RUNNING");
+  rememberProduction("STOPPED");
+  const switched = await call("/industry/mode", modeRequest);
+  assert.equal(switched.status, 200);
+  assert.equal(switched.data.facility.mode, "chemistry");
+  assert.equal(switched.data.details.job_lanes[0].production.state, "STOPPED");
+  assert.equal(switched.data.details.job_lanes[0].items.inputs[96700], 17);
+  assert.deepEqual(store.read("digitalChemistryState", KEY).data, job);
+  const savedFacility = inventory.findItemById(MINI);
+  const blueprints = require("../src/services/frontier/industryBlueprints");
+  assert.equal(blueprints.getSelectedBlueprint(savedFacility)?.blueprint_id, 1026);
+  assert.equal(blueprints.getSelectedBlueprint(savedFacility, 1, { admitNewWork: true }), null);
+  const { createDigitalChemistry3767371Runtime } = require("../src/services/frontier/digitalChemistry3712181Runtime");
+  const chemistryRuntime = createDigitalChemistry3767371Runtime({ initializeTable: false });
+  assert.ok(chemistryRuntime.forFacility(held, MINI).listRecipes().some(recipe => recipe.recipe_id === 33));
 
   assert.equal((await call("/industry/detail", { ...context, facilityID: "9007199254740993" })).status, 400);
   assert.equal((await call("/industry/detail", { ...context, facilityID: MINI })).status, 400);
   assert.equal((await call("/industry/detail", { ...context, session: { userid: 4 }, facilityID: String(MINI) })).status, 404);
   assert.equal((await call("/industry/detail", { ...context, facilityID: String(FOREIGN) })).status, 404);
-  assert.equal((await call("/industry/detail", { ...context, facilityID: String(BERTH) })).status, 404);
+  assert.equal((await call("/industry/detail", berthRequest)).status, 404);
   assert.equal((await call("/industry/detail", { ...context, facilityID: String(FAR) })).data.error, "INDUSTRY_FACILITY_OUT_OF_RANGE");
   assert.equal((await call("/industry/start", detailRequest)).status, 404);
+
+  config.frontierLocalShipyardEnabled = true;
+  assert.equal((await call("/industry/detail", refineryRequest)).status, 404);
+  const shipyard = await call("/industry/detail", berthRequest);
+  assert.equal(shipyard.status, 200);
+  assert.equal(shipyard.data.capabilities.industry.retailChemistry, false);
+  assert.equal(shipyard.data.facility.mode, "chemistry");
+  assert.deepEqual(shipyard.data.facility.supportedModes, []);
+  assert.equal(shipyard.data.chemistry.admissionEnabled, true);
+  assert.equal(shipyard.data.chemistry.lanes[0].can_use, true);
+  assert.ok(shipyard.data.chemistry.recipes.some(recipe => recipe.id === "10098323" && recipe.name === "RASP"));
+  const berthCustomInfo = inventory.findItemById(BERTH).customInfo;
+  const rejectedMode = await call("/industry/mode", { ...berthRequest, mode: "chemistry" });
+  assert.equal(rejectedMode.status, 409);
+  assert.equal(rejectedMode.data.error, "INDUSTRY_MODE_UNAVAILABLE");
+  assert.equal(inventory.findItemById(BERTH).customInfo, berthCustomInfo);
+
+  const paidJob = {
+    ...job, recipe_job_id: 342, recipe_id: 10098323, facility_id: BERTH, state: 3, completed_time: job.end_time,
+    frozen_plan: { inputs: { 0: { type_id: 98176, consumed: 12 } }, outputs: { 0: { type_id: 98323, quantity: 1 } } },
+  };
+  write(store, "digitalChemistryState", BERTH_KEY, paidJob);
+  write(store, "digitalChemistryState", `/3767371:facility:${REFINERY}`, {
+    ...job, recipe_job_id: 343, recipe_id: 30, character_id: OTHER, facility_id: REFINERY,
+  });
+  config.frontierLocalShipyardEnabled = false;
+  assert.equal((await call("/industry/detail", refineryRequest)).status, 404);
+  const jobFacilities = (await call("/industry/discover", context)).data.facilities;
+  assert.deepEqual(jobFacilities.map(row => row.itemID), [String(MINI), String(PRINTER), String(BERTH)]);
+  assert.deepEqual((await call("/space/snapshot", context)).data.space.entities.filter(row => row.industryFacility)
+    .map(row => row.industryFacilityID), [String(MINI), String(PRINTER), String(BERTH)]);
+  const paid = (await call("/industry/detail", berthRequest)).data;
+  assert.equal(paid.chemistry.admissionEnabled, false);
+  assert.deepEqual(paid.chemistry.lanes[0], { lane_id: 1, enabled: false, occupied: true, can_use: false,
+    job: { recipe_job_id: "342", recipe_id: "10098323", state: "AWAITING_COLLECTION", start_time: paidJob.start_time,
+      end_time: paidJob.end_time, completed_time: paidJob.completed_time, discontinued_time: null,
+      inputs: [{ index: 0, typeID: "98176", quantity: 12 }], outputs: [{ index: 0, typeID: "98323", quantity: 1 }] },
+  });
+  assert.deepEqual(paid.chemistry.recipes.map(recipe => recipe.id), ["10098323"]);
+  assert.deepEqual(store.read("digitalChemistryState", BERTH_KEY).data, paidJob);
+
   sceneAvailable = false;
   assert.equal((await call("/industry/discover", context)).status, 503);
   sceneAvailable = true;
   entities.delete(MINI);
   assert.equal((await call("/industry/detail", detailRequest)).status, 404);
+  assert.equal((await call("/industry/mode", modeRequest)).status, 404);
   held.stationid = 60000001;
   assert.deepEqual((await call("/industry/discover", context)).data.facilities, []);
   assert.equal((await call("/industry/detail", { ...context, facilityID: String(PRINTER) })).status, 404);

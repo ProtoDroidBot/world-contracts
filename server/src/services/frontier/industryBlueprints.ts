@@ -17,6 +17,7 @@ const { getCreationShipyardHullTypeID } = require("./creationShipyardRecipes3712
 // Extracted with the client's native industry_*Loader modules, build 3502403.
 // Source resource hashes live alongside the authored rows in the JSON file.
 const INDUSTRY_INFO_KEY = "evejsFrontierIndustry";
+const SWITCHABLE_FACILITY_TYPES_3767371 = new Set([87119, 88067]);
 const CHEMISTRY_ONLY_PRODUCTION_TYPES_3712181 = new Set([
   87119, 87120, 87161, 87162, 88063, 88064, 88067, 88068, 91978, 95302, 95486,
 ]);
@@ -71,7 +72,7 @@ function getStoredBlueprintForFacility(facilityTypeID, blueprintID,
   };
 }
 
-function getBlueprintForFacility(facilityTypeID, blueprintID) {
+function getBlueprintForFacility(facilityTypeID, blueprintID, facility = null) {
   const numericFacilityTypeID = Number(facilityTypeID);
   const numericBlueprintID = Number(blueprintID);
   const localShipyard = isLocalShipyardPolicyType(numericFacilityTypeID);
@@ -83,7 +84,7 @@ function getBlueprintForFacility(facilityTypeID, blueprintID) {
     if (build === 3712181 && (converted || localShipyard)) return null;
     if (build === 3767371) {
       const chemistryEnabled = localShipyard ? localShipyardProductionEnabled()
-        : converted && config.frontier3767371RetailChemistryEnabled === true;
+        : converted && (config.frontier3767371RetailChemistryEnabled === true || hasFacilityChemistryMode(facility));
       return chemistryEnabled ? null : getStoredBlueprintForFacility(numericFacilityTypeID, numericBlueprintID);
     }
   }
@@ -96,12 +97,12 @@ function getBlueprintForFacility(facilityTypeID, blueprintID) {
   return getValidatedLocalShipyardBlueprint(numericFacilityTypeID, numericBlueprintID);
 }
 
-function listBlueprintsForFacility(facilityTypeID) {
+function listBlueprintsForFacility(facilityTypeID, facility = null) {
   const typeID = Number(facilityTypeID);
   const blueprintIDs = Number(config.clientBuild) === 3712181 && isLocalShipyardPolicyType(typeID)
     ? getLocalShipyardBlueprintIDs(typeID) :
     staticData.facilities[typeID]?.blueprints.map(assignment => assignment.blueprintID) || [];
-  return blueprintIDs.map(blueprintID => getBlueprintForFacility(typeID, blueprintID)).filter(Boolean).map(withPrimaryTypeID);
+  return blueprintIDs.map(blueprintID => getBlueprintForFacility(typeID, blueprintID, facility)).filter(Boolean).map(withPrimaryTypeID);
 }
 
 function withPrimaryTypeID(blueprint) {
@@ -167,6 +168,21 @@ function parseCustomInfo(value) {
   return { legacyCustomInfo: text };
 }
 
+function isSwitchableIndustryType3767371(typeID) {
+  return SWITCHABLE_FACILITY_TYPES_3767371.has(typeID);
+}
+
+function hasFacilityChemistryMode(facility) {
+  return isSwitchableIndustryType3767371(facility?.typeID) &&
+    parseCustomInfo(facility.customInfo)[INDUSTRY_INFO_KEY]?.mode === "chemistry";
+}
+
+function withFacilityChemistryMode(facility) {
+  const info = parseCustomInfo(facility.customInfo);
+  info[INDUSTRY_INFO_KEY] = { ...info[INDUSTRY_INFO_KEY], mode: "chemistry" };
+  return JSON.stringify(info);
+}
+
 function getSelectedBlueprint(item, requestedLaneID = 1, options: { admitNewWork?: boolean } = {}) {
   const laneID = Number(requestedLaneID);
   if (!Number.isSafeInteger(laneID) || laneID <= 0) return null;
@@ -174,15 +190,15 @@ function getSelectedBlueprint(item, requestedLaneID = 1, options: { admitNewWork
   const laneBlueprintID = state?.lanes?.[String(laneID)]?.blueprintID;
   // The original single-lane field remains the lane-one projection so older
   // clients, dApps and chain snapshots keep their established contract.
-  const lookupBlueprint = options.admitNewWork ? getBlueprintForFacility : getStoredBlueprintForFacility;
-  return lookupBlueprint(item?.typeID,
-    laneBlueprintID ?? (laneID === 1 ? state?.blueprintID : null));
+  const blueprintID = laneBlueprintID ?? (laneID === 1 ? state?.blueprintID : null);
+  return options.admitNewWork ? getBlueprintForFacility(item?.typeID, blueprintID, item)
+    : getStoredBlueprintForFacility(item?.typeID, blueprintID);
 }
 
 // Pure metadata update so the caller can validate access and empty input/output
 // inventories, then persist the selection in its existing item transaction.
 function withSelectedBlueprint(item, blueprintID, requestedLaneID = 1) {
-  const blueprint = getBlueprintForFacility(item?.typeID, blueprintID);
+  const blueprint = getBlueprintForFacility(item?.typeID, blueprintID, item);
   if (!blueprint) {
     throw new Error("INDUSTRY_BLUEPRINT_INVALID");
   }
@@ -223,6 +239,9 @@ module.exports = {
   getStoredBlueprintForFacility,
   listBlueprintsForFacility,
   getSelectedBlueprint,
+  hasFacilityChemistryMode,
+  isSwitchableIndustryType3767371,
   parseCustomInfo,
+  withFacilityChemistryMode,
   withSelectedBlueprint,
 };

@@ -10,6 +10,11 @@ $stage = "C:\Users\ProtoDroid\Downloads\ce4\3767371custom\clientbuilds\stage3"
 npm run frontier:setup -- --build $build --client-root $root
 npm run frontier:world -- up --build $build
 # For a deployment already running, use frontier:sync instead of world up.
+# Set the shared token in this window before starting the server for EFIA.
+# A blank token still allows native-client-only use.
+if ([string]::IsNullOrWhiteSpace($env:EVEJS_WEB_GATEWAY_TOKEN)) {
+    $env:EVEJS_WEB_GATEWAY_TOKEN = Read-Host -MaskInput 'Shared EveJS gateway token (optional for native client only)'
+}
 npm run frontier:server -- start --build $build
 
 
@@ -21,12 +26,16 @@ npm run frontier:launch -- --build $build
 ## EFIA WEBAPP STUFF ##
 Set-Location 'C:\Users\ProtoDroid\Downloads\ce4\EFIA_D1_localsrv'
 $env:FRONTIER_LOCAL_ACCOUNT = 'test'
-$env:EVEJS_WEB_GATEWAY_TOKEN = Read-Host -MaskInput 'EveJS gateway token'
+$env:FRONTIER_GAME_SERVER = 'http://127.0.0.1:26102'
+if ([string]::IsNullOrWhiteSpace($env:EVEJS_WEB_GATEWAY_TOKEN)) {
+    $env:EVEJS_WEB_GATEWAY_TOKEN = Read-Host -MaskInput 'Enter the same token used to start the game server'
+}
+if ([string]::IsNullOrWhiteSpace($env:EVEJS_WEB_GATEWAY_TOKEN)) { throw 'EFIA requires the shared EveJS gateway token.' }
 npm ci
 npm start
 
 
-## EFIA + SERVER ##
+## EFIA + SERVER SETUP ##
 Set-Location C:\Users\ProtoDroid\Downloads\ce4\3767371custom
 # $build is the current supported client build number
 $build = 3767371
@@ -38,15 +47,18 @@ $stage = "C:\Users\ProtoDroid\Downloads\ce4\3767371custom\clientbuilds\stage3"
 npm run frontier:setup -- --build $build --client-root $root
 npm run frontier:world -- up --build $build
 
-$env:EVEJS_WEB_GATEWAY_TOKEN = [Convert]::ToHexString(
-    [Security.Cryptography.RandomNumberGenerator]::GetBytes(32)
-)
+# Start both processes from this PowerShell to pass the same token to each.
+if ([string]::IsNullOrWhiteSpace($env:EVEJS_WEB_GATEWAY_TOKEN)) {
+    $env:EVEJS_WEB_GATEWAY_TOKEN = [Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(32))
+}
 
 Set-Location 'C:\Users\ProtoDroid\Downloads\ce4\3767371custom'
 npm run frontier:server -- start --build 3767371 --background
+if ($LASTEXITCODE -ne 0) { throw 'The game server failed to start. Stop any previous 3767371 server before relaunching.' }
 
 Set-Location 'C:\Users\ProtoDroid\Downloads\ce4\EFIA_D1_localsrv'
 $env:FRONTIER_LOCAL_ACCOUNT = 'test'  # Change this if your local account has a different name.
+$env:FRONTIER_GAME_SERVER = 'http://127.0.0.1:26102'
 npm start
 
 ## EFIA + EFIA LOCALNET SUI + SERVER ##
@@ -56,10 +68,8 @@ $gameRoot = 'C:\Users\ProtoDroid\Downloads\ce4\3767371custom'
 $efiaRoot = 'C:\Users\ProtoDroid\Downloads\ce4\EFIA_D1_localsrv'
 
 Set-Location $gameRoot
-docker compose -p evejs-sui-3767371 --env-file .\_local\frontier-sui\3767371\compose.env -f .\compose.sui.3767371.yaml up -d
-if ($LASTEXITCODE -ne 0) { throw 'The 3767371 Sui Compose stack failed to start.' }
 
-$env:EVEJS_SUI_RPC_URL = 'http://127.0.0.1:19000'
+$env:EVEJS_SUI_RPC_URL = 'http://127.0.0.1:9000'
 $env:FRONTIER_SUI_LOCALNET_RPC = $env:EVEJS_SUI_RPC_URL
 
 Set-Location $efiaRoot
@@ -79,37 +89,64 @@ for (let attempt = 1; ; attempt++) {
 }
 '@
 if ($LASTEXITCODE -ne 0 -or $chainId -cnotmatch '^[1-9A-HJ-NP-Za-km-z]{32,44}$') {
-    throw 'Could not read the full Base58 chain ID from port 19000.'
+    throw "Could not read the full Base58 chain ID from $env:FRONTIER_SUI_LOCALNET_RPC."
 }
 
 $env:FRONTIER_SUI_LOCALNET_CHAIN_ID = $chainId
 Write-Host "Full Base58 chain ID: $chainId"
 
-# Stage 2
+# Stage 2 #
+
 Set-Location $gameRoot
 
-if (-not $env:EVEJS_WEB_GATEWAY_TOKEN) {
-    $env:EVEJS_WEB_GATEWAY_TOKEN = [guid]::NewGuid().ToString('N') + [guid]::NewGuid().ToString('N')
+if ([string]::IsNullOrWhiteSpace($env:EVEJS_WEB_GATEWAY_TOKEN)) {
+    $env:EVEJS_WEB_GATEWAY_TOKEN = [Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(32))
 }
 
-.\StartFrontierServer.ps1 -Build 3767371 -Background
-
+$gatewayUrl = 'http://127.0.0.1:26102/_evejs-web/v1'
 $headers = @{ 'x-evejs-web-token' = $env:EVEJS_WEB_GATEWAY_TOKEN }
-$gatewayStatus = $null
+if (-not (Get-NetTCPConnection -LocalPort 26102 -State Listen -ErrorAction SilentlyContinue)) {
+    .\StartFrontierServer.ps1 -Build 3767371 -Background
+}
+
+$gatewayHealth = $null
 for ($attempt = 0; $attempt -lt 30; $attempt++) {
     try {
-        $gatewayStatus = Invoke-RestMethod -Uri 'http://127.0.0.1:26102/_evejs-web/v1/status' -Headers $headers -TimeoutSec 2 -ErrorAction Stop
-        break
+        $gatewayHealth = Invoke-RestMethod -Uri "$gatewayUrl/health" -Headers $headers -TimeoutSec 2 -ErrorAction Stop
     } catch {
-        Start-Sleep -Seconds 1
+        if ($_.Exception -is [Microsoft.PowerShell.Commands.HttpResponseException] -and [int]$_.Exception.Response.StatusCode -eq 401) {
+            throw 'The running gateway refused this token. Use the token it was started with or stop it with StopFrontier.ps1 -Build 3767371 and rerun Stage 2.'
+        }
     }
+    if ($gatewayHealth) {
+        if ($gatewayHealth.source -ne 'evejs-web-gateway' -or $gatewayHealth.apiVersion -ne 1) {
+            throw 'Port 26102 is serving an unexpected gateway.'
+        }
+        if ($gatewayHealth.runtime.characterEvents.dependencies.gatewayToken -ne $true) {
+            throw 'The running gateway has no operator token. Stop it with StopFrontier.ps1 -Build 3767371 and rerun Stage 2 in this window.'
+        }
+        if ($gatewayHealth.runtime.ready -eq $true) { break }
+    }
+    Start-Sleep -Seconds 1
 }
+if ($gatewayHealth.runtime.ready -ne $true) { throw 'The gateway did not become ready on port 26102.' }
+
+$gatewayStatus = Invoke-RestMethod -Uri "$gatewayUrl/status" -Headers $headers -TimeoutSec 2 -ErrorAction Stop
 if ($gatewayStatus.clientBuild -ne 3767371 -or $gatewayStatus.clientBuildProfile -ne 'frontier-3767371') {
-    throw 'The gateway did not report a ready frontier-3767371 runtime.'
+    throw 'The gateway did not report the frontier-3767371 runtime.'
+}
+$industry = $gatewayStatus.capabilities.industry
+$assemblies = $gatewayStatus.capabilities.smartAssemblies
+if ($industry.version -ne 1 -or $industry.operations -notcontains 'industry_discover' -or $industry.operations -notcontains 'industry' -or
+    $assemblies.version -ne 1 -or $assemblies.operations -notcontains 'assemblies' -or $assemblies.operations -notcontains 'assembly') {
+    throw 'The running gateway does not advertise both read capabilities. Stop the 3767371 server and rerun Stage 2 with the updated checkout.'
 }
 $gatewayStatus | Select-Object clientBuild, clientBuildProfile
+Write-Host 'Industry and Smart Assembly reads are ready.'
 
-# Stage 3
+# Stage 3 #
+
+# Continue in the same PowerShell window so EFIA inherits the shared token.
 Set-Location $efiaRoot
 
 $env:FRONTIER_LOCAL_ACCOUNT = (Read-Host 'Existing local game account name').Trim()

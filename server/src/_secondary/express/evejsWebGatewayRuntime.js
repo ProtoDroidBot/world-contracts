@@ -2,6 +2,7 @@
 Object.defineProperty(exports, "__esModule", { value: true });
 const crypto = require("node:crypto");
 const path = require("path");
+const { markFieldStorageWebSession, readFieldStorageWebScene } = require("../../services/frontier/fieldStorageWeb");
 const gameStore = require(path.join(__dirname, "../../gameStore"));
 const log = require(path.join(__dirname, "../../utils/logger"));
 const sessionRegistry = require(path.join(__dirname, "../../services/chat/sessionRegistry"));
@@ -4055,7 +4056,7 @@ function extractBoundObjectOIDs(value, output = [], seen = new Set(), depth = 0)
 // payloadTuple, kwargs). Captured notifications are returned in the call
 // response; event-channel forwarding is a later goal.
 function materializeBrowserBackedSession(sessionFields, notifications) {
-    return {
+    return markFieldStorageWebSession({
         ...sessionFields,
         sendServiceNotification(serviceName, methodName, payloadTuple = [], kwargs = null) {
             notifications.push({
@@ -4065,7 +4066,7 @@ function materializeBrowserBackedSession(sessionFields, notifications) {
                 kwargs: kwargs === undefined ? null : kwargs,
             });
         },
-    };
+    });
 }
 // Persistent browser-backed session (web-client goal R2): the same duck-typed
 // plain-object session shape the parity tests hand to Handle_SelectCharacterID
@@ -4102,7 +4103,7 @@ function createNotificationSink() {
 }
 function materializePersistentBrowserSession(sessionFields, notifications, clientID, notificationSink = null) {
     const sink = notificationSink || { emit() { } };
-    return {
+    return markFieldStorageWebSession({
         ...sessionFields,
         userName: (typeof sessionFields.userName === "string" && sessionFields.userName) ||
             `web:${sessionFields.userid}`,
@@ -4161,7 +4162,7 @@ function materializePersistentBrowserSession(sessionFields, notifications, clien
             notifications.push(notification);
             sink.emit(notification);
         },
-    };
+    });
 }
 // A handler refusal thrown as a macho-wrapped eveexceptions.UserError (the
 // retail refusal shape, e.g. "<name> is already online." from
@@ -5477,6 +5478,17 @@ function createEvejsWebGatewayRuntime({ serviceManager, characterCommandRuntime,
         }
         return value.trim();
     }
+    function getIndustrySession(request) {
+        const bridgeSessionID = normalizeBridgeSessionID(request?.bridgeSessionID);
+        const userid = request?.session?.userid;
+        if (!Number.isSafeInteger(userid) || userid <= 0) {
+            throw webCallError("CALL_INVALID", "The Industry operation requires the held session’s account ID.");
+        }
+        const entry = getBrowserSessionEntry(bridgeSessionID, userid);
+        entry.lastUsedAtMs = nowMs();
+        entry.session.lastActivity = Date.now();
+        return entry.session;
+    }
     function normalizeBoundHandle(value) {
         if (typeof value !== "string" || !value.trim()) {
             throw webCallError("CALL_INVALID", "boundHandle must be a non-empty string.");
@@ -5953,6 +5965,19 @@ function createEvejsWebGatewayRuntime({ serviceManager, characterCommandRuntime,
                         snapshot.entities = (Array.isArray(visible) ? visible : [])
                             .map((entity) => projectSpaceEntity(entity, egoItemID, mineableStateFor))
                             .filter((row) => row !== null);
+                        if (request?.includeFieldStorageInventory === true && Array.isArray(visible)) {
+                            try {
+                                const targets = readFieldStorageWebScene(session, visible);
+                                for (const row of snapshot.entities) {
+                                    const target = targets.get(row.itemID);
+                                    if (target)
+                                        row.fieldStorageInventory = target;
+                                }
+                            }
+                            catch {
+                                // Field Storage eligibility is optional overview data.
+                            }
+                        }
                         if (request?.includeIndustry === true && Array.isArray(visible)) {
                             try {
                                 const { readIndustrySceneFacilities } = require("../../services/frontier/industryWebRead");
@@ -6012,15 +6037,14 @@ function createEvejsWebGatewayRuntime({ serviceManager, characterCommandRuntime,
             const capability = getIndustryWebCapability();
             if (!capability)
                 throw webCallError("CALL_SERVICE_UNAVAILABLE", "Industry reads are unavailable on this runtime.");
-            const bridgeSessionID = normalizeBridgeSessionID(request?.bridgeSessionID);
-            const userid = request?.session?.userid;
-            if (!Number.isSafeInteger(userid) || userid <= 0) {
-                throw webCallError("CALL_INVALID", "The Industry read requires the held session’s account ID.");
-            }
-            const entry = getBrowserSessionEntry(bridgeSessionID, userid);
-            entry.lastUsedAtMs = nowMs();
-            entry.session.lastActivity = Date.now();
-            return readIndustryWeb(entry.session, facilityID, capability.retailChemistry);
+            return readIndustryWeb(getIndustrySession(request), facilityID);
+        },
+        setIndustryChemistryMode(request, facilityID) {
+            const { getIndustryWebCapability, enableIndustryWebChemistry } = require("../../services/frontier/industryWebRead");
+            const capability = getIndustryWebCapability();
+            if (!capability)
+                throw webCallError("CALL_SERVICE_UNAVAILABLE", "Industry mode changes are unavailable on this runtime.");
+            return enableIndustryWebChemistry(getIndustrySession(request), facilityID);
         },
         getSmartAssembliesCapability() {
             if (!dependencies.gameStore)

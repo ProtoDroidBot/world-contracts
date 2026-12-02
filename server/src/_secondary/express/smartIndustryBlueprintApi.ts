@@ -17,10 +17,10 @@ const recipeSlots = (slots: any) => Object.values<any>(slots).map(slot => ({
   type_id: String(slot.type_id), quantity: String(slot.quantity_per_run), max_quantity: String(slot.max_storable_quantity),
 })).sort((left, right) => Number(left.type_id) - Number(right.type_id));
 
-function blueprintCatalog(facilityTypeID: number) {
+function blueprintCatalog(facilityTypeID: number, facility?: unknown) {
   const { listBlueprintsForFacility } = require("../../services/frontier/industryBlueprints");
   const { getItemMetadata } = require("../../services/inventory/itemStore");
-  return listBlueprintsForFacility(facilityTypeID).map(blueprint => ({
+  return listBlueprintsForFacility(facilityTypeID, facility).map(blueprint => ({
     blueprintID: String(blueprint.blueprint_id), blueprintHash: blueprint.content_hash,
     name: String(getItemMetadata(blueprint.primary_type_id)?.name || `Blueprint ${blueprint.blueprint_id}`),
     runTime: String(blueprint.run_time), inputs: recipeSlots(blueprint.inputs), outputs: recipeSlots(blueprint.outputs),
@@ -36,8 +36,8 @@ export function createIndustryBlueprintOperations(dependencies: Dependencies) {
     require("../../services/frontier/industryProductionWorker").settleIndustryProduction(id, session));
   const readBlueprint = dependencies.readBlueprint || (facility =>
     require("../../services/frontier/industryBlueprints").getStoredBlueprintForFacility(facility.typeId, facility.snapshot.blueprint_id));
-  const getBlueprint = dependencies.getBlueprintForFacility || ((typeID, blueprintID) =>
-    require("../../services/frontier/industryBlueprints").getBlueprintForFacility(typeID, blueprintID));
+  const getBlueprint = dependencies.getBlueprintForFacility || ((typeID, blueprintID, facility) =>
+    require("../../services/frontier/industryBlueprints").getBlueprintForFacility(typeID, blueprintID, facility));
   const list = dependencies.listBlueprints || blueprintCatalog;
   const load = dependencies.loadBlueprint || ((...args) => runtime().loadBlueprint(...args));
   const empty = dependencies.emptyActiveBlueprint || ((...args) => runtime().emptyActiveBlueprint(...args));
@@ -86,7 +86,7 @@ export function createIndustryBlueprintOperations(dependencies: Dependencies) {
         if (facility.snapshot.blueprint_id !== request.expectedBlueprintID ||
             (readBlueprint(facility)?.content_hash || null) !== request.expectedBlueprintHash) return failed("BLUEPRINT_CHANGED");
         if ((facility.production?.job_id ?? null) !== request.expectedJobID) return failed("PRODUCTION_CHANGED");
-        return latest;
+        return { ...latest, physicalFacility: valid.data?.facility };
       };
       // Register before any asynchronous storage checks: retries share the
       // original receipt even after the selection or stored items have changed.
@@ -108,7 +108,7 @@ export function createIndustryBlueprintOperations(dependencies: Dependencies) {
               chain: publicIndustryStorageChain(moved.data.chain) } };
             try { notifyTransfer(session, moved); } catch { /* Inventory is already durable. */ }
           } else {
-            const target = getBlueprint(latest.data.facility.typeId, Number(request.blueprintID));
+            const target = getBlueprint(latest.data.facility.typeId, Number(request.blueprintID), latest.physicalFacility);
             if (!target) return failed("BLUEPRINT_NOT_FOUND");
             if (target.content_hash !== request.blueprintHash) return failed("INVALID_BLUEPRINT_HASH");
             if (latest.data.facility.snapshot.inputs.length || latest.data.facility.snapshot.outputs.length) return failed("FACILITY_CONTAINS_ITEMS");
@@ -144,7 +144,7 @@ export function createIndustryBlueprintOperations(dependencies: Dependencies) {
         if (!context.success) return context;
         const valid = validate(context.data.session, context.data.facilityID);
         if (!valid.success) return failed(valid.errorMsg);
-        return { success: true as const, data: { blueprints: list(context.data.facility.typeId) } };
+        return { success: true as const, data: { blueprints: list(context.data.facility.typeId, valid.data?.facility) } };
       } catch { return failed("INDUSTRY_REQUEST_FAILED"); }
     },
     blueprint: (authorization: unknown, facilityID: unknown, body: any) => mutate("blueprint", authorization, facilityID, body),

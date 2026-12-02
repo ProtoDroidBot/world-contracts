@@ -419,7 +419,7 @@ function tickNpcIndustryJob(context) {
     };
   }
   const laneBlueprints = new Map<number, any>(lanes.map(lane => [lane.laneID,
-    blueprints.getBlueprintForFacility(facility.typeID, lane.blueprintID)]));
+    blueprints.getBlueprintForFacility(facility.typeID, lane.blueprintID, facility)]));
   if ([...laneBlueprints.values()].some(blueprint => !blueprint)) {
     return suspended("resolve-blueprint", checkpoint, nowMs, "BLUEPRINT_NOT_FOUND", 30_000);
   }
@@ -707,7 +707,7 @@ function createNpcIndustryJob(input: Record<string, any>) {
     if (lanes.some((lane) => lane.laneID > production.getFacilityLaneCount(facility))) {
       return { success: false, errorMsg: "INVALID_JOB_LANE" };
     }
-    if (lanes.some(lane => !blueprints.getBlueprintForFacility(facility.typeID, lane.blueprintID))) {
+    if (lanes.some(lane => !blueprints.getBlueprintForFacility(facility.typeID, lane.blueprintID, facility))) {
       return { success: false, errorMsg: "BLUEPRINT_NOT_FOUND" };
     }
     return persistence.createNpcJob({

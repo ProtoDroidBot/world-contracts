@@ -4,16 +4,15 @@ import { isRaspBerth3767371Profile } from "./raspBerth3767371";
 const itemStore = require("../inventory/itemStore");
 const { canEntitiesInteractLocally } = require("../../space/destiny/identity/interactionScope");
 const { getItemSolarSystemID, getJobLanes, MAX_INTERACTION_DISTANCE } = require("./industryRuntime");
+const { isSwitchableIndustryType3767371, withFacilityChemistryMode } = require("./industryBlueprints");
 
-// These deployed types share the exact-build Printer read fixtures.
-const SUPPORTED_TYPES = new Set([87119, 88067]);
 const READ_ONLY = Object.freeze({ readOnly: true });
 
 export function getIndustryWebCapability() {
   const config = require("../../config");
   return isRaspBerth3767371Profile(config) ? {
     version: 1,
-    operations: ["industry_discover", "industry"],
+    operations: ["industry_discover", "industry", "industry_set_mode"],
     retailChemistry: config.frontier3767371RetailChemistryEnabled === true,
   } : null;
 }
@@ -47,7 +46,8 @@ function liveScope(session, scene) {
 function ownedFacility(scope: ReturnType<typeof liveScope>, entity) {
   const itemID = positiveID(entity?.itemID);
   const typeID = positiveID(Number(entity?.slimTypeID || entity?.typeID));
-  if (!scope || !itemID || !SUPPORTED_TYPES.has(typeID) ||
+  const { isDigitalChemistryFacilityType } = require("./digitalChemistry3712181Runtime");
+  if (!scope || !itemID || !isDigitalChemistryFacilityType(typeID) ||
       !canEntitiesInteractLocally(scope.shipEntity, entity)) return null;
   const item = itemStore.findItemById(itemID, READ_ONLY);
   if (item?.itemID !== itemID || item.categoryID !== 22 || item.typeID !== typeID ||
@@ -62,7 +62,14 @@ function ownedFacility(scope: ReturnType<typeof liveScope>, entity) {
         ASSEMBLY_STATUS_UNDER_CONSTRUCTION].includes(state.assemblyStatus)) return null;
   const distance = scope.scene.getCommandTimeEntitySurfaceDistance(scope.shipEntity, entity);
   return { item, inRange: Number.isFinite(distance) && distance <= MAX_INTERACTION_DISTANCE,
+    ready: state.assemblyStatus !== ASSEMBLY_STATUS_UNDER_CONSTRUCTION && !state.activationCompleteAtMs,
     online: state.assemblyStatus === ASSEMBLY_STATUS_ONLINE && !state.activationCompleteAtMs };
+}
+
+function isVisibleIndustryFacility({ item }: NonNullable<ReturnType<typeof ownedFacility>>) {
+  const { admits3767371Work, hasDigitalChemistry3767371Job } = require("./digitalChemistry3712181Runtime");
+  return isSwitchableIndustryType3767371(item.typeID) || admits3767371Work(item.typeID, item) ||
+    hasDigitalChemistry3767371Job(item.itemID, item.ownerID);
 }
 
 export function readIndustrySceneFacilities(session, scene, visible): Set<number> {
@@ -71,25 +78,30 @@ export function readIndustrySceneFacilities(session, scene, visible): Set<number
   if (!scope) return ids;
   for (const entity of visible) {
     const result = ownedFacility(scope, entity);
-    if (result?.inRange) ids.add(result.item.itemID);
+    if (result?.inRange && isVisibleIndustryFacility(result)) ids.add(result.item.itemID);
   }
   return ids;
 }
 
-function facilitySummary(result: NonNullable<ReturnType<typeof ownedFacility>>, chemistryEnabled: boolean) {
-  const { item, online } = result;
+function facilitySummary(result: NonNullable<ReturnType<typeof ownedFacility>>) {
+  const { item, online, ready } = result;
+  const { admits3767371Work } = require("./digitalChemistry3712181Runtime");
+  const chemistry = admits3767371Work(item.typeID, item);
   return {
     itemID: String(item.itemID),
     typeID: String(item.typeID),
     name: String(item.itemName || itemStore.getItemMetadata(item.typeID)?.name || `Facility ${item.typeID}`),
     source: "deployed",
     availability: online ? "online" : "offline",
-    mode: chemistryEnabled ? "chemistry" : "legacy",
+    mode: chemistry ? "chemistry" : "legacy",
+    supportedModes: !chemistry && ready && isSwitchableIndustryType3767371(item.typeID) ? ["chemistry"] : [],
   };
 }
 
-function readFacilityDetail(result: NonNullable<ReturnType<typeof ownedFacility>>, session, chemistryEnabled: boolean) {
+function readFacilityDetail(result: NonNullable<ReturnType<typeof ownedFacility>>, session) {
   const { item, online } = result;
+  const facility = facilitySummary(result);
+  const chemistryEnabled = facility.mode === "chemistry";
   const { readDigitalChemistry3767371Facility } = require("./digitalChemistry3712181Runtime");
   const chemistry = readDigitalChemistry3767371Facility(item, item.ownerID, online);
   const typeIDs = new Set<string>();
@@ -127,26 +139,59 @@ function readFacilityDetail(result: NonNullable<ReturnType<typeof ownedFacility>
     for (const slot of [...lane.job.inputs, ...lane.job.outputs]) typeIDs.add(slot.typeID);
   }
   const typeNames = Object.fromEntries([...typeIDs].map(id => [id, itemStore.getItemMetadata(Number(id))?.name]));
-  return { facility: facilitySummary(result, chemistryEnabled), details: {
+  return { facility, details: {
     job_lane_count: lanes.filter(lane => lane.enabled).length, job_lanes: lanes,
   }, blueprints: [], typeNames, chemistry };
 }
 
-export function readIndustryWeb(session, requestedFacilityID: number | null, chemistryEnabled: boolean) {
+function resolveIndustryScene(session) {
   const spaceRuntime = require("../../space/runtime");
   const scope = session._space ? liveScope(session, spaceRuntime.getSceneForSession(session)) : null;
   const visible = scope ? scope.scene.getVisibleEntitiesForSession(session) : [];
   if (!Array.isArray(visible)) refuse("CALL_SERVICE_UNAVAILABLE", "The current scene cannot supply Industry targets.");
+  return { scope, visible };
+}
+
+function resolveIndustryFacility({ scope, visible }: ReturnType<typeof resolveIndustryScene>, facilityID: number) {
+  const result = ownedFacility(scope, visible.find(entity => entity?.itemID === facilityID));
+  if (!result || !isVisibleIndustryFacility(result)) {
+    refuse("INDUSTRY_FACILITY_UNAVAILABLE", "The facility is no longer acquired by this pilot.");
+  }
+  if (!result.inRange) refuse("INDUSTRY_FACILITY_OUT_OF_RANGE", "The Industry facility is out of range.");
+  return result;
+}
+
+export function readIndustryWeb(session, requestedFacilityID: number | null) {
+  const scene = resolveIndustryScene(session);
   if (requestedFacilityID === null) {
     const facilities = new Map();
-    for (const entity of visible) {
-      const result = ownedFacility(scope, entity);
-      if (result?.inRange) facilities.set(result.item.itemID, facilitySummary(result, chemistryEnabled));
+    for (const entity of scene.visible) {
+      const result = ownedFacility(scene.scope, entity);
+      if (result?.inRange && isVisibleIndustryFacility(result)) facilities.set(result.item.itemID, facilitySummary(result));
     }
     return { facilities: [...facilities.values()] };
   }
-  const result = ownedFacility(scope, visible.find(entity => entity?.itemID === requestedFacilityID));
-  if (!result) refuse("INDUSTRY_FACILITY_UNAVAILABLE", "The facility is no longer acquired by this pilot.");
-  if (!result.inRange) refuse("INDUSTRY_FACILITY_OUT_OF_RANGE", "The Industry facility is out of range.");
-  return readFacilityDetail(result, session, chemistryEnabled);
+  return readFacilityDetail(resolveIndustryFacility(scene, requestedFacilityID), session);
+}
+
+export function enableIndustryWebChemistry(session, facilityID: number) {
+  const result = resolveIndustryFacility(resolveIndustryScene(session), facilityID);
+  if (!isSwitchableIndustryType3767371(result.item.typeID)) {
+    refuse("INDUSTRY_MODE_UNAVAILABLE", "This facility does not support changing Industry modes.");
+  }
+  if (!result.ready) refuse("INDUSTRY_MODE_UNAVAILABLE", "Wait for the facility to finish construction or activation before changing modes.");
+  const { admits3767371Work } = require("./digitalChemistry3712181Runtime");
+  if (admits3767371Work(result.item.typeID, result.item)) return readFacilityDetail(result, session);
+  const { getProductions, invalidStoredProduction } = require("./industryProduction");
+  if (invalidStoredProduction(result.item)) {
+    refuse("INDUSTRY_MODE_UNAVAILABLE", "The facility’s saved Legacy Industry production could not be read.");
+  }
+  if (getProductions(result.item, Date.now(), READ_ONLY).some(({ production }) => production && production.state !== "STOPPED")) {
+    refuse("INDUSTRY_MODE_UNAVAILABLE", "Finish or discontinue Legacy Industry production before changing modes.");
+  }
+
+  const updated = itemStore.updateInventoryItem(facilityID,
+    (current) => ({ ...current, customInfo: withFacilityChemistryMode(current) }), { durable: true });
+  if (!updated.success) refuse("INDUSTRY_MODE_STORE_UNAVAILABLE", "The facility mode could not be saved. Try again.");
+  return readFacilityDetail({ ...result, item: updated.data }, session);
 }

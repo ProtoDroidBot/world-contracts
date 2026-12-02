@@ -18,6 +18,7 @@ const { getCharacterShips, findCharacterShip, getActiveShipRecord, shouldFlushDe
 const { getCharacterInventoryCategoryIDForProfile, } = require(path.join(__dirname, "../dogma/dogmaInfoCompatibility"));
 const { ITEM_FLAGS, FIGHTER_TUBE_FLAGS, ensureFreeStationFuelSupply, listContainerItems, findItemById, findShipItemById, getItemMetadata, getInventoryItemUnitVolume, isAssemblyInventoryReserved, isChemistryHardpointInventoryReserved, grantItemToCharacterLocation, moveItemToLocation, removeInventoryItem, takeItemTypeFromCharacterLocation, transferItemToOwnerLocation, mergeItemStacks, updateInventoryItem, } = require(path.join(__dirname, "./itemStore"));
 const { isShelterCargoHull, isShelterInventoryType, validateShelterCargoAccess } = require("../frontier/shelterInventoryRuntime");
+const { assertFieldStorageWebAccess } = require("../frontier/fieldStorageWeb");
 const { SHELL_EQUIPMENT_FLAG_ID, SHELL_EQUIPMENT_KIND, getShellEquipmentKind, listActiveShellEquipment, } = require(path.join(__dirname, "../frontier/shellEquipmentRuntime"));
 const { CORP_ROLE_DIRECTOR, toRoleMaskBigInt, getCorporationOfficeByInventoryID, getCorporationOffices, } = require(path.join(__dirname, "../corporation/corporationRuntimeState"));
 const { resolveItemByTypeID, } = require(path.join(__dirname, "./itemTypeRegistry"));
@@ -4042,7 +4043,7 @@ class InvBrokerService extends BaseService {
     _resolveContainerItems(session, requestedFlag, boundContext) {
         const stationId = this._getStationId(session);
         const charId = this._getCharacterId(session);
-        const numericFlag = requestedFlag === null || requestedFlag === undefined
+        const requested = requestedFlag === null || requestedFlag === undefined
             ? null
             : this._normalizeInventoryId(requestedFlag, 0);
         const containerID = boundContext && Number(boundContext.inventoryID)
@@ -4052,6 +4053,7 @@ class InvBrokerService extends BaseService {
             inventoryID: containerID,
             locationID: boundContext?.locationID,
         });
+        const numericFlag = assertFieldStorageWebAccess(session, containerID, "read", requested) ?? requested;
         // An unanchored hull exposes no inventory, and a container still mid-unanchor
         // must refuse rather than serve a half-migrated view.
         if (this._isUnanchoredStructureHullInventoryID(containerID)) {
@@ -5688,6 +5690,8 @@ class InvBrokerService extends BaseService {
             log.debug(`[InvBroker] Add rejected itemID=${itemID} spaceContainer=${spaceContainerScopeAccess.containerID} error=${spaceContainerScopeAccess.errorMsg}`);
             this._throwSpaceContainerScopeAccessError(spaceContainerScopeAccess.errorMsg);
         }
+        assertFieldStorageWebAccess(session, item.locationID, "take", Number(item.flagID), item.ownerID);
+        assertFieldStorageWebAccess(session, destination.locationID, "add", Number(destination.flagID));
         const shipRecord = this._getShipInventoryRecord(session, boundContext);
         const fitHostRecord = shipRecord || this._getStructureFitHostRecord(session, boundContext && boundContext.inventoryID);
         const fittingServiceAccess = this._validateInSpaceFittingServiceAccess(session, shipRecord, item, destination);
@@ -5943,6 +5947,8 @@ class InvBrokerService extends BaseService {
                 }
                 this._throwSpaceContainerScopeAccessError(spaceContainerScopeAccess.errorMsg);
             }
+            assertFieldStorageWebAccess(session, item.locationID, "take", Number(item.flagID), item.ownerID);
+            assertFieldStorageWebAccess(session, destination.locationID, "add", Number(destination.flagID));
             const fittingServiceAccess = this._validateInSpaceFittingServiceAccess(session, shipRecord, item, destination);
             if (!fittingServiceAccess.success) {
                 log.debug(`[InvBroker] MultiAdd rejected itemID=${itemID} destination=${destination.locationID}:${destination.flagID} error=${fittingServiceAccess.errorMsg}`);

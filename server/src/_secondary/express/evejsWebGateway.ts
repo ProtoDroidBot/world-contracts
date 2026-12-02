@@ -116,6 +116,8 @@ const CALL_ERROR_STATUS_CODES = Object.freeze({
   CALL_DEFERRED_UNSUPPORTED: 501,
   INDUSTRY_FACILITY_UNAVAILABLE: 404,
   INDUSTRY_FACILITY_OUT_OF_RANGE: 409,
+  INDUSTRY_MODE_UNAVAILABLE: 409,
+  INDUSTRY_MODE_STORE_UNAVAILABLE: 503,
   CHEMISTRY_STORE_UNAVAILABLE: 503,
   ASSEMBLY_UNAVAILABLE: 404,
   ASSEMBLY_OUT_OF_RANGE: 409,
@@ -1603,6 +1605,7 @@ function mountEvejsWebGateway(app, runtimeContext = null) {
       const outcome = runtime.readSpaceSnapshot({
         session: body.session,
         bridgeSessionID: body.bridgeSessionID,
+        includeFieldStorageInventory: identity.clientBuild === 3767371 && identity.clientBuildProfile === "frontier-3767371",
         includeIndustry: Boolean(identity.capabilities.industry),
         includeSmartAssemblies: identity.capabilities.smartAssemblies?.version === 1 &&
           identity.capabilities.smartAssemblies.operations.includes("assembly"),
@@ -1620,22 +1623,31 @@ function mountEvejsWebGateway(app, runtimeContext = null) {
     }
   }));
 
-  for (const operation of ["discover", "detail"]) {
+  for (const operation of ["discover", "detail", "mode"]) {
     app.post(`${GATEWAY_PREFIX}/industry/${operation}`, requireAuthorizedRuntime((runtime, req, res) => {
       try {
         const identity = gatewayBuildIdentity(runtime, runtimeContext);
-        if (!identity.capabilities.industry) {
-          sendGatewayError(res, 503, "CALL_SERVICE_UNAVAILABLE", "Industry reads are unavailable on this runtime.");
+        const changeMode = operation === "mode";
+        const capability = identity.capabilities.industry;
+        if (!capability || (changeMode && (!capability.operations.includes("industry_set_mode") ||
+            typeof runtime.setIndustryChemistryMode !== "function"))) {
+          sendGatewayError(res, 503, "CALL_SERVICE_UNAVAILABLE", "This Industry operation is unavailable on this runtime.");
           return;
         }
         const body = req.body || {};
         const facilityID = operation === "discover" ? null :
           typeof body.facilityID === "string" && /^[1-9]\d{0,15}$/.test(body.facilityID) ? readPositiveID(body.facilityID) : 0;
         if (facilityID === 0 || (operation === "discover" && body.facilityID !== undefined)) {
-          sendGatewayError(res, 400, "CALL_INVALID", "Industry detail requires a safe decimal facility ID.");
+          sendGatewayError(res, 400, "CALL_INVALID", "Provide a safe decimal Industry facility ID for this operation.");
           return;
         }
-        const outcome = runtime.readIndustry({ session: body.session, bridgeSessionID: body.bridgeSessionID }, facilityID);
+        if (changeMode && (body.mode !== "chemistry" || Object.keys(body).some(key =>
+          !["session", "bridgeSessionID", "facilityID", "mode"].includes(key)))) {
+          sendGatewayError(res, 400, "CALL_INVALID", "Provide Digital Chemistry as the Industry target mode.");
+          return;
+        }
+        const request = { session: body.session, bridgeSessionID: body.bridgeSessionID };
+        const outcome = changeMode ? runtime.setIndustryChemistryMode(request, facilityID) : runtime.readIndustry(request, facilityID);
         res.status(200).json({
           ok: true,
           source: GATEWAY_SOURCE,

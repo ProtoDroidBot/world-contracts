@@ -372,7 +372,7 @@ function getOptionalBlueprints(session, facilityID, options: Record<string, any>
   if (!access.success) return access;
   const { facility, characterID } = access.data;
   const admitted = Number(facility.ownerID) === characterID ? ids.flatMap(blueprintID => {
-    const blueprint = blueprints.getBlueprintForFacility(facility.typeID, blueprintID);
+    const blueprint = blueprints.getBlueprintForFacility(facility.typeID, blueprintID, facility);
     const definition = optionalDefinitionForBlueprint(blueprint);
     return definition ? [{ ...blueprint, primary_type_id: definition.output_type_id }] : [];
   }) : [];

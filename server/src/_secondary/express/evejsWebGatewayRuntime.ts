@@ -2,6 +2,7 @@
 
 const crypto = require("node:crypto");
 const path = require("path");
+const { markFieldStorageWebSession, readFieldStorageWebScene } = require("../../services/frontier/fieldStorageWeb");
 
 const gameStore = require(path.join(__dirname, "../../gameStore"));
 const log = require(path.join(__dirname, "../../utils/logger"));
@@ -4143,7 +4144,7 @@ function extractBoundObjectOIDs(value, output: any[] = [], seen = new Set(), dep
 // payloadTuple, kwargs). Captured notifications are returned in the call
 // response; event-channel forwarding is a later goal.
 function materializeBrowserBackedSession(sessionFields, notifications) {
-  return {
+  return markFieldStorageWebSession({
     ...sessionFields,
     sendServiceNotification(serviceName, methodName, payloadTuple: any[] = [], kwargs = null) {
       notifications.push({
@@ -4153,7 +4154,7 @@ function materializeBrowserBackedSession(sessionFields, notifications) {
         kwargs: kwargs === undefined ? null : kwargs,
       });
     },
-  };
+  });
 }
 
 // Persistent browser-backed session (web-client goal R2): the same duck-typed
@@ -4196,7 +4197,7 @@ function materializePersistentBrowserSession(
   notificationSink = null,
 ) {
   const sink = notificationSink || { emit() {} };
-  return {
+  return markFieldStorageWebSession({
     ...sessionFields,
     userName:
       (typeof sessionFields.userName === "string" && sessionFields.userName) ||
@@ -4256,7 +4257,7 @@ function materializePersistentBrowserSession(
       notifications.push(notification);
       sink.emit(notification);
     },
-  };
+  });
 }
 
 // A handler refusal thrown as a macho-wrapped eveexceptions.UserError (the
@@ -5781,6 +5782,18 @@ function createEvejsWebGatewayRuntime({
     return value.trim();
   }
 
+  function getIndustrySession(request) {
+    const bridgeSessionID = normalizeBridgeSessionID(request?.bridgeSessionID);
+    const userid = request?.session?.userid;
+    if (!Number.isSafeInteger(userid) || userid <= 0) {
+      throw webCallError("CALL_INVALID", "The Industry operation requires the held session’s account ID.");
+    }
+    const entry = getBrowserSessionEntry(bridgeSessionID, userid);
+    entry.lastUsedAtMs = nowMs();
+    entry.session.lastActivity = Date.now();
+    return entry.session;
+  }
+
   function normalizeBoundHandle(value) {
     if (typeof value !== "string" || !value.trim()) {
       throw webCallError(
@@ -6370,6 +6383,17 @@ function createEvejsWebGatewayRuntime({
             snapshot.entities = (Array.isArray(visible) ? visible : [])
               .map((entity) => projectSpaceEntity(entity, egoItemID, mineableStateFor))
               .filter((row) => row !== null);
+            if (request?.includeFieldStorageInventory === true && Array.isArray(visible)) {
+              try {
+                const targets = readFieldStorageWebScene(session, visible);
+                for (const row of snapshot.entities) {
+                  const target = targets.get(row.itemID);
+                  if (target) row.fieldStorageInventory = target;
+                }
+              } catch {
+                // Field Storage eligibility is optional overview data.
+              }
+            }
             if (request?.includeIndustry === true && Array.isArray(visible)) {
               try {
                 const { readIndustrySceneFacilities } = require("../../services/frontier/industryWebRead");
@@ -6426,15 +6450,14 @@ function createEvejsWebGatewayRuntime({
       const { getIndustryWebCapability, readIndustryWeb } = require("../../services/frontier/industryWebRead");
       const capability = getIndustryWebCapability();
       if (!capability) throw webCallError("CALL_SERVICE_UNAVAILABLE", "Industry reads are unavailable on this runtime.");
-      const bridgeSessionID = normalizeBridgeSessionID(request?.bridgeSessionID);
-      const userid = request?.session?.userid;
-      if (!Number.isSafeInteger(userid) || userid <= 0) {
-        throw webCallError("CALL_INVALID", "The Industry read requires the held session’s account ID.");
-      }
-      const entry = getBrowserSessionEntry(bridgeSessionID, userid);
-      entry.lastUsedAtMs = nowMs();
-      entry.session.lastActivity = Date.now();
-      return readIndustryWeb(entry.session, facilityID, capability.retailChemistry);
+      return readIndustryWeb(getIndustrySession(request), facilityID);
+    },
+
+    setIndustryChemistryMode(request, facilityID: number) {
+      const { getIndustryWebCapability, enableIndustryWebChemistry } = require("../../services/frontier/industryWebRead");
+      const capability = getIndustryWebCapability();
+      if (!capability) throw webCallError("CALL_SERVICE_UNAVAILABLE", "Industry mode changes are unavailable on this runtime.");
+      return enableIndustryWebChemistry(getIndustrySession(request), facilityID);
     },
 
     getSmartAssembliesCapability() {

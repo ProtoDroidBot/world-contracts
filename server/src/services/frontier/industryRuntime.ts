@@ -866,7 +866,7 @@ function loadBlueprint(session, facilityID, blueprintID, options: Record<string,
   }
   const stopped = validateStoppedProduction(facility, laneID);
   if (!stopped.success) return stopped;
-  const blueprint = blueprints.getBlueprintForFacility(facility.typeID, positiveInteger(blueprintID));
+  const blueprint = blueprints.getBlueprintForFacility(facility.typeID, positiveInteger(blueprintID), facility);
   if (!blueprint) return fail("BLUEPRINT_NOT_FOUND");
   const current = blueprints.getSelectedBlueprint(facility, laneID);
   if (current?.blueprint_id === blueprint.blueprint_id) return fail("BLUEPRINT_ALREADY_LOADED");

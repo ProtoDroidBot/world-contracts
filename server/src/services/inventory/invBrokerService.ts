@@ -69,6 +69,7 @@ const {
 } = require(path.join(__dirname, "./itemStore"));
 const { isShelterCargoHull, isShelterInventoryType, validateShelterCargoAccess } =
   require("../frontier/shelterInventoryRuntime");
+const { assertFieldStorageWebAccess } = require("../frontier/fieldStorageWeb");
 const {
   SHELL_EQUIPMENT_FLAG_ID,
   SHELL_EQUIPMENT_KIND,
@@ -5914,7 +5915,7 @@ class InvBrokerService extends BaseService {
   _resolveContainerItems(session, requestedFlag, boundContext) {
     const stationId = this._getStationId(session);
     const charId = this._getCharacterId(session);
-    const numericFlag =
+    const requested =
       requestedFlag === null || requestedFlag === undefined
         ? null
         : this._normalizeInventoryId(requestedFlag, 0);
@@ -5926,6 +5927,7 @@ class InvBrokerService extends BaseService {
       inventoryID: containerID,
       locationID: boundContext?.locationID,
     });
+    const numericFlag = assertFieldStorageWebAccess(session, containerID, "read", requested) ?? requested;
 
     // An unanchored hull exposes no inventory, and a container still mid-unanchor
     // must refuse rather than serve a half-migrated view.
@@ -8200,6 +8202,8 @@ class InvBrokerService extends BaseService {
       );
       this._throwSpaceContainerScopeAccessError(spaceContainerScopeAccess.errorMsg);
     }
+    assertFieldStorageWebAccess(session, item.locationID, "take", Number(item.flagID), item.ownerID);
+    assertFieldStorageWebAccess(session, destination.locationID, "add", Number(destination.flagID));
     const shipRecord = this._getShipInventoryRecord(session, boundContext);
     const fitHostRecord = shipRecord || this._getStructureFitHostRecord(
       session,
@@ -8675,6 +8679,8 @@ class InvBrokerService extends BaseService {
         }
         this._throwSpaceContainerScopeAccessError(spaceContainerScopeAccess.errorMsg);
       }
+      assertFieldStorageWebAccess(session, item.locationID, "take", Number(item.flagID), item.ownerID);
+      assertFieldStorageWebAccess(session, destination.locationID, "add", Number(destination.flagID));
       const fittingServiceAccess = this._validateInSpaceFittingServiceAccess(
         session,
         shipRecord,
