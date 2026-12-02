@@ -5915,7 +5915,7 @@ class InvBrokerService extends BaseService {
   _resolveContainerItems(session, requestedFlag, boundContext) {
     const stationId = this._getStationId(session);
     const charId = this._getCharacterId(session);
-    const requested =
+    const numericFlag =
       requestedFlag === null || requestedFlag === undefined
         ? null
         : this._normalizeInventoryId(requestedFlag, 0);
@@ -5927,7 +5927,15 @@ class InvBrokerService extends BaseService {
       inventoryID: containerID,
       locationID: boundContext?.locationID,
     });
-    const numericFlag = assertFieldStorageWebAccess(session, containerID, "read", requested) ?? requested;
+    const fieldCargoFlag = assertFieldStorageWebAccess(session, containerID, "read", numericFlag);
+    if (fieldCargoFlag !== null) {
+      // Older 3767371 stacks can still use the ship cargo flag on Field Storage.
+      // Include them in the hold's contents and capacity without rewriting rows.
+      return [
+        ...listContainerItems(charId, containerID, fieldCargoFlag),
+        ...listContainerItems(charId, containerID, ITEM_FLAGS.CARGO_HOLD),
+      ];
+    }
 
     // An unanchored hull exposes no inventory, and a container still mid-unanchor
     // must refuse rather than serve a half-migrated view.

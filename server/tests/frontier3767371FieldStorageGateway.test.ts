@@ -10,7 +10,10 @@ const OFFLINE = SHIP + 3;
 const ACTIVATING = SHIP + 4;
 const CARGO = SHIP + 5;
 const SHIP_CARGO = SHIP + 6;
+const LEGACY_CARGO = SHIP + 7;
+const OTHER_CARGO = SHIP + 8;
 const TYPE_FIELD_STORAGE = 87566;
+const TYPE_SHIP = 82430;
 
 test("3767371 gateway discovers and reauthorizes Field Storage's flag-zero inventory", async t => {
   assert.equal(process.env.EVEJS_TEST_STORE_ISOLATED, "1");
@@ -23,7 +26,7 @@ test("3767371 gateway discovers and reauthorizes Field Storage's flag-zero inven
   const { mountEvejsWebGateway } = require("../src/_secondary/express/evejsWebGateway");
   const { createEvejsWebGatewayRuntime } = require("../src/_secondary/express/evejsWebGatewayRuntime");
   const InvBrokerService = require("../src/services/inventory/invBrokerService");
-  if (config.clientBuild !== 3767371 || inventory.getItemMetadata(670)?.categoryID !== 6) {
+  if (config.clientBuild !== 3767371 || inventory.getItemMetadata(TYPE_SHIP)?.categoryID !== 6) {
     return t.skip("The 3767371 build and generated game store are required.");
   }
   assert.deepEqual(getFieldStorageComponent(TYPE_FIELD_STORAGE), { accessRange: 5000, allowUserAdd: true, allowUserTake: true });
@@ -33,7 +36,7 @@ test("3767371 gateway discovers and reauthorizes Field Storage's flag-zero inven
     const item = inventory.buildInventoryItem({ itemID, typeID, ownerID, locationID, flagID, ...extra });
     assert.equal(store.write("items", `/${itemID}`, item).success, true);
   }
-  for (const [itemID, typeID, owner, x] of [[SHIP, 670, OWNER, 0], [STORAGE, TYPE_FIELD_STORAGE, OWNER, 2900],
+  for (const [itemID, typeID, owner, x] of [[SHIP, TYPE_SHIP, OWNER, 0], [STORAGE, TYPE_FIELD_STORAGE, OWNER, 2900],
     [FOREIGN, TYPE_FIELD_STORAGE, OWNER + 1, 1000], [OFFLINE, TYPE_FIELD_STORAGE, OWNER, 1000],
     [ACTIVATING, TYPE_FIELD_STORAGE, OWNER, 1000]]) {
     const position = { x, y: 0, z: 0 };
@@ -49,6 +52,8 @@ test("3767371 gateway discovers and reauthorizes Field Storage's flag-zero inven
   }
   seed(CARGO, 34, OWNER, STORAGE, 0, { stacksize: 9 });
   seed(SHIP_CARGO, 34, OWNER, SHIP, 5, { stacksize: 7 });
+  seed(LEGACY_CARGO, 34, OWNER, STORAGE, 5, { stacksize: 6 });
+  seed(OTHER_CARGO, 34, OWNER, STORAGE, 66, { stacksize: 11 });
   assert.equal(store.flushAllSync().success, true);
   inventory.resetInventoryStoreForTests();
   const scene = {
@@ -109,10 +114,11 @@ test("3767371 gateway discovers and reauthorizes Field Storage's flag-zero inven
   const storage = await bind(STORAGE);
   const ship = await bind(SHIP);
   const contents = await call(storage, "List", [0]);
-  assert.equal(contents.result.items[0].fields.itemID, CARGO);
-  assert.equal(contents.result.items[0].fields.flagID, 0);
+  assert.deepEqual(contents.result.items.map(row => [row.fields.itemID, row.fields.flagID]), [[CARGO, 0], [LEGACY_CARGO, 5]]);
   const capacity = await call(storage, "GetCapacity", [0]);
-  assert.equal(Object.fromEntries(capacity.result.args.entries).capacity, 30000);
+  const unitVolume = inventory.getInventoryItemUnitVolume(inventory.findItemById(CARGO));
+  assert.ok(unitVolume > 0);
+  assert.deepEqual(Object.fromEntries(capacity.result.args.entries), { capacity: 30000, used: unitVolume * 9 + unitVolume * 6 });
   await assert.rejects(call(storage, "List", [5]), { code: "CALL_REFUSED" });
   await assert.rejects(call(await bind(FOREIGN), "List", [0]), { code: "CALL_REFUSED" });
   const entity = entities.get(STORAGE);
@@ -123,7 +129,24 @@ test("3767371 gateway discovers and reauthorizes Field Storage's flag-zero inven
   await assert.rejects(call(storage, "List", [0]), { code: "CALL_REFUSED", message: /5,000 m/ });
   await assert.rejects(call(storage, "GetCapacity", [0]), { code: "CALL_REFUSED", message: /5,000 m/ });
   await assert.rejects(call(ship, "Add", [CARGO, STORAGE], { flag: 5, qty: 2 }), { code: "CALL_REFUSED", message: /5,000 m/ });
+  await assert.rejects(call(ship, "Add", [LEGACY_CARGO, STORAGE], { flag: 5, qty: 2 }), { code: "CALL_REFUSED", message: /5,000 m/ });
   await assert.rejects(call(storage, "Add", [SHIP_CARGO, SHIP], { flag: 0, qty: 2 }), { code: "CALL_REFUSED", message: /5,000 m/ });
   assert.equal(inventory.findItemById(CARGO).stacksize, 9);
   assert.equal(inventory.findItemById(SHIP_CARGO).stacksize, 7);
+  entity.position.x = 2900;
+  const deposit = await call(storage, "Add", [SHIP_CARGO, SHIP], { flag: 0, qty: 2 });
+  const deposited = inventory.findItemById(deposit.result);
+  assert.deepEqual([deposited.locationID, deposited.flagID, deposited.stacksize], [STORAGE, 0, 2]);
+  const withdraw = await call(ship, "Add", [CARGO, STORAGE], { flag: 5, qty: 2 });
+  const withdrawn = inventory.findItemById(withdraw.result);
+  assert.deepEqual([withdrawn.locationID, withdrawn.flagID, withdrawn.stacksize], [SHIP, 5, 2]);
+  const legacyWithdraw = await call(ship, "Add", [LEGACY_CARGO, STORAGE], { flag: 5, qty: 2 });
+  const legacyWithdrawn = inventory.findItemById(legacyWithdraw.result);
+  assert.deepEqual([legacyWithdrawn.locationID, legacyWithdrawn.flagID, legacyWithdrawn.stacksize], [SHIP, 5, 2]);
+  assert.deepEqual([inventory.findItemById(LEGACY_CARGO).flagID, inventory.findItemById(LEGACY_CARGO).stacksize], [5, 4]);
+  seed(LEGACY_CARGO, 34, OWNER, STORAGE, 5, { stacksize: Math.ceil(30000 / unitVolume) });
+  assert.equal(store.flushAllSync().success, true);
+  inventory.resetInventoryStoreForTests();
+  await assert.rejects(call(storage, "Add", [SHIP_CARGO, SHIP], { flag: 0, qty: 2 }), { code: "CALL_REFUSED", message: "NoSpaceForThat" });
+  assert.equal(inventory.findItemById(SHIP_CARGO).stacksize, 5);
 });

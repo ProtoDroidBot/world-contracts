@@ -7,7 +7,14 @@ import { Ed25519Keypair } from "@mysten/sui/keypairs/ed25519";
 import { Transaction, TransactionDataBuilder } from "@mysten/sui/transactions";
 import { normalizeSuiAddress } from "@mysten/sui/utils";
 import { createAssemblyTransactionExecutor } from "../src/services/frontier/suiAssemblyTransactions";
-import { createSponsoredAssemblyAdmin, verifySponsoredAssemblySignature } from "../src/services/frontier/suiAssemblyAdmin";
+import {
+  canUseLocalSuiAssemblyPower,
+  createSponsoredAssemblyAdmin,
+  executeLocalSuiAssemblyPower,
+  isLocalSuiAssemblyPowerPending,
+  registerSuiAssemblyAdminBridge,
+  verifySponsoredAssemblySignature,
+} from "../src/services/frontier/suiAssemblyAdmin";
 
 function fixture(t: any) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "evejs-admin-"));
@@ -235,4 +242,91 @@ test("node offline freezes and records every reviewed connected assembly for dur
     { assemblyID: 50, ownerID: 9, typeID: 10, targetStatus: 1 },
     { assemblyID: 51, ownerID: 99, typeID: 11, targetStatus: 1 },
   ]);
+});
+
+function localRequest(f: ReturnType<typeof fixture>, action: "online" | "offline") {
+  const { assemblyID, characterID } = f.request;
+  f.context.getLocalPlayerSigner = (id: number, session: any) => id === characterID && session.characterID === id
+    ? { signer: f.owner, isCurrent: () => f.state.accountChanged !== true } : null;
+  return { assemblyID, characterID, action, session: { characterID }, assertAccess() {
+    if (!f.state.active) throw Object.assign(new Error("Pilot session ended"), { code: "SESSION_NOT_FOUND" });
+  } };
+}
+
+test("local account powers a fueled chain Network Node using its verified Sui owner and sponsor", async t => {
+  const f = fixture(t);
+  f.state.assembly.kind = "network_node";
+  f.state.assembly.fuel.quantity = 1111;
+  assert.equal(canUseLocalSuiAssemblyPower(), false);
+  t.after(registerSuiAssemblyAdminBridge(f.service));
+  const request = localRequest(f, "online");
+  assert.equal(canUseLocalSuiAssemblyPower(), true);
+  f.context.getCharacter = async () => ({ address: f.sponsor.toSuiAddress() });
+  assert.equal((await executeLocalSuiAssemblyPower(request)).errorMsg, "ACCESS_DENIED");
+  f.context.getCharacter = async () => ({ address: f.owner.toSuiAddress() });
+  assert.equal((await executeLocalSuiAssemblyPower({ ...request, characterID: 11 })).errorMsg, "ACCESS_DENIED");
+  f.context.synced.network = "testnet";
+  assert.equal(canUseLocalSuiAssemblyPower(), false);
+  assert.equal((await executeLocalSuiAssemblyPower(request)).errorMsg, "DEPLOYMENT_UNAVAILABLE");
+  f.context.synced.network = "localnet";
+  const completed = await executeLocalSuiAssemblyPower(request);
+  assert.equal(completed.data.gameCommitted, true);
+  assert.equal(f.state.assembly.status, 2);
+  assert.equal(f.state.submits, 1);
+  assert.equal(isLocalSuiAssemblyPowerPending(request.assemblyID), false);
+});
+
+test("local assembly command rechecks held access after sponsor signing before saving or submitting", async t => {
+  const f = fixture(t);
+  t.after(registerSuiAssemblyAdminBridge(f.service));
+  const request = localRequest(f, "online");
+  const signTransaction = f.executorOptions.adminSigner.signTransaction;
+  const mock = t.mock.method(f.executorOptions.adminSigner, "signTransaction", async (bytes: Uint8Array) => {
+    const signature = await signTransaction(bytes);
+    f.state.active = false;
+    return signature;
+  });
+  assert.equal((await executeLocalSuiAssemblyPower(request)).errorMsg, "SESSION_NOT_FOUND");
+  assert.equal(f.state.submits, 0);
+  assert.equal(f.context.executor.hasPending(), false);
+  assert.equal(f.service.hasPrepared(), false);
+  mock.mock.restore();
+  f.state.active = true;
+  const changedAccount = t.mock.method(f.executorOptions.adminSigner, "signTransaction", async (bytes: Uint8Array) => {
+    const signature = await signTransaction(bytes);
+    f.state.accountChanged = true;
+    return signature;
+  });
+  assert.equal((await executeLocalSuiAssemblyPower(request)).errorMsg, "ACCESS_DENIED");
+  assert.equal(f.state.submits, 0);
+  assert.equal(f.context.executor.hasPending(), false);
+  changedAccount.mock.restore();
+  f.state.accountChanged = false;
+  assert.equal((await executeLocalSuiAssemblyPower(request)).data.gameCommitted, true);
+  assert.equal(f.state.submits, 1);
+});
+
+test("pending local power covers the affected Network Node and connected assemblies after journal reopen", async t => {
+  const f = fixture(t);
+  t.after(registerSuiAssemblyAdminBridge(f.service));
+  const request = localRequest(f, "offline");
+  f.state.assembly.kind = "network_node";
+  f.state.assembly.status = 2;
+  f.state.chainStatus = true;
+  f.state.connected = [{ ...f.state.assembly, itemId: "51", typeId: 11, kind: "storage_unit", ownerId: 99, networkNodeId: "50" }];
+  f.state.lost = true;
+  const pending = await executeLocalSuiAssemblyPower(request);
+  assert.equal(pending.errorMsg, "TRANSACTION_PENDING");
+  assert.equal(f.state.assembly.status, 2);
+  f.context.executor = createAssemblyTransactionExecutor(f.executorOptions);
+  assert.equal(isLocalSuiAssemblyPowerPending(50), true);
+  assert.equal(isLocalSuiAssemblyPowerPending(51), true);
+  assert.equal(isLocalSuiAssemblyPowerPending(52), false);
+  assert.equal((await executeLocalSuiAssemblyPower(request)).errorMsg, "SPONSOR_BUSY");
+  f.state.lost = false;
+  await f.context.executor.recover();
+  assert.equal(f.state.assembly.status, 1);
+  assert.equal(f.state.submits, 1);
+  assert.equal(isLocalSuiAssemblyPowerPending(50), false);
+  assert.equal(isLocalSuiAssemblyPowerPending(51), false);
 });

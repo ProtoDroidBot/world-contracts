@@ -118,10 +118,24 @@ const CALL_ERROR_STATUS_CODES = Object.freeze({
   INDUSTRY_FACILITY_OUT_OF_RANGE: 409,
   INDUSTRY_MODE_UNAVAILABLE: 409,
   INDUSTRY_MODE_STORE_UNAVAILABLE: 503,
+  INDUSTRY_PRODUCTION_CHANGED: 409,
+  INDUSTRY_PRODUCTION_UNAVAILABLE: 409,
+  FACILITY_OFFLINE: 409,
+  INVALID_JOB_LANE: 409,
+  PRODUCTION_ALREADY_RUNNING: 409,
+  INVALID_BLUEPRINT_HASH: 409,
+  BLUEPRINT_NOT_LOADED: 409,
+  INSUFFICIENT_INPUTS: 409,
+  OUTPUT_CAPACITY_EXCEEDED: 409,
+  INDUSTRY_RECIPE_INVALID: 400,
+  INDUSTRY_RECIPE_UNAVAILABLE: 409,
+  INDUSTRY_RECIPE_REVIEW_REQUIRED: 409,
+  INDUSTRY_RECIPE_START_UNCONFIRMED: 502,
   CHEMISTRY_STORE_UNAVAILABLE: 503,
   ASSEMBLY_UNAVAILABLE: 404,
   ASSEMBLY_OUT_OF_RANGE: 409,
   ASSEMBLY_ACTION_UNAVAILABLE: 409,
+  ASSEMBLY_POWER_PENDING: 409,
   REQUEST_UNCERTAIN: 502,
 });
 
@@ -341,7 +355,7 @@ function readPositiveID(value) {
     : 0;
 }
 
-function readAssemblyPhysicalID(value: unknown): number {
+function readPhysicalItemID(value: unknown): number {
   return typeof value === "string" && /^[1-9]\d{0,15}$/.test(value) ? readPositiveID(value) : 0;
 }
 
@@ -349,7 +363,7 @@ function readAssemblyFuelItems(value: unknown): Record<string, number> | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   const entries = Object.entries(value);
   if (!entries.length || entries.length > 1024 || entries.some(([id, quantity]) =>
-    !readAssemblyPhysicalID(id) || !Number.isSafeInteger(quantity) || quantity <= 0 || quantity > 0xffffffff
+    !readPhysicalItemID(id) || !Number.isSafeInteger(quantity) || quantity <= 0 || quantity > 0xffffffff
   )) return null;
   return Object.fromEntries(entries);
 }
@@ -1623,31 +1637,42 @@ function mountEvejsWebGateway(app, runtimeContext = null) {
     }
   }));
 
-  for (const operation of ["discover", "detail", "mode"]) {
-    app.post(`${GATEWAY_PREFIX}/industry/${operation}`, requireAuthorizedRuntime((runtime, req, res) => {
+  const industryRoutes = {
+    discover: { operation: "industry_discover", method: "readIndustry" },
+    detail: { operation: "industry", method: "readIndustry" },
+    mode: { operation: "industry_set_mode", method: "setIndustryChemistryMode", fields: ["mode"] },
+    start: { operation: "industry_start_production", method: "runIndustryJob",
+      fields: ["laneID", "blueprintID", "blueprintHash", "runs", "expectedJobID"] },
+    "recipe-preview": { operation: "industry_preview_recipe", method: "runIndustryJob",
+      fields: ["laneID", "recipeID", "requestedMultiplier", "inputItems"] },
+    "recipe-start": { operation: "industry_start_recipe", method: "runIndustryJob", fields: ["previewID"] },
+  } as const;
+  for (const [route, { operation, method, ...payload }] of Object.entries(industryRoutes)) {
+    app.post(`${GATEWAY_PREFIX}/industry/${route}`, requireAuthorizedRuntime(async (runtime, req, res) => {
       try {
         const identity = gatewayBuildIdentity(runtime, runtimeContext);
-        const changeMode = operation === "mode";
-        const capability = identity.capabilities.industry;
-        if (!capability || (changeMode && (!capability.operations.includes("industry_set_mode") ||
-            typeof runtime.setIndustryChemistryMode !== "function"))) {
+        if (!identity.capabilities.industry?.operations.includes(operation) || typeof runtime[method] !== "function") {
           sendGatewayError(res, 503, "CALL_SERVICE_UNAVAILABLE", "This Industry operation is unavailable on this runtime.");
           return;
         }
         const body = req.body || {};
-        const facilityID = operation === "discover" ? null :
-          typeof body.facilityID === "string" && /^[1-9]\d{0,15}$/.test(body.facilityID) ? readPositiveID(body.facilityID) : 0;
-        if (facilityID === 0 || (operation === "discover" && body.facilityID !== undefined)) {
+        const facilityID = route === "discover" ? null : readPhysicalItemID(body.facilityID);
+        if (facilityID === 0 || (route === "discover" && body.facilityID !== undefined)) {
           sendGatewayError(res, 400, "CALL_INVALID", "Provide a safe decimal Industry facility ID for this operation.");
           return;
         }
-        if (changeMode && (body.mode !== "chemistry" || Object.keys(body).some(key =>
-          !["session", "bridgeSessionID", "facilityID", "mode"].includes(key)))) {
+        const fields: readonly string[] = "fields" in payload ? payload.fields : [];
+        if (fields.length && Object.keys(body).some(key => !["session", "bridgeSessionID", "facilityID", ...fields].includes(key))) {
+          sendGatewayError(res, 400, "CALL_INVALID", "Provide only the fields for this Industry operation.");
+          return;
+        }
+        if (route === "mode" && body.mode !== "chemistry") {
           sendGatewayError(res, 400, "CALL_INVALID", "Provide Digital Chemistry as the Industry target mode.");
           return;
         }
         const request = { session: body.session, bridgeSessionID: body.bridgeSessionID };
-        const outcome = changeMode ? runtime.setIndustryChemistryMode(request, facilityID) : runtime.readIndustry(request, facilityID);
+        const params = Object.fromEntries(fields.map(key => [key, body[key]]));
+        const outcome = await runtime[method](request, facilityID, params, operation);
         res.status(200).json({
           ok: true,
           source: GATEWAY_SOURCE,
@@ -1678,7 +1703,7 @@ function mountEvejsWebGateway(app, runtimeContext = null) {
           return;
         }
         const body = req.body || {};
-        const assemblyID = operation === "assemblies" ? null : readAssemblyPhysicalID(body.assemblyID);
+        const assemblyID = operation === "assemblies" ? null : readPhysicalItemID(body.assemblyID);
         const action = operation === "assembly_action" ? body.action : null;
         const refuel = action === "refuel";
         const allowed = new Set(["session", "bridgeSessionID"]);
@@ -1696,7 +1721,7 @@ function mountEvejsWebGateway(app, runtimeContext = null) {
           sendGatewayError(res, 409, "ASSEMBLY_ACTION_UNAVAILABLE", "This Smart Assembly action is unavailable on this runtime.");
           return;
         }
-        const sourceShipID = refuel ? readAssemblyPhysicalID(body.sourceShipID) : undefined;
+        const sourceShipID = refuel ? readPhysicalItemID(body.sourceShipID) : undefined;
         const items = refuel ? readAssemblyFuelItems(body.items) : undefined;
         if (refuel && (!sourceShipID || !items)) {
           sendGatewayError(res, 400, "CALL_INVALID", "Refueling requires the acquired source ship and exact fuel stack quantities.");

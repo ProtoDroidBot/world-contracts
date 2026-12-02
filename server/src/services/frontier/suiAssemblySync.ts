@@ -1429,6 +1429,18 @@ export function startSuiAssemblySync() {
     return {
       synced, world, client, adminSigner, chain, contents, storageSingletons, industry, industryDeployment, accessDeployment,
       accessVerifier, executor, state, assertCurrent, getCharacter, storageBinding, storageBindingDeploymentKey,
+      getLocalPlayerSigner: Number(config.clientBuild) === 3767371 ? (ownerId: number, session: any) => {
+        if (npcPilotIdentityStore.get(ownerId)) return null;
+        const accountID = Number(session?.userid);
+        const isCurrent = () => {
+          const current = characterState.peekCharacterRecord(ownerId);
+          return Number(session?.characterID || session?.charid) === ownerId &&
+            Number.isSafeInteger(accountID) && accountID > 0 && Number(session?.userid) === accountID &&
+            Number(current?.accountId ?? current?.accountID) === accountID &&
+            Number(localCharacter(ownerId)?.accountId) === accountID;
+        };
+        return isCurrent() ? { signer: getSigner(ownerId), isCurrent } : null;
+      } : undefined,
       relocationRetirements: createReleasedAssemblyRetirementRunner({
         packageID: relocationDeployment?.retirementPackageId, currentRelocationDeploymentKey, storageSingletons, industry,
       }),

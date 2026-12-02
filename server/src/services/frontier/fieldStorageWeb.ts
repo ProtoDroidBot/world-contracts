@@ -46,14 +46,17 @@ export function assertFieldStorageWebAccess(session, itemID, action: "read" | "t
   const field = findFieldStorage(itemID);
   if (!field) return null;
   const { FIELD_STORAGE_INVENTORY_FLAG } = require("./fieldStorageInventoryRuntime");
+  const { ITEM_FLAGS } = require("../inventory/itemStore");
   const { throwWrappedUserError } = require("../../common/machoErrors");
   const resolution = resolveFieldStorage(session, field.item.itemID);
   if (resolution.errorMsg === "ASSEMBLY_OUT_OF_RANGE") {
     const range = field.component.accessRange.toLocaleString("en-US");
     throwWrappedUserError("CustomNotify", { notify: `Move within ${range} m of Field Storage to use its cargo hold.` });
   }
-  if (!resolution.success || resolution.data.inventoryKind !== "field_storage" ||
-      (flagID !== FIELD_STORAGE_INVENTORY_FLAG && (action !== "read" || flagID !== null)) ||
+  const cargoFlag = flagID === FIELD_STORAGE_INVENTORY_FLAG ||
+    (action === "take" && flagID === ITEM_FLAGS.CARGO_HOLD) ||
+    (action === "read" && flagID === null);
+  if (!resolution.success || resolution.data.inventoryKind !== "field_storage" || !cargoFlag ||
       (action === "add" && !field.component.allowUserAdd) ||
       (action === "take" && (!field.component.allowUserTake || Number(stackOwnerID) !== field.item.ownerID))) {
     throwWrappedUserError("CustomNotify", { notify: "The selected Field Storage cargo hold is unavailable for this action." });

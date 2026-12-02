@@ -41,7 +41,7 @@ function routes(mount, runtime, profile = PROFILE) {
   };
 }
 
-test("3767371 Industry web discovers authorized Chemistry facilities and preserves saved jobs", async t => {
+test("3767371 Industry web discovers authorized facilities and commits Legacy production through its held pilot", async t => {
   assert.equal(process.env.EVEJS_TEST_STORE_ISOLATED, "1");
   const config = require("../src/config");
   assert.equal(config.clientBuild, PROFILE.clientBuild);
@@ -130,7 +130,8 @@ test("3767371 Industry web discovers authorized Chemistry facilities and preserv
   assert.equal((await call("/industry/detail", detailRequest, "wrong-token")).status, 401);
   assert.equal((await call("/industry/mode", modeRequest, "wrong-token")).status, 401);
   const capabilities = (await call("/status")).data.capabilities;
-  assert.deepEqual(capabilities.industry, { version: 1, operations: ["industry_discover", "industry", "industry_set_mode"], retailChemistry: false });
+  assert.deepEqual(capabilities.industry, { version: 1, operations: ["industry_discover", "industry", "industry_set_mode",
+    "industry_start_production", "industry_preview_recipe", "industry_start_recipe"], retailChemistry: false });
   const otherBuild = routes(mountEvejsWebGateway, runtime, { id: "frontier-3712181", clientBuild: 3712181 });
   assert.deepEqual((await otherBuild("/status")).data.capabilities, {});
   assert.equal((await otherBuild("/industry/detail", detailRequest)).status, 503);
@@ -165,6 +166,23 @@ test("3767371 Industry web discovers authorized Chemistry facilities and preserv
   assert.equal(offline.facility.availability, "offline");
   assert.deepEqual(offline.facility.supportedModes, ["chemistry"]);
   assert.equal(offline.details.job_lanes[0].can_use, false);
+
+  const blueprint = detail.details.job_lanes[0].blueprint;
+  const startRequest = { ...detailRequest, laneID: 1, blueprintID: blueprint.blueprint_id,
+    blueprintHash: blueprint.content_hash, runs: 1, expectedJobID: null };
+  const start = (changes = {}) => call("/industry/start", { ...startRequest, ...changes });
+  assert.equal((await call("/industry/start", startRequest, "wrong-token")).status, 401);
+  assert.equal((await otherBuild("/industry/start", startRequest)).status, 503);
+  assert.equal((await start({ session: { userid: 4 } })).status, 404);
+  assert.equal((await start({ facilityID: String(FOREIGN) })).status, 404);
+  assert.equal((await start({ facilityID: String(FAR) })).data.error, "INDUSTRY_FACILITY_OUT_OF_RANGE");
+  assert.equal((await start({ facilityID: String(PRINTER) })).data.error, "FACILITY_OFFLINE");
+  assert.equal((await start({ runs: "1" })).status, 400);
+  assert.equal((await start({ optionalInputs: {} })).status, 400);
+  assert.equal((await start({ laneID: 900 })).data.error, "INVALID_JOB_LANE");
+  assert.equal((await start({ blueprintHash: "0".repeat(64) })).data.error, "INVALID_BLUEPRINT_HASH");
+  assert.equal((await start({ expectedJobID: "42" })).data.error, "INDUSTRY_PRODUCTION_CHANGED");
+  assert.equal((await start()).data.error, "INSUFFICIENT_INPUTS");
 
   config.frontier3767371RetailChemistryEnabled = true;
   const optIn = (await call("/industry/detail", detailRequest)).data;
@@ -214,25 +232,40 @@ test("3767371 Industry web discovers authorized Chemistry facilities and preserv
     [String(MINI), "legacy"], [String(PRINTER), "chemistry"],
   ]);
 
-  const rememberProduction = state => {
-    assert.equal(inventory.updateInventoryItem(MINI, item => {
-      const info = JSON.parse(item.customInfo);
-      info.evejsFrontierIndustry.production = { version: 1, jobID: 100, state, requestedRuns: 1,
-        completedRuns: state === "STOPPED" ? 1 : 0, runStartedAtMs: 10000, runEndAtMs: 20000, stopReason: null };
-      return { ...item, customInfo: JSON.stringify(info) };
-    }, { durable: true }).success, true);
-  };
-  rememberProduction("RUNNING");
+  for (const [index, slot] of Object.values<any>(blueprint.inputs).entries()) {
+    const itemID = FOREIGN_REFINERY + 1 + index;
+    write(store, "items", `/${itemID}`, inventory.buildInventoryItem({
+      itemID, typeID: Number(slot.type_id), ownerID: OWNER, locationID: MINI, flagID: industryInputFlagForLane(1),
+      stacksize: slot.quantity_per_run,
+    }));
+  }
+  inventory.resetInventoryStoreForTests();
+  const started = await start();
+  assert.equal(started.status, 200, JSON.stringify(started.data));
+  assert.equal(started.data.facility.mode, "legacy");
+  assert.equal(started.data.startedJobID, "1");
+  assert.deepEqual(started.data.details.job_lanes[0].items.inputs, { "96700": 17 });
+  const production = started.data.details.job_lanes[0].production;
+  assert.equal(production.job_id, started.data.startedJobID);
+  assert.equal(production.state, "RUNNING");
+  assert.equal(production.requested_runs, 1);
+  assert.equal((await start()).data.error, "INDUSTRY_PRODUCTION_CHANGED");
+  assert.equal((await start({ expectedJobID: started.data.startedJobID })).data.error, "PRODUCTION_ALREADY_RUNNING");
+
   const busy = await call("/industry/mode", modeRequest);
   assert.equal(busy.status, 409);
   assert.equal(busy.data.error, "INDUSTRY_MODE_UNAVAILABLE");
   assert.equal((await call("/industry/detail", detailRequest)).data.details.job_lanes[0].production.state, "RUNNING");
-  rememberProduction("STOPPED");
+  const { settleIndustryProduction } = require("../src/services/frontier/industryProductionWorker");
+  const settled = settleIndustryProduction(MINI, held, { nowMs: production.end_time });
+  assert.equal(settled.success, true, settled.errorMsg);
   const switched = await call("/industry/mode", modeRequest);
   assert.equal(switched.status, 200);
   assert.equal(switched.data.facility.mode, "chemistry");
   assert.equal(switched.data.details.job_lanes[0].production.state, "STOPPED");
+  assert.equal(switched.data.details.job_lanes[0].production.completed_runs, 1);
   assert.equal(switched.data.details.job_lanes[0].items.inputs[96700], 17);
+  assert.equal((await start({ expectedJobID: started.data.startedJobID })).data.error, "INDUSTRY_PRODUCTION_UNAVAILABLE");
   assert.deepEqual(store.read("digitalChemistryState", KEY).data, job);
   const savedFacility = inventory.findItemById(MINI);
   const blueprints = require("../src/services/frontier/industryBlueprints");
@@ -248,7 +281,7 @@ test("3767371 Industry web discovers authorized Chemistry facilities and preserv
   assert.equal((await call("/industry/detail", { ...context, facilityID: String(FOREIGN) })).status, 404);
   assert.equal((await call("/industry/detail", berthRequest)).status, 404);
   assert.equal((await call("/industry/detail", { ...context, facilityID: String(FAR) })).data.error, "INDUSTRY_FACILITY_OUT_OF_RANGE");
-  assert.equal((await call("/industry/start", detailRequest)).status, 404);
+  assert.equal((await call("/industry/start", detailRequest)).status, 400);
 
   config.frontierLocalShipyardEnabled = true;
   assert.equal((await call("/industry/detail", refineryRequest)).status, 404);

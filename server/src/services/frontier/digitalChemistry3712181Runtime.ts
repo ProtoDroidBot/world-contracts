@@ -357,12 +357,18 @@ function createFacilityChemistryRuntime(options: Record<string, any>, target3767
         ...(chemistryHardpoint.powerGridMw ? { power_grid_mw: chemistryHardpoint.powerGridMw } : {}),
       } };
     }
-    function assertLaneAvailable(currentAccess) {
+    function assertLaneAvailable(currentAccess, readOnly = false) {
       const capacity = laneCapacity(currentAccess);
       if (laneID > capacity.count) fail("DigitalChemistryFacilityError_InvalidJobLane");
-      const previous = currentJob();
+      const previous = readOnly ? read(key) : currentJob();
       if (hasPendingJob(previous)) fail("DigitalChemistryFacilityError_FacilityBusy");
       return capacity;
+    }
+    function previewReviewedStart(recipeID, inputs, multiplier) {
+      assertCanBeginWork();
+      assertLaneAvailable(access, true);
+      const { plan, consumptions } = prepare(recipeID, inputs, multiplier, null);
+      return { plan, consumptions };
     }
     function getStorageInventory(rawStorageID) {
       const storageID = ["number", "bigint"].includes(typeof rawStorageID) ? Number(rawStorageID) : NaN;
@@ -387,7 +393,8 @@ function createFacilityChemistryRuntime(options: Record<string, any>, target3767
       });
     }
     function start(recipeID, inputs, multiplier = null, destinationID = null, destinationFlagID = null,
-      optionalInputItemID = null, hardpointQuote = null, requestedOptionalSlots = null) {
+      optionalInputItemID = null, hardpointQuote = null, requestedOptionalSlots = null,
+      validateReview?: (prepared: { plan: unknown; consumptions: unknown }) => void) {
       assertCanBeginWork();
       const optionalInputSlots = readOptionalInputSlots(requestedOptionalSlots);
       const hasOptionalSelection = optionalInputItemID != null || optionalInputSlots.length > 0;
@@ -403,6 +410,7 @@ function createFacilityChemistryRuntime(options: Record<string, any>, target3767
             fail("DigitalChemistryPlanError_HardpointPreviewRequired");
           }
         }
+        validateReview?.(prepared);
         return commitStart(currentAccess, prepared, destinationID, destinationFlagID);
       }
       const selected = new Map<number, { locationID: number; flagID: number }>();
@@ -655,7 +663,9 @@ function createFacilityChemistryRuntime(options: Record<string, any>, target3767
     }
     return {
       listRecipes,
-      preview, previewFitted,
+      preview, previewFitted, previewReviewedStart,
+      startReviewed: (recipeID, inputs, multiplier, validateReview) =>
+        start(recipeID, inputs, multiplier, null, null, null, null, null, validateReview),
       previewWithOptionalInputs: preview,
       startWithOptionalInputs: (recipeID, inputs, multiplier, optionalInputItemID) => start(recipeID, inputs, multiplier, null, null, optionalInputItemID),
       previewWithOptionalInputSlots,

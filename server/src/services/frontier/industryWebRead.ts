@@ -7,12 +7,22 @@ const { getItemSolarSystemID, getJobLanes, MAX_INTERACTION_DISTANCE } = require(
 const { isSwitchableIndustryType3767371, withFacilityChemistryMode } = require("./industryBlueprints");
 
 const READ_ONLY = Object.freeze({ readOnly: true });
+const START_PRODUCTION_ERRORS = {
+  FACILITY_OFFLINE: "Bring the Industry facility online before starting production.",
+  INVALID_JOB_LANE: "Choose an enabled Industry lane.",
+  PRODUCTION_ALREADY_RUNNING: "Production is already running in this lane.",
+  INVALID_BLUEPRINT_HASH: "The loaded blueprint changed. Refresh the facility before trying again.",
+  BLUEPRINT_NOT_LOADED: "Load a valid Legacy Industry blueprint in this lane before starting production.",
+  INSUFFICIENT_INPUTS: "Deposit the materials for at least one run in the Industry lane.",
+  OUTPUT_CAPACITY_EXCEEDED: "Withdraw stored products to make room for the next run.",
+};
 
 export function getIndustryWebCapability() {
   const config = require("../../config");
   return isRaspBerth3767371Profile(config) ? {
     version: 1,
-    operations: ["industry_discover", "industry", "industry_set_mode"],
+    operations: ["industry_discover", "industry", "industry_set_mode", "industry_start_production",
+      "industry_preview_recipe", "industry_start_recipe"],
     retailChemistry: config.frontier3767371RetailChemistryEnabled === true,
   } : null;
 }
@@ -161,6 +171,10 @@ function resolveIndustryFacility({ scope, visible }: ReturnType<typeof resolveIn
   return result;
 }
 
+export function resolveIndustryWebFacility(session, facilityID: number) {
+  return resolveIndustryFacility(resolveIndustryScene(session), facilityID);
+}
+
 export function readIndustryWeb(session, requestedFacilityID: number | null) {
   const scene = resolveIndustryScene(session);
   if (requestedFacilityID === null) {
@@ -175,7 +189,7 @@ export function readIndustryWeb(session, requestedFacilityID: number | null) {
 }
 
 export function enableIndustryWebChemistry(session, facilityID: number) {
-  const result = resolveIndustryFacility(resolveIndustryScene(session), facilityID);
+  const result = resolveIndustryWebFacility(session, facilityID);
   if (!isSwitchableIndustryType3767371(result.item.typeID)) {
     refuse("INDUSTRY_MODE_UNAVAILABLE", "This facility does not support changing Industry modes.");
   }
@@ -194,4 +208,44 @@ export function enableIndustryWebChemistry(session, facilityID: number) {
     (current) => ({ ...current, customInfo: withFacilityChemistryMode(current) }), { durable: true });
   if (!updated.success) refuse("INDUSTRY_MODE_STORE_UNAVAILABLE", "The facility mode could not be saved. Try again.");
   return readFacilityDetail({ ...result, item: updated.data }, session);
+}
+
+export function startIndustryWebProduction(session, facilityID: number, fields: Record<string, unknown>) {
+  const { laneID, blueprintID, blueprintHash, runs, expectedJobID } = fields;
+  const isDecimalID = (value: unknown): value is string => typeof value === "string" &&
+    /^[1-9]\d{0,15}$/.test(value) && positiveID(Number(value)) > 0;
+  if (!positiveID(laneID) || !isDecimalID(blueprintID) || typeof blueprintHash !== "string" ||
+      !/^[a-f0-9]{64}$/.test(blueprintHash) || (runs !== null && !positiveID(runs)) ||
+      (expectedJobID !== null && !isDecimalID(expectedJobID))) {
+    refuse("CALL_INVALID", "Provide an exact blueprint, lane, run count, and current job ID to start production.");
+  }
+
+  const facility = resolveIndustryWebFacility(session, facilityID);
+  if (!isSwitchableIndustryType3767371(facility.item.typeID) || facilitySummary(facility).mode !== "legacy") {
+    refuse("INDUSTRY_PRODUCTION_UNAVAILABLE", "This facility does not accept new Legacy Industry jobs.");
+  }
+  if (!facility.online) refuse("FACILITY_OFFLINE", START_PRODUCTION_ERRORS.FACILITY_OFFLINE);
+
+  const { getProduction, startProduction } = require("./industryProduction");
+  const previous = getProduction(facility.item, laneID, Date.now(), READ_ONLY);
+  if ((previous ? String(previous.jobID) : null) !== expectedJobID) {
+    refuse("INDUSTRY_PRODUCTION_CHANGED", "The lane’s production changed. Refresh the facility before starting another job.");
+  }
+
+  const started = startProduction(session, facilityID, Number(blueprintID), blueprintHash, runs, { laneID });
+  if (!started.success) {
+    const code = started.errorMsg;
+    if (Object.hasOwn(START_PRODUCTION_ERRORS, code)) refuse(code, START_PRODUCTION_ERRORS[code]);
+    refuse("INDUSTRY_PRODUCTION_UNAVAILABLE", "Legacy Industry could not start the job. Refresh the facility and try again.");
+  }
+
+  const { trackIndustryProduction } = require("./industryProductionWorker");
+  const { publishIndustryProductionResult } = require("./industryNotifications");
+  trackIndustryProduction(started.data.facility);
+  try { publishIndustryProductionResult(started, session); }
+  catch (error) { require("../../utils/logger").warn(`[industry] Production notification failed: ${error.message}`); }
+  return {
+    ...readFacilityDetail({ ...facility, item: started.data.facility }, session),
+    startedJobID: String(started.data.production.jobID),
+  };
 }

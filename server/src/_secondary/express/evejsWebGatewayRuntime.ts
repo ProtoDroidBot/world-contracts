@@ -6460,6 +6460,19 @@ function createEvejsWebGatewayRuntime({
       return enableIndustryWebChemistry(getIndustrySession(request), facilityID);
     },
 
+    runIndustryJob(request, facilityID: number, fields: Record<string, unknown>, operation: string) {
+      const { getIndustryWebCapability, startIndustryWebProduction } = require("../../services/frontier/industryWebRead");
+      if (!getIndustryWebCapability()?.operations.includes(operation)) {
+        throw webCallError("CALL_SERVICE_UNAVAILABLE", "Industry jobs are unavailable on this runtime.");
+      }
+      const session = getIndustrySession(request);
+      if (operation === "industry_start_production") return startIndustryWebProduction(session, facilityID, fields);
+      const { previewIndustryWebChemistry, startIndustryWebChemistry } = require("../../services/frontier/industryWebChemistry");
+      if (operation === "industry_preview_recipe") return previewIndustryWebChemistry(session, facilityID, fields);
+      if (operation === "industry_start_recipe") return startIndustryWebChemistry(session, facilityID, fields);
+      throw webCallError("CALL_INVALID", "Choose a supported Industry job operation.");
+    },
+
     getSmartAssembliesCapability() {
       if (!dependencies.gameStore) return null;
       const { getSmartAssemblyWebCapability } = require("../../services/frontier/smartAssemblyWeb");

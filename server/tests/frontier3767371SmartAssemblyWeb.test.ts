@@ -118,4 +118,45 @@ test("3767371 Smart Assembly web view scopes owned state and physical actions to
   }), { code: "REQUEST_UNCERTAIN" });
   assert.equal(read("assembly_fuel", NODE).fuel.quantity, 3);
   assert.equal(inventory.findItemById(FUEL).stacksize, 6);
+
+  // EFIA's chain-backed controls use the held pilot's confirmed localnet
+  // power path and the same range checks as local physical operations.
+  const admin = require("../src/services/frontier/suiAssemblyAdmin");
+  t.mock.method(admin, "canUseLocalSuiAssemblyPower", () => true);
+  let pending = false;
+  t.mock.method(admin, "isLocalSuiAssemblyPowerPending", (id: number) => id === NODE && pending);
+  let outcome: "range-lost" | "pending" | "committed" = "range-lost";
+  const applied: string[] = [];
+  t.mock.method(admin, "executeLocalSuiAssemblyPower", async request => {
+    assert.equal(request.session, pilot);
+    assert.equal(request.characterID, OWNER);
+    assert.equal(request.assemblyID, NODE);
+    await Promise.resolve();
+    if (outcome === "range-lost") entities.get(NODE).position.x = 5001;
+    try { request.assertAccess(); }
+    catch (error) { return { success: false, errorMsg: error.code }; }
+    if (outcome === "pending") {
+      pending = true;
+      return { success: false, errorMsg: "TRANSACTION_PENDING" };
+    }
+    applied.push(request.action);
+    deployment.reconcileSponsoredAssemblyState({ transactionUUID: `confirmed-${request.action}`, affected: [{
+      assemblyID: NODE, ownerID: OWNER, typeID: 88092, targetStatus: request.action === "online" ? 2 : 1,
+    }] });
+    return { success: true, data: { gameCommitted: true } };
+  });
+  assert.equal(read("assembly", NODE).assembly.canOnline, true);
+  assert.equal(read("assembly", REMOTE).assembly.canOnline, false);
+  await assert.rejects(actOnSmartAssemblyWeb(pilot, NODE, "set_online"), { code: "ASSEMBLY_OUT_OF_RANGE" });
+  entities.get(NODE).position.x = 5000;
+  outcome = "pending";
+  await assert.rejects(actOnSmartAssemblyWeb(pilot, NODE, "set_online"), { code: "ASSEMBLY_POWER_PENDING" });
+  assert.equal(read("assembly", NODE).assembly.canOnline, false);
+  assert.equal(read("assembly", NODE).assembly.state, "Offline");
+  await assert.rejects(actOnSmartAssemblyWeb(pilot, NODE, "set_online"), { code: "ASSEMBLY_POWER_PENDING" });
+  pending = false;
+  outcome = "committed";
+  assert.equal((await actOnSmartAssemblyWeb(pilot, NODE, "set_online")).assembly.state, "Online");
+  assert.equal((await actOnSmartAssemblyWeb(pilot, NODE, "set_offline")).assembly.state, "Offline");
+  assert.deepEqual(applied, ["online", "offline"]);
 });

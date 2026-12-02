@@ -1,7 +1,8 @@
 import { isAssemblyRelocationSuspended } from "./smartAssemblyRelocationState";
 import { readRealizedSmartAssembly } from "./smartAssemblyFittingRuntime";
 import { supportsLocalSmartAssemblyFittingPower } from "./smartAssemblyLayouts";
-import { runWithSuiAssemblyState } from "./suiAssemblyState";
+import { canUseLocalSuiAssemblyPower, executeLocalSuiAssemblyPower, isLocalSuiAssemblyPowerPending } from "./suiAssemblyAdmin";
+import { readSuiAssemblyStatusIntent, runWithSuiAssemblyState } from "./suiAssemblyState";
 
 const itemStore = require("../inventory/itemStore");
 const deployment = require("./deploymentRuntime");
@@ -18,6 +19,7 @@ const STATES = ["Unknown", "Offline", "Online", "Destroyed", "Broken", "Under co
 const ACTIONS = ["set_online", "set_offline", "refuel"];
 const MAX_FUEL_QUANTITY = 0xffffffff;
 const OUT_OF_RANGE = "Move within 5,000 m of this assembly.";
+const POWER_PENDING = "A power change is in progress. Refresh ownership to check its status.";
 
 export function getSmartAssemblyWebCapability() {
   const config = require("../../config");
@@ -107,19 +109,29 @@ function assemblyAccess(assembly: NonNullable<ReturnType<typeof readOwnedAssembl
   return Number.isFinite(distance) && distance <= MAX_INTERACTION_DISTANCE ? null : OUT_OF_RANGE;
 }
 
+function assemblyPowerRestriction(item, definition, startingNetworkNode: boolean) {
+  if (definition?.createOnChain === true) {
+    if (isLocalSuiAssemblyPowerPending(item.itemID) || readSuiAssemblyStatusIntent(item) ||
+        deployment.hasPendingAssemblyStateTransition(item.itemID, READ_ONLY)) return POWER_PENDING;
+    if (!canUseLocalSuiAssemblyPower()) return "The local Sui assembly power service is unavailable.";
+    if (startingNetworkNode && fuelRuntime.readSuiNetworkNodeFuelIntent(item)) {
+      return "Fuel is synchronizing with the local Sui World. Refresh ownership before bringing this Network Node online.";
+    }
+  } else if (definition?.createOnChain !== false || !supportsLocalSmartAssemblyFittingPower(item.typeID)) {
+    return "Local power control is unavailable for this assembly type.";
+  }
+  return item.spaceState?.mode !== "STOP" ? "The assembly must be stationary." : null;
+}
+
 function projectAssembly(assembly: NonNullable<ReturnType<typeof readOwnedAssembly>>,
   scope: ReturnType<typeof liveScope>, entity) {
   const { item, state, position } = assembly;
   const definition = deployment.getBuildDefinition(state.assemblyTypeID);
   const isNetworkNode = state.assemblyTypeID === fuelRuntime.NETWORK_NODE_TYPE_ID;
   const stateCode = !state.activationCompleteAtMs && Object.hasOwn(STATES, state.assemblyStatus) ? state.assemblyStatus : 0;
-  const localPower = definition?.createOnChain === false && supportsLocalSmartAssemblyFittingPower(item.typeID);
   const stateRestriction = assemblyStateRestriction(item);
   const access = stateRestriction || assemblyAccess(assembly, scope, entity);
-  const unsupportedPower = definition?.createOnChain ? "Power changes for chain-anchored assemblies require a signed game transaction."
-    : "Local power control is unavailable for this assembly type.";
-  const powerDisabledReason = access || (!localPower ? unsupportedPower
-    : item.spaceState.mode !== "STOP" ? "The assembly must be stationary." : null);
+  const powerDisabledReason = access || assemblyPowerRestriction(item, definition, isNetworkNode && stateCode === OFFLINE);
   return {
     itemID: String(item.itemID), typeID: String(state.assemblyTypeID), ownerID: String(item.ownerID),
     solarSystemID: String(state.solarSystemID), destinationSystemID: positiveID(state.targetSolarSystemID) ? String(state.targetSolarSystemID) : null,
@@ -192,16 +204,24 @@ export function readSmartAssemblyWeb(session, operation: string, assemblyID: num
 }
 
 const ACTION_ERRORS: Record<string, string> = {
+  ACCESS_DENIED: "The selected pilot’s local Sui wallet could not authorize this assembly.",
   ASSEMBLY_OCCUPIED: "Pilots are still using this assembly.",
+  ASSEMBLY_STATE_CHANGED: "The assembly or its network changed. Refresh ownership before trying again.",
   ASSEMBLY_STATE_PENDING: "This assembly has a pending state change. Refresh before continuing.",
   ASSEMBLY_STATE_UNAVAILABLE: "The assembly’s Sui state is unavailable. Refresh before continuing.",
+  DEPLOYMENT_UNAVAILABLE: "The local Sui assembly power service is unavailable.",
   FUEL_CAPACITY_EXCEEDED: "The requested fuel exceeds the Network Node’s available capacity.",
   INSUFFICIENT_SOURCE_FUEL: "A selected stack no longer contains enough fuel.",
   MIXED_FUEL_TYPES: "The selected fuel type must match the Network Node’s current fuel.",
   NETWORK_NODE_CONNECTION_REQUIRED: "Connect this assembly to a Network Node before bringing it online.",
   NETWORK_NODE_ENERGY_EXCEEDED: "The connected Network Node has insufficient energy.",
+  NETWORK_NODE_FUEL_REQUIRED: "Add fuel to this Network Node before bringing it online.",
   NETWORK_NODE_OFFLINE: "Bring the connected Network Node online first.",
+  SMART_CATAPULT_DESTINATION_REQUIRED: "Configure a destination before bringing this Smart Catapult online.",
+  SMART_GATE_DESTINATION_REQUIRED: "Configure a destination before bringing this Smart Gate online.",
   SOURCE_ITEM_NOT_FOUND: "A selected fuel stack is no longer in your ship’s cargo hold.",
+  SPONSOR_BUSY: "The local Sui World is processing another assembly transaction. Refresh and try again.",
+  TRANSACTION_FAILED: "The local Sui World rejected the power change. Refresh ownership for the current state.",
 };
 
 function actionRefused(code?: string): never {
@@ -220,15 +240,19 @@ export async function actOnSmartAssemblyWeb(session, assemblyID: number, action:
     const permitted = action === "refuel" ? row.canRefuel : action === "set_online" ? row.canOnline : row.canOffline;
     if (!permitted) {
       const reason = action === "refuel" ? row.disabledReason : row.powerDisabledReason;
-      refuse(reason === OUT_OF_RANGE ? "ASSEMBLY_OUT_OF_RANGE" : "ASSEMBLY_ACTION_UNAVAILABLE",
+      refuse(reason === OUT_OF_RANGE ? "ASSEMBLY_OUT_OF_RANGE" : reason === POWER_PENDING ? "ASSEMBLY_POWER_PENDING" : "ASSEMBLY_ACTION_UNAVAILABLE",
         reason || "The current assembly state does not permit this action.");
     }
     return { scope, target };
   };
-  const refreshAfterCommit = (operation: string) => {
+  const refreshAfterCommit = (operation: string, status?: number) => {
     try {
       assertSessionCurrent?.();
-      return { ...readSmartAssemblyWeb(session, operation, assemblyID), acknowledged: true };
+      const view = readSmartAssemblyWeb(session, operation, assemblyID);
+      if (status !== undefined && (!("assembly" in view) || view.assembly?.stateCode !== status)) {
+        throw new Error("The confirmed target state was not available.");
+      }
+      return { ...view, acknowledged: true };
     } catch (error) {
       log.warn(`[SmartAssemblyWeb] Committed ${action} for ${assemblyID}, refresh failed: ${error.message}`);
       refuse("REQUEST_UNCERTAIN", "Refresh the assembly and ship cargo before retrying this action.");
@@ -236,9 +260,24 @@ export async function actOnSmartAssemblyWeb(session, assemblyID: number, action:
   };
   const { target } = acquire();
   if (action !== "refuel") {
-    const result = await deployment.setLocalAssemblyFittingPower(session, assemblyID, action === "set_online", target.item.typeID);
-    if (!result.success) actionRefused(result.errorMsg);
-    return refreshAfterCommit("assembly");
+    const online = action === "set_online";
+    if (deployment.getBuildDefinition(target.item.typeID)?.createOnChain === true) {
+      const result = await executeLocalSuiAssemblyPower({ session, assemblyID, characterID: characterIDFor(session),
+        action: online ? "online" : "offline", assertAccess: () => { acquire(); } });
+      if (!result.success) {
+        if (["TRANSACTION_PENDING", "ASSEMBLY_POWER_PENDING"].includes(result.errorMsg)) refuse("ASSEMBLY_POWER_PENDING", POWER_PENDING);
+        if (result.errorMsg === "SESSION_NOT_FOUND") refuse("SESSION_NOT_FOUND", "The selected pilot’s session has ended.");
+        if (result.errorMsg === "ASSEMBLY_OUT_OF_RANGE") refuse("ASSEMBLY_OUT_OF_RANGE", OUT_OF_RANGE);
+        if (result.errorMsg === "ASSEMBLY_UNAVAILABLE") refuse("ASSEMBLY_UNAVAILABLE", "This Smart Assembly is unavailable to the selected pilot.");
+        if (result.errorMsg === "REQUEST_UNCERTAIN") refuse("REQUEST_UNCERTAIN", "Refresh ownership to check the current power state.");
+        actionRefused(result.errorMsg);
+      }
+      if (result.data?.gameCommitted !== true) refuse("REQUEST_UNCERTAIN", "Refresh ownership to check the current power state.");
+    } else {
+      const result = await deployment.setLocalAssemblyFittingPower(session, assemblyID, online, target.item.typeID);
+      if (!result.success) actionRefused(result.errorMsg);
+    }
+    return refreshAfterCommit("assembly", online ? ONLINE : OFFLINE);
   }
 
   const requests = Object.entries(items ?? {});
