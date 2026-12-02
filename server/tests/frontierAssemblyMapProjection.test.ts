@@ -33,6 +33,9 @@ const deployment = require("../src/services/frontier/deploymentRuntime");
 const config = require("../src/config");
 const fuel = require("../src/services/frontier/networkNodeFuelRuntime");
 const energy = require("../src/services/frontier/networkNodeEnergyRuntime");
+const { createTableRepository } = require("../src/gameStore/tableRepository");
+const { getTribeAssemblyMapScope, setTribeAssemblyMapShare }: typeof import("../src/services/frontier/assemblyMapTribe") =
+  require("../src/services/frontier/assemblyMapTribe");
 
 function fixture(t: import("node:test").TestContext) {
   const rows = new Map<number, any>();
@@ -112,4 +115,102 @@ test("owned map validates reciprocal travel and strips hidden endpoints before r
   assert.deepEqual(hidden.links.map(link => [link.id, link.destinationItemID, link.destinationSystemID, link.status]), [
     ["gate:1", null, null, "unknown"], ["catapult:3", null, null, "unknown"],
   ]);
+});
+
+function tribeFixture(t: import("node:test").TestContext, world: string) {
+  const tribe = 98_001_000;
+  const pilot = OWNER + 1;
+  const outsider = OWNER + 2;
+  const characterRepo = createTableRepository("service:character");
+  const corporationRepo = createTableRepository("service:corporation");
+  const write = (repo, table, path, data) => {
+    const before = repo.read(table, path);
+    assert.equal(repo.write(table, path, data).success, true);
+    t.after(() => {
+      if (before.success) repo.write(table, path, before.data);
+      else repo.remove(table, path);
+    });
+  };
+  write(corporationRepo, "corporations", `/records/${tribe}`, {
+    corporationID: tribe, isNPC: false, creatorID: OWNER, createdAt: "134000000000010000",
+  });
+  const member = (id: number, corporationID = tribe, startDateTime = "134000000000010001") => ({
+    accountId: id + 10, corporationID, startDateTime, suiTribeId: 100,
+  });
+  write(characterRepo, "characters", `/${OWNER}`, member(OWNER));
+  write(characterRepo, "characters", `/${pilot}`, member(pilot));
+  write(characterRepo, "characters", `/${outsider}`, member(outsider, 1_000_044));
+  return {
+    tribe, pilot, outsider,
+    scope: (id = pilot, worldKey = world) => getTribeAssemblyMapScope(id, worldKey),
+    share: (id: number, itemID: number, shared: boolean) =>
+      setTribeAssemblyMapShare({ characterID: id, itemID, shared, worldKey: world }),
+    join: (id: number, corporationID: number, startDate: string) => {
+      assert.equal(characterRepo.write("characters", `/${id}`, member(id, corporationID, startDate)).success, true);
+    },
+  };
+}
+
+test("Tribe map uses current gameplay affiliation and grants explicit to this asset, world and membership", t => {
+  const put = fixture(t);
+  const { tribe, pilot, outsider, scope, share, join } = tribeFixture(t, "world-for-matched-tribe");
+  put(1, NODE);
+  put(2, NODE, { ownerID: tribe });
+  put(3, NODE, { ownerID: pilot });
+  const visible = () => scope()?.project(null, () => true).assets.map(row => row.itemID);
+  const changed = (shared: boolean) => {
+    const result = share(OWNER, 1, shared);
+    assert.ok(result.success);
+    return result.changed;
+  };
+  assert.equal(scope(outsider), null);
+  assert.equal(share(outsider, 1, true).success, false);
+  assert.equal(share(pilot, 1, true).success, false);
+  assert.deepEqual(visible(), [2]);
+
+  assert.deepEqual(share(OWNER, 1, true), { success: true, shared: true, changed: true, corporationID: tribe });
+  assert.equal(changed(true), false);
+  assert.deepEqual(visible(), [1, 2]);
+  assert.equal(scope().canSeeAsTribeAsset(1), true);
+  assert.equal(scope(OWNER).isSharedOwnedAsset(1), true);
+  assert.equal(scope(OWNER).canSeeAsTribeAsset(1), false);
+  assert.equal(scope(pilot, "another-world").canSeeAsTribeAsset(1), false);
+
+  join(pilot, 1_000_044, "134000000000020000");
+  assert.equal(scope(), null);
+  join(pilot, tribe, "134000000000020001");
+  assert.deepEqual(visible(), [1, 2]);
+  join(OWNER, 1_000_044, "134000000000020002");
+  assert.deepEqual(visible(), [2]);
+  join(OWNER, tribe, "134000000000020003");
+  assert.deepEqual(visible(), [2]);
+  assert.equal(scope(OWNER).isSharedOwnedAsset(1), false);
+  assert.equal(changed(true), true);
+  assert.deepEqual(visible(), [1, 2]);
+  assert.equal(changed(false), true);
+  assert.equal(changed(false), false);
+  assert.deepEqual(visible(), [2]);
+});
+
+test("Tribe map redacts an unshared Gate endpoint and omits unrelated context assets", t => {
+  const put = fixture(t);
+  const { pilot, scope, share } = tribeFixture(t, "world-for-tribe-route");
+  put(1, GATE, { destinationGateID: 2, targetSolarSystemID: REMOTE });
+  put(2, GATE, { systemID: REMOTE, destinationGateID: 1, targetSolarSystemID: LOCAL });
+  put(3, NODE, { ownerID: pilot });
+  assert.equal(share(OWNER, 1, true).success, true);
+  const redacted = scope().project([LOCAL], () => true);
+  assert.deepEqual(redacted.assets.map(row => row.itemID), [1]);
+  assert.deepEqual(redacted.links, [{
+    id: "gate:1", kind: "gate", sourceItemID: 1, sourceSystemID: LOCAL,
+    destinationItemID: null, destinationSystemID: null, status: "unknown",
+  }]);
+  put(2, GATE, { systemID: REMOTE, destinationGateID: 0, targetSolarSystemID: 0 });
+  assert.deepEqual(scope().project([LOCAL], () => true), redacted);
+  put(2, GATE, { systemID: REMOTE, destinationGateID: 1, targetSolarSystemID: LOCAL });
+  assert.equal(share(OWNER, 2, true).success, true);
+  assert.deepEqual(scope().project([REMOTE], () => true).links.map(link => [link.id, link.sourceItemID, link.destinationItemID]), [
+    ["gate:1:2", 2, 1],
+  ]);
+  assert.equal(scope().project(null, () => true).links.length, 1);
 });

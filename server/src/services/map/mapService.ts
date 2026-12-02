@@ -751,6 +751,11 @@ class MapService extends BaseService {
     return queryAssemblyMapChannel(args, session, getSessionSolarSystemID(session));
   }
 
+  Handle_SetAssemblyMapTribeShare(args, session) {
+    const { changeAssemblyMapTribeShare } = require("./assemblyMapChannelQuery");
+    return changeAssemblyMapTribeShare(args, session);
+  }
+
   Handle_GetBeaconCount() {
     const beaconCounts = fleetHelpers.getActiveFleetBeaconCountsBySolarSystem();
     const entries = [...beaconCounts.entries()]

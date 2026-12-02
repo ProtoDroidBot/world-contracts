@@ -8729,6 +8729,12 @@ function isReadyForDestiny(session) {
   );
 }
 
+function prepareMapDiscoveryAcquisition(scene, session, entities, updates, initial = false): (() => void) | null {
+  if (!entities.length && !initial) return null;
+  return lazyRequire("../services/frontier/assemblyMapDiscoveries")
+    .prepareAssemblyMapDiscoveryAcquisition(scene, session, entities, updates, initial);
+}
+
 function hasPendingPilotWarpLanding(session, entity = null) {
   const handoff = session && session._space &&
     session._space.pilotWarpVisibilityHandoff;
@@ -34988,6 +34994,7 @@ class SolarSystemScene {
     }
 
     let acquisitionReservation = null;
+    let recordDiscovery: (() => void) | null = null;
     if (options.visibilityAcquisition === true) {
       acquisitionReservation = reserveSceneVisibilityAcquisitions(
         this,
@@ -35012,12 +35019,13 @@ class SolarSystemScene {
             acquisitionReservation.commit();
             return;
           }
-          commitVisibilityAcquisitionMembership(
+          const committed = commitVisibilityAcquisitionMembership(
             this,
             session,
             acquisitionReservation,
             { isIncrementalStaticVisibilityEntity },
           );
+          if (committed) recordDiscovery?.();
           if (typeof previousCommit === "function") {
             previousCommit(details);
           }
@@ -35079,6 +35087,7 @@ class SolarSystemScene {
           entities,
           options,
         );
+    if (acquisitionReservation) recordDiscovery = prepareMapDiscoveryAcquisition(this, session, entities, presentation.updates);
     if (
       options.sessionStampedAddBalls === true &&
       presentation &&
@@ -37423,6 +37432,7 @@ class SolarSystemScene {
     ) {
       presentation.addSendOptions = removeSendOptions;
     }
+    const recordDiscovery = prepareMapDiscoveryAcquisition(this, session, reservedAddedEntities, presentation.updates);
     const commitVisibilityDelta = () => {
       if (!commitDynamicVisibilityDeltaState(
         session,
@@ -37438,6 +37448,7 @@ class SolarSystemScene {
       )) {
         return;
       }
+      recordDiscovery?.();
       if (reservedRemovedIDs.length > 0 || reservedAddedEntities.length > 0) {
         recordVisibilityJournal(session, "dynamic.sync", {
           nowMs: now,
@@ -38077,6 +38088,7 @@ class SolarSystemScene {
         throw presentationRollbackError;
       }
     };
+    const recordDiscovery = prepareMapDiscoveryAcquisition(this, session, visibilityIntent.addedEntities, presentation.updates);
     const commitCombinedVisibilityDelta = (details?: any) => {
       if (visibilityResolution !== "pending") {
         return;
@@ -38118,6 +38130,7 @@ class SolarSystemScene {
         return;
       }
       visibilityResolution = "committed";
+      recordDiscovery?.();
       if (
         options.recordVisibilityJournal !== false &&
         dynamicDelta &&
@@ -40694,6 +40707,13 @@ class SolarSystemScene {
           : []),
         ...deferredVisibilitySnapshot.staticEntityIDs,
       ]);
+      const addBallsUpdate = buildInitialBootstrapAddBallsPresentationUpdate({
+        stamp: addBallsStamp,
+        entities: bootstrapEntities,
+        simFileTime: bootstrapFileTime,
+        session,
+      });
+      const recordDiscovery = prepareMapDiscoveryAcquisition(this, session, bootstrapEntities, [addBallsUpdate], true);
       let deferredDeliveryCommitted = false;
       let deferredDeliveryRolledBack = false;
       const deferredDeliveryTransaction = createDestinyDeliveryTransaction(
@@ -40704,6 +40724,7 @@ class SolarSystemScene {
               deferredVisibilitySnapshot,
               "bootstrap.deferred-visible-set",
             );
+            recordDiscovery?.();
             initialBallparkGeneration.initialBallparkVisualsSent = true;
             acceptedInitialBallparkPrefix = true;
             deferredDeliveryCommitted = true;
@@ -40730,12 +40751,7 @@ class SolarSystemScene {
       const deferredDeliveryPlan = queueInitialBallparkDeliveryGroups(
         deferredDeliveryTransaction,
         [{
-          updates: [buildInitialBootstrapAddBallsPresentationUpdate({
-            stamp: addBallsStamp,
-            entities: bootstrapEntities,
-            simFileTime: bootstrapFileTime,
-            session,
-          })],
+          updates: [addBallsUpdate],
           waitForBubble: true,
           options: buildBootstrapAcquireSendOptions({
             translateStamps: false,
@@ -40900,6 +40916,7 @@ class SolarSystemScene {
 
     let finalTruthCommitted = false;
     let postBootstrapActionsComplete = false;
+    const recordDiscovery = prepareMapDiscoveryAcquisition(this, session, stateRefreshVisibleEntities, [setStateUpdate], true);
     const commitAcceptedInitialBallparkTruth = () => {
       if (session._space !== initialBallparkGeneration) {
         const error: Error & Record<string, any> = new Error("DESTINY_BOOTSTRAP_FINAL_GENERATION_REPLACED");
@@ -40910,6 +40927,7 @@ class SolarSystemScene {
         fullVisibilitySnapshot,
         "bootstrap.visible-set",
       );
+      recordDiscovery?.();
       initialBallparkGeneration.initialBallparkVisualsSent = true;
       initialBallparkGeneration.initialStateSent = true;
       initialBallparkGeneration.pendingUndockMovement = false;

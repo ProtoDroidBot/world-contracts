@@ -211,6 +211,7 @@ const SQLITE_TABLES = new Set([
   "killmails",
   "mail",
   "mapTelemetry",
+  "assemblyMapTribeShares",
   "moduleGroupingState",
   "notifications",
   "npcPilotIdentities",

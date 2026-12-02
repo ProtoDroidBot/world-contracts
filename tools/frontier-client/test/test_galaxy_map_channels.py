@@ -14,6 +14,7 @@ import galaxy_map_channels_adapter as adapter
 
 COUNTS = dict(node=dict(online=1, offline=0, unknown=0), assembly=dict(online=0, offline=1, unknown=2))
 PARSED_COUNTS = (1, 0, 0, 0, 1, 2)
+OBSERVED = 1735689600000
 
 
 class MarkerHandler:
@@ -49,18 +50,21 @@ class LineSet:
 
 class GalaxyMapChannelTests(unittest.TestCase):
     def test_pages_deduplicate_rows_and_leave_malformed_rows_out(self):
-        good_system = dict(systemID=1, counts=COUNTS)
+        good_system = dict(systemID=1, counts=COUNTS, lastObservedAtMs=OBSERVED)
         bad_system = dict(systemID=2, counts=dict(node={}))
-        route = dict(id="visible", kind="gate", status="active", sourceSystemID=1, destinationSystemID=2)
+        route = dict(id="visible", kind="gate", status="active", sourceSystemID=1,
+                     destinationSystemID=2, lastObservedAtMs=OBSERVED)
         invalid_route = dict(route, id="invalid", destinationSystemID="2")
-        source_only = dict(route, id="redacted", destinationSystemID=None)
+        source_only = dict(route, id="redacted", destinationSystemID=None, lastObservedAtMs="invalid")
         pages = {
             None: dict(systems=[good_system, bad_system], links=[route, invalid_route], nextCursor="next"),
             "next": dict(systems=[good_system], links=[source_only], nextCursor=None),
         }
         systems, links = adapter._read_galaxy_channel(pages.__getitem__, lambda: True)
-        self.assertEqual(systems, {1: PARSED_COUNTS})
-        self.assertEqual(links, {"visible": ("gate", "active", 1, 2), "redacted": ("gate", "active", 1, None)})
+        self.assertEqual(systems, {1: (PARSED_COUNTS, OBSERVED)})
+        self.assertEqual(links, {"visible": ("gate", "active", 1, 2, OBSERVED),
+                                 "redacted": ("gate", "active", 1, None, None)})
+        self.assertEqual(adapter._galaxy_observed_label(OBSERVED), "Last observed 2025-01-01 00:00 UTC")
         with self.assertRaisesRegex(ValueError, "continuation"):
             adapter._read_galaxy_channel(lambda _: pages[None], lambda: True)
 
@@ -85,9 +89,9 @@ class GalaxyMapChannelTests(unittest.TestCase):
     def test_overlay_uses_native_visibility_and_restores_stock_on_failure(self):
         channel, view, _ = self.make_channel()
         snapshot = (
-            {system_id: PARSED_COUNTS for system_id in (1, 2, 3, 4, 5)},
-            {"gate": ("gate", "active", 1, 2), "hidden": ("catapult", "active", 1, 3),
-             "no_position": ("gate", "active", 2, 4), "redacted": ("catapult", "unknown", 2, None)},
+            {system_id: (PARSED_COUNTS, None) for system_id in (1, 2, 3, 4, 5)},
+            {"gate": ("gate", "active", 1, 2, None), "hidden": ("catapult", "active", 1, 3, None),
+             "no_position": ("gate", "active", 2, 4, None), "redacted": ("catapult", "unknown", 2, None, None)},
         )
         channel._snapshot = snapshot
         channel._snapshot_scope = channel._scope()
@@ -111,6 +115,98 @@ class GalaxyMapChannelTests(unittest.TestCase):
         active = list(adapter._galaxy_route_lines(source, target, "catapult", "active"))
         self.assertEqual([segment[0][0] for segment in active], [0.0, 15.0, 15.0])
         self.assertEqual(len(list(adapter._galaxy_route_lines(source, target, "catapult", "inactive"))), 8)
+        self.assertEqual(len(list(adapter._galaxy_route_lines(source, target, "catapult", "inactive", True))), 14)
+
+    def test_handoff_selects_matching_channel_and_only_focuses_a_fresh_route(self):
+        channel, view, tasks = self.make_channel()
+        session = SimpleNamespace(userid=7, charid=11)
+        focus = []
+        selected = []
+        before = ({1: (PARSED_COUNTS, None)}, {"route": ("gate", "active", 1, 2, None)})
+        channel._snapshot = before
+        channel._combo = SimpleNamespace(SelectItemByValue=lambda value, **_: selected.append(value))
+        view.FocusCameraOnMultipleSystems = lambda systems, **_: focus.append(systems) or True
+
+        def fetch(*args):
+            self.assertEqual(args, ("galaxy", "tribe", None, None))
+            route = dict(id="route", kind="gate", status="active", sourceSystemID=1, destinationSystemID=2)
+            return dict(systems=[dict(systemID=1, counts=COUNTS)], links=[route], nextCursor=None)
+
+        def sleep(_seconds):
+            session.charid = 99
+
+        channel.native["uthread2"].sleep = sleep
+        remote = SimpleNamespace(RemoteSvc=lambda _: SimpleNamespace(GetAssemblyMapChannel=fetch))
+        with patch.object(builtins, "session", session, create=True), patch.object(builtins, "sm", remote, create=True):
+            self.assertTrue(channel.focus_route("tribe", "route", "gate", 2, 1, (7, 11)))
+            self.assertIsNone(channel._snapshot)
+            self.assertFalse(focus)
+            task, args = tasks.pop()
+            task(*args)
+
+        self.assertEqual(selected, ["tribe"])
+        self.assertEqual(focus, [(2, 1)])
+        self.assertEqual(channel._route_message, "Showing Smart Gate route")
+
+    def test_handoff_refuses_hidden_and_retargeted_destinations(self):
+        channel, view, _ = self.make_channel()
+        with patch.object(builtins, "session", SimpleNamespace(userid=7, charid=11), create=True):
+            channel._combo = SimpleNamespace(SelectItemByValue=lambda *_args, **_options: None)
+            view.FocusCameraOnMultipleSystems = lambda *_args, **_options: self.fail("Focused an unauthorized route")
+            self.assertTrue(channel.focus_route("owned", "route", "catapult", 1, 2, (7, 11)))
+            channel._snapshot_scope = channel._scope()
+            channel._snapshot = ({}, {"route": ("catapult", "active", 1, 3, None)})
+            channel.render()
+            self.assertIsNone(channel._pending_route)
+            self.assertEqual(channel._route_message, "Assembly route unavailable")
+            self.assertFalse(view.mapRoot.children)
+
+            self.assertTrue(channel.focus_route("owned", "route", "catapult", 1, 3, (7, 11)))
+            channel._snapshot_scope = channel._scope()
+            channel._snapshot = ({}, {"route": ("catapult", "active", 1, 3, None)})
+            channel.render()
+            self.assertIsNotNone(channel._pending_route)
+            self.assertEqual(channel._route_message, "Waiting for route positions…")
+            self.assertFalse(view.mapRoot.children)
+
+    def test_tribe_notice_and_membership_change_clear_the_discovery_scope(self):
+        channel, view, tasks = self.make_channel()
+        session = SimpleNamespace(userid=7, charid=11)
+        notices = []
+        channel._tribe_notify_manager = SimpleNamespace(UnregisterForNotifyEvent=lambda *args: notices.append(args))
+        channel._tribe_notify_events = list(adapter._GALAXY_TRIBE_EVENTS)
+        stock_calls = []
+        channel.native["MapView"] = SimpleNamespace(
+            ApplyAttributes=lambda *_: None, Close=lambda *_: None, LayoutChangeCompleted=lambda *_: None,
+            RefreshOwnBaseMarkers=lambda *_: None,
+            OnSessionChanged=lambda *_: stock_calls.append(channel._snapshot),
+        )
+        adapter._evejs_install_galaxy_map_channels(channel.native)
+        view._evejs_galaxy_channel = channel
+        live = ({1: (PARSED_COUNTS, OBSERVED)}, {})
+
+        with patch.object(builtins, "session", session, create=True):
+            channel._snapshot = live
+            channel.OnAssemblyMapTribeChanged()
+            self.assertIs(channel._snapshot, live)
+            self.assertFalse(tasks)
+
+            channel._channel = "discoveries"
+            channel._snapshot_scope = channel._scope()
+            channel.render()
+            self.assertIn((7, 1, "evejsAssemblyChannel"), view.markersHandler.markers)
+            channel.OnAssemblyMapTribeChanged()
+            self.assertIsNone(channel._snapshot)
+            self.assertEqual(set(view.markersHandler.markers), {(7, 1)})
+            self.assertEqual(len(tasks), 1)
+
+            channel._snapshot = live
+            channel.native["MapView"].OnSessionChanged(view, False, session, {"corpid": (1, 2)})
+            self.assertEqual(stock_calls, [None])
+            self.assertEqual(len(tasks), 2)
+
+        channel.close()
+        self.assertEqual(notices, [(channel, "OnAssemblyMapTribeChanged"), (channel, "OnCorporationMemberChanged")])
 
     def make_channel(self):
         handler = MarkerHandler()

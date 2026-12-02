@@ -1,14 +1,22 @@
-"""Render the owned assembly channel in the native Frontier galaxy map."""
+"""Render assembly channels in the native Frontier galaxy map."""
 
 import builtins
+from datetime import datetime, timezone
 from functools import wraps
 import logging
 from math import isfinite, sqrt
+from time import monotonic
 
 
 _galaxy_channel_log = logging.getLogger(__name__)
 _GALAXY_REFRESH_SECONDS = 8.0
 _GALAXY_MAX_PAGES = 512
+_GALAXY_HANDOFF_SECONDS = 20.0
+_GALAXY_CHANNELS = {"off": "Assembly channels off", "owned": "Your assets", "tribe": "Tribe assets",
+                    "discoveries": "Discoveries"}
+_GALAXY_TRIBE_SCOPED_CHANNELS = ("tribe", "discoveries")
+_GALAXY_TRIBE_CHANGE = "OnAssemblyMapTribeChanged"
+_GALAXY_TRIBE_EVENTS = (_GALAXY_TRIBE_CHANGE, "OnCorporationMemberChanged")
 _GALAXY_POWER = ("online", "offline", "unknown")
 _GALAXY_ROUTES = {"gate": "Smart Gate", "catapult": "Catapult"}
 _GALAXY_ROUTE_STATUS = {"active": "Available", "inactive": "Unavailable", "unknown": "Status unknown"}
@@ -17,6 +25,20 @@ _GALAXY_ASSET_ICON = "res:/ui/texture/classes/frontier/hud/bracket/icon/smart_as
 
 def _galaxy_system_id(value):
     return type(value) is int and value > 0
+
+
+def _galaxy_observation_time(value):
+    return value if type(value) is int and 0 < value <= 253402300799999 else None
+
+
+def _galaxy_observed_label(value):
+    if value is not None:
+        try:
+            time = datetime.fromtimestamp(value // 1000, timezone.utc)
+            return f"Last observed {time:%Y-%m-%d %H:%M UTC}"
+        except (OSError, OverflowError, ValueError):
+            pass
+    return ""
 
 
 def _galaxy_counts(row):
@@ -51,7 +73,7 @@ def _read_galaxy_channel(fetch, current):
             if isinstance(row, dict) and _galaxy_system_id(row.get("systemID")):
                 counts = _galaxy_counts(row)
                 if counts is not None:
-                    systems[row["systemID"]] = counts
+                    systems[row["systemID"]] = (counts, _galaxy_observation_time(row.get("lastObservedAtMs")))
         for row in link_rows:
             if not isinstance(row, dict):
                 continue
@@ -60,7 +82,7 @@ def _read_galaxy_channel(fetch, current):
             if (isinstance(key, str) and key and isinstance(kind, str) and kind in _GALAXY_ROUTES
                     and isinstance(status, str) and status in _GALAXY_ROUTE_STATUS and _galaxy_system_id(source)
                     and (destination is None or _galaxy_system_id(destination))):
-                links[key] = (kind, status, source, destination)
+                links[key] = (kind, status, source, destination, _galaxy_observation_time(row.get("lastObservedAtMs")))
         cursor = page.get("nextCursor")
         if cursor is None:
             return systems, links
@@ -70,7 +92,7 @@ def _read_galaxy_channel(fetch, current):
     raise ValueError("Invalid galaxy assembly channel continuation")
 
 
-def _galaxy_route_lines(source, destination, kind, status):
+def _galaxy_route_lines(source, destination, kind, status, historical=False):
     delta = tuple(end - start for start, end in zip(source, destination))
     distance = sqrt(sum(value * value for value in delta))
     if distance == 0:
@@ -86,7 +108,11 @@ def _galaxy_route_lines(source, destination, kind, status):
         return tuple(start + frac * diff + offset * side
                      for start, diff, side in zip(source, delta, sideways))
 
-    if status == "active":
+    if historical:
+        color = (0.82, 0.76, 0.51, 0.8)
+        for step in range(0, 36, 3):
+            yield point(step / 36), point((step + 1) / 36), color
+    elif status == "active":
         yield source, destination, color
     else:
         for step in range(0, 12, 2):
@@ -99,8 +125,9 @@ def _galaxy_route_lines(source, destination, kind, status):
 
 def _galaxy_marker_class(native_marker, ui, label_class):
     class GalaxyAssemblyMarker(native_marker):
-        def __init__(self, counts, route_hints, **attributes):
+        def __init__(self, counts, observed, route_hints, **attributes):
             self._assembly_counts = counts
+            self._assembly_observed = observed
             self._assembly_route_hints = route_hints
             super().__init__(typeID=88092, texturePath=_GALAXY_ASSET_ICON, **attributes)
             self.projectBracket.offsetY = -12
@@ -120,7 +147,11 @@ def _galaxy_marker_class(native_marker, ui, label_class):
             assemblies = self._assembly_counts[3:]
             node_text = " / ".join(f"{count} {status}" for count, status in zip(nodes, _GALAXY_POWER))
             assembly_text = " / ".join(f"{count} {status}" for count, status in zip(assemblies, _GALAXY_POWER))
-            sections = [f"Network Nodes {node_text}", f"Smart Assemblies {assembly_text}", *self._assembly_route_hints]
+            sections = [f"Network Nodes {node_text}", f"Smart Assemblies {assembly_text}"]
+            observed = _galaxy_observed_label(self._assembly_observed)
+            if observed:
+                sections.append(observed)
+            sections.extend(self._assembly_route_hints)
             return "<br>".join(sections)
 
         def GetBracketLabelText(self):
@@ -149,6 +180,13 @@ class _GalaxyAssemblyChannel:
         self._line_object = None
         self._line_key = None
         self._status_label = None
+        self._combo = None
+        self._tribe_notify_manager = None
+        self._tribe_notify_events = []
+        self._pending_route = None
+        self._route_deadline = None
+        self._focused_route = None
+        self._route_message = ""
         self.stock_suppressed = False
 
     def install_controls(self):
@@ -161,16 +199,24 @@ class _GalaxyAssemblyChannel:
                                             width=210, height=50, idx=0)
         try:
             self._status_label = EveLabelSmall(parent=controls, align=ui.TOPLEFT, state=ui.UI_DISABLED)
-            Combo(parent=controls, align=ui.TOPLEFT, top=17, width=190,
-                  options=[("Assembly channels off", "off"), ("Your assets", "owned")],
-                  select="off", callback=self._select)
+            self._combo = Combo(parent=controls, align=ui.TOPLEFT, top=17, width=190,
+                                options=[(label, channel) for channel, label in _GALAXY_CHANNELS.items()],
+                                select="off", callback=self._select)
         except Exception:
             controls.Close()
             raise
+        self._tribe_notify_manager = getattr(builtins, "sm", None)
+        for event in _GALAXY_TRIBE_EVENTS:
+            try:
+                self._tribe_notify_manager.RegisterForNotifyEvent(self, event)
+                self._tribe_notify_events.append(event)
+            except Exception:
+                _galaxy_channel_log.debug("Could not subscribe to tribe map changes", exc_info=True)
 
     def _select(self, control, _key, value):
         try:
-            if not self._closed and control.GetValue() == value and value != self._channel:
+            if (not self._closed and value in _GALAXY_CHANNELS and control.GetValue() == value
+                    and value != self._channel):
                 self._channel = value
                 self.restart()
         except Exception:
@@ -188,35 +234,77 @@ class _GalaxyAssemblyChannel:
         return getattr(session, "userid", None), getattr(session, "charid", None)
 
     def _current(self, generation, scope):
-        return (not self._closed and not self.view.destroyed and self._channel == "owned"
+        return (not self._closed and not self.view.destroyed and self._channel != "off"
                 and self._generation == generation and self._scope() == scope)
 
     def reset(self, restore_stock=True):
         self._generation += 1
         self._snapshot = None
         self._snapshot_scope = None
+        self._pending_route = None
+        self._route_deadline = None
+        self._focused_route = None
+        self._route_message = ""
         self._clear_markers()
         self._clear_lines()
         self._restore_stock(restore_stock)
 
-    def restart(self):
+    def restart(self, route=None, expected_scope=None):
+        generation = self._generation + 1
         self.reset()
+        if generation != self._generation:
+            return False
         if self._closed or self._channel == "off":
             self._status("")
-            return
+            return False
         scope = self._scope()
+        if expected_scope is not None and scope != expected_scope:
+            return False
         if not scope[1]:
             self._status("Select a character")
-            return
-        self._status("Loading your assets…")
+            return False
+        self._pending_route = route
+        if route is not None:
+            self._route_deadline = monotonic() + _GALAXY_HANDOFF_SECONDS
+        self._status("Loading assembly route…" if route is not None else "Loading assembly channel…")
         try:
-            self.native["uthread2"].start_tasklet(self._watch, self._generation, scope)
+            self.native["uthread2"].start_tasklet(self._watch, generation, scope)
         except Exception:
+            self._pending_route = None
             self._status("Assembly channel unavailable")
             _galaxy_channel_log.debug("Could not start the galaxy assembly refresh", exc_info=True)
+            return False
+        return True
+
+    def focus_route(self, channel, route_id, kind, source, destination, scope):
+        if (self._closed or self.view.destroyed or self._combo is None or scope != self._scope() or not scope[1]
+                or channel not in _GALAXY_CHANNELS or channel == "off"
+                or kind not in _GALAXY_ROUTES or not isinstance(route_id, str) or not route_id
+                or not _galaxy_system_id(source) or not _galaxy_system_id(destination) or source == destination):
+            return False
+        self._combo.SelectItemByValue(channel, triggerCallback=False)
+        if scope != self._scope() or self._closed or self.view.destroyed:
+            return False
+        self._channel = channel
+        return self.restart((route_id, kind, source, destination), expected_scope=scope)
+
+    def OnAssemblyMapTribeChanged(self, *_unused):
+        if not self._closed and self._channel in _GALAXY_TRIBE_SCOPED_CHANNELS:
+            self.restart()
+
+    def OnCorporationMemberChanged(self, corporation_id, _character_id, _changes):
+        if corporation_id == getattr(getattr(builtins, "session", None), "corpid", None):
+            self.OnAssemblyMapTribeChanged()
 
     def close(self):
         self._closed = True
+        if self._tribe_notify_manager is not None:
+            manager, self._tribe_notify_manager = self._tribe_notify_manager, None
+            for event in self._tribe_notify_events:
+                try:
+                    manager.UnregisterForNotifyEvent(self, event)
+                except Exception:
+                    _galaxy_channel_log.debug("Could not unsubscribe from tribe map changes", exc_info=True)
         self.reset(restore_stock=False)
 
     def _watch(self, generation, scope):
@@ -227,7 +315,7 @@ class _GalaxyAssemblyChannel:
             try:
                 remote_map = builtins.sm.RemoteSvc("map")
                 snapshot = _read_galaxy_channel(
-                    lambda cursor: remote_map.GetAssemblyMapChannel("galaxy", "owned", None, cursor), current,
+                    lambda cursor: remote_map.GetAssemblyMapChannel("galaxy", self._channel, None, cursor), current,
                 )
             except Exception:
                 _galaxy_channel_log.debug("Could not read the galaxy assembly channel", exc_info=True)
@@ -279,12 +367,18 @@ class _GalaxyAssemblyChannel:
             return
         try:
             if self._snapshot is None or self._snapshot_scope != self._scope():
+                self._pending_route = None
+                self._focused_route = None
+                self._route_message = ""
                 self._clear_markers()
                 self._clear_lines()
                 self._restore_stock()
                 self._status("Assembly channel unavailable")
             elif self.view.markersHandler is not None and self.view.mapRoot is not None:
                 self._render_snapshot()
+            elif self._pending_route is not None and monotonic() >= self._route_deadline:
+                self._pending_route = None
+                self._status("Assembly route unavailable")
         except Exception:
             _galaxy_channel_log.debug("Could not update the galaxy assembly overlay", exc_info=True)
             self._clear_markers()
@@ -296,7 +390,7 @@ class _GalaxyAssemblyChannel:
         epoch = self.native["mapViewData"].GetEpoch()
         layout = self.view.layoutHandler
         systems, links = self._snapshot
-        positions, route_hints, visible_routes = {}, {}, []
+        positions, route_hints, visible_routes = {}, {}, {}
 
         def position(system_id):
             if system_id not in positions:
@@ -311,7 +405,7 @@ class _GalaxyAssemblyChannel:
                     _galaxy_channel_log.debug("Could not locate a galaxy assembly system", exc_info=True)
             return positions[system_id]
 
-        for kind, status, source_id, destination_id in links.values():
+        for route_id, (kind, status, source_id, destination_id, observed) in links.items():
             source = position(source_id)
             if source is None:
                 continue
@@ -321,14 +415,46 @@ class _GalaxyAssemblyChannel:
                 hint = f"{route_name} · Destination unknown"
             else:
                 hint = f"{route_name} · {_GALAXY_ROUTE_STATUS[status]}"
-                visible_routes.append((source, destination, kind, status))
+                visible_routes[route_id] = (source, destination, kind, status, observed is not None)
+            observation = _galaxy_observed_label(observed)
+            if observation:
+                hint += f" · {observation}"
             route_hints.setdefault(source_id, []).append(hint)
         marker_type = self.native["mapViewConst"].MARKERID_OWN_BASE
-        marker_rows = {(marker_type, system_id, "evejsAssemblyChannel"): (counts, tuple(route_hints.get(system_id, ())))
-                       for system_id, counts in systems.items() if position(system_id) is not None}
+        marker_rows = {(marker_type, system_id, "evejsAssemblyChannel"): (counts, observed, tuple(route_hints.get(system_id, ())))
+                       for system_id, (counts, observed) in systems.items() if position(system_id) is not None}
         self._render_markers(marker_rows, positions, marker_type)
-        self._render_lines(tuple(visible_routes))
-        self._status("" if marker_rows else "No visible assets")
+        self._update_route_focus(links, visible_routes)
+        focused = self._focused_route[0] if self._focused_route is not None else None
+        self._render_lines(tuple((*route, route_id == focused) for route_id, route in visible_routes.items()))
+        empty = "No discoveries" if self._channel == "discoveries" else "No visible assets"
+        self._status(self._route_message or ("" if marker_rows else empty))
+
+    def _update_route_focus(self, links, visible_routes):
+        requested = self._pending_route or self._focused_route
+        if requested is None:
+            return
+        route_id, kind, source, destination = requested
+        current = links.get(route_id)
+        matches = current and current[0] == kind and (
+            current[2:4] == (source, destination) or (kind == "gate" and current[2:4] == (destination, source))
+        )
+        expired = self._pending_route is not None and monotonic() >= self._route_deadline
+        if not matches or expired or (self._focused_route is not None and route_id not in visible_routes):
+            self._pending_route = None
+            self._focused_route = None
+            self._route_message = "Assembly route unavailable"
+        elif self._pending_route is not None:
+            self._route_message = "Waiting for route positions…"
+            if route_id not in visible_routes or not getattr(self.view.mapRoot, "display", True):
+                return
+            try:
+                if self.view.FocusCameraOnMultipleSystems((source, destination), animate=True):
+                    self._pending_route = None
+                    self._focused_route = requested
+                    self._route_message = f"Showing {_GALAXY_ROUTES[kind]} route"
+            except Exception:
+                _galaxy_channel_log.debug("Could not focus the assembly route", exc_info=True)
 
     def _render_markers(self, rows, positions, marker_type):
         handler = self.view.markersHandler
@@ -339,16 +465,16 @@ class _GalaxyAssemblyChannel:
             if rows.get(marker_id) != previous_row or handler.GetMarkerByID(marker_id) is None:
                 self._remove_marker(marker_id)
                 self._markers.pop(marker_id)
-        for marker_id, (counts, route_hints) in rows.items():
+        for marker_id, (counts, observed, route_hints) in rows.items():
             if marker_id in self._markers:
                 continue
             system_id = marker_id[1]
             try:
                 handler.AddSolarSystemBasedMarker(
-                    marker_id, self._marker_class, solarSystemID=system_id, counts=counts, route_hints=route_hints,
+                    marker_id, self._marker_class, solarSystemID=system_id, counts=counts, observed=observed, route_hints=route_hints,
                     mapPositionLocal=(0.0, 0.0, 0.0), mapPositionSolarSystem=positions[system_id],
                 )
-                self._markers[marker_id] = (counts, route_hints)
+                self._markers[marker_id] = (counts, observed, route_hints)
             except Exception:
                 self._remove_marker(marker_id)
                 _galaxy_channel_log.debug("Could not add a galaxy assembly marker", exc_info=True)
@@ -374,8 +500,9 @@ class _GalaxyAssemblyChannel:
                 lines.lineEffect.parameters.append(self.view.distanceRangeLines)
             for route in routes:
                 try:
-                    for start, end, color in _galaxy_route_lines(*route):
-                        lines.AddStraightLine(start, color, end, color, 2.5)
+                    geometry, focus = route[:-1], route[-1]
+                    for start, end, color in _galaxy_route_lines(*geometry):
+                        lines.AddStraightLine(start, color, end, color, 5 if focus else 2.5)
                 except Exception:
                     _galaxy_channel_log.debug("Could not draw a galaxy assembly route", exc_info=True)
             lines.SubmitChanges()
@@ -417,7 +544,8 @@ def _evejs_install_galaxy_map_channels(native):
     @wraps(original_session)
     def on_session_changed(view, is_remote, session, change):
         channel = getattr(view, "_evejs_galaxy_channel", None)
-        if channel is not None and ("charid" in change or "userid" in change):
+        if channel is not None and ("charid" in change or "userid" in change or (
+                "corpid" in change and channel._channel in _GALAXY_TRIBE_SCOPED_CHANNELS)):
             channel.reset(restore_stock=False)
             try:
                 return original_session(view, is_remote, session, change)

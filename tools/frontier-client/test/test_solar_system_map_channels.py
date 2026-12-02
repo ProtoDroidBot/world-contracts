@@ -162,7 +162,9 @@ class SolarSystemMapChannelsTests(unittest.TestCase):
     def test_counts_exclude_link_context_and_redacted_link_displays_without_arrow(self):
         panel = object.__new__(self.panel_type)
         lines = []
-        panel._buttons = {key: SimpleNamespace(enabled=True) for key in adapter._SOLAR_CHANNELS}
+        selected = []
+        panel._choice = SimpleNamespace(GetValue=lambda: "ownedActive",
+                                        SelectItemByValue=lambda key, **_: selected.append(key))
         panel._body = SimpleNamespace(Flush=lines.clear)
         panel._line = lines.append
 
@@ -176,7 +178,57 @@ class SolarSystemMapChannelsTests(unittest.TestCase):
         panel.render("ownedInactive", "", assets, {"route-1": link(None)})
         self.assertEqual(lines, ["Network Nodes (1) · 1 Status unknown", "Smart Assemblies (0)", ASSEMBLY_ID,
                                  "Connections", "Smart Gate · Test asset · Destination unknown · Active"])
-        self.assertFalse(panel._buttons["ownedInactive"].enabled)
+        self.assertEqual(selected, ["ownedInactive"])
+
+    def test_share_requests_are_owned_and_tribe_refresh_clears_dated_rows(self):
+        shares = []
+        self.manager.RemoteSvc = lambda _: SimpleNamespace(
+            GetAssemblyMapChannel=self.read,
+            SetAssemblyMapTribeShare=lambda item, shared: shares.append((item, shared)) or {"success": True},
+        )
+        self.overlay.open(object(), self.system_changed)
+        owned = {**asset(), "tribeShared": False}
+        self.response = page([owned])
+        self.run_next()
+        self.overlay.set_share({**owned, "tribeShared": True})
+        self.overlay.set_share(owned)
+        self.overlay.set_share(owned)
+        self.run_next()
+        self.assertEqual(shares, [(NODE_ID, True)])
+        self.run_next()
+
+        self.overlay.select("discoveries")
+        observed = {**asset(), "lastObservedAtMs": 1700000000000}
+        self.response = page([observed])
+        self.run_next()
+        self.assertEqual(adapter._solar_observation_label(observed), "Last observed 2023-11-14 22:13 UTC")
+        self.notifications["OnAssemblyMapTribeChanged"].OnAssemblyMapTribeChanged()
+        self.assertEqual(self.overlay.panel.rendered[-1][2], {})
+
+    def test_handoff_uses_the_stock_transition_and_current_disclosed_route(self):
+        calls = []
+        self.state._open_universe_map = lambda: calls.append("open")
+        galaxy = SimpleNamespace(focus_route=lambda *args: calls.append(args) or True)
+        panel = SimpleNamespace(IsMinimized=lambda: True, Maximize=lambda: calls.append("maximize"),
+                                mapView=SimpleNamespace(_evejs_galaxy_channel=galaxy))
+        self.enterContext(patch.dict(sys.modules, {
+            "eve.client.script.ui.shared.mapView.mapViewPanel": SimpleNamespace(
+                MapViewPanel=SimpleNamespace(GetIfOpen=lambda: panel)),
+        }))
+        self.overlay.open(object(), self.system_changed)
+        route = link(NEIGHBOR)
+        self.response = page([asset()], [route])
+        self.run_next()
+
+        self.overlay.show_route("ownedActive", link(None))
+        self.overlay.show_route("ownedActive", link(NEIGHBOR + 1))
+        self.assertFalse(calls)
+        self.overlay.show_route("ownedActive", route)
+        self.assertEqual(calls, ["open", "maximize", ("owned", "route-1", "gate", SYSTEM, NEIGHBOR, (11, 17))])
+
+        self.overlay.select("ownedInactive")
+        self.overlay.show_route("ownedActive", route)
+        self.assertEqual(len(calls), 3)
 
     def test_install_preserves_stock_lifecycle_through_optional_panel_failure(self):
         stock = []

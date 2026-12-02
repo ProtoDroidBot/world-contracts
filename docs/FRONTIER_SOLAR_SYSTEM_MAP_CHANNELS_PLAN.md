@@ -1,6 +1,8 @@
 # Frontier solar system map assembly channels plan
 
-**Target build** Stillness `3712181`. **Status** Owned active and inactive channels implemented as a System View panel for `3712181` and `3767371`. Live client verification and spatial overlays are pending.
+**Target builds** Stillness `3712181` and `3767371`. **Status** All five channels have a System View panel with world-positioned markers and lines for authorized local connections. Use **Show route on Galaxy Map** on a disclosed off-system route. Owners can share or revoke a Smart Assembly from an owned channel while they belong to a player-created tribe.
+
+Discovery observations come from accepted ballpark arrival and visibility delivery, including contacts that resolve into that delivery path. Marker clustering, off-system bearings, durable destruction records, and production storage lines remain planned.
 
 Add Smart Assembly channels to the native Frontier System View. A pilot can inspect their own and their tribe’s authorized infrastructure, follow power and production connections, and review dated observations of other players’ and NPCs’ networks. Both map scales use the same server projection and discovery history. [Galaxy map channels plan](FRONTIER_GALAXY_MAP_CHANNELS_PLAN.md)
 

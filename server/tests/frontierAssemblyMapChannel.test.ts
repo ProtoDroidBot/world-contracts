@@ -10,6 +10,9 @@ const characterState = require("../src/services/character/characterState");
 const projection = require("../src/services/frontier/assemblyMapProjection");
 const explorationRuntime = require("../src/services/frontier/explorationRuntime");
 const explorationWorld = require("../src/services/frontier/explorationWorld");
+const tribe = require("../src/services/frontier/assemblyMapTribe");
+const discoveries = require("../src/services/frontier/assemblyMapDiscoveries");
+const sessions = require("../src/services/chat/sessionRegistry");
 const MapService = require("../src/services/map/mapService");
 
 const SESSION = { userid: 55, characterID: 140000001, solarsystemid2: 30000001 };
@@ -50,10 +53,10 @@ function setup(t: test.TestContext, assets: AssemblyMapAsset[] = [], links: Asse
   });
   const service = new MapService();
   const roundTrip = (value) => marshalDecode(marshalEncode(value, WIRE), WIRE);
-  const query = (args: unknown[], session = SESSION) => unwrapMarshalValue(roundTrip(
-    service.callMethod("GetAssemblyMapChannel", roundTrip(args), session, null),
+  const call = (method: string, args: unknown[], session = SESSION) => unwrapMarshalValue(roundTrip(
+    service.callMethod(method, roundTrip(args), session, null),
   ));
-  return { query, readProjection, world };
+  return { call, query: (args: unknown[], session = SESSION) => call("GetAssemblyMapChannel", args, session), readProjection, world };
 }
 
 test("map channel requires the selected pilot and applies the native system open scope", (t) => {
@@ -106,4 +109,51 @@ test("map pages stay scoped to the pilot, channel, world and authorized rows", (
   world.revision = "map-fixture";
   assets[0].status = "offline";
   assert.equal(query(next), null);
+});
+
+test("both map scales prioritize authorized Tribe rows over dated independent Discoveries", (t) => {
+  const { query } = setup(t, [asset(101)]);
+  const observed = [
+    { ...asset(200), lastObservedAtMs: 1500 },
+    { ...asset(201, { status: "offline" }), lastObservedAtMs: 1000 },
+  ];
+  const scope = {
+    project: () => ({ assets: [asset(200)], links: [] }),
+    isSharedOwnedAsset: () => false,
+    canSeeAsTribeAsset: (id) => id === 200,
+  };
+  let member = true;
+  t.mock.method(projection, "isOwnedAssemblyMapAsset", () => false);
+  t.mock.method(tribe, "getTribeAssemblyMapScope", () => member ? scope : null);
+  t.mock.method(discoveries, "getAssemblyMapDiscoveryHistory", () => ({
+    project: (_viewer, _system, _canDisplay, hasLiveAccess) => ({
+      assets: observed.filter(row => !hasLiveAccess(row.itemID)), links: [],
+    }),
+  }));
+  assert.equal(query(["system", "ownedActive", CURRENT]).assets[0].tribeShared, false);
+  assert.deepEqual(query(["system", "tribeActive", CURRENT]).assets.map(row => row.itemID), ["200"]);
+  assert.equal(query(["galaxy", "tribe"]).systems[0].counts.node.online, 1);
+  assert.deepEqual(query(["system", "discoveries", CURRENT]).assets.map(row => row.itemID), ["201"]);
+  assert.equal(query(["galaxy", "discoveries"]).systems[0].lastObservedAtMs, 1000);
+  member = false;
+  assert.equal(query(["galaxy", "tribe"]), null);
+  assert.deepEqual(query(["system", "discoveries", CURRENT]).assets.map(row => row.itemID), ["200", "201"]);
+  assert.equal(query(["galaxy", "discoveries"]).systems[0].lastObservedAtMs, 1500);
+});
+
+test("map sharing derives the actor from the session and only refreshes verified members", (t) => {
+  const { call } = setup(t);
+  const writes = t.mock.method(tribe, "setTribeAssemblyMapShare", ({ shared }) => ({
+    success: true, shared, changed: true, corporationID: 111,
+  }));
+  const notices: unknown[] = [];
+  const member = { ...SESSION, sendNotification: (...args) => notices.push(args) };
+  const outsider = { ...member, characterID: SESSION.characterID + 1, sendNotification: () => assert.fail("private refresh") };
+  t.mock.method(sessions, "getSessions", () => [member, outsider]);
+  t.mock.method(tribe, "getTribeAssemblyMapScope", id => ({ corporationID: id === member.characterID ? 111 : 222 }));
+  assert.equal(call("SetAssemblyMapTribeShare", [100, true]), null);
+  assert.equal(call("SetAssemblyMapTribeShare", ["100", true], { ...SESSION, userid: 999 }), null);
+  assert.deepEqual(call("SetAssemblyMapTribeShare", ["100", true]), { success: true, shared: true });
+  assert.deepEqual(writes.mock.calls[0].arguments, [{ characterID: SESSION.characterID, itemID: 100, shared: true, worldKey: "3767371-map-fixture" }]);
+  assert.deepEqual(notices, [["OnAssemblyMapTribeChanged", "charid", []]]);
 });

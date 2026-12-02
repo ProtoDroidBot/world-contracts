@@ -1,6 +1,8 @@
 # Frontier galaxy map assembly channels plan
 
-**Target build** Stillness `3712181`. **Status** Owned Smart Assembly pilot implemented for `3712181` and `3767371`. Live client verification is pending.
+**Target builds** Stillness `3712181` and `3767371`. **Status** Your assets, Tribe assets, and Discoveries are available for Smart Assemblies. System View can focus a route here after the galaxy channel confirms its endpoints. Existing pilot archives can be upgraded through the Windows `adapters-upgrade` command.
+
+The local Tribe channel uses player-created corporation membership. Owners share and revoke each assembly from System View. Discoveries show dated assembly observations and Catapult routes disclosed during accepted ballpark delivery. Historical Gate pairs and snapshot sharing remain planned.
 
 Add an assembly channel selector to the native galaxy map. Pilots can find their own infrastructure, see routes their tribe has shared, and consult infrastructure they have personally discovered. The first two channels show current authorized state. Discoveries show the latest qualifying observation for each asset or route, with its observation time.
 

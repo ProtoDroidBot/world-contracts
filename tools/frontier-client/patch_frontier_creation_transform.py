@@ -38,6 +38,14 @@ MODULES = {
     ),
 }
 PREVIOUS_WRAPPER_SHA256 = {
+    "galaxy_map_channels_adapter.py": {
+        "3a0b5981a889280ab3f297523f71e9732ab0d2a2672d86b4ddf768c4bb50020e",
+        "863085a7541d13e5fe9057f410ac3060c87669f2d7fe64d0d1d844476d9d8ba0",
+    },
+    "solar_system_map_channels_adapter.py": {
+        "e20fb320c78599ecdfceebaa8c474f33920ffdc9c1c15d75dc0001b29bde43ff",
+        "4842c095a36f82cb13397a635bf1c054b97cded3bcdb9fa9561d7664bac25c47",
+    },
     "heavy_creation_modules_3712181_adapter.py": {
         "c036396d25dbacf4ef6576adf712e4a24e1040c5f528cb94abb2fda5c81d3941",
         "9b3de9a47191965d9bebdbf1949e91829d295db21044934f36f4d08decb2a634",
