@@ -1,9 +1,10 @@
 module world::storage_network_binding_tests;
 
 use std::{bcs, unit_test::assert_eq};
-use sui::{clock::{Self, Clock}, test_scenario as ts};
+use sui::{clock::{Self, Clock}, test_scenario as ts, transfer::Receiving};
 use world::{
     access::{Self, AdminACL, OwnerCap, ServerAddressRegistry},
+    assembly::{Self, Assembly},
     character::{Self, Character},
     energy::EnergyConfig,
     location,
@@ -11,6 +12,7 @@ use world::{
     object_registry::ObjectRegistry,
     storage_unit::{Self, NetworkBindingAuthorization, NetworkBindingChange, NetworkBindingGrant, StorageUnit},
     test_helpers::{Self, admin, governor, server_admin, tenant, user_a, user_b},
+    turret::{Self, Turret},
 };
 
 const STORAGE_WALLET: address = @0xe;
@@ -26,6 +28,7 @@ const DESTINATION_HASH: vector<u8> = x"33333333333333333333333333333333333333333
 const FIRST_OPERATION: vector<u8> = x"11111111111111111111111111111111";
 const SECOND_OPERATION: vector<u8> = x"22222222222222222222222222222222";
 const THIRD_OPERATION: vector<u8> = x"33333333333333333333333333333333";
+const FOURTH_OPERATION: vector<u8> = x"44444444444444444444444444444444";
 
 public struct Fixture has drop {
     storage: ID,
@@ -39,6 +42,134 @@ public struct Fixture has drop {
 
 fun setup(): (ts::Scenario, Fixture, Clock) {
     setup_with_source_owner(false)
+}
+
+fun anchor_additional_binding_test_host(ts: &mut ts::Scenario, ids: &mut Fixture, is_turret: bool) {
+    ts.next_tx(admin());
+    let mut registry = ts.take_shared<ObjectRegistry>();
+    let acl = ts.take_shared<AdminACL>();
+    let owner = ts.take_shared_by_id<Character>(ids.storage_owner);
+    let mut primary = ts.take_shared_by_id<NetworkNode>(ids.source);
+    let host_item_id = STORAGE_ITEM_ID + 1;
+    if (is_turret) {
+        let host = turret::anchor(&mut registry, &mut primary, &owner, &acl, host_item_id,
+            test_helpers::assembly_type_1(), STORAGE_HASH, ts.ctx());
+        ids.storage = host.id();
+        host.share_turret(&acl, ts.ctx());
+    } else {
+        let host = assembly::anchor(&mut registry, &mut primary, &owner, &acl, host_item_id,
+            test_helpers::assembly_type_1(), STORAGE_HASH, ts.ctx());
+        ids.storage = host.id();
+        host.share_assembly(&acl, ts.ctx());
+    };
+    ts::return_shared(owner);
+    ts::return_shared(primary);
+    ts::return_shared(registry);
+    ts::return_shared(acl);
+}
+
+macro fun change_additional_binding<$Host: key>(
+    $ts: &mut ts::Scenario, $ids: &Fixture, $clock: &Clock, $attach: bool,
+    $authorize: |NetworkBindingGrant, &$Host, &NetworkNode, &mut Character, Receiving<OwnerCap<NetworkNode>>,
+        vector<u8>, &ServerAddressRegistry, &Clock, &mut TxContext| -> NetworkBindingAuthorization,
+) {
+    let ts = $ts;
+    let ids = $ids;
+    let clock = $clock;
+    let attach = $attach;
+    ts.next_tx(STORAGE_WALLET);
+    let host = ts.take_shared_by_id<$Host>(ids.storage);
+    let requester = ts.take_shared_by_id<Character>(ids.storage_owner);
+    let source = ts.take_shared_by_id<NetworkNode>(ids.source);
+    let destination = ts.take_shared_by_id<NetworkNode>(ids.destination);
+    let terms = host.new_additional_network_binding_change(
+        &requester, if (attach) FIRST_OPERATION else SECOND_OPERATION,
+        option::some(storage_unit::network_binding_endpoint(&source)),
+        option::some(storage_unit::network_binding_endpoint(&destination)), SOLAR_SYSTEM_ID, attach,
+    );
+    ts::return_shared(host);
+    ts::return_shared(requester);
+    ts::return_shared(source);
+    ts::return_shared(destination);
+
+    let mut grant_ids = vector[];
+    vector[ids.source, ids.destination].do!(|node_id| {
+        let is_primary = node_id == ids.source;
+        ts.next_tx(if (is_primary) user_a() else user_b());
+        let host = ts.take_shared_by_id<$Host>(ids.storage);
+        let node = ts.take_shared_by_id<NetworkNode>(node_id);
+        let mut owner = ts.take_shared_by_id<Character>(if (is_primary) ids.source_owner else ids.destination_owner);
+        let ticket = ts::receiving_ticket_by_id<OwnerCap<NetworkNode>>(node.owner_cap_id());
+        grant_ids.push_back(host.grant_network_binding_change(&node, &mut owner, ticket, terms, EXPIRES_AT_MS, clock, ts.ctx()));
+        ts::return_shared(host);
+        ts::return_shared(node);
+        ts::return_shared(owner);
+    });
+
+    ts.next_tx(STORAGE_WALLET);
+    let mut host = ts.take_shared_by_id<$Host>(ids.storage);
+    let mut requester = ts.take_shared_by_id<Character>(ids.storage_owner);
+    let mut source = ts.take_shared_by_id<NetworkNode>(ids.source);
+    let mut destination = ts.take_shared_by_id<NetworkNode>(ids.destination);
+    let mut source_owner = ts.take_shared_by_id<Character>(ids.source_owner);
+    let mut destination_owner = ts.take_shared_by_id<Character>(ids.destination_owner);
+    let registry = ts.take_shared<ServerAddressRegistry>();
+    let source_grant = ts.take_shared_by_id<NetworkBindingGrant>(*grant_ids.borrow(0));
+    let destination_grant = ts.take_shared_by_id<NetworkBindingGrant>(*grant_ids.borrow(1));
+    let from = $authorize(source_grant, &host, &source, &mut source_owner,
+        ts::receiving_ticket_by_id<OwnerCap<NetworkNode>>(source.owner_cap_id()),
+        proof_bytes(ids, ids.source, &terms, RANGE_METERS, x"00"), &registry, clock, ts.ctx());
+    let to = $authorize(destination_grant, &host, &destination, &mut destination_owner,
+        ts::receiving_ticket_by_id<OwnerCap<NetworkNode>>(destination.owner_cap_id()),
+        proof_bytes(ids, ids.destination, &terms, RANGE_METERS, x"00"), &registry, clock, ts.ctx());
+    let ticket = ts::receiving_ticket_by_id<OwnerCap<$Host>>(host.owner_cap_id());
+    let (cap, receipt) = requester.borrow_owner_cap(ticket, ts.ctx());
+    if (attach) {
+        host.attach_additional_network_node(&requester, &cap, &receipt, &mut source, &mut destination,
+            &source_owner, &destination_owner, from, to, ts.ctx());
+    } else {
+        host.detach_additional_network_node(&requester, &cap, &receipt, &mut source, &mut destination,
+            &source_owner, &destination_owner, from, to, ts.ctx());
+    };
+    requester.return_owner_cap(cap, receipt);
+    assert_eq!(*host.energy_source_id(), option::some(ids.source));
+    assert_eq!(host.network_binding_revision(), if (attach) 1 else 2);
+    assert_eq!(host.additional_network_node_ids(), if (attach) vector[ids.destination] else vector[]);
+    assert!(source.is_assembly_connected(ids.storage) && !destination.is_assembly_connected(ids.storage));
+    assert_eq!(source.has_additional_binding_source(ids.storage), attach);
+    assert_eq!(destination.additional_binding_assemblies().contains(&ids.storage), attach);
+    assert_eq!(host.id(), ids.storage);
+    ts::return_shared(host);
+    ts::return_shared(source);
+    ts::return_shared(destination);
+    ts::return_shared(requester);
+    ts::return_shared(source_owner);
+    ts::return_shared(destination_owner);
+    ts::return_shared(registry);
+}
+
+#[test]
+fun turret_additional_binding_keeps_its_primary_power_and_native_identity() {
+    assert!(turret::is_additional_network_binding_supported());
+    let (mut ts, mut ids, clock) = setup();
+    anchor_additional_binding_test_host(&mut ts, &mut ids, true);
+    vector[true, false].do!(|attach| change_additional_binding!<Turret>(&mut ts, &ids, &clock, attach,
+        |grant, host, node, owner, ticket, proof, registry, clock, ctx|
+            turret::authorize_network_binding_change_for_testing(grant, host, node, owner, ticket, proof, registry, clock, ctx)));
+    clock.destroy_for_testing();
+    ts.end();
+}
+
+#[test]
+fun industry_host_additional_binding_keeps_its_primary_power_and_native_identity() {
+    assert!(assembly::is_additional_network_binding_supported());
+    let (mut ts, mut ids, clock) = setup();
+    anchor_additional_binding_test_host(&mut ts, &mut ids, false);
+    vector[true, false].do!(|attach| change_additional_binding!<Assembly>(&mut ts, &ids, &clock, attach,
+        |grant, host, node, owner, ticket, proof, registry, clock, ctx|
+            assembly::authorize_network_binding_change_for_testing(grant, host, node, owner, ticket, proof, registry, clock, ctx)));
+    clock.destroy_for_testing();
+    ts.end();
 }
 
 fun setup_with_source_owner(owned_by_requester: bool): (ts::Scenario, Fixture, Clock) {
@@ -114,6 +245,13 @@ fun create_node(
 fun make_change(
     ts: &mut ts::Scenario, ids: &Fixture, operation: vector<u8>, from: Option<ID>, to: Option<ID>,
 ): NetworkBindingChange {
+    make_binding_change(ts, ids, operation, from, to, option::none())
+}
+
+fun make_binding_change(
+    ts: &mut ts::Scenario, ids: &Fixture, operation: vector<u8>, from: Option<ID>, to: Option<ID>,
+    additional: Option<bool>,
+): NetworkBindingChange {
     ts.next_tx(STORAGE_WALLET);
     let storage = ts.take_shared_by_id<StorageUnit>(ids.storage);
     let owner = ts.take_shared_by_id<Character>(ids.storage_owner);
@@ -129,7 +267,13 @@ fun make_change(
         ts::return_shared(node);
         endpoint
     });
-    let change = storage.new_network_binding_change(&owner, operation, source, destination, SOLAR_SYSTEM_ID);
+    let change = if (additional.is_some()) {
+        storage.new_additional_network_binding_change(
+            &owner, operation, source, destination, SOLAR_SYSTEM_ID, additional.destroy_some(),
+        )
+    } else {
+        storage.new_network_binding_change(&owner, operation, source, destination, SOLAR_SYSTEM_ID)
+    };
     ts::return_shared(storage);
     ts::return_shared(owner);
     change
@@ -226,6 +370,14 @@ fun relink(
     ts: &mut ts::Scenario, ids: &Fixture, source_grant: ID, destination_grant: ID,
     source_change: &NetworkBindingChange, destination_change: &NetworkBindingChange, clock: &Clock,
 ) {
+    apply_two_node_change(ts, ids, source_grant, destination_grant, source_change, destination_change, option::none(), clock);
+}
+
+fun apply_two_node_change(
+    ts: &mut ts::Scenario, ids: &Fixture, source_grant: ID, destination_grant: ID,
+    source_change: &NetworkBindingChange, destination_change: &NetworkBindingChange, additional: Option<bool>,
+    clock: &Clock,
+) {
     ts.next_tx(STORAGE_WALLET);
     let mut storage = ts.take_shared_by_id<StorageUnit>(ids.storage);
     let mut source = ts.take_shared_by_id<NetworkNode>(ids.source);
@@ -241,10 +393,22 @@ fun relink(
         ts, ids, &storage, &destination, destination_grant, destination_change, RANGE_METERS, &registry, clock,
     );
     let (cap, receipt) = owner.borrow_owner_cap(ticket, ts.ctx());
-    storage.relink_network_node(
-        &owner, &cap, &receipt, &mut source, &mut destination, &source_owner, &destination_owner,
-        from, to, &energy, ts.ctx(),
-    );
+    if (additional.is_none()) {
+        storage.relink_network_node(
+            &owner, &cap, &receipt, &mut source, &mut destination, &source_owner, &destination_owner,
+            from, to, &energy, ts.ctx(),
+        );
+    } else if (additional.destroy_some()) {
+        storage.attach_additional_network_node(
+            &owner, &cap, &receipt, &mut source, &mut destination, &source_owner, &destination_owner,
+            from, to, ts.ctx(),
+        );
+    } else {
+        storage.detach_additional_network_node(
+            &owner, &cap, &receipt, &mut source, &mut destination, &source_owner, &destination_owner,
+            from, to, ts.ctx(),
+        );
+    };
     owner.return_owner_cap(cap, receipt);
     ts::return_shared(storage);
     ts::return_shared(source);
@@ -273,6 +437,127 @@ fun assert_binding(ts: &mut ts::Scenario, ids: &Fixture, node: Option<ID>, revis
     ts::return_shared(storage);
     ts::return_shared(source);
     ts::return_shared(destination);
+}
+
+fun additional_change(
+    ts: &mut ts::Scenario, ids: &Fixture, operation: vector<u8>, attach: bool, clock: &Clock,
+): (NetworkBindingChange, ID, ID) {
+    let change = make_binding_change(
+        ts, ids, operation, option::some(ids.source), option::some(ids.destination), option::some(attach),
+    );
+    let source_grant = grant(ts, ids, ids.source, user_a(), option::none(), change, clock);
+    let destination_grant = grant(ts, ids, ids.destination, user_b(), option::none(), change, clock);
+    (change, source_grant, destination_grant)
+}
+
+fun assert_additional_binding(ts: &mut ts::Scenario, ids: &Fixture, expected: vector<ID>, revision: u64) {
+    assert_binding(ts, ids, option::some(ids.source), revision);
+    ts.next_tx(STORAGE_WALLET);
+    let storage = ts.take_shared_by_id<StorageUnit>(ids.storage);
+    let source = ts.take_shared_by_id<NetworkNode>(ids.source);
+    let destination = ts.take_shared_by_id<NetworkNode>(ids.destination);
+    assert_eq!(storage.additional_network_node_ids(), expected);
+    let linked = expected.contains(&ids.destination);
+    assert_eq!(destination.additional_binding_assemblies(), if (linked) vector[ids.storage] else vector[]);
+    assert_eq!(source.has_additional_binding_source(ids.storage), !expected.is_empty());
+    let primary_connection = storage.resource_connection(&source);
+    let (primary_node_id, primary_assembly_id) = network_node::resource_connection_endpoints(&primary_connection);
+    assert_eq!(primary_node_id, ids.source);
+    assert_eq!(primary_assembly_id, ids.storage);
+    if (linked) {
+        let additional_connection = storage.resource_connection(&destination);
+        let (additional_node_id, additional_assembly_id) =
+            network_node::resource_connection_endpoints(&additional_connection);
+        assert_eq!(additional_node_id, ids.destination);
+        assert_eq!(additional_assembly_id, ids.storage);
+    };
+    ts::return_shared(storage);
+    ts::return_shared(source);
+    ts::return_shared(destination);
+}
+
+fun create_second_destination(ts: &mut ts::Scenario, ids: &Fixture): ID {
+    ts.next_tx(admin());
+    let mut registry = ts.take_shared<ObjectRegistry>();
+    let acl = ts.take_shared<AdminACL>();
+    let owner = ts.take_shared_by_id<Character>(ids.destination_owner);
+    let node = create_node(&mut registry, &acl, &owner, DESTINATION_NODE_ITEM_ID + 1, DESTINATION_HASH, ts.ctx());
+    let id = node.id();
+    node.share_network_node(&acl, ts.ctx());
+    ts::return_shared(registry);
+    ts::return_shared(acl);
+    ts::return_shared(owner);
+    id
+}
+
+#[test]
+fun multiple_additional_network_bindings_preserve_stock_power_and_can_be_removed_independently() {
+    let (mut ts, mut ids, clock) = setup();
+    let first_destination = ids.destination;
+    let second_destination = create_second_destination(&mut ts, &ids);
+    let (attach, source_grant, destination_grant) = additional_change(&mut ts, &ids, FIRST_OPERATION, true, &clock);
+    apply_two_node_change(&mut ts, &ids, source_grant, destination_grant, &attach, &attach, option::some(true), &clock);
+    assert_additional_binding(&mut ts, &ids, vector[first_destination], 1);
+
+    ids.destination = second_destination;
+    let (attach, source_grant, destination_grant) = additional_change(&mut ts, &ids, SECOND_OPERATION, true, &clock);
+    apply_two_node_change(&mut ts, &ids, source_grant, destination_grant, &attach, &attach, option::some(true), &clock);
+    assert_additional_binding(&mut ts, &ids, vector[first_destination, second_destination], 2);
+
+    ids.destination = first_destination;
+    let (detach, source_grant, destination_grant) = additional_change(&mut ts, &ids, THIRD_OPERATION, false, &clock);
+    apply_two_node_change(&mut ts, &ids, source_grant, destination_grant, &detach, &detach, option::some(false), &clock);
+    assert_additional_binding(&mut ts, &ids, vector[second_destination], 3);
+
+    ids.destination = second_destination;
+    let (detach, source_grant, destination_grant) = additional_change(&mut ts, &ids, FOURTH_OPERATION, false, &clock);
+    apply_two_node_change(&mut ts, &ids, source_grant, destination_grant, &detach, &detach, option::some(false), &clock);
+    assert_additional_binding(&mut ts, &ids, vector[], 4);
+    clock.destroy_for_testing();
+    ts.end();
+}
+
+#[test, expected_failure(abort_code = network_node::EResourceConnection)]
+fun shared_storage_binding_does_not_open_a_direct_resource_connection() {
+    let (mut ts, ids, clock) = setup();
+    let (attach, source_grant, destination_grant) = additional_change(&mut ts, &ids, FIRST_OPERATION, true, &clock);
+    apply_two_node_change(&mut ts, &ids, source_grant, destination_grant, &attach, &attach, option::some(true), &clock);
+    assert_additional_binding(&mut ts, &ids, vector[ids.destination], 1);
+
+    ts.next_tx(STORAGE_WALLET);
+    let source = ts.take_shared_by_id<NetworkNode>(ids.source);
+    let destination = ts.take_shared_by_id<NetworkNode>(ids.destination);
+    network_node::direct_resource_connection(&source, &destination);
+    ts::return_shared(source);
+    ts::return_shared(destination);
+    clock.destroy_for_testing();
+    ts.end();
+}
+
+#[test]
+#[expected_failure(abort_code = network_node::EAdditionalNetworkBindings)]
+fun additional_network_binding_fences_retirement_of_primary_node() {
+    let (mut ts, ids, clock) = setup();
+    let (attach, source_grant, destination_grant) = additional_change(&mut ts, &ids, FIRST_OPERATION, true, &clock);
+    apply_two_node_change(&mut ts, &ids, source_grant, destination_grant, &attach, &attach, option::some(true), &clock);
+    ts.next_tx(admin());
+    let mut node = ts.take_shared_by_id<NetworkNode>(ids.source);
+    let acl = ts.take_shared<AdminACL>();
+    node.unanchor(&acl, ts.ctx()).destroy_orphaned_assemblies();
+    ts::return_shared(node);
+    ts::return_shared(acl);
+    clock.destroy_for_testing();
+    ts.end();
+}
+
+#[test]
+#[expected_failure(abort_code = storage_unit::ENetworkBindingGrantMismatch)]
+fun additional_network_binding_grants_cannot_relink_stock_power() {
+    let (mut ts, ids, clock) = setup();
+    let (attach, source_grant, destination_grant) = additional_change(&mut ts, &ids, FIRST_OPERATION, true, &clock);
+    relink(&mut ts, &ids, source_grant, destination_grant, &attach, &attach, &clock);
+    clock.destroy_for_testing();
+    ts.end();
 }
 
 #[test]

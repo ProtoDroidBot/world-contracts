@@ -26,7 +26,7 @@ use world::{
     in_game_id::{Self, TenantItemId},
     location::{Self, Location, LocationRegistry},
     metadata::{Self, Metadata},
-    network_node::{NetworkNode, UpdateEnergySources, OfflineAssemblies, HandleOrphanedAssemblies},
+    network_node::{NetworkNode, UpdateEnergySources, OfflineAssemblies, HandleOrphanedAssemblies, ResourceConnection},
     object_registry::ObjectRegistry,
     status::{Self, AssemblyStatus},
     storage_unit::{Self, NetworkBindingAuthorization, NetworkBindingChange, NetworkBindingEndpoint,
@@ -286,6 +286,7 @@ public fun offline_orphaned_turret(
 ): HandleOrphanedAssemblies {
     let turret_id = object::id(turret);
     if (orphaned_assemblies.remove_orphaned_assembly_id(network_node, turret_id)) {
+        storage_unit::assert_no_additional_bindings(&turret.id);
         turret.status.assert_anchored();
         assert!(turret.energy_source_id.contains(&object::id(network_node)), ENetworkNodeMismatch);
         if (turret.status.is_online()) {
@@ -444,6 +445,7 @@ public fun release_for_relocation(
     ctx: &TxContext,
 ) {
     admin_acl.verify_sponsor(ctx);
+    storage_unit::assert_no_additional_bindings(&turret.id);
     turret.status.release_for_relocation();
     location::release_for_relocation(
         &mut turret.id, &mut turret.location, registry, expected_revision, revision,
@@ -503,6 +505,14 @@ public fun energy_source_id(turret: &Turret): &Option<ID> {
     &turret.energy_source_id
 }
 
+/// Scope resource operations to this assembly and one of its confirmed nodes.
+public fun resource_connection(turret: &Turret, node: &NetworkNode): ResourceConnection<Turret> {
+    storage_unit::resource_connection_for(
+        &turret.id, &turret.status, turret.key, turret.owner_cap_id,
+        turret.energy_source_id, network_binding_revision(turret), node,
+    )
+}
+
 public fun network_binding_revision(turret: &Turret): u64 {
     storage_unit::binding_revision(&turret.id, NetworkBindingKey {})
 }
@@ -510,6 +520,14 @@ public fun network_binding_revision(turret: &Turret): u64 {
 public fun is_network_binding_supported(): bool {
     // Upgrading an older World cannot disable that publication's legacy Turret setters.
     type_name::defining_id<Turret>() == type_name::defining_id<NetworkBindingKey>()
+}
+
+public fun is_additional_network_binding_supported(): bool {
+    is_network_binding_supported() && storage_unit::additional_network_binding_family_supported<Turret>()
+}
+
+public fun additional_network_node_ids(turret: &Turret): vector<ID> {
+    storage_unit::additional_node_ids(&turret.id)
 }
 
 public fun network_binding_endpoint(node: &NetworkNode): NetworkBindingEndpoint {
@@ -527,6 +545,21 @@ public fun new_network_binding_change(
     storage_unit::new_binding_change(
         &binding_target(turret), &turret.id, NetworkBindingKey {},
         requester, operation_id, source, destination, solar_system_id,
+    )
+}
+
+public fun new_additional_network_binding_change(
+    turret: &Turret,
+    requester: &Character,
+    operation_id: vector<u8>,
+    source: Option<NetworkBindingEndpoint>,
+    destination: Option<NetworkBindingEndpoint>,
+    solar_system_id: u64,
+    attach: bool,
+): NetworkBindingChange {
+    storage_unit::new_additional_binding_change(
+        &binding_target(turret), &turret.id, NetworkBindingKey {},
+        requester, operation_id, source, destination, solar_system_id, attach,
     )
 }
 
@@ -629,6 +662,48 @@ public fun relink_network_node(
         &target, &mut turret.id, &mut turret.energy_source_id, NetworkBindingKey {},
         requester, cap, receipt, source, destination, source_owner, destination_owner,
         source_approval, destination_approval, energy_config, ctx,
+    );
+}
+
+public fun attach_additional_network_node(
+    turret: &mut Turret,
+    requester: &Character,
+    cap: &OwnerCap<Turret>,
+    receipt: &ReturnOwnerCapReceipt,
+    source: &mut NetworkNode,
+    destination: &mut NetworkNode,
+    source_owner: &Character,
+    destination_owner: &Character,
+    source_approval: NetworkBindingAuthorization,
+    destination_approval: NetworkBindingAuthorization,
+    ctx: &mut TxContext,
+) {
+    let target = binding_target(turret);
+    storage_unit::apply_additional_binding(
+        &target, &mut turret.id, NetworkBindingKey {}, requester, cap, receipt,
+        source, destination, source_owner, destination_owner,
+        source_approval, destination_approval, true, ctx,
+    );
+}
+
+public fun detach_additional_network_node(
+    turret: &mut Turret,
+    requester: &Character,
+    cap: &OwnerCap<Turret>,
+    receipt: &ReturnOwnerCapReceipt,
+    source: &mut NetworkNode,
+    destination: &mut NetworkNode,
+    source_owner: &Character,
+    destination_owner: &Character,
+    source_approval: NetworkBindingAuthorization,
+    destination_approval: NetworkBindingAuthorization,
+    ctx: &mut TxContext,
+) {
+    let target = binding_target(turret);
+    storage_unit::apply_additional_binding(
+        &target, &mut turret.id, NetworkBindingKey {}, requester, cap, receipt,
+        source, destination, source_owner, destination_owner,
+        source_approval, destination_approval, false, ctx,
     );
 }
 
@@ -832,6 +907,7 @@ public fun retire_released_with_node(
 }
 
 fun retire_released_turret(turret: Turret, registry: &mut LocationRegistry, expected_revision: u64) {
+    storage_unit::assert_no_additional_bindings(&turret.id);
     assert!(turret.extension.is_none(), EExtensionConfigured);
     let Turret { mut id, key, status, location, metadata, .. } = turret;
     let turret_id = object::uid_to_inner(&id);
@@ -852,6 +928,7 @@ public fun unanchor(
     ctx: &TxContext,
 ) {
     admin_acl.verify_sponsor(ctx);
+    storage_unit::assert_no_additional_bindings(&turret.id);
     let Turret {
         mut id,
         key,
@@ -888,6 +965,7 @@ public fun unanchor(
 
 public fun unanchor_orphan(turret: Turret, admin_acl: &AdminACL, ctx: &TxContext) {
     admin_acl.verify_sponsor(ctx);
+    storage_unit::assert_no_additional_bindings(&turret.id);
     let Turret {
         mut id,
         key,

@@ -39,7 +39,7 @@ use world::{
     inventory::{Self, Inventory, Item},
     location::{Self, Location, LocationRegistry},
     metadata::{Self, Metadata},
-    network_node::{NetworkNode, OfflineAssemblies, HandleOrphanedAssemblies, UpdateEnergySources},
+    network_node::{Self, NetworkNode, OfflineAssemblies, HandleOrphanedAssemblies, UpdateEnergySources, ResourceConnection},
     object_registry::ObjectRegistry,
     status::{Self, AssemblyStatus, Status}
 };
@@ -101,11 +101,16 @@ const ENetworkBindingWorldUnsupported: vector<u8> = b"Network binding requires a
 
 const NETWORK_BINDING_RANGE_METERS: u64 = 80_000;
 const MAX_NETWORK_BINDING_GRANT_MS: u64 = 600_000;
+const STOCK_NETWORK_BINDING: u8 = 0;
+const ATTACH_ADDITIONAL_NETWORK_BINDING: u8 = 1;
+const DETACH_ADDITIONAL_NETWORK_BINDING: u8 = 2;
 #[error(code = 70)]
 const EStorageUnitBindingApprovalRequired: vector<u8> =
     b"Storage Unit binding change requires Network Node owner approval";
 #[error(code = 71)]
 const ERetirementInventoryNotEmpty: vector<u8> = b"Released storage still contains inventory";
+#[error(code = 72)]
+const EAdditionalNetworkBindings: vector<u8> = b"Remove additional Network Node bindings before moving, retiring, or replacing the power link";
 
 // Future thought: Can we make the behaviour attached dynamically using dof
 // === Structs ===
@@ -180,12 +185,26 @@ public struct NetworkBindingChangedEvent has copy, drop {
     revision: u64,
 }
 
+public struct AdditionalNetworkBindingChangedEvent has copy, drop {
+    operation_id: vector<u8>,
+    storage_unit_id: ID,
+    requester: ID,
+    source_node_id: ID,
+    additional_node_id: ID,
+    attached: bool,
+    revision: u64,
+}
+
 public struct NetworkBindingGrantRevokedEvent has copy, drop {
     grant_id: ID,
     owner: ID,
 }
 
 public struct NetworkBindingKey has copy, drop, store {}
+public struct AdditionalNetworkBindingKey has copy, drop, store {}
+
+/// Identifies the first publication that guards the other assembly families' lifecycle paths.
+public struct AdditionalNetworkBindingFamilyGuard has drop {}
 
 public struct NetworkBindingState has store {
     revision: u64,
@@ -714,6 +733,7 @@ public fun release_for_relocation(
     ctx: &TxContext,
 ) {
     admin_acl.verify_sponsor(ctx);
+    assert_no_additional_bindings(&storage_unit.id);
     assert!(option::is_none(&storage_unit.extension), ERelocationExtensionActive);
     storage_unit.status.release_for_relocation();
     location::release_for_relocation(
@@ -769,6 +789,14 @@ public fun energy_source_id(storage_unit: &StorageUnit): &Option<ID> {
     &storage_unit.energy_source_id
 }
 
+/// Scope resource operations to this assembly and one of its confirmed nodes.
+public fun resource_connection(storage_unit: &StorageUnit, node: &NetworkNode): ResourceConnection<StorageUnit> {
+    resource_connection_for(
+        &storage_unit.id, &storage_unit.status, storage_unit.key, storage_unit.owner_cap_id,
+        storage_unit.energy_source_id, network_binding_revision(storage_unit), node,
+    )
+}
+
 public fun network_binding_revision(storage_unit: &StorageUnit): u64 {
     binding_revision(&storage_unit.id, NetworkBindingKey {})
 }
@@ -777,6 +805,32 @@ public fun is_network_binding_supported(): bool {
     // Earlier package versions can still call their legacy setters. A fresh type
     // origin ensures the grant and StorageUnit first shipped with the same guards.
     type_name::defining_id<StorageUnit>() == type_name::defining_id<NetworkBindingGrant>()
+}
+
+public fun is_additional_network_binding_supported(): bool {
+    let origin = type_name::defining_id<StorageUnit>();
+    is_network_binding_supported() && network_node::supports_additional_network_binding() &&
+        origin == type_name::defining_id<AdditionalNetworkBindingKey>() &&
+        origin == type_name::defining_id<NetworkNode>() && origin == type_name::defining_id<Character>() &&
+        origin == type_name::defining_id<OwnerCap<NetworkNode>>()
+}
+
+public fun additional_network_node_ids(storage_unit: &StorageUnit): vector<ID> {
+    additional_node_ids(&storage_unit.id)
+}
+
+public(package) fun additional_network_binding_family_supported<T: key>(): bool {
+    is_additional_network_binding_supported() &&
+        type_name::defining_id<T>() == type_name::defining_id<AdditionalNetworkBindingFamilyGuard>()
+}
+
+public(package) fun additional_node_ids(uid: &UID): vector<ID> {
+    let key = AdditionalNetworkBindingKey {};
+    if (df::exists(uid, key)) {
+        *df::borrow<AdditionalNetworkBindingKey, vector<ID>>(uid, key)
+    } else {
+        vector[]
+    }
 }
 
 public fun network_binding_endpoint(node: &NetworkNode): NetworkBindingEndpoint {
@@ -794,6 +848,22 @@ public fun new_network_binding_change(
     new_binding_change(
         &binding_target(storage_unit), &storage_unit.id, NetworkBindingKey {},
         requester, operation_id, source, destination, solar_system_id,
+    )
+}
+
+/// The additional operation authorizes a topology edge and leaves stock energy on the source.
+public fun new_additional_network_binding_change(
+    storage_unit: &StorageUnit,
+    requester: &Character,
+    operation_id: vector<u8>,
+    source: Option<NetworkBindingEndpoint>,
+    destination: Option<NetworkBindingEndpoint>,
+    solar_system_id: u64,
+    attach: bool,
+): NetworkBindingChange {
+    new_additional_binding_change(
+        &binding_target(storage_unit), &storage_unit.id, NetworkBindingKey {},
+        requester, operation_id, source, destination, solar_system_id, attach,
     )
 }
 
@@ -975,6 +1045,48 @@ public fun relink_network_node(
     );
 }
 
+public fun attach_additional_network_node(
+    storage_unit: &mut StorageUnit,
+    requester: &Character,
+    cap: &OwnerCap<StorageUnit>,
+    receipt: &ReturnOwnerCapReceipt,
+    source: &mut NetworkNode,
+    destination: &mut NetworkNode,
+    source_owner: &Character,
+    destination_owner: &Character,
+    source_approval: NetworkBindingAuthorization,
+    destination_approval: NetworkBindingAuthorization,
+    ctx: &mut TxContext,
+) {
+    let target = binding_target(storage_unit);
+    apply_additional_binding(
+        &target, &mut storage_unit.id, NetworkBindingKey {}, requester, cap, receipt,
+        source, destination, source_owner, destination_owner,
+        source_approval, destination_approval, true, ctx,
+    );
+}
+
+public fun detach_additional_network_node(
+    storage_unit: &mut StorageUnit,
+    requester: &Character,
+    cap: &OwnerCap<StorageUnit>,
+    receipt: &ReturnOwnerCapReceipt,
+    source: &mut NetworkNode,
+    destination: &mut NetworkNode,
+    source_owner: &Character,
+    destination_owner: &Character,
+    source_approval: NetworkBindingAuthorization,
+    destination_approval: NetworkBindingAuthorization,
+    ctx: &mut TxContext,
+) {
+    let target = binding_target(storage_unit);
+    apply_additional_binding(
+        &target, &mut storage_unit.id, NetworkBindingKey {}, requester, cap, receipt,
+        source, destination, source_owner, destination_owner,
+        source_approval, destination_approval, false, ctx,
+    );
+}
+
 /// Returns true if the storage unit's extension configuration is frozen (owner cannot change extension).
 public fun is_extension_frozen(storage_unit: &StorageUnit): bool {
     extension_freeze::is_extension_frozen(&storage_unit.id)
@@ -1131,6 +1243,7 @@ public fun offline_orphaned_storage_unit(
 ): HandleOrphanedAssemblies {
     let storage_unit_id = object::id(storage_unit);
     if (orphaned_assemblies.remove_orphaned_assembly_id(network_node, storage_unit_id)) {
+        assert_no_additional_bindings(&storage_unit.id);
         storage_unit.status.assert_anchored();
         assert!(
             storage_unit.energy_source_id.contains(&object::id(network_node)),
@@ -1172,6 +1285,7 @@ public fun retire_released_with_node(
 }
 
 fun retire_released_storage(storage_unit: StorageUnit, registry: &mut LocationRegistry, expected_revision: u64) {
+    assert_no_additional_bindings(&storage_unit.id);
     assert!(storage_unit.extension.is_none(), ERelocationExtensionActive);
     let StorageUnit { mut id, key, status, location, inventory_keys, metadata, .. } = storage_unit;
     let storage_unit_id = object::uid_to_inner(&id);
@@ -1197,6 +1311,7 @@ public fun unanchor(
     ctx: &TxContext,
 ) {
     admin_acl.verify_sponsor(ctx);
+    assert_no_additional_bindings(&storage_unit.id);
     let StorageUnit {
         mut id,
         key,
@@ -1241,6 +1356,7 @@ public fun unanchor(
 
 public fun unanchor_orphan(storage_unit: StorageUnit, admin_acl: &AdminACL, ctx: &TxContext) {
     admin_acl.verify_sponsor(ctx);
+    assert_no_additional_bindings(&storage_unit.id);
     let StorageUnit {
         mut id,
         key,
@@ -1326,6 +1442,50 @@ fun endpoint_id(endpoint: &Option<NetworkBindingEndpoint>): Option<ID> {
     }
 }
 
+fun binding_mode(change: &NetworkBindingChange): u8 {
+    let bytes = &change.operation_id;
+    if (bytes.length() == 16) return STOCK_NETWORK_BINDING;
+    assert!(bytes.length() == 17, EInvalidNetworkBinding);
+    let mode = *bytes.borrow(16);
+    assert!(mode == ATTACH_ADDITIONAL_NETWORK_BINDING || mode == DETACH_ADDITIONAL_NETWORK_BINDING,
+        EInvalidNetworkBinding);
+    mode
+}
+
+fun binding_operation_id(change: &NetworkBindingChange): vector<u8> {
+    let mut operation_id = change.operation_id;
+    if (operation_id.length() == 17) { operation_id.pop_back(); };
+    operation_id
+}
+
+public(package) fun assert_no_additional_bindings(uid: &UID) {
+    assert!(!df::exists(uid, AdditionalNetworkBindingKey {}), EAdditionalNetworkBindings);
+}
+
+public(package) fun resource_connection_for<Peer: key>(
+    uid: &UID,
+    status: &AssemblyStatus,
+    key: TenantItemId,
+    owner_cap_id: ID,
+    primary: Option<ID>,
+    binding_revision: u64,
+    node: &NetworkNode,
+): ResourceConnection<Peer> {
+    status.assert_anchored();
+    let assembly_id = object::uid_to_inner(uid);
+    let node_id = node.id();
+    let connected = if (primary == option::some(node_id)) {
+        node.is_assembly_connected(assembly_id)
+    } else {
+        additional_node_ids(uid).contains(&node_id) &&
+            node.additional_binding_assemblies().contains(&assembly_id)
+    };
+    network_node::assembly_resource_connection(
+        node, assembly_id, owner_cap_id, key.tenant(), location::relocation_revision(uid),
+        binding_revision, connected,
+    )
+}
+
 fun binding_target(storage_unit: &StorageUnit): NetworkBindingTarget {
     network_binding_target(
         &storage_unit.id, storage_unit.key, storage_unit.type_id, storage_unit.owner_cap_id,
@@ -1377,6 +1537,37 @@ public(package) fun new_binding_change<K: copy + drop + store>(
     destination: Option<NetworkBindingEndpoint>,
     solar_system_id: u64,
 ): NetworkBindingChange {
+    assert!(operation_id.length() == 16, EInvalidNetworkBinding);
+    build_binding_change(target, uid, state_key, requester, operation_id, source, destination, solar_system_id)
+}
+
+public(package) fun new_additional_binding_change<K: copy + drop + store>(
+    target: &NetworkBindingTarget,
+    uid: &UID,
+    state_key: K,
+    requester: &Character,
+    mut operation_id: vector<u8>,
+    source: Option<NetworkBindingEndpoint>,
+    destination: Option<NetworkBindingEndpoint>,
+    solar_system_id: u64,
+    attach: bool,
+): NetworkBindingChange {
+    assert!(operation_id.length() == 16, EInvalidNetworkBinding);
+    // The discriminator becomes part of the owner grant and signed location proof.
+    operation_id.push_back(if (attach) ATTACH_ADDITIONAL_NETWORK_BINDING else DETACH_ADDITIONAL_NETWORK_BINDING);
+    build_binding_change(target, uid, state_key, requester, operation_id, source, destination, solar_system_id)
+}
+
+fun build_binding_change<K: copy + drop + store>(
+    target: &NetworkBindingTarget,
+    uid: &UID,
+    state_key: K,
+    requester: &Character,
+    operation_id: vector<u8>,
+    source: Option<NetworkBindingEndpoint>,
+    destination: Option<NetworkBindingEndpoint>,
+    solar_system_id: u64,
+): NetworkBindingChange {
     let change = NetworkBindingChange {
         operation_id,
         storage_unit_id: target.id,
@@ -1401,17 +1592,32 @@ fun assert_binding_change<K: copy + drop + store>(
     state_key: K,
     change: &NetworkBindingChange,
 ) {
+    let mode = binding_mode(change);
     let source_id = endpoint_id(&change.source);
     let destination_id = endpoint_id(&change.destination);
-    assert!(change.operation_id.length() == 16 && change.solar_system_id != 0 &&
+    assert!(change.solar_system_id != 0 &&
         source_id != destination_id && target.source == source_id &&
         target.id == object::uid_to_inner(uid) && target.id == change.storage_unit_id &&
         target.type_id == change.storage_unit_type && target.tenant == change.tenant &&
         target.location_revision == change.location_revision &&
         target.binding_revision == change.binding_revision, EInvalidNetworkBinding);
+    if (mode == STOCK_NETWORK_BINDING) {
+        assert_no_additional_bindings(uid);
+    } else {
+        // Storage Units were guarded one publication earlier than the other families.
+        assert!(is_additional_network_binding_supported() &&
+            (type_name::with_defining_ids<K>() == type_name::with_defining_ids<NetworkBindingKey>() ||
+                type_name::defining_id<K>() == type_name::defining_id<AdditionalNetworkBindingFamilyGuard>()),
+            ENetworkBindingWorldUnsupported);
+        assert!(source_id.is_some() && destination_id.is_some(), EInvalidNetworkBinding);
+        let key = AdditionalNetworkBindingKey {};
+        let linked = df::exists(uid, key) &&
+            df::borrow<AdditionalNetworkBindingKey, vector<ID>>(uid, key).contains(destination_id.borrow());
+        assert!(linked == (mode == DETACH_ADDITIONAL_NETWORK_BINDING), EInvalidNetworkBinding);
+    };
     if (df::exists(uid, state_key)) {
         let state = df::borrow<K, NetworkBindingState>(uid, state_key);
-        assert!(!state.operations.contains(change.operation_id), ENetworkBindingOperationUsed);
+        assert!(!state.operations.contains(binding_operation_id(change)), ENetworkBindingOperationUsed);
     };
 }
 
@@ -1420,6 +1626,11 @@ fun assert_node_binding_change(node: &NetworkNode, change: &NetworkBindingChange
     let is_source = change.source == endpoint;
     assert!((is_source || change.destination == endpoint) && node.binding_tenant() == change.tenant &&
         node.is_assembly_connected(change.storage_unit_id) == is_source, EInvalidNetworkBinding);
+    let mode = binding_mode(change);
+    if (!is_source && mode != STOCK_NETWORK_BINDING) {
+        assert!(node.additional_binding_assemblies().contains(&change.storage_unit_id) ==
+            (mode == DETACH_ADDITIONAL_NETWORK_BINDING), EInvalidNetworkBinding);
+    };
 }
 
 fun assert_network_binding_owner(node: &NetworkNode, owner: &Character, change: &NetworkBindingChange) {
@@ -1512,7 +1723,8 @@ public(package) fun apply_delink<T: key, K: copy + drop + store>(
 ) {
     assert_current_binding_approval(&approval, source, source_owner);
     let NetworkBindingAuthorization { change, .. } = approval;
-    assert!(change.source == option::some(network_binding_endpoint(source)) &&
+    assert!(binding_mode(&change) == STOCK_NETWORK_BINDING &&
+        change.source == option::some(network_binding_endpoint(source)) &&
         change.destination.is_none(), ENetworkBindingGrantMismatch);
     assert_binding_requester(target, uid, state_key, requester, cap, receipt, &change, ctx);
     source.disconnect_assembly(target.id);
@@ -1535,7 +1747,8 @@ public(package) fun apply_link<T: key, K: copy + drop + store>(
 ) {
     assert_current_binding_approval(&approval, destination, destination_owner);
     let NetworkBindingAuthorization { change, .. } = approval;
-    assert!(change.destination == option::some(network_binding_endpoint(destination)) &&
+    assert!(binding_mode(&change) == STOCK_NETWORK_BINDING &&
+        change.destination == option::some(network_binding_endpoint(destination)) &&
         change.source.is_none(), ENetworkBindingGrantMismatch);
     assert_binding_requester(target, uid, state_key, requester, cap, receipt, &change, ctx);
     assert_binding_capacity(target, destination, energy_config);
@@ -1564,7 +1777,8 @@ public(package) fun apply_relink<T: key, K: copy + drop + store>(
     assert_current_binding_approval(&destination_approval, destination, destination_owner);
     let NetworkBindingAuthorization { change, .. } = source_approval;
     let NetworkBindingAuthorization { change: destination_change, .. } = destination_approval;
-    assert!(change == destination_change && change.source == option::some(network_binding_endpoint(source)) &&
+    assert!(binding_mode(&change) == STOCK_NETWORK_BINDING && change == destination_change &&
+        change.source == option::some(network_binding_endpoint(source)) &&
         change.destination == option::some(network_binding_endpoint(destination)),
         ENetworkBindingGrantMismatch);
     assert_binding_requester(target, uid, state_key, requester, cap, receipt, &change, ctx);
@@ -1572,6 +1786,62 @@ public(package) fun apply_relink<T: key, K: copy + drop + store>(
     source.disconnect_assembly(target.id);
     destination.connect_assembly(target.id);
     record_network_binding_change(uid, energy_source, state_key, change, ctx);
+}
+
+public(package) fun apply_additional_binding<T: key, K: copy + drop + store>(
+    target: &NetworkBindingTarget,
+    uid: &mut UID,
+    state_key: K,
+    requester: &Character,
+    cap: &OwnerCap<T>,
+    receipt: &ReturnOwnerCapReceipt,
+    source: &mut NetworkNode,
+    destination: &mut NetworkNode,
+    source_owner: &Character,
+    destination_owner: &Character,
+    source_approval: NetworkBindingAuthorization,
+    destination_approval: NetworkBindingAuthorization,
+    attach: bool,
+    ctx: &mut TxContext,
+) {
+    assert_current_binding_approval(&source_approval, source, source_owner);
+    assert_current_binding_approval(&destination_approval, destination, destination_owner);
+    let NetworkBindingAuthorization { change, .. } = source_approval;
+    let NetworkBindingAuthorization { change: destination_change, .. } = destination_approval;
+    let expected_mode = if (attach) ATTACH_ADDITIONAL_NETWORK_BINDING else DETACH_ADDITIONAL_NETWORK_BINDING;
+    assert!(binding_mode(&change) == expected_mode && change == destination_change &&
+        change.source == option::some(network_binding_endpoint(source)) &&
+        change.destination == option::some(network_binding_endpoint(destination)), ENetworkBindingGrantMismatch);
+    assert_binding_requester(target, uid, state_key, requester, cap, receipt, &change, ctx);
+
+    let key = AdditionalNetworkBindingKey {};
+    let has_links = df::exists(uid, key);
+    assert!(source.has_additional_binding_source(target.id) == has_links, EInvalidNetworkBinding);
+    if (attach) {
+        if (!has_links) {
+            df::add(uid, key, vector<ID>[]);
+            source.add_additional_binding_source(target.id);
+        };
+        df::borrow_mut<AdditionalNetworkBindingKey, vector<ID>>(uid, key).push_back(destination.id());
+        destination.add_additional_binding(target.id);
+    } else {
+        let additional_nodes = df::borrow_mut<AdditionalNetworkBindingKey, vector<ID>>(uid, key);
+        let (found, index) = additional_nodes.index_of(&destination.id());
+        assert!(found, EInvalidNetworkBinding);
+        additional_nodes.remove(index);
+        if (additional_nodes.is_empty()) {
+            df::remove<AdditionalNetworkBindingKey, vector<ID>>(uid, key);
+            source.remove_additional_binding_source(target.id);
+        };
+        destination.remove_additional_binding(target.id);
+    };
+
+    let operation_id = binding_operation_id(&change);
+    let revision = record_binding_revision(uid, state_key, operation_id, change.binding_revision, ctx);
+    event::emit(AdditionalNetworkBindingChangedEvent {
+        operation_id, storage_unit_id: target.id, requester: change.requester,
+        source_node_id: source.id(), additional_node_id: destination.id(), attached: attach, revision,
+    });
 }
 
 fun record_network_binding_change<K: copy + drop + store>(
@@ -1584,16 +1854,7 @@ fun record_network_binding_change<K: copy + drop + store>(
     let source_node_id = endpoint_id(&change.source);
     let destination_node_id = endpoint_id(&change.destination);
     *energy_source = destination_node_id;
-    if (!df::exists(uid, state_key)) {
-        df::add(uid, state_key, NetworkBindingState {
-            revision: 0,
-            operations: table::new(ctx),
-        });
-    };
-    let revision = change.binding_revision + 1;
-    let state = df::borrow_mut<K, NetworkBindingState>(uid, state_key);
-    state.revision = revision;
-    state.operations.add(change.operation_id, revision);
+    let revision = record_binding_revision(uid, state_key, change.operation_id, change.binding_revision, ctx);
     event::emit(NetworkBindingChangedEvent {
         operation_id: change.operation_id,
         storage_unit_id: change.storage_unit_id,
@@ -1602,6 +1863,19 @@ fun record_network_binding_change<K: copy + drop + store>(
         destination_node_id,
         revision,
     });
+}
+
+fun record_binding_revision<K: copy + drop + store>(
+    uid: &mut UID, state_key: K, operation_id: vector<u8>, previous_revision: u64, ctx: &mut TxContext,
+): u64 {
+    if (!df::exists(uid, state_key)) {
+        df::add(uid, state_key, NetworkBindingState { revision: 0, operations: table::new(ctx) });
+    };
+    let revision = previous_revision + 1;
+    let state = df::borrow_mut<K, NetworkBindingState>(uid, state_key);
+    state.revision = revision;
+    state.operations.add(operation_id, revision);
+    revision
 }
 
 public(package) fun remove_network_binding_state<K: copy + drop + store>(id: &mut UID, state_key: K) {

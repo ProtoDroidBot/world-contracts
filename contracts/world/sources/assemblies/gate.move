@@ -24,7 +24,7 @@ use world::{
     in_game_id::{Self, TenantItemId},
     location::{Self, Location, LocationRegistry},
     metadata::{Self, Metadata},
-    network_node::{NetworkNode, OfflineAssemblies, HandleOrphanedAssemblies, UpdateEnergySources},
+    network_node::{NetworkNode, OfflineAssemblies, HandleOrphanedAssemblies, UpdateEnergySources, ResourceConnection},
     object_registry::ObjectRegistry,
     status::{Self, AssemblyStatus},
     storage_unit::{Self, NetworkBindingAuthorization, NetworkBindingChange, NetworkBindingEndpoint,
@@ -581,6 +581,7 @@ public fun offline_orphaned_gate(
 ): HandleOrphanedAssemblies {
     let gate_id = object::id(gate);
     if (orphaned_assemblies.remove_orphaned_assembly_id(network_node, gate_id)) {
+        storage_unit::assert_no_additional_bindings(&gate.id);
         travel_status(gate).assert_anchored();
         assert!(gate.energy_source_id.contains(&object::id(network_node)), ENetworkNodeMismatch);
         if (is_travel_online(gate)) {
@@ -682,6 +683,7 @@ public fun release_for_travel_relocation(
     ctx: &TxContext,
 ) {
     admin_acl.verify_sponsor(ctx);
+    storage_unit::assert_no_additional_bindings(&gate.id);
     assert!(location::relocation_revision(&gate.id) == 0, EStaleRouteRevision);
     travel_status_mut(gate).release_for_relocation();
     if (!df::exists_(&gate.id, travel_status_key())) {
@@ -846,6 +848,14 @@ public fun energy_source_id(gate: &Gate): &Option<ID> {
     &gate.energy_source_id
 }
 
+/// Scope resource operations to this assembly and one of its confirmed nodes.
+public fun resource_connection(gate: &Gate, node: &NetworkNode): ResourceConnection<Gate> {
+    storage_unit::resource_connection_for(
+        &gate.id, &gate.status, gate.key, gate.owner_cap_id,
+        gate.energy_source_id, network_binding_revision(gate), node,
+    )
+}
+
 public fun network_binding_revision(gate: &Gate): u64 {
     storage_unit::binding_revision(&gate.id, NetworkBindingKey {})
 }
@@ -853,6 +863,14 @@ public fun network_binding_revision(gate: &Gate): u64 {
 public fun is_network_binding_supported(): bool {
     // Upgrading an older World cannot disable that publication's legacy Gate setters.
     type_name::defining_id<Gate>() == type_name::defining_id<NetworkBindingKey>()
+}
+
+public fun is_additional_network_binding_supported(): bool {
+    is_network_binding_supported() && storage_unit::additional_network_binding_family_supported<Gate>()
+}
+
+public fun additional_network_node_ids(gate: &Gate): vector<ID> {
+    storage_unit::additional_node_ids(&gate.id)
 }
 
 public fun network_binding_endpoint(node: &NetworkNode): NetworkBindingEndpoint {
@@ -870,6 +888,21 @@ public fun new_network_binding_change(
     storage_unit::new_binding_change(
         &binding_target(gate), &gate.id, NetworkBindingKey {},
         requester, operation_id, source, destination, solar_system_id,
+    )
+}
+
+public fun new_additional_network_binding_change(
+    gate: &Gate,
+    requester: &Character,
+    operation_id: vector<u8>,
+    source: Option<NetworkBindingEndpoint>,
+    destination: Option<NetworkBindingEndpoint>,
+    solar_system_id: u64,
+    attach: bool,
+): NetworkBindingChange {
+    storage_unit::new_additional_binding_change(
+        &binding_target(gate), &gate.id, NetworkBindingKey {},
+        requester, operation_id, source, destination, solar_system_id, attach,
     )
 }
 
@@ -975,6 +1008,48 @@ public fun relink_network_node(
         &target, &mut gate.id, &mut gate.energy_source_id, NetworkBindingKey {},
         requester, cap, receipt, source, destination, source_owner, destination_owner,
         source_approval, destination_approval, energy_config, ctx,
+    );
+}
+
+public fun attach_additional_network_node(
+    gate: &mut Gate,
+    requester: &Character,
+    cap: &OwnerCap<Gate>,
+    receipt: &ReturnOwnerCapReceipt,
+    source: &mut NetworkNode,
+    destination: &mut NetworkNode,
+    source_owner: &Character,
+    destination_owner: &Character,
+    source_approval: NetworkBindingAuthorization,
+    destination_approval: NetworkBindingAuthorization,
+    ctx: &mut TxContext,
+) {
+    let target = binding_target(gate);
+    storage_unit::apply_additional_binding(
+        &target, &mut gate.id, NetworkBindingKey {}, requester, cap, receipt,
+        source, destination, source_owner, destination_owner,
+        source_approval, destination_approval, true, ctx,
+    );
+}
+
+public fun detach_additional_network_node(
+    gate: &mut Gate,
+    requester: &Character,
+    cap: &OwnerCap<Gate>,
+    receipt: &ReturnOwnerCapReceipt,
+    source: &mut NetworkNode,
+    destination: &mut NetworkNode,
+    source_owner: &Character,
+    destination_owner: &Character,
+    source_approval: NetworkBindingAuthorization,
+    destination_approval: NetworkBindingAuthorization,
+    ctx: &mut TxContext,
+) {
+    let target = binding_target(gate);
+    storage_unit::apply_additional_binding(
+        &target, &mut gate.id, NetworkBindingKey {}, requester, cap, receipt,
+        source, destination, source_owner, destination_owner,
+        source_approval, destination_approval, false, ctx,
     );
 }
 
@@ -1097,6 +1172,7 @@ public fun retire_released_with_node(
 }
 
 fun retire_released_gate(gate: Gate, registry: &mut LocationRegistry, expected_revision: u64) {
+    storage_unit::assert_no_additional_bindings(&gate.id);
     assert!(gate.linked_gate_id.is_none(), EGatesLinked);
     assert!(gate.extension.is_none(), ERetirementExtensionActive);
     let Gate { mut id, key, status, location, metadata, .. } = gate;
@@ -1120,6 +1196,7 @@ public fun unanchor(
     ctx: &TxContext,
 ) {
     admin_acl.verify_sponsor(ctx);
+    storage_unit::assert_no_additional_bindings(&gate.id);
     let Gate {
         mut id,
         key,
@@ -1161,6 +1238,7 @@ public fun unanchor(
 
 public fun unanchor_orphan(gate: Gate, admin_acl: &AdminACL, ctx: &TxContext) {
     admin_acl.verify_sponsor(ctx);
+    storage_unit::assert_no_additional_bindings(&gate.id);
     let Gate {
         mut id,
         key,

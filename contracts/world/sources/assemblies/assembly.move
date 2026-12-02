@@ -11,7 +11,7 @@ use world::{
     in_game_id::{Self, TenantItemId},
     location::{Self, Location, LocationRegistry},
     metadata::{Self, Metadata},
-    network_node::{NetworkNode, OfflineAssemblies, HandleOrphanedAssemblies, UpdateEnergySources},
+    network_node::{NetworkNode, OfflineAssemblies, HandleOrphanedAssemblies, UpdateEnergySources, ResourceConnection},
     object_registry::ObjectRegistry,
     status::{Self, AssemblyStatus},
     storage_unit::{Self, NetworkBindingAuthorization, NetworkBindingChange, NetworkBindingEndpoint,
@@ -188,6 +188,7 @@ public fun release_for_relocation(
     ctx: &TxContext,
 ) {
     admin_acl.verify_sponsor(ctx);
+    storage_unit::assert_no_additional_bindings(&assembly.id);
     assembly.status.release_for_relocation();
     location::release_for_relocation(
         &mut assembly.id, &mut assembly.location, registry, expected_revision, revision,
@@ -240,6 +241,14 @@ public fun energy_source_id(assembly: &Assembly): &Option<ID> {
 }
 
 /// Power bindings operate on this host without changing any supplemental record.
+/// Scope resource operations to this assembly and one of its confirmed nodes.
+public fun resource_connection(assembly: &Assembly, node: &NetworkNode): ResourceConnection<Assembly> {
+    storage_unit::resource_connection_for(
+        &assembly.id, &assembly.status, assembly.key, assembly.owner_cap_id,
+        assembly.energy_source_id, network_binding_revision(assembly), node,
+    )
+}
+
 public fun network_binding_revision(assembly: &Assembly): u64 {
     storage_unit::binding_revision(&assembly.id, NetworkBindingKey {})
 }
@@ -247,6 +256,14 @@ public fun network_binding_revision(assembly: &Assembly): u64 {
 public fun is_network_binding_supported(): bool {
     // Upgrading an older World cannot disable that publication's legacy Assembly setters.
     type_name::defining_id<Assembly>() == type_name::defining_id<NetworkBindingKey>()
+}
+
+public fun is_additional_network_binding_supported(): bool {
+    is_network_binding_supported() && storage_unit::additional_network_binding_family_supported<Assembly>()
+}
+
+public fun additional_network_node_ids(assembly: &Assembly): vector<ID> {
+    storage_unit::additional_node_ids(&assembly.id)
 }
 
 public fun network_binding_endpoint(node: &NetworkNode): NetworkBindingEndpoint {
@@ -264,6 +281,21 @@ public fun new_network_binding_change(
     storage_unit::new_binding_change(
         &binding_target(assembly), &assembly.id, NetworkBindingKey {},
         requester, operation_id, source, destination, solar_system_id,
+    )
+}
+
+public fun new_additional_network_binding_change(
+    assembly: &Assembly,
+    requester: &Character,
+    operation_id: vector<u8>,
+    source: Option<NetworkBindingEndpoint>,
+    destination: Option<NetworkBindingEndpoint>,
+    solar_system_id: u64,
+    attach: bool,
+): NetworkBindingChange {
+    storage_unit::new_additional_binding_change(
+        &binding_target(assembly), &assembly.id, NetworkBindingKey {},
+        requester, operation_id, source, destination, solar_system_id, attach,
     )
 }
 
@@ -366,6 +398,48 @@ public fun relink_network_node(
         &target, &mut assembly.id, &mut assembly.energy_source_id, NetworkBindingKey {},
         requester, cap, receipt, source, destination, source_owner, destination_owner,
         source_approval, destination_approval, energy_config, ctx,
+    );
+}
+
+public fun attach_additional_network_node(
+    assembly: &mut Assembly,
+    requester: &Character,
+    cap: &OwnerCap<Assembly>,
+    receipt: &ReturnOwnerCapReceipt,
+    source: &mut NetworkNode,
+    destination: &mut NetworkNode,
+    source_owner: &Character,
+    destination_owner: &Character,
+    source_approval: NetworkBindingAuthorization,
+    destination_approval: NetworkBindingAuthorization,
+    ctx: &mut TxContext,
+) {
+    let target = binding_target(assembly);
+    storage_unit::apply_additional_binding(
+        &target, &mut assembly.id, NetworkBindingKey {}, requester, cap, receipt,
+        source, destination, source_owner, destination_owner,
+        source_approval, destination_approval, true, ctx,
+    );
+}
+
+public fun detach_additional_network_node(
+    assembly: &mut Assembly,
+    requester: &Character,
+    cap: &OwnerCap<Assembly>,
+    receipt: &ReturnOwnerCapReceipt,
+    source: &mut NetworkNode,
+    destination: &mut NetworkNode,
+    source_owner: &Character,
+    destination_owner: &Character,
+    source_approval: NetworkBindingAuthorization,
+    destination_approval: NetworkBindingAuthorization,
+    ctx: &mut TxContext,
+) {
+    let target = binding_target(assembly);
+    storage_unit::apply_additional_binding(
+        &target, &mut assembly.id, NetworkBindingKey {}, requester, cap, receipt,
+        source, destination, source_owner, destination_owner,
+        source_approval, destination_approval, false, ctx,
     );
 }
 
@@ -492,6 +566,7 @@ public fun offline_orphaned_assembly(
 ): HandleOrphanedAssemblies {
     let assembly_id = object::id(assembly);
     if (orphaned_assemblies.remove_orphaned_assembly_id(network_node, assembly_id)) {
+        storage_unit::assert_no_additional_bindings(&assembly.id);
         assembly.status.assert_anchored();
         assert!(
             assembly.energy_source_id.contains(&object::id(network_node)),
@@ -532,6 +607,7 @@ public fun retire_released_with_node(
 }
 
 fun retire_released_assembly(assembly: Assembly, registry: &mut LocationRegistry, expected_revision: u64) {
+    storage_unit::assert_no_additional_bindings(&assembly.id);
     let Assembly { mut id, key, status, location, metadata, .. } = assembly;
     let assembly_id = object::uid_to_inner(&id);
     location::retire_released(&mut id, &location, registry, expected_revision);
@@ -550,6 +626,7 @@ public fun unanchor(
     ctx: &TxContext,
 ) {
     admin_acl.verify_sponsor(ctx);
+    storage_unit::assert_no_additional_bindings(&assembly.id);
     let Assembly {
         mut id,
         key,
@@ -592,6 +669,7 @@ public fun unanchor(
 
 public fun unanchor_orphan(assembly: Assembly, admin_acl: &AdminACL, ctx: &TxContext) {
     admin_acl.verify_sponsor(ctx);
+    storage_unit::assert_no_additional_bindings(&assembly.id);
     let Assembly {
         mut id,
         key,

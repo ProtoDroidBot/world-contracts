@@ -5,10 +5,10 @@
 /// This energy can be used by the assemblies to perform actions like online, bridging items, etc
 /// Assemblies have to be connected to a network node to reserve and release energy
 ///
-/// Future: There might be multiple power sources connected together to generate more energy that can be used by assemblies in the base
+/// Resource connections are scoped to one peer node or one bound assembly.
 module world::network_node;
 
-use std::string::String;
+use std::{string::String, type_name};
 use sui::{clock::Clock, derived_object, dynamic_field as df, event};
 use world::{
     access::{Self, OwnerCap, AdminACL},
@@ -53,6 +53,18 @@ const EActiveEnergySource: vector<u8> = b"Network Node still burns fuel or has a
 const ERelocationDependenciesChanged: vector<u8> = b"Network Node dependencies changed during relocation";
 #[error(code = 13)]
 const ERetirementFuelNotEmpty: vector<u8> = b"Released Network Node still contains fuel";
+#[error(code = 14)]
+const EAdditionalNetworkBindings: vector<u8> = b"Remove additional Network Node bindings before moving or retiring this node";
+#[error(code = 15)]
+const EResourceConnection: vector<u8> = b"The endpoints do not have this resource connection";
+#[error(code = 16)]
+const EResourcePowerLimit: vector<u8> = b"The resource connection does not allow this power draw";
+#[error(code = 17)]
+const EResourcePowerCapacity: vector<u8> = b"Network Node has insufficient live power for this draw";
+#[error(code = 18)]
+const EResourcePowerInUse: vector<u8> = b"Return checked-out power before changing the supplying grid";
+#[error(code = 19)]
+const EResourcePowerUnsupported: vector<u8> = b"Resource power requires a World published with the grid guards";
 #[error(code = 70)]
 const EOrphanedNodeMismatch: vector<u8> = b"Orphan receipt does not belong to this Network Node";
 
@@ -87,6 +99,49 @@ public struct NetworkNode has key {
 
 public struct BindingOwnerKey has copy, drop, store {}
 
+public struct AdditionalNetworkBindingKey has copy, drop, store {}
+public struct AdditionalNetworkBindingSourceKey has copy, drop, store {}
+
+public struct ResourcePeerKey has copy, drop, store { peer: ID }
+
+public struct ResourcePeerConsent has copy, drop, store {
+    location_revision: u64,
+    peer_location_revision: u64,
+    approval: address,
+}
+
+public struct ResourceEndpoint has copy, drop, store {
+    id: ID,
+    owner_cap_id: ID,
+    location_revision: u64,
+}
+
+public struct ResourceRoute has copy, drop, store {
+    node: ResourceEndpoint,
+    peer: ResourceEndpoint,
+    node_approval: address,
+    peer_approval: address,
+    binding_revision: u64,
+}
+
+/// A transaction-local proof for exactly one direct or assembly connection.
+public struct ResourceConnection<phantom Peer: key> has drop { route: ResourceRoute }
+
+public struct ResourcePowerKey has copy, drop, store { peer: ID }
+public struct ResourcePowerInUseKey has copy, drop, store {}
+
+public struct ResourcePowerLimit has drop, store {
+    route: ResourceRoute,
+    limit: u64,
+    checked_out: u64,
+}
+
+/// Checkout must be returned to the supplying node in the same transaction.
+public struct ResourcePower<phantom Peer: key> {
+    route: ResourceRoute,
+    amount: u64,
+}
+
 // === Events ===
 public struct NetworkNodeCreatedEvent has copy, drop {
     network_node_id: ID,
@@ -96,6 +151,12 @@ public struct NetworkNodeCreatedEvent has copy, drop {
     fuel_max_capacity: u64,
     fuel_burn_rate_in_ms: u64,
     max_energy_production: u64,
+}
+
+public struct ResourcePeerConsentChanged has copy, drop {
+    node: ID,
+    peer: ID,
+    approved: bool,
 }
 
 // === Public Functions ===
@@ -125,6 +186,7 @@ public fun withdraw_fuel(
     quantity: u64,
     ctx: &mut TxContext,
 ) {
+    assert_no_resource_power_in_use(nwn);
     nwn.status.assert_anchored();
     let nwn_id = object::id(nwn);
     let nwn_key = nwn.key;
@@ -149,6 +211,7 @@ public fun offline(
     owner_cap: &OwnerCap<NetworkNode>,
     clock: &Clock,
 ): OfflineAssemblies {
+    assert_no_resource_power_in_use(nwn);
     let nwn_id = object::id(nwn);
     assert!(access::is_authorized(owner_cap, nwn_id), ENetworkNodeNotAuthorized);
     assert!(nwn.status.is_online(), ENetworkNodeOffline);
@@ -207,9 +270,144 @@ public fun update_metadata_url(
     metadata.update_url(nwn.key, url);
 }
 
+/// Each node owner opts in independently. A node can revoke consent even if its peer is gone.
+public fun approve_resource_peer(
+    node: &mut NetworkNode,
+    peer: &NetworkNode,
+    cap: &OwnerCap<NetworkNode>,
+    ctx: &mut TxContext,
+) {
+    assert_resource_cap(&resource_endpoint(node), cap);
+    assert_resource_peers(node, peer);
+    let peer_id = peer.id();
+    let key = ResourcePeerKey { peer: peer_id };
+    let location_revision = node.binding_location_revision();
+    let peer_location_revision = peer.binding_location_revision();
+    if (df::exists(&node.id, key)) {
+        let current = df::borrow<ResourcePeerKey, ResourcePeerConsent>(&node.id, key);
+        if (current.location_revision == location_revision &&
+            current.peer_location_revision == peer_location_revision) return;
+        df::remove<ResourcePeerKey, ResourcePeerConsent>(&mut node.id, key);
+    };
+    let consent = ResourcePeerConsent {
+        location_revision,
+        peer_location_revision,
+        approval: ctx.fresh_object_address(),
+    };
+    df::add(&mut node.id, key, consent);
+    event::emit(ResourcePeerConsentChanged { node: node.id(), peer: peer_id, approved: true });
+}
+
+public fun revoke_resource_peer(node: &mut NetworkNode, peer: ID, cap: &OwnerCap<NetworkNode>) {
+    assert_resource_cap(&resource_endpoint(node), cap);
+    let key = ResourcePeerKey { peer };
+    if (df::exists(&node.id, key)) {
+        df::remove<ResourcePeerKey, ResourcePeerConsent>(&mut node.id, key);
+        event::emit(ResourcePeerConsentChanged { node: node.id(), peer, approved: false });
+    };
+}
+
+public fun direct_resource_connection(node: &NetworkNode, peer: &NetworkNode): ResourceConnection<NetworkNode> {
+    assert_resource_peers(node, peer);
+    let node_endpoint = resource_endpoint(node);
+    let peer_endpoint = resource_endpoint(peer);
+    ResourceConnection { route: ResourceRoute {
+        node: node_endpoint,
+        peer: peer_endpoint,
+        node_approval: resource_peer_approval(node, &node_endpoint, &peer_endpoint),
+        peer_approval: resource_peer_approval(peer, &peer_endpoint, &node_endpoint),
+        binding_revision: 0,
+    } }
+}
+
+/// The supplying owner authorizes a maximum simultaneous draw for this exact connection.
+/// A zero limit clears the authorization.
+public fun set_resource_power_limit<Peer: key>(
+    node: &mut NetworkNode,
+    connection: &ResourceConnection<Peer>,
+    cap: &OwnerCap<NetworkNode>,
+    limit: u64,
+) {
+    assert!(is_resource_power_supported(), EResourcePowerUnsupported);
+    let route = connection.route;
+    assert_resource_provider(node, &route);
+    assert!(limit <= node.binding_capacity(), EResourcePowerLimit);
+    clear_resource_power_limit(node, route.peer.id, cap);
+    let key = ResourcePowerKey { peer: route.peer.id };
+    if (limit > 0) df::add(&mut node.id, key, ResourcePowerLimit { route, limit, checked_out: 0 });
+}
+
+/// Clears the supplier's permission even after the peer disconnects.
+public fun clear_resource_power_limit(node: &mut NetworkNode, peer: ID, cap: &OwnerCap<NetworkNode>) {
+    assert_resource_cap(&resource_endpoint(node), cap);
+    assert_no_resource_power_in_use(node);
+    let key = ResourcePowerKey { peer };
+    if (df::exists(&node.id, key)) {
+        df::remove<ResourcePowerKey, ResourcePowerLimit>(&mut node.id, key);
+    };
+}
+
+public fun checkout_resource_power<Peer: key>(
+    node: &mut NetworkNode,
+    connection: &ResourceConnection<Peer>,
+    peer_cap: &OwnerCap<Peer>,
+    amount: u64,
+    fuel_config: &FuelConfig,
+    clock: &Clock,
+): ResourcePower<Peer> {
+    assert!(is_resource_power_supported(), EResourcePowerUnsupported);
+    let route = connection.route;
+    assert_resource_provider(node, &route);
+    assert_resource_cap(&route.peer, peer_cap);
+    let available = node.energy_source.available_energy();
+    let checked_out = resource_power_in_use(node);
+    assert!(node.is_network_node_online() && node.fuel.has_enough_fuel(fuel_config, clock) &&
+        available >= checked_out && amount <= available - checked_out, EResourcePowerCapacity);
+    let key = ResourcePowerKey { peer: route.peer.id };
+    assert!(amount > 0 && df::exists(&node.id, key), EResourcePowerLimit);
+    let grant = df::borrow_mut<ResourcePowerKey, ResourcePowerLimit>(&mut node.id, key);
+    assert!(grant.route == route && amount <= grant.limit - grant.checked_out, EResourcePowerLimit);
+    grant.checked_out = grant.checked_out + amount;
+    set_resource_power_in_use(node, checked_out + amount);
+    ResourcePower { route, amount }
+}
+
+public fun return_resource_power<Peer: key>(node: &mut NetworkNode, power: ResourcePower<Peer>) {
+    let ResourcePower { route, amount } = power;
+    assert!(node.id() == route.node.id, EResourceConnection);
+    let key = ResourcePowerKey { peer: route.peer.id };
+    let grant = df::borrow_mut<ResourcePowerKey, ResourcePowerLimit>(&mut node.id, key);
+    grant.checked_out = grant.checked_out - amount;
+    let checked_out = resource_power_in_use(node);
+    set_resource_power_in_use(node, checked_out - amount);
+}
+
+/// Workloads validate the supplying node, recipient, and minimum required draw.
+public fun assert_resource_power<Peer: key>(power: &ResourcePower<Peer>, node: ID, peer: ID, minimum: u64) {
+    assert!(power.route.node.id == node && power.route.peer.id == peer, EResourceConnection);
+    assert!(minimum > 0 && power.amount >= minimum, EResourcePowerLimit);
+}
+
 // === View Functions ===
 public fun id(nwn: &NetworkNode): ID {
     object::id(nwn)
+}
+
+public fun resource_connection_endpoints<Peer: key>(connection: &ResourceConnection<Peer>): (ID, ID) {
+    (connection.route.node.id, connection.route.peer.id)
+}
+
+public fun is_resource_power_supported(): bool {
+    type_name::defining_id<NetworkNode>() == type_name::defining_id<ResourcePowerInUseKey>()
+}
+
+public fun resource_power_limit<Peer: key>(node: &NetworkNode, connection: &ResourceConnection<Peer>): u64 {
+    let route = &connection.route;
+    assert_resource_provider(node, route);
+    let key = ResourcePowerKey { peer: route.peer.id };
+    if (!df::exists(&node.id, key)) return 0;
+    let grant = df::borrow<ResourcePowerKey, ResourcePowerLimit>(&node.id, key);
+    if (&grant.route == route) grant.limit else 0
 }
 
 /// Returns the list of connected assembly IDs
@@ -228,6 +426,62 @@ public fun is_assembly_connected(nwn: &NetworkNode, assembly_id: ID): bool {
         i = i + 1;
     };
     false
+}
+
+public fun additional_binding_assemblies(nwn: &NetworkNode): vector<ID> {
+    if (df::exists(&nwn.id, AdditionalNetworkBindingKey {})) {
+        *df::borrow<AdditionalNetworkBindingKey, vector<ID>>(&nwn.id, AdditionalNetworkBindingKey {})
+    } else {
+        vector[]
+    }
+}
+
+public(package) fun supports_additional_network_binding(): bool {
+    let origin = type_name::defining_id<NetworkNode>();
+    origin == type_name::defining_id<AdditionalNetworkBindingKey>() &&
+        origin == type_name::defining_id<AdditionalNetworkBindingSourceKey>()
+}
+
+public(package) fun has_additional_binding_source(nwn: &NetworkNode, assembly_id: ID): bool {
+    let key = AdditionalNetworkBindingSourceKey {};
+    df::exists(&nwn.id, key) && df::borrow<AdditionalNetworkBindingSourceKey, vector<ID>>(&nwn.id, key).contains(&assembly_id)
+}
+
+public(package) fun add_additional_binding(nwn: &mut NetworkNode, assembly_id: ID) {
+    add_binding_reference(&mut nwn.id, AdditionalNetworkBindingKey {}, assembly_id);
+}
+
+public(package) fun remove_additional_binding(nwn: &mut NetworkNode, assembly_id: ID) {
+    remove_binding_reference(&mut nwn.id, AdditionalNetworkBindingKey {}, assembly_id);
+}
+
+public(package) fun add_additional_binding_source(nwn: &mut NetworkNode, assembly_id: ID) {
+    add_binding_reference(&mut nwn.id, AdditionalNetworkBindingSourceKey {}, assembly_id);
+}
+
+public(package) fun remove_additional_binding_source(nwn: &mut NetworkNode, assembly_id: ID) {
+    remove_binding_reference(&mut nwn.id, AdditionalNetworkBindingSourceKey {}, assembly_id);
+}
+
+fun add_binding_reference<K: copy + drop + store>(uid: &mut UID, key: K, assembly_id: ID) {
+    if (!df::exists(uid, key)) df::add(uid, key, vector<ID>[]);
+    let assemblies = df::borrow_mut<K, vector<ID>>(uid, key);
+    assert!(!assemblies.contains(&assembly_id), EAssemblyAlreadyConnected);
+    assemblies.push_back(assembly_id);
+}
+
+fun remove_binding_reference<K: copy + drop + store>(uid: &mut UID, key: K, assembly_id: ID) {
+    assert!(df::exists(uid, key), EAssemblyNotConnected);
+    let assemblies = df::borrow_mut<K, vector<ID>>(uid, key);
+    let (found, index) = assemblies.index_of(&assembly_id);
+    assert!(found, EAssemblyNotConnected);
+    assemblies.remove(index);
+    if (assemblies.is_empty()) { df::remove<K, vector<ID>>(uid, key); };
+}
+
+fun assert_no_additional_binding_dependencies(nwn: &NetworkNode) {
+    assert!(!df::exists(&nwn.id, AdditionalNetworkBindingKey {}) &&
+        !df::exists(&nwn.id, AdditionalNetworkBindingSourceKey {}), EAdditionalNetworkBindings);
 }
 
 public fun is_network_node_online(nwn: &NetworkNode): bool {
@@ -283,6 +537,7 @@ public fun update_energy_sources_ids_length(update_energy_sources: &UpdateEnergy
 /// Returns a mutable reference to the energy source
 /// Package function to allow assembly module to access energy source
 public(package) fun borrow_energy_source(nwn: &mut NetworkNode): &mut EnergySource {
+    assert_no_resource_power_in_use(nwn);
     &mut nwn.energy_source
 }
 
@@ -338,6 +593,7 @@ public fun release_for_relocation(
     ctx: &TxContext,
 ) {
     admin_acl.verify_sponsor(ctx);
+    assert_no_additional_binding_dependencies(nwn);
     assert!(nwn.connected_assembly_ids == expected_dependents, ERelocationDependenciesChanged);
     assert!(!nwn.fuel.is_burning() && nwn.energy_source.current_energy_production() == 0 &&
         nwn.energy_source.total_reserved_energy() == 0, EActiveEnergySource);
@@ -478,6 +734,7 @@ public fun retire_released(
     ctx: &TxContext,
 ) {
     admin_acl.verify_sponsor(ctx);
+    assert_no_additional_binding_dependencies(&nwn);
     assert!(nwn.connected_assembly_ids.is_empty(), EAssembliesConnected);
     assert!(nwn.fuel.quantity() == 0, ERetirementFuelNotEmpty);
     assert!(!nwn.fuel.is_burning() && nwn.energy_source.current_energy_production() == 0 &&
@@ -505,6 +762,8 @@ public fun unanchor(
     ctx: &TxContext,
 ): HandleOrphanedAssemblies {
     admin_acl.verify_sponsor(ctx);
+    assert_no_resource_power_in_use(nwn);
+    assert_no_additional_binding_dependencies(nwn);
     nwn.status.assert_anchored();
     let nwn_id = object::id(nwn);
     if (nwn.energy_source.current_energy_production() > 0) {
@@ -524,6 +783,7 @@ public fun destroy_network_node(
     ctx: &TxContext,
 ) {
     admin_acl.verify_sponsor(ctx);
+    assert_no_additional_binding_dependencies(&nwn);
     let nwn_id = object::id(&nwn);
     assert_orphaned_assemblies_node(&orphaned_assemblies, &nwn);
     orphaned_assemblies.assembly_ids.pop_back();
@@ -578,6 +838,7 @@ public fun update_fuel(
         nwn.fuel.update(nwn_id, nwn.key, fuel_config, clock);
 
         if (!nwn.fuel.is_burning()) {
+            assert_no_resource_power_in_use(nwn);
             // Fuel depleted - bring network node offline
             if (nwn.energy_source.current_energy_production() > 0) {
                 nwn.energy_source.stop_energy_production(nwn_id);
@@ -627,6 +888,30 @@ public fun destroy_orphaned_assemblies(orphaned_assemblies: HandleOrphanedAssemb
 }
 
 // === Package Functions ===
+public(package) fun assembly_resource_connection<Peer: key>(
+    node: &NetworkNode,
+    assembly_id: ID,
+    owner_cap_id: ID,
+    assembly_tenant: String,
+    location_revision: u64,
+    binding_revision: u64,
+    connected: bool,
+): ResourceConnection<Peer> {
+    node.status.assert_anchored();
+    assert!(connected && node.binding_tenant() == assembly_tenant, EResourceConnection);
+    ResourceConnection { route: ResourceRoute {
+        node: resource_endpoint(node),
+        peer: ResourceEndpoint { id: assembly_id, owner_cap_id, location_revision },
+        node_approval: @0x0,
+        peer_approval: @0x0,
+        binding_revision,
+    } }
+}
+
+public(package) fun resource_connection_caps<Peer: key>(connection: &ResourceConnection<Peer>): (ID, ID) {
+    (connection.route.node.owner_cap_id, connection.route.peer.owner_cap_id)
+}
+
 /// Consumes one dependent from the issuing node's receipt and membership list.
 public(package) fun remove_orphaned_assembly_id(
     orphaned_assemblies: &mut HandleOrphanedAssemblies,
@@ -664,6 +949,7 @@ public(package) fun connect_assembly(nwn: &mut NetworkNode, assembly_id: ID) {
 
 public(package) fun disconnect_assembly(nwn: &mut NetworkNode, assembly_id: ID) {
     nwn.status.assert_anchored();
+    assert!(!has_additional_binding_source(nwn, assembly_id), EAdditionalNetworkBindings);
     let found = remove_id_from_assembly_ids(&mut nwn.connected_assembly_ids, assembly_id);
     assert!(found, EAssemblyNotConnected);
 }
@@ -671,6 +957,7 @@ public(package) fun disconnect_assembly(nwn: &mut NetworkNode, assembly_id: ID) 
 /// A confirmed released child has relinquished its draw already. Its terminal
 /// transaction can remove the binding even if the parent is also released.
 public(package) fun disconnect_retiring_assembly(nwn: &mut NetworkNode, assembly_id: ID) {
+    assert!(!has_additional_binding_source(nwn, assembly_id), EAdditionalNetworkBindings);
     if (!nwn.status.is_anchored()) {
         assert!(!nwn.fuel.is_burning() && nwn.energy_source.current_energy_production() == 0 &&
             nwn.energy_source.total_reserved_energy() == 0, EActiveEnergySource);
@@ -679,6 +966,65 @@ public(package) fun disconnect_retiring_assembly(nwn: &mut NetworkNode, assembly
 }
 
 // === Private Functions ===
+fun resource_endpoint(node: &NetworkNode): ResourceEndpoint {
+    ResourceEndpoint {
+        id: node.id(),
+        owner_cap_id: node.owner_cap_id(),
+        location_revision: location::relocation_revision(&node.id),
+    }
+}
+
+fun assert_resource_cap<T: key>(endpoint: &ResourceEndpoint, cap: &OwnerCap<T>) {
+    assert!(object::id(cap) == endpoint.owner_cap_id && access::is_authorized(cap, endpoint.id),
+        ENetworkNodeNotAuthorized);
+}
+
+fun assert_resource_peers(node: &NetworkNode, peer: &NetworkNode) {
+    node.status.assert_anchored();
+    peer.status.assert_anchored();
+    assert!(node.id() != peer.id() && node.binding_tenant() == peer.binding_tenant(), EResourceConnection);
+}
+
+fun resource_peer_approval(
+    node: &NetworkNode, endpoint: &ResourceEndpoint, peer: &ResourceEndpoint,
+): address {
+    let key = ResourcePeerKey { peer: peer.id };
+    assert!(df::exists(&node.id, key), EResourceConnection);
+    let consent = df::borrow<ResourcePeerKey, ResourcePeerConsent>(&node.id, key);
+    assert!(consent.location_revision == endpoint.location_revision &&
+        consent.peer_location_revision == peer.location_revision, EResourceConnection);
+    consent.approval
+}
+
+fun assert_resource_provider(node: &NetworkNode, route: &ResourceRoute) {
+    node.status.assert_anchored();
+    assert!(resource_endpoint(node) == route.node, EResourceConnection);
+    if (route.node_approval != @0x0) {
+        assert!(resource_peer_approval(node, &route.node, &route.peer) == route.node_approval,
+            EResourceConnection);
+    };
+}
+
+fun assert_no_resource_power_in_use(node: &NetworkNode) {
+    assert!(!df::exists(&node.id, ResourcePowerInUseKey {}), EResourcePowerInUse);
+}
+
+fun resource_power_in_use(node: &NetworkNode): u64 {
+    let key = ResourcePowerInUseKey {};
+    if (df::exists(&node.id, key)) *df::borrow<ResourcePowerInUseKey, u64>(&node.id, key) else 0
+}
+
+fun set_resource_power_in_use(node: &mut NetworkNode, amount: u64) {
+    let key = ResourcePowerInUseKey {};
+    if (amount == 0) {
+        df::remove<ResourcePowerInUseKey, u64>(&mut node.id, key);
+    } else if (df::exists(&node.id, key)) {
+        *df::borrow_mut<ResourcePowerInUseKey, u64>(&mut node.id, key) = amount;
+    } else {
+        df::add(&mut node.id, key, amount);
+    };
+}
+
 fun assert_orphaned_assemblies_node(orphaned_assemblies: &HandleOrphanedAssemblies, nwn: &NetworkNode) {
     let ids = &orphaned_assemblies.assembly_ids;
     assert!(
