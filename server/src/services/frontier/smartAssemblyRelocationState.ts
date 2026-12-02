@@ -4,6 +4,7 @@ export type RelocationState = {
   phase: "anchored" | "unanchoring" | "unanchored" | "anchoring";
   revision: number;
   previousStatus?: number;
+  lastAnchoredPosition?: { x: number; y: number; z: number };
   retainedPowerNodeID?: number;
   workDelayMs?: number;
   workPausedAtMs?: number;

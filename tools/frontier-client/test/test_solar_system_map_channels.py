@@ -61,7 +61,7 @@ class Panel:
 
 class SolarSystemMapChannelsTests(unittest.TestCase):
     def setUp(self):
-        self.session = SimpleNamespace(userid=11, charid=17)
+        self.session = SimpleNamespace(userid=11, charid=17, solarsystemid2=SYSTEM)
         self.state = SimpleNamespace(active=True, system_id=SYSTEM, on_active_changed=Signal())
         self.system_changed = Signal()
         self.notifications = {}
@@ -96,20 +96,24 @@ class SolarSystemMapChannelsTests(unittest.TestCase):
         return self.response
 
     def test_pages_keep_decimal_ids_and_prefer_primary_rows(self):
-        assets, links = adapter._solar_channel_pages(
+        additional_link = dict(link(), id="network-1", kind="network")
+        assets, links, fallback, refresh = adapter._solar_channel_pages(
             lambda _channel, _system, cursor: {
-                None: page([asset(context=True), asset("0"), asset(status=[])], [link()], "second"),
-                "second": page([asset(), asset(ASSEMBLY_ID, "assembly")], [link()]),
+                None: page([asset(context=True), asset("0"), asset("44", status=[])], [link()], "second"),
+                "second": page([asset(), asset(ASSEMBLY_ID, "assembly")], [link(), additional_link]),
             }[cursor], lambda: True, "ownedActive", SYSTEM,
         )
         self.assertEqual(list(assets), [NODE_ID, ASSEMBLY_ID])
         self.assertIs(assets[NODE_ID]["context"], False)
-        self.assertEqual(list(links), ["route-1"])
+        self.assertEqual(list(links), ["route-1", "network-1"])
+        self.assertFalse(adapter._solar_can_handoff(links["network-1"]))
+        self.assertEqual(fallback, {"44"})
+        self.assertEqual(refresh, 15)
         with self.assertRaisesRegex(ValueError, "Invalid System View channel cursor"):
             adapter._solar_channel_pages(lambda *_args: page(cursor="repeat"), lambda: True,
                                          "ownedActive", SYSTEM)
 
-    def test_inflight_channel_change_stops_pagination_and_uses_viewed_system(self):
+    def test_inflight_channel_change_stops_pagination_and_personal_scope_keeps_native_visited_view(self):
         self.overlay.open(object(), self.system_changed)
         self.response = page([asset()], cursor="next")
         self.during_read = lambda: self.overlay.select("ownedInactive")
@@ -122,9 +126,39 @@ class SolarSystemMapChannelsTests(unittest.TestCase):
         self.system_changed.fire(NEIGHBOR)
         self.response = page()
         self.run_next()
+        self.assertEqual(len(self.reads), 1)
+        self.assertEqual(self.overlay.panel.rendered[-1][1], "Personal channels are available in your current system")
+        self.overlay.select("tribeActive")
         self.run_next()
-        self.assertEqual(self.reads[-1], ("system", "ownedInactive", NEIGHBOR, None))
-        self.assertEqual(self.selections, {17: "ownedInactive"})
+        self.assertEqual(self.reads[-1], ("system", "tribeActive", NEIGHBOR, None))
+        self.assertEqual(self.selections, {(11, 17): "tribeActive"})
+
+    def test_scope_metadata_deadlines_and_overlay_disable(self):
+        response = {**page([asset()]), "serverNowMs": 1000, "nextRefreshAtMs": 1400,
+                    "characterID": 17, "systemID": SYSTEM, "channel": "ownedActive"}
+        for key, value in (("characterID", 18), ("systemID", NEIGHBOR), ("channel", "ownedInactive")):
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, "active view"):
+                adapter._solar_channel_pages(lambda *_: {**response, key: value},
+                                             lambda: True, "ownedActive", SYSTEM, 17)
+        parsed = adapter._solar_channel_pages(lambda *_: response, lambda: True, "ownedActive", SYSTEM, 17)
+        self.assertEqual(parsed[-1], 0.4)
+        self.overlay.open(object(), self.system_changed)
+        self.response = response
+        self.during_read = self.overlay.toggle
+        self.run_next()
+        self.assertEqual(self.overlay.panel.rendered[-1], (None, "Assembly overlay off", {}, {}))
+        self.overlay.toggle()
+        self.run_next()
+        self.assertIn(NODE_ID, self.overlay.panel.rendered[-1][2])
+
+    def test_suspension_drops_pending_result_and_resume_starts_new_query(self):
+        self.overlay.open(object(), self.system_changed)
+        self.during_read = self.overlay.pause_scene
+        self.run_next()
+        self.assertFalse(self.overlay.panel.rendered[-1][2])
+        self.overlay.resume_scene()
+        self.run_next()
+        self.assertIn(NODE_ID, self.overlay.panel.rendered[-1][2])
 
     def test_character_change_hide_and_failure_clear_owned_rows(self):
         self.overlay.open(object(), self.system_changed)

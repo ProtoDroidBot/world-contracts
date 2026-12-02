@@ -306,6 +306,10 @@ define(["smartAssemblyRetirements"], {
   tier: TIERS.RUNTIME, domain: "service:frontier", confidence: CONFIDENCE.SCANNER,
   note: "Server-owned receipts for combat destruction and Sui retirement of released assemblies.",
 });
+define(["smartAssemblyMapDestructions"], {
+  tier: TIERS.RUNTIME, domain: "service:frontier", confidence: CONFIDENCE.SCANNER,
+  note: "Recent committed Smart Assembly losses for the personal System View.",
+});
 
 // ── Static · read-only SDE / reference data ──────────────────────────
 define(

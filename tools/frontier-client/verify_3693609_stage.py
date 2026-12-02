@@ -232,6 +232,7 @@ def expected_core_members(build, source_archive, staged_archive, marker):
     import patch_3712181_legacy_chemistry as legacy_chemistry
     import patch_3712181_chemistry_storage as chemistry_storage
     import patch_3712181_creation_presets as creation_presets
+    import patch_stillness_map_channels as map_channels
 
     _, preset_members = creation_presets.inspect_archive(staged_archive)
     require(preset_members[creation_presets.MEMBER][0] != "source", "Creation Presets adapter is absent")
@@ -291,6 +292,19 @@ def expected_core_members(build, source_archive, staged_archive, marker):
                 hashes[member] = member_hash
     else:
         require(storage_state == "patched", "Chemistry storage adapter is absent")
+    _, map_members = map_channels.inspect_archive(staged_archive, build)
+    current_map_hashes = None
+    with zipfile.ZipFile(staged_archive) as archive:
+        for member, (state, _) in map_members.items():
+            if state == "patched":
+                if current_map_hashes is None:
+                    current_map_hashes = map_channels.expected_member_hashes(source_archive, build)
+                hashes[member] = current_map_hashes[member]
+            elif state == "outdated":
+                hashes[member] = hashlib.sha256(archive.read(member)).hexdigest()
+    if marker.get("mapChannelsUpgrade") is not None:
+        require(all(state != "source" for state, _ in map_members.values()),
+                "Map channels upgrade receipt has a missing archive patch")
     return hashes
 
 

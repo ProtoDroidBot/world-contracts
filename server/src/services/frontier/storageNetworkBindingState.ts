@@ -4,6 +4,7 @@ export const STORAGE_NETWORK_BINDING_KEY = "evejsSuiStorageNetworkBinding";
 
 export const NETWORK_BINDING_ASSEMBLY_KINDS = ["storage_unit", "turret", "gate", "industry"] as const;
 export type NetworkBindingAssemblyKind = typeof NETWORK_BINDING_ASSEMBLY_KINDS[number];
+export type AdditionalNetworkBindingOperation = "attach_additional" | "detach_additional";
 
 export function isNetworkBindingAssemblyKind(kind: unknown): kind is NetworkBindingAssemblyKind {
   return NETWORK_BINDING_ASSEMBLY_KINDS.some(family => family === kind);

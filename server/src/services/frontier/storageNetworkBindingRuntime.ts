@@ -3,8 +3,9 @@ import { TransactionDataBuilder } from "@mysten/sui/transactions";
 import { NETWORK_NODE_RADIUS_METERS } from "./networkNodeEnergyConfig";
 import { verifySponsoredAssemblySignature } from "./suiAssemblyAdmin";
 import type { AssemblySnapshot } from "./suiAssemblySnapshot";
-import { isDetachedNetworkBinding, networkBindingKindForAssembly, type NetworkBindingAssemblyKind } from "./storageNetworkBindingState";
-import type { SuiStorageNetworkBindingIntent } from "./suiStorageNetworkBinding";
+import { isDetachedNetworkBinding, networkBindingKindForAssembly, type AdditionalNetworkBindingOperation,
+  type NetworkBindingAssemblyKind } from "./storageNetworkBindingState";
+import { matchesAdditionalNetworkTopology, type SuiStorageNetworkBindingIntent } from "./suiStorageNetworkBinding";
 
 export interface StorageNetworkBindingActor {
   characterID: number;
@@ -21,6 +22,7 @@ export interface StorageNetworkBindingRequest {
   assemblyID: number;
   sourceNodeID: number | null;
   destinationNodeID: number | null;
+  operationKind?: AdditionalNetworkBindingOperation;
 }
 
 export interface StorageNetworkBindingNodeCandidate {
@@ -35,6 +37,9 @@ export interface StorageNetworkBindingCandidate {
   name: string;
   sourceNode: StorageNetworkBindingNodeCandidate | null;
   destinations: StorageNetworkBindingNodeCandidate[];
+  additionalNodeIDs?: number[];
+  additionalNodes?: StorageNetworkBindingNodeCandidate[];
+  additionalDestinations?: StorageNetworkBindingNodeCandidate[];
 }
 
 export function storageBindingDistance(storage: Pick<AssemblySnapshot, "position">, node: Pick<AssemblySnapshot, "position">): number {
@@ -46,6 +51,7 @@ export function listStorageBindingCandidates(
   assemblies: AssemblySnapshot[], characterID: number, solarSystemID: number,
   isAvailable: (assembly: AssemblySnapshot) => boolean,
   kind: NetworkBindingAssemblyKind = "storage_unit",
+  readAdditionalNodeIDs?: (assembly: AssemblySnapshot) => number[] | null,
 ): StorageNetworkBindingCandidate[] {
   const nearby = assemblies.filter(assembly => assembly.solarSystemId === solarSystemID &&
     Number.isSafeInteger(Number(assembly.itemId)));
@@ -60,11 +66,19 @@ export function listStorageBindingCandidates(
     });
     const source = inRange.find(({ node }) => node.itemId === storage.networkNodeId);
     if (storage.networkNodeId ? !source : !storage.networkBindingRevision) return [];
-    const destinations = inRange.filter(({ node }) => node.itemId !== storage.networkNodeId &&
-      (storage.energyRequired ?? 0) <= Number(node.maxEnergy))
-      .map(project).sort((a, b) => a.distanceMeters - b.distanceMeters || a.nodeID - b.nodeID);
+    const additionalNodeIDs = source && readAdditionalNodeIDs ? readAdditionalNodeIDs(storage) : undefined;
+    if (additionalNodeIDs === null) return [];
+    const candidates = inRange.filter(({ node }) => node.itemId !== storage.networkNodeId)
+      .sort((a, b) => a.distanceMeters - b.distanceMeters || Number(a.node.itemId) - Number(b.node.itemId));
+    const destinations = additionalNodeIDs?.length ? [] : candidates
+      .filter(({ node }) => (storage.energyRequired ?? 0) <= Number(node.maxEnergy)).map(project);
     if (!source && !destinations.length) return [];
-    return [{ assemblyID: Number(storage.itemId), name: storage.name, sourceNode: source ? project(source) : null, destinations }];
+    return [{ assemblyID: Number(storage.itemId), name: storage.name, sourceNode: source ? project(source) : null, destinations,
+      ...(additionalNodeIDs ? { additionalNodeIDs,
+        additionalNodes: candidates.filter(({ node }) => additionalNodeIDs.includes(Number(node.itemId))).map(project),
+        additionalDestinations: candidates.filter(({ node }) => !additionalNodeIDs.includes(Number(node.itemId))).map(project),
+      } : {}),
+    }];
   });
 }
 
@@ -92,7 +106,7 @@ function nodes(operation: BindingOperation) {
 
 function describes(operation: BindingOperation, request: StorageNetworkBindingRequest) {
   return operation.assemblyID === request.assemblyID && operation.sourceNodeID === request.sourceNodeID &&
-    operation.destinationNodeID === request.destinationNodeID;
+    operation.destinationNodeID === request.destinationNodeID && operation.operationKind === request.operationKind;
 }
 
 function requester(operation: BindingOperation, actor: StorageNetworkBindingActor) {
@@ -107,7 +121,8 @@ export function bindingActorSystemID(actor: Pick<StorageNetworkBindingReader, "s
 function storageNetworkBindingMetadata(operation: BindingOperation, deploymentKey: string) {
   return { kind: STORAGE_BINDING_TRANSACTION, transactionUUID: operation.operationID, deploymentKey,
     walletAddress: operation.walletAddress, assemblyID: operation.assemblyID, sourceNodeID: operation.sourceNodeID,
-    destinationNodeID: operation.destinationNodeID };
+    destinationNodeID: operation.destinationNodeID,
+    ...(operation.operationKind ? { operationKind: operation.operationKind } : {}) };
 }
 
 /** The worker is the only writer of requests, chain transactions and projections. */
@@ -176,10 +191,11 @@ export function createStorageNetworkBindingRuntime(options: {
 
   async function confirmCurrentTopology(context: any, intent: SuiStorageNetworkBindingIntent) {
     const affected = [intent.source, intent.destination].filter(node => node !== null);
-    const topology = await context.storageBinding.readTopology(intent.storage, affected);
+    const topology = await context.storageBinding.readTopology(intent.storage, affected, Boolean(intent.operationKind));
     const expectedNode = intent.source ? context.chain.deriveId(intent.source.itemId) : null;
     if (topology.revision !== intent.expectedRevision || topology.nodeId !== expectedNode ||
-        affected.some(node => topology.members[node.itemId] !== (node === intent.source))) {
+        affected.some(node => topology.members[node.itemId] !== (node === intent.source)) ||
+        (intent.operationKind && !matchesAdditionalNetworkTopology(context.chain.deriveId, intent, topology, false))) {
       bindingError("ASSEMBLY_STATE_CHANGED");
     }
   }
@@ -221,6 +237,7 @@ export function createStorageNetworkBindingRuntime(options: {
         ? "prepared" : "awaiting_approval");
     return { operationID: operation.operationID, assemblyID: operation.assemblyID,
       assemblyKind: networkBindingKindForAssembly(operation.intent.storage),
+      ...(operation.operationKind ? { operationKind: operation.operationKind } : {}),
       sourceNodeID: operation.sourceNodeID, destinationNodeID: operation.destinationNodeID,
       requesterID: operation.intent.storage.ownerId, expectedRevision: operation.intent.expectedRevision,
       solarSystemID: operation.intent.storage.solarSystemId, status, bindingReady,

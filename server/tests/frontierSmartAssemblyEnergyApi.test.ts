@@ -302,6 +302,8 @@ test("Storage Unit binding API forwards only validated request terms and the liv
   const request = { operationID: BINDING_OPERATION, assemblyID: "51", sourceNodeID: "50", destinationNodeID: 60 };
   const untrusted = { walletAddress: "fake-wallet", characterID: 999, session: { characterID: 999 }, ownerCapID: "0x444", approved: true };
   await bindings.request(token, { ...request, ...untrusted });
+  await bindings.request(token, { ...request, ...untrusted, operationKind: "attach_additional" });
+  await bindings.request(token, { ...request, ...untrusted, operationKind: "detach_additional" });
   await bindings.list(token);
   await bindings.candidates(token);
   await bindings.status(token, BINDING_OPERATION);
@@ -313,6 +315,8 @@ test("Storage Unit binding API forwards only validated request terms and the liv
   await bindings.submit(token, BINDING_OPERATION, { transactionUUID: BINDING_TRANSACTION, bytes: "AQ==", signature: "Ag==", ...untrusted });
   assert.deepEqual(calls.map(({ method, args }) => [method, ...args]), [
     ["request", { operationID: id, assemblyID: 51, sourceNodeID: 50, destinationNodeID: 60 }],
+    ["request", { operationID: id, assemblyID: 51, sourceNodeID: 50, destinationNodeID: 60, operationKind: "attach_additional" }],
+    ["request", { operationID: id, assemblyID: 51, sourceNodeID: 50, destinationNodeID: 60, operationKind: "detach_additional" }],
     ["list"], ["candidates"], ["status", id], ["prepareGrant", id, 50],
     ["approve", id, { nodeID: 50, grantID: `0x${"ab".padStart(64, "0")}`, transactionDigest: GRANT_DIGEST }],
     ["decline", id, 60], ["cancel", id], ["prepare", id],
@@ -341,7 +345,10 @@ test("Storage Unit binding API rejects missing authentication and malformed term
     assert.equal((await pending as any).errorMsg, "AUTH_REQUIRED");
   }
   for (const body of [undefined, { ...request, sourceNodeID: 60 }, { ...request, assemblyID: [51] },
-    { ...request, operationID: "bogus" }, { ...request, sourceNodeID: null, destinationNodeID: null }]) {
+    { ...request, operationID: "bogus" }, { ...request, sourceNodeID: null, destinationNodeID: null },
+    { ...request, operationKind: "attach_additional", sourceNodeID: null },
+    { ...request, operationKind: "detach_additional", destinationNodeID: null },
+    { ...request, operationKind: "unknown" }]) {
     assert.equal((await binding.request(token, body) as any).errorMsg, "INVALID_BINDING_REQUEST");
   }
   assert.equal((await binding.prepare(token, "bad-id") as any).errorMsg, "INVALID_BINDING_REQUEST");

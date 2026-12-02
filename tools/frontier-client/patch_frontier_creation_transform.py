@@ -111,7 +111,7 @@ class CreationTransformPatchError(RuntimeError):
 
 
 def patched_member(member, adapter_path, installer, source_sentinel, adapter_sentinel,
-                   *, support_sources=(), adapter_data=None):
+                   *, support_sources=(), adapter_data=None, optional=False):
     original = marshal.loads(member[16:])
     adapter = compile(
         "\n".join(path.read_text(encoding="utf-8") for path in (*support_sources, adapter_path)),
@@ -123,11 +123,23 @@ def patched_member(member, adapter_path, installer, source_sentinel, adapter_sen
     arguments = "globals()"
     if adapter_data is not None:
         arguments += f", _evejs_creation_transform_marshal.loads({data_sentinel!r})"
+    installation = (
+        f"exec(_evejs_creation_transform_marshal.loads({adapter_sentinel!r}))\n"
+        f"{installer}({arguments})\n"
+    )
+    if optional:
+        installation = (
+            "try:\n"
+            "    _evejs_adapter_namespace = {'__name__': globals().get('__name__', '__evejs_adapter__'),\n"
+            "                                '__package__': globals().get('__package__')}\n"
+            f"    exec(_evejs_creation_transform_marshal.loads({adapter_sentinel!r}), _evejs_adapter_namespace)\n"
+            f"    _evejs_adapter_namespace[{installer!r}]({arguments})\n"
+            "except Exception:\n    pass\n"
+        )
     wrapper = compile(
         "import marshal as _evejs_creation_transform_marshal\n"
         f"exec(_evejs_creation_transform_marshal.loads({source_sentinel!r}[16:]))\n"
-        f"exec(_evejs_creation_transform_marshal.loads({adapter_sentinel!r}))\n"
-        f"{installer}({arguments})\n",
+        + installation,
         original.co_filename,
         "exec",
         dont_inherit=True,
@@ -142,7 +154,7 @@ def patched_member(member, adapter_path, installer, source_sentinel, adapter_sen
     return member[:16] + marshal.dumps(wrapper.replace(co_consts=constants))
 
 
-def inspect_member(member, module_config, *, support_sources=(), adapter_data=None):
+def inspect_member(member, module_config, *, support_sources=(), adapter_data=None, optional=False, previous_hashes=()):
     expected, adapter_path, installer, source_sentinel, adapter_sentinel = module_config
     if len(member) < 16 or member[:4] != importlib.util.MAGIC_NUMBER:
         raise CreationTransformPatchError("Unexpected Python bytecode header")
@@ -162,10 +174,10 @@ def inspect_member(member, module_config, *, support_sources=(), adapter_data=No
             if patched_member(
                 originals[0], adapter_path, installer,
                 source_sentinel, adapter_sentinel,
-                support_sources=support_sources, adapter_data=adapter_data,
+                support_sources=support_sources, adapter_data=adapter_data, optional=optional,
             ) == member:
                 return "patched", originals[0]
-            if digest in PREVIOUS_WRAPPER_SHA256.get(adapter_path.name, ()):
+            if digest in previous_hashes or digest in PREVIOUS_WRAPPER_SHA256.get(adapter_path.name, ()):
                 return "outdated", originals[0]
     except (EOFError, TypeError, ValueError):
         pass

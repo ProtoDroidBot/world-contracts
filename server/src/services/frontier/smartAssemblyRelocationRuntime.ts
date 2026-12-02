@@ -242,6 +242,8 @@ function notifyRelocation(scene, item, session = null, replacePose = false) {
 
 function findRelocationBlocker(assembly) {
   const { item, definition } = assembly;
+  const energy = require("./networkNodeEnergyRuntime");
+  if (energy.hasSupplementalNetworkBindingDependencies(item)) return "NETWORK_NODE_HAS_ADDITIONAL_BINDINGS";
   if (require("./storageNetworkBindingRuntime").isStorageNetworkBindingFenced(item.itemID) ||
       deployment.hasAssemblyOccupants(item, { preserveProduction: true }) ||
       deployment.hasPendingAssemblyStateTransition(item.itemID) ||
@@ -251,7 +253,7 @@ function findRelocationBlocker(assembly) {
     return "ASSEMBLY_OCCUPIED";
   }
   if (item.typeID === NETWORK_NODE_TYPE_ID) {
-    return require("./networkNodeEnergyRuntime").getNetworkNodeRelocationBlocker(item);
+    return energy.getNetworkNodeRelocationBlocker(item);
   }
   return null;
 }
@@ -347,6 +349,7 @@ function applyRelocation(session, itemID, rawRevision, action: "unanchor" | "mov
       } } : {}),
       ...(action === "anchor" && !pendingChain ? {} : {
         previousStatus: relocation.previousStatus ?? construction.assemblyStatus,
+        lastAnchoredPosition: action === "unanchor" ? current.spaceState.position : relocation.lastAnchoredPosition,
       }),
     };
     info[ASSEMBLY_RELOCATION_KEY] = next;
@@ -399,7 +402,10 @@ export function completeSuiAssemblyRelocation(itemID, operationID, outcome: { ch
     ...(retainedPowerNodeID ? { retainedPowerNodeID }
       : { workPausedAtMs: relocation.workPausedAtMs ?? Date.now() }),
     ...(outcome.errorMsg ? { lastChainError: outcome.errorMsg } : {}),
-    ...(anchored ? {} : { previousStatus: relocation.previousStatus }),
+    ...(anchored ? {} : {
+      previousStatus: relocation.previousStatus,
+      lastAnchoredPosition: relocation.lastAnchoredPosition,
+    }),
   };
   const result = itemStore.updateInventoryItem(itemID, current => {
     if (current.customInfo !== item.customInfo) return null;

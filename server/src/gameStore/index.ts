@@ -226,6 +226,7 @@ const SQLITE_TABLES = new Set([
   "creationPresets",
   "smartAssemblyConstructionTemplates",
   "smartAssemblyDeploymentPlans",
+  "smartAssemblyMapDestructions",
   "smartAssemblyRetirements",
   "shipCosmetics",
   "solarSystemInterferenceState",

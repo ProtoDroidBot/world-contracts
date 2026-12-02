@@ -6,7 +6,9 @@ from datetime import datetime, timezone
 from functools import wraps
 from html import escape
 import logging
-from math import isfinite
+from math import hypot, isfinite
+from time import monotonic
+import weakref
 
 
 _solar_map_log = logging.getLogger(__name__)
@@ -27,11 +29,16 @@ _SOLAR_STATUS = {
 _SOLAR_LINKS = {
     "power": ("Power", "→"),
     "creation": ("Creation resources", "→"),
+    "network": ("Network link", "↔"),
+    "production": ("Production and storage", "→"),
     "gate": ("Smart Gate", "↔"),
     "catapult": ("Catapult", "→"),
 }
 _SOLAR_LINK_STATUS = {"active": "Active", "inactive": "Unavailable", "unknown": "Status unknown"}
 _SOLAR_REFRESH_SECONDS = 15
+_SOLAR_MAX_PAGES = 32
+_SOLAR_PERSONAL_CHANNELS = ("ownedActive", "ownedInactive")
+_SOLAR_BRACKET_ICON_ROOT = "res:/ui/texture/classes/frontier/hud/bracket/icon/"
 _SOLAR_GALAXY_CHANNEL = {
     "ownedActive": "owned", "ownedInactive": "owned",
     "tribeActive": "tribe", "tribeInactive": "tribe", "discoveries": "discoveries",
@@ -57,6 +64,19 @@ def _solar_row_key(row, name, options):
     return isinstance(value, str) and value in options
 
 
+def _solar_icon(row):
+    travel = row.get("travelKind") in ("gate", "catapult")
+    try:
+        from brackets.client import get_icon_texture
+
+        texture = get_icon_texture(84955 if row.get("travelKind") == "catapult" else row.get("typeID"))
+        if texture:
+            return texture
+    except Exception:
+        _solar_map_log.debug("Could not resolve a native Smart Assembly glyph", exc_info=True)
+    return _SOLAR_BRACKET_ICON_ROOT + ("smart_gate_16.png" if travel else "smart_assembly_16.png")
+
+
 def _solar_can_handoff(row):
     source, destination = row.get("sourceSystemID"), row.get("destinationSystemID")
     return (row.get("kind") in ("gate", "catapult") and bool(row.get("id"))
@@ -64,24 +84,34 @@ def _solar_can_handoff(row):
             and type(destination) is int and destination > 0 and source != destination)
 
 
-def _solar_channel_pages(read_page, is_current, channel, system_id):
-    assets, links, cursors = {}, {}, set()
+def _solar_channel_pages(read_page, is_current, channel, system_id, character_id=None):
+    assets, links, cursors, fallback = {}, {}, set(), set()
     cursor = None
-    while is_current():
+    refresh_seconds = _SOLAR_REFRESH_SECONDS
+    for _ in range(_SOLAR_MAX_PAGES):
+        if not is_current():
+            return None
         page = read_page(channel, system_id, cursor)
         if not is_current():
             return None
         if not isinstance(page, dict) or any(not isinstance(page.get(key), (list, tuple))
                                              for key in ("assets", "links")):
             raise ValueError("System View channel is unavailable")
+        for key, expected in (("characterID", character_id), ("systemID", system_id), ("channel", channel)):
+            if expected is not None and key in page and page[key] != expected:
+                raise ValueError("System View channel response does not match the active view")
+        server_now, deadline = page.get("serverNowMs"), page.get("nextRefreshAtMs")
+        if type(server_now) is int and type(deadline) is int and deadline >= server_now:
+            refresh_seconds = min(refresh_seconds, max(0.2, (deadline - server_now) / 1000))
         for row in page["assets"]:
-            if (isinstance(row, dict) and _solar_asset_id(row.get("itemID"))
-                    and row.get("systemID") == system_id
-                    and _solar_row_key(row, "category", _SOLAR_CATEGORIES)
-                    and _solar_row_key(row, "status", _SOLAR_STATUS)):
+            if not isinstance(row, dict) or not _solar_asset_id(row.get("itemID")) or row.get("systemID") != system_id:
+                continue
+            if (_solar_row_key(row, "category", _SOLAR_CATEGORIES) and _solar_row_key(row, "status", _SOLAR_STATUS)):
                 previous = assets.get(row["itemID"])
                 if previous is None or previous.get("context") is True:
                     assets[row["itemID"]] = row
+            else:
+                fallback.add(row["itemID"])
         for row in page["links"]:
             if (isinstance(row, dict) and isinstance(row.get("id"), str)
                     and _solar_row_key(row, "kind", _SOLAR_LINKS)
@@ -90,11 +120,11 @@ def _solar_channel_pages(read_page, is_current, channel, system_id):
                 links[row["id"]] = row
         cursor = page.get("nextCursor")
         if cursor is None:
-            return assets, links
+            return assets, links, fallback.difference(assets), refresh_seconds
         if not isinstance(cursor, str) or not cursor or cursor in cursors:
             raise ValueError("Invalid System View channel cursor")
         cursors.add(cursor)
-    return None
+    raise ValueError("System View channel exceeded its page limit")
 
 
 def _solar_marker_rows(assets, system_id, scale):
@@ -126,34 +156,127 @@ def _solar_local_links(links, markers, system_id):
             continue
         if source not in markers or destination not in markers or markers[source] == markers[destination]:
             continue
-        path = tuple(sorted((source, destination)))
+        kind = row["kind"]
+        if kind in ("power", "creation"):
+            path = ("network", *sorted((source, destination)))
+        else:
+            path = (kind, source, destination)
         historical = row.get("lastObservedAtMs") is not None
         active = row["status"] == "active" and not historical
         previous = paths.get(path)
         if previous is None or (active and not previous[2]):
-            paths[path] = (markers[source], markers[destination], active, historical)
+            direction = 2 if kind == "gate" else int(kind == "production")
+            paths[path] = (markers[source], markers[destination], active, historical, direction)
     return tuple(paths.values())
 
 
+def _solar_screen_groups(positions):
+    groups = {}
+    for item_id, (x, y) in positions.items():
+        groups.setdefault((round(x / 38), round(y / 38)), []).append(item_id)
+    return tuple(tuple(group) for group in groups.values() if len(group) > 1)
+
+
+def _solar_native_hidden(source, key):
+    suppression = getattr(source, "_evejs_solar_suppression", None)
+    if suppression is None:
+        return False
+    try:
+        from frontier.hud.bracket.system_view.key import (
+            ResolvedCelestialKey, SystemViewAssemblyKey, SystemViewPublishedAssemblyKey, SystemViewStructureKey,
+        )
+
+        character_id, system_id, plotted, fallback = suppression
+        session = source._session
+        current_system = getattr(session, "solarsystemid2", None) or getattr(session, "solarsystemid", None)
+        if source._system_id != system_id or session.charid != character_id:
+            return False
+        item_id = getattr(key, "item_id", None)
+        if item_id in fallback:
+            return False
+        if isinstance(key, SystemViewAssemblyKey):
+            return current_system == system_id
+        if isinstance(key, (SystemViewPublishedAssemblyKey, SystemViewStructureKey)):
+            return item_id in plotted
+        if isinstance(key, ResolvedCelestialKey):
+            from frontier.crdata.client.resolved_celestial import ResolvedSmartGate
+
+            celestial = source.resolved_system_svc.get_resolved_celestial(system_id, item_id)
+            return isinstance(celestial, ResolvedSmartGate) and (item_id in plotted or (
+                current_system == system_id and celestial.owner_id == character_id
+            ))
+    except Exception:
+        _solar_map_log.debug("Could not reconcile a native System View bracket", exc_info=True)
+    return False
+
+
+def _solar_install_native_filter(source_class):
+    if hasattr(source_class, "_evejs_solar_native_keys"):
+        return
+    original_contains, original_iter = source_class.__contains__, source_class.__iter__
+
+    def hidden(source, key):
+        if _solar_native_hidden(source, key):
+            source._evejs_solar_hidden_keys.add(key)
+            return True
+        return False
+
+    @wraps(original_contains)
+    def contains(self, key):
+        return original_contains(self, key) and not hidden(self, key)
+
+    @wraps(original_iter)
+    def iterate(self):
+        for key in original_iter(self):
+            if not hidden(self, key):
+                yield key
+
+    source_class._evejs_solar_native_keys = original_iter
+    source_class.__contains__, source_class.__iter__ = contains, iterate
+
+
+def _solar_set_native_filter(source, suppression):
+    if getattr(source, "_evejs_solar_suppression", None) == suppression:
+        return
+    # Keep native collections and their refresh methods intact, including scans.
+    keys = set(source._evejs_solar_native_keys())
+    previous = getattr(source, "_evejs_solar_hidden_keys", set())
+    source._evejs_solar_suppression = suppression
+    current = {key for key in keys if _solar_native_hidden(source, key)}
+    source._evejs_solar_hidden_keys = current
+    for callback, changed in ((source.on_removed, current - previous), (source.on_added, (previous - current) & keys)):
+        for key in changed:
+            try:
+                callback(key)
+            except Exception:
+                _solar_map_log.debug("Could not refresh a native System View bracket", exc_info=True)
+
+
 class _SolarSceneOverlay:
-    def __init__(self, layer, view_state, start_tasklet):
+    def __init__(self, layer, view_state, show_route):
         self._layer = layer
         self._view_state = view_state
-        self._start_tasklet = start_tasklet
+        self._show_route = show_route
         self._root = None
         self._scene = None
         self._markers = {}
+        self._projectors = {}
+        self._clusters = {}
+        self._expanded = None
+        self._repository = None
+        self._camera_signal = None
+        self._route_widgets = {}
         self._line_set = None
         self._paths = ()
         self._stock = None
         self._scope = None
         self._snapshot = None
 
-    def render(self, scope, assets, links):
+    def render(self, scope, assets, links, fallback=()):
         if scope != self._scope:
             self.clear()
         self._scope = scope
-        self._snapshot = (assets, links)
+        self._snapshot = (assets, links, fallback)
         self.sync()
 
     def sync(self):
@@ -174,12 +297,16 @@ class _SolarSceneOverlay:
             if scene is not self._scene:
                 self._clear_visuals()
                 self._scene = scene
-            assets, links = self._snapshot
+                self._bind_camera(controller)
+            assets, links, rejected = self._snapshot
             rows = {item_id: (position, row) for item_id, position, row in _solar_marker_rows(assets, system_id, scale)}
             self._update_markers(rows)
+            self._refresh_clusters()
             positions = {item_id: position for item_id, (_, position, _) in self._markers.items()}
             self._update_paths(_solar_local_links(links, positions, system_id))
-            self._replace_native_markers(system_id, positions.keys(), rows.keys() - positions.keys())
+            fallback = set(rejected) | {item_id for item_id, row in assets.items() if row.get("position") is not None}
+            self._replace_native_markers(system_id, positions, fallback.difference(positions))
+            self._update_route_indicators(system_id, links)
         except Exception:
             _solar_map_log.debug("Could not update the System View scene overlay", exc_info=True)
             self._clear_visuals()
@@ -192,6 +319,17 @@ class _SolarSceneOverlay:
     def _clear_visuals(self):
         self._restore_native_markers()
         self._remove_lines()
+        signal, self._camera_signal = self._camera_signal, None
+        if signal is not None:
+            try:
+                signal.disconnect(self._refresh_clusters)
+            except Exception:
+                _solar_map_log.debug("Could not unsubscribe the System View camera", exc_info=True)
+        self._repository = None
+        self._projectors.clear()
+        self._clusters.clear()
+        self._route_widgets.clear()
+        self._expanded = None
         for item_id in tuple(self._markers):
             self._remove_marker(item_id)
         root, self._root = self._root, None
@@ -208,6 +346,7 @@ class _SolarSceneOverlay:
             _solar_map_log.debug("Could not close a System View scene marker", exc_info=True)
 
     def _remove_marker(self, item_id):
+        self._projectors.pop(item_id, None)
         widget, _, _ = self._markers.pop(item_id)
         self._close_widget(widget)
 
@@ -220,7 +359,7 @@ class _SolarSceneOverlay:
             from carbonui.primitives.container import Container
 
             self._root = Container(parent=self._layer, name="assemblyMapProjectedMarkers",
-                                   align=Align.TOALL, state=uiconst.UI_DISABLED)
+                                   align=Align.TOALL, state=uiconst.UI_PICKCHILDREN)
         for item_id, (position, row) in rows.items():
             if item_id in self._markers:
                 continue
@@ -245,13 +384,10 @@ class _SolarSceneOverlay:
             marker.projectBracket.trackPosition = position
             status, color = _SOLAR_STATUS[row["status"]]
             try:
-                from brackets.client import get_icon_texture
-
-                texture = get_icon_texture(row.get("typeID"))
-                if texture:
-                    Sprite(parent=marker, align=Align.CENTER, width=16, height=16, texturePath=texture, color=color)
+                if row["status"] == "unknown":
+                    EveLabelSmall(parent=marker, align=Align.CENTER, text="?", color=color)
                 else:
-                    EveLabelSmall(parent=marker, align=Align.CENTER, text="◆", color=color)
+                    Sprite(parent=marker, align=Align.CENTER, width=16, height=16, texturePath=_solar_icon(row), color=color)
             except Exception:
                 EveLabelSmall(parent=marker, align=Align.CENTER, text="◆", color=color)
             title = _SolarMapPanel._name(row)
@@ -261,6 +397,126 @@ class _SolarSceneOverlay:
             self._close_widget(marker)
             raise
         return marker
+
+    def _bind_camera(self, controller):
+        try:
+            repository = self._view_state._bracket_state.get_system_view_projector_repository()
+            signal = controller._camera.on_updated
+            signal.connect(self._refresh_clusters)
+            self._repository, self._camera_signal = repository, signal
+        except Exception:
+            _solar_map_log.debug("Could not initialize System View marker clustering", exc_info=True)
+
+    def _refresh_clusters(self, *_unused):
+        repository = self._repository
+        if repository is None:
+            return
+        try:
+            from frontier.hud.bracket.system_view.projector import SystemViewProjectedPosition
+
+            viewport = repository.viewport
+            positions = {}
+            for item_id, (widget, _, row) in self._markers.items():
+                widget.display = True
+                try:
+                    projector = self._projectors.get(item_id)
+                    if projector is None:
+                        position = row["position"]
+                        projector = SystemViewProjectedPosition(
+                            repository._curve_set, tuple(position[axis] for axis in ("x", "y", "z")),
+                            repository.scale, viewport,
+                        )
+                        self._projectors[item_id] = projector
+                    projector.viewport = viewport
+                    screen = projector.screen_position
+                    if projector.in_front and screen is not None and all(isfinite(value) for value in screen):
+                        positions[item_id] = (screen[0] + viewport.left, screen[1] + viewport.top)
+                except Exception:
+                    _solar_map_log.debug("Could not cluster a System View marker", exc_info=True)
+            groups = _solar_screen_groups(positions)
+            for group in tuple(self._clusters):
+                if group not in groups:
+                    self._close_widget(self._clusters.pop(group))
+            if self._expanded not in groups:
+                self._expanded = None
+            for group in groups:
+                try:
+                    widget = self._clusters.get(group)
+                    if widget is None:
+                        widget = self._create_cluster(group)
+                        self._clusters[group] = widget
+                    x, y = positions[group[0]]
+                    widget.left, widget.top = round(x) - 14, round(y) - 14
+                    widget.display = True
+                    widget._evejs_members.display = self._expanded == group
+                    for item_id in group:
+                        self._markers[item_id][0].display = self._expanded == group
+                except Exception:
+                    _solar_map_log.debug("Could not display a System View marker cluster", exc_info=True)
+        except Exception:
+            _solar_map_log.debug("Could not update System View marker clusters", exc_info=True)
+
+    def _create_cluster(self, group):
+        from carbonui import Align, uiconst
+        from carbonui.control.button import Button
+        from carbonui.primitives.container import Container
+        from carbonui.primitives.fill import Fill
+        from eve.client.script.ui.control.eveLabel import EveLabelSmall
+
+        root = Container(parent=self._root, align=Align.TOPLEFT, state=uiconst.UI_PICKCHILDREN,
+                         width=28, height=28, idx=0)
+        try:
+            Button(parent=root, align=Align.TOALL, label=str(len(group)), hint="Show nearby assemblies",
+                   func=self._toggle_cluster, args=(group,))
+            members = Container(parent=root, align=Align.TOPLEFT, top=29, width=216,
+                                height=19 * len(group), state=uiconst.UI_DISABLED)
+            Fill(bgParent=members, color=(0.035, 0.045, 0.05, 0.92))
+            for item_id in group:
+                row = self._markers[item_id][2]
+                title = _SolarMapPanel._name(row)
+                status, color = _SOLAR_STATUS[row["status"]]
+                EveLabelSmall(parent=members, align=Align.TOTOP, maxLines=1, height=19,
+                              text=escape(f"{title} · {status}", quote=False), color=color)
+            root._evejs_members = members
+        except Exception:
+            self._close_widget(root)
+            raise
+        return root
+
+    def _toggle_cluster(self, group, *_unused):
+        self._expanded = None if group == self._expanded else group
+        self._refresh_clusters()
+
+    def _update_route_indicators(self, system_id, links):
+        if self._root is None:
+            return
+        routes = {
+            route_id: row for route_id, row in links.items()
+            if _solar_can_handoff(row) and system_id in (row["sourceSystemID"], row["destinationSystemID"])
+        }
+        for route_id, (row, widget) in tuple(self._route_widgets.items()):
+            if routes.get(route_id) != row:
+                self._route_widgets.pop(route_id)
+                self._close_widget(widget)
+        for index, (route_id, row) in enumerate(routes.items()):
+            try:
+                if route_id not in self._route_widgets:
+                    from carbonui import Align
+                    from carbonui.control.button import Button
+
+                    remote_id = row["destinationSystemID"] if system_id == row["sourceSystemID"] else row["sourceSystemID"]
+                    try:
+                        remote_name = builtins.cfg.evelocations.Get(remote_id).name
+                    except Exception:
+                        remote_name = f"System {remote_id}"
+                    kind, arrow = _SOLAR_LINKS[row["kind"]]
+                    widget = Button(parent=self._root, align=Align.TOPRIGHT, left=16, fixedwidth=188,
+                                    label=escape(f"{kind} {arrow} {remote_name}", quote=False),
+                                    hint="Show route on Galaxy Map", func=self._show_route, args=(self._scope[-1], row))
+                    self._route_widgets[route_id] = (row, widget)
+                self._route_widgets[route_id][1].top = 100 + index * 24
+            except Exception:
+                _solar_map_log.debug("Could not display a System View route indicator", exc_info=True)
 
     def _remove_lines(self):
         lines, self._line_set = self._line_set, None
@@ -289,9 +545,9 @@ class _SolarSceneOverlay:
             lines.display = True
             lines.scaling = (1.0, 1.0, 1.0)
             lines.pickEffect = None
-            for start, end, active, historical in paths:
+            for start, end, active, historical, direction in paths:
                 try:
-                    self._add_path(lines, start, end, active, historical)
+                    self._add_path(lines, start, end, active, historical, direction)
                 except Exception:
                     _solar_map_log.debug("Could not draw a System View assembly connection", exc_info=True)
             lines.SubmitChanges()
@@ -301,106 +557,66 @@ class _SolarSceneOverlay:
             _solar_map_log.debug("Could not create the System View assembly line set", exc_info=True)
 
     @staticmethod
-    def _add_path(lines, start, end, active, historical):
+    def _add_path(lines, start, end, active, historical, direction):
+        delta = tuple(b - a for a, b in zip(start, end))
         if active:
             color = (0.40, 0.85, 0.72, 0.85)
             lines.AddStraightLine(start, color, end, color, 2.0)
-            return
-        color = (0.67, 0.69, 0.72, 0.55)
-        delta = tuple(b - a for a, b in zip(start, end))
-        for index in range(12):
-            first = index / 12
-            last = (index + (0.27 if historical else 0.6)) / 12
-            source = tuple(a + first * d for a, d in zip(start, delta))
-            destination = tuple(a + last * d for a, d in zip(start, delta))
-            lines.AddStraightLine(source, color, destination, color, 1.5)
+        else:
+            color = (0.67, 0.69, 0.72, 0.55)
+            for index in range(12):
+                first = index / 12
+                last = (index + (0.27 if historical else 0.6)) / 12
+                source = tuple(a + first * d for a, d in zip(start, delta))
+                destination = tuple(a + last * d for a, d in zip(start, delta))
+                lines.AddStraightLine(source, color, destination, color, 1.5)
+        if direction:
+            _SolarSceneOverlay._add_arrow(lines, start, delta, color)
+        if direction == 2:
+            _SolarSceneOverlay._add_arrow(lines, end, tuple(-part for part in delta), color)
 
-    def _replace_native_markers(self, system_id, plotted, unrendered):
+    @staticmethod
+    def _add_arrow(lines, start, delta, color):
+        length = hypot(*delta)
+        perpendicular = (-delta[2], 0, delta[0]) if hypot(delta[0], delta[2]) else (delta[1], 0, 0)
+        width = hypot(*perpendicular)
+        if not length or not width:
+            return
+        size = min(length * 0.07, 0.1)
+        tip = tuple(a + 0.74 * d for a, d in zip(start, delta))
+        for sign in (-1, 1):
+            wing = tuple(t - size * d / length + sign * 0.55 * size * p / width
+                         for t, d, p in zip(tip, delta, perpendicular))
+            lines.AddStraightLine(wing, color, tip, color, 1.5)
+
+    def _replace_native_markers(self, system_id, plotted, fallback):
         try:
             source = self._view_state._bracket_state._system_view_bracket_source
             if source is None or not source.active or source._system_id != system_id:
                 self._restore_native_markers()
                 return
-            plotted_ids = {int(item_id) for item_id in plotted}
-            unrendered_ids = {int(item_id) for item_id in unrendered}
-            if self._stock is None or self._stock[:3] != (source, plotted_ids, unrendered_ids):
-                self._restore_native_markers(refresh=self._stock is not None and self._stock[0] is not source)
-                load_owned = source._load_assemblies
-                fetch_published = source._fetch_published_assembly_ids
-                fetch_structures = source._fetch_structure_ids
-
-                def load_unrendered_owned():
-                    if unrendered_ids:
-                        load_owned()
-                        if self._stock is not None and self._stock[0] is source:
-                            self._clear_native_duplicates(*self._stock[:3])
-
-                overrides = {"_load_assemblies": load_unrendered_owned,
-                             "_fetch_published_assembly_ids": lambda: fetch_published() - plotted_ids,
-                             "_fetch_structure_ids": lambda: fetch_structures() - plotted_ids}
-                originals = {name: source.__dict__.get(name) for name in overrides}
-                self._stock = (source, plotted_ids, unrendered_ids, originals, overrides)
-                for name, override in overrides.items():
-                    setattr(source, name, override)
-                if unrendered_ids - source._assembly_ids:
-                    self._start_tasklet(self._reload_native_markers, source, system_id, self._stock)
-            self._clear_native_duplicates(source, plotted_ids, unrendered_ids)
+            if source is not self._stock:
+                self._restore_native_markers()
+                _solar_install_native_filter(type(source))
+                self._stock = source
+            _solar_set_native_filter(source, (
+                self._scope[1], system_id, frozenset(map(int, plotted)), frozenset(map(int, fallback)),
+            ))
         except Exception:
             _solar_map_log.debug("Could not reconcile native System View assembly brackets", exc_info=True)
             self._restore_native_markers()
 
-    @staticmethod
-    def _clear_native_duplicates(source, plotted_ids, unrendered_ids):
-        if source._assembly_ids and not unrendered_ids:
-            source._clear_assemblies()
-        elif source._assembly_ids - unrendered_ids:
-            from frontier.hud.bracket.system_view.key import SystemViewAssemblyKey
-
-            for item_id in tuple(source._assembly_ids - unrendered_ids):
-                source._on_removed(SystemViewAssemblyKey(item_id=item_id))
-                source._assembly_ids.discard(item_id)
-        for item_id in tuple(source._published_assembly_ids & plotted_ids):
-            source._remove_published_assembly(item_id)
-        for item_id in tuple(source._structure_ids & plotted_ids):
-            source._remove_structure(item_id)
-
-    def _restore_native_markers(self, refresh=True):
-        stock, self._stock = self._stock, None
-        if stock is None:
-            return
-        source, _, _, originals, overrides = stock
-        try:
-            for name, original in originals.items():
-                if source.__dict__.get(name) is overrides[name]:
-                    if original is None:
-                        delattr(source, name)
-                    else:
-                        setattr(source, name, original)
-            if refresh and source.active:
-                # Native on-demand reads can yield. Keep overlay teardown
-                # synchronous so a late restore cannot clear the next scope.
-                self._start_tasklet(self._reload_native_markers, source, source._system_id)
-        except Exception:
-            _solar_map_log.debug("Could not restore native System View assembly brackets", exc_info=True)
-
-    def _reload_native_markers(self, source, system_id, expected_stock=None):
-        try:
-            current_stock = self._stock if self._stock is not None and self._stock[0] is source else None
-            if not source.active or source._system_id != system_id or current_stock is not expected_stock:
-                return
-            source._reload_assemblies()
-            if source.active and source._system_id == system_id:
-                source._reload_published_assemblies()
-            if source.active and source._system_id == system_id:
-                source._reload_structures()
-            if self._stock is not None and self._stock[0] is source:
-                self._clear_native_duplicates(*self._stock[:3])
-        except Exception:
-            _solar_map_log.debug("Could not reload native System View assembly brackets", exc_info=True)
+    def _restore_native_markers(self):
+        source, self._stock = self._stock, None
+        if source is not None:
+            try:
+                _solar_set_native_filter(source, None)
+            except Exception:
+                _solar_map_log.debug("Could not restore native System View assembly brackets", exc_info=True)
 
 
 class _SolarMapPanel:
-    def __init__(self, layer, select, refresh, show_route, set_share):
+    def __init__(self, layer, select, refresh, show_route, set_share, toggle):
         from carbonui import Align, uiconst
         from carbonui.control.button import Button
         from carbonui.control.combo import Combo
@@ -420,7 +636,8 @@ class _SolarMapPanel:
         try:
             Fill(bgParent=self.root, color=(0.035, 0.045, 0.05, 0.86))
             header = Container(parent=self.root, align=Align.TOTOP, height=30)
-            self._label(parent=header, align=Align.CENTERLEFT, text="Assembly channels")
+            self._toggle = Button(parent=header, align=Align.CENTERLEFT, label="Assembly channels",
+                                  hint="Toggle the assembly overlay", func=toggle)
             Button(parent=header, align=Align.CENTERRIGHT, label="Refresh", func=refresh)
             choices = Container(parent=self.root, align=Align.TOTOP, height=32)
             self._choice = Combo(parent=choices, align=Align.CENTERLEFT, width=196,
@@ -504,18 +721,22 @@ class _SolarMapPanel:
         text = f"{self._name(row)} · {status}"
         if row.get("context") is True:
             text += " · Linked asset"
+        if row.get("lastAnchored") is True:
+            text += " · Last anchored position"
+        if type(row.get("activeLaneCount")) is int and row["activeLaneCount"] > 0:
+            text += f" · {row['activeLaneCount']} executing"
         observation = _solar_observation_label(row)
         entry = self._container(parent=self._body, align=self._align.TOTOP, height=22)
         self._label(parent=entry, align=self._align.CENTERLEFT, left=23, maxLines=1,
                     text=escape(text, quote=False), hint=escape(text, quote=False), color=color)
         try:
-            from brackets.client import get_icon_texture
             from carbonui.primitives.sprite import Sprite
 
-            texture = get_icon_texture(row.get("typeID"))
-            if texture:
+            if row["status"] == "unknown":
+                self._label(parent=entry, align=self._align.CENTERLEFT, text="?", color=color)
+            else:
                 Sprite(parent=entry, align=self._align.CENTERLEFT, width=16, height=16,
-                       texturePath=texture, color=color)
+                       texturePath=_solar_icon(row), color=color)
         except Exception:
             _solar_map_log.debug("Could not load a System View assembly icon", exc_info=True)
         if observation:
@@ -540,16 +761,19 @@ class _SolarMapChannel:
         self._pending_shares = set()
         self._closed = False
         self._hidden = False
+        self._enabled = True
+        self._scene_paused = False
         self._generation = 0
         self._busy = False
+        self._next_refresh = monotonic()
         self._scope = None
         self._last_render = None
         self._scene_overlay = None
         self.panel = None
 
     def open(self, layer, system_changed):
-        self.panel = _SolarMapPanel(layer, self.select, self.refresh, self.show_route, self.set_share)
-        self._scene_overlay = _SolarSceneOverlay(layer, self._view_state, self._start_tasklet)
+        self.panel = _SolarMapPanel(layer, self.select, self.refresh, self.show_route, self.set_share, self.toggle)
+        self._scene_overlay = _SolarSceneOverlay(layer, self._view_state, self.show_route)
         for signal in (self._view_state.on_active_changed, system_changed):
             try:
                 signal.connect(self.sync_scope)
@@ -592,8 +816,8 @@ class _SolarMapChannel:
         self.sync_scope()
 
     def OnSessionChanged(self, _remote, _session, changes):
-        if any(key in changes for key in ("charid", "userid", "solarsystemid2")):
-            self.sync_scope()
+        if any(key in changes for key in ("charid", "userid", "solarsystemid", "solarsystemid2")):
+            self.refresh()
         elif "corpid" in changes:
             self.OnAssemblyMapTribeChanged()
 
@@ -606,15 +830,41 @@ class _SolarMapChannel:
             self.OnAssemblyMapTribeChanged()
 
     def _current_scope(self):
-        if self._closed or self._hidden or not self._view_state.active:
+        if self._closed or self._hidden or not self._enabled or self._scene_paused or not self._view_state.active:
             return None
+        scene = getattr(self._view_state, "_system_scene_controller", None)
+        if scene is not None:
+            scene._evejs_solar_map_channel = weakref.ref(self)
+            if scene._suspended:
+                return None
         session = self._current_session()
         character_id = getattr(session, "charid", None)
         system_id = self._view_state.system_id
         if not character_id or not system_id:
             return None
-        return (getattr(session, "userid", None), character_id, system_id,
-                self._selections.get(character_id, "ownedActive"))
+        account = getattr(session, "userid", None), character_id
+        return (*account, system_id, self._selections.get(account, "ownedActive"))
+
+    def _available_in_view(self, scope):
+        if scope[-1] not in _SOLAR_PERSONAL_CHANNELS:
+            return True
+        session = self._current_session()
+        current_system = getattr(session, "solarsystemid2", None) or getattr(session, "solarsystemid", None)
+        return current_system == scope[2]
+
+    def pause_scene(self):
+        self._scene_paused = True
+        self.sync_scope()
+
+    def resume_scene(self):
+        self._scene_paused = False
+        self.sync_scope()
+        if self._scene_overlay is not None:
+            self._scene_overlay.sync()
+
+    def toggle(self, *_unused):
+        self._enabled = not self._enabled
+        self.refresh()
 
     def sync_scope(self, *_unused):
         scope = self._current_scope()
@@ -625,13 +875,14 @@ class _SolarMapChannel:
     def select(self, channel, *_unused):
         scope = self._current_scope()
         if scope is not None and channel in _SOLAR_CHANNELS:
-            self._selections[scope[1]] = channel
+            self._selections[scope[:2]] = channel
             self.sync_scope()
 
     def show_route(self, channel, row, *_unused):
         scope = self._current_scope()
         galaxy_channel = _SOLAR_GALAXY_CHANNEL.get(channel)
         if (scope is None or scope != self._scope or channel != scope[-1] or galaxy_channel is None
+                or not self._available_in_view(scope)
                 or not _solar_can_handoff(row) or self._last_render is None
                 or self._last_render[3].get(row["id"]) != row):
             return
@@ -662,7 +913,8 @@ class _SolarMapChannel:
     def set_share(self, row, *_unused):
         scope = self._current_scope()
         item_id = row.get("itemID")
-        if (scope is None or scope != self._scope or scope[-1] not in ("ownedActive", "ownedInactive")
+        if (scope is None or scope != self._scope or scope[-1] not in _SOLAR_PERSONAL_CHANNELS
+                or not self._available_in_view(scope)
                 or not _solar_asset_id(item_id) or type(row.get("tribeShared")) is not bool
                 or self._last_render is None or self._last_render[2].get(item_id) != row):
             return
@@ -678,10 +930,10 @@ class _SolarMapChannel:
 
     def _save_share(self, scope, key, shared):
         try:
-            if scope != self._current_scope():
+            if scope != self._current_scope() or not self._available_in_view(scope):
                 return
             result = self._manager.RemoteSvc("map").SetAssemblyMapTribeShare(key[1], shared)
-            if scope == self._current_scope():
+            if scope == self._current_scope() and self._available_in_view(scope):
                 if isinstance(result, dict) and result.get("success") is True:
                     self.refresh()
                 else:
@@ -707,10 +959,15 @@ class _SolarMapChannel:
             return
         self._scope = scope
         self._generation += 1
-        self._busy = scope is not None
+        self._busy = False
+        self._next_refresh = monotonic() + _SOLAR_REFRESH_SECONDS
         if scope is None:
-            self._render(None, "System View channel is unavailable")
+            self._render(None, "Assembly overlay off" if not self._enabled else "System View channel is unavailable")
             return
+        if not self._available_in_view(scope):
+            self._render(scope[-1], "Personal channels are available in your current system")
+            return
+        self._busy = True
         if not background:
             self._render(scope[-1], "Loading assemblies…")
         try:
@@ -722,18 +979,18 @@ class _SolarMapChannel:
 
     def _watch(self):
         while not self._closed:
-            self._sleep(_SOLAR_REFRESH_SECONDS)
+            self._sleep(max(0.2, min(1.0, self._next_refresh - monotonic())))
             if self._closed:
                 return
             scope = self._current_scope()
             if scope != self._scope:
                 self.sync_scope()
-            elif scope is not None:
+            elif scope is not None and not self._busy and monotonic() >= self._next_refresh:
                 self.refresh(background=True)
 
     def _load(self, generation, scope):
         def is_current():
-            return generation == self._generation and scope == self._current_scope()
+            return generation == self._generation and scope == self._current_scope() and self._available_in_view(scope)
 
         if not is_current():
             return
@@ -742,7 +999,7 @@ class _SolarMapChannel:
             remote = self._manager.RemoteSvc("map")
             result = _solar_channel_pages(
                 lambda key, target, cursor: remote.GetAssemblyMapChannel("system", key, target, cursor),
-                is_current, channel, system_id,
+                is_current, channel, system_id, scope[1],
             )
         except Exception:
             result = None
@@ -753,9 +1010,11 @@ class _SolarMapChannel:
                 message = "Tribe assets are unavailable" if channel.startswith("tribe") else "System View channel is unavailable"
                 self._render(channel, message)
             else:
-                self._render(channel, "", *result)
+                assets, links, fallback, refresh_seconds = result
+                self._next_refresh = monotonic() + refresh_seconds
+                self._render(channel, "", assets, links, fallback=fallback)
 
-    def _render(self, channel, message, assets=None, links=None):
+    def _render(self, channel, message, assets=None, links=None, *, fallback=()):
         result = (channel, message, assets or {}, links or {})
         if self._closed:
             return
@@ -763,15 +1022,65 @@ class _SolarMapChannel:
             if message or self._scope is None:
                 self._scene_overlay.clear()
             else:
-                self._scene_overlay.render(self._scope, result[2], result[3])
+                self._scene_overlay.render(self._scope, result[2], result[3], fallback)
         if self.panel is None or self.panel.root.destroyed or result == self._last_render:
             return
+        self._last_render = None
         try:
             self.panel.render(*result)
         except Exception:
             _solar_map_log.debug("Could not refresh the System View panel", exc_info=True)
+            if self._scene_overlay is not None:
+                self._scene_overlay.clear()
         else:
             self._last_render = result
+
+
+def _solar_wrap_lifecycle(owner_type, name, before=None, after=None, *, scene=False):
+    original = getattr(owner_type, name, None)
+    if original is None or getattr(original, "_evejs_solar_lifecycle", False):
+        return
+
+    def optional(instance, hook):
+        if hook is None:
+            return
+        try:
+            reference = getattr(instance, "_evejs_solar_map_channel", None)
+            overlay = reference() if isinstance(reference, weakref.ReferenceType) else None
+            if overlay is not None and (not scene or overlay._view_state._system_scene_controller is instance):
+                getattr(overlay, hook)()
+        except Exception:
+            _solar_map_log.debug("Could not update the optional System View lifecycle", exc_info=True)
+
+    @wraps(original)
+    def wrapped(self, *args, **kwargs):
+        optional(self, before)
+        result = original(self, *args, **kwargs)
+        optional(self, after)
+        return result
+
+    wrapped._evejs_solar_lifecycle = True
+    setattr(owner_type, name, wrapped)
+
+
+def _solar_install_runtime_hooks(view_state):
+    from frontier.hud.system_view.scene_new.system_scene_controller import SystemSceneController
+
+    for name, before, after in (
+        ("_activate_system_scene", None, "resume_scene"),
+        ("_rebuild_system_scene_controller", "pause_scene", "resume_scene"),
+        ("handle_hide_view", "pause_scene", None),
+    ):
+        _solar_wrap_lifecycle(type(view_state), name, before, after)
+    for name, before, after in (
+        ("_load_system", "pause_scene", "resume_scene"),
+        ("cleanup_renderers", "pause_scene", None),
+        ("initialize_renderers", None, "resume_scene"),
+        ("suspend", "pause_scene", None),
+        ("resume", None, "resume_scene"),
+        ("deactivate", "pause_scene", None),
+    ):
+        _solar_wrap_lifecycle(SystemSceneController, name, before, after, scene=True)
 
 
 def _evejs_install_solar_system_map_channels(namespace):
@@ -800,6 +1109,11 @@ def _evejs_install_solar_system_map_channels(namespace):
             overlay = _SolarMapChannel(view_state, manager,
                                        lambda: namespace.get("session") or getattr(builtins, "session", None),
                                        selections, uthread2.start_tasklet, uthread2.sleep)
+            try:
+                view_state._evejs_solar_map_channel = weakref.ref(overlay)
+                _solar_install_runtime_hooks(view_state)
+            except Exception:
+                _solar_map_log.debug("Could not install optional System View scene hooks", exc_info=True)
             overlay.open(self, on_system_id_changed)
             self._evejs_solar_map_channel = overlay
         except Exception:

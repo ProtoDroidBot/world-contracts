@@ -246,6 +246,28 @@ function createSmartAssemblyRequestRuntime(options: Record<string, any> = {}) {
     return normalizeStoredState(result && result.success ? result.data : null);
   }
 
+  /** Read owner-authorized logistics operations without reconciling the request queue. */
+  function readPersonalMapLogistics(characterID: number, endpoints: ReadonlyMap<number, { revision: number; item: any }>, at: number) {
+    const requests = pendingPersistenceRollback?.snapshot?.requests ?? repository.read(REQUEST_TABLE, "/requests").data;
+    return Object.values<any>(requests ?? {}).flatMap(request => {
+      const requesterID = request?.sourceAssemblyID;
+      const supplierID = request?.targetAssemblyID;
+      const requester = endpoints.get(requesterID);
+      const supplier = endpoints.get(supplierID);
+      if (!requester || !supplier || requesterID === supplierID || request?.requestType !== "logistics.transfer" ||
+          request.ownerID !== characterID || request.logistics?.version !== 1 ||
+          request.logistics.actor?.kind !== "player" || request.logistics.actor.actorID !== characterID ||
+          !PENDING_STATES.has(request.status) || !(request.expiresAtMs > at) ||
+          requester.revision !== (request.sourceRelocationRevision ?? 0) ||
+          supplier.revision !== (request.targetRelocationRevision ?? 0) ||
+          (request.chainLink?.required && request.chainLink.status !== "confirmed") ||
+          requester.item.assemblyLogisticsReceipts?.[request.requestID]?.operationID === request.requestID) return [];
+      const active = request.status === "claimed" && request.claimExpiresAtMs > at;
+      return [{ supplierID, requesterID, active,
+        nextRefreshAtMs: active ? Math.min(request.expiresAtMs, request.claimExpiresAtMs) : request.expiresAtMs }];
+    });
+  }
+
   function writeState(state) {
     if (!restoreFailedWrite()) {
       return { success: false as const, errorMsg: "ASSEMBLY_REQUEST_PERSIST_FAILED" };
@@ -1280,6 +1302,7 @@ function createSmartAssemblyRequestRuntime(options: Record<string, any> = {}) {
 
   return {
     createRequest,
+    readPersonalMapLogistics,
     listRequests,
     getRequest,
     claimRequest,

@@ -58,7 +58,7 @@ function admits3767371Work(facilityTypeID: number, facility = null, config = req
 }
 function clientJob(job) {
   const { extraLaneModuleID, optionalProduction, relocationDelayMs, chemistryHardpoint, overclockerWork,
-    settlementTypes, ...visible } = job;
+    settlementTypes, mapStorageSourceIDs, ...visible } = job;
   return structuredClone(visible);
 }
 function isPlainStorageStack(item): boolean {
@@ -494,6 +494,7 @@ function createFacilityChemistryRuntime(options: Record<string, any>, target3767
         ...(settlementTypes ? { settlementTypes } : {}),
       };
       const preserveBerthStacks = target3767371 && isLocalShipyardPolicyType(Number(currentAccess.facilityTypeID));
+      const mapStorageSourceIDs = new Set<number>();
       const debits = consumptions.map(entry => {
         const item = resolveItem(entry.itemID, currentAccess).item;
         const facts = getChemistryMaterialFacts(catalog, item);
@@ -507,6 +508,7 @@ function createFacilityChemistryRuntime(options: Record<string, any>, target3767
         if (storage && (plainStorageStack ? !Number.isSafeInteger(entry.quantity) : entry.quantity !== facts?.quantity)) {
           fail("DigitalChemistryInputError_SlotMismatch");
         }
+        if (storage) mapStorageSourceIDs.add(item.locationID);
         return { itemID: item.itemID, typeID: entry.typeID, quantity: entry.quantity,
           expected: { ...entry.expected, ownerID: item.ownerID },
           ...(entry.allowSingleton ? { allowSingleton: true } : {}),
@@ -514,7 +516,8 @@ function createFacilityChemistryRuntime(options: Record<string, any>, target3767
             ? { chemistryDebit: { availableQuantity: facts.quantity, properties: facts.properties } } : {}) };
       });
       const result = inventory.applyInventoryTransactionWithAtomicRows({ ...currentAccess, consumptions: debits },
-        [write(sequenceKey, { nextID: jobID + 1 }), write(key, job)]);
+        [write(sequenceKey, { nextID: jobID + 1 }), write(key, mapStorageSourceIDs.size > 0
+          ? { ...job, mapStorageSourceIDs: [...mapStorageSourceIDs] } : job)]);
       checkCommit(result);
       arm(key, job);
       sendInventory(session, result.data.changes);
@@ -687,13 +690,14 @@ function createFacilityChemistryRuntime(options: Record<string, any>, target3767
     return null;
   }
   // Scans observe committed work without advancing jobs or publishing completion.
-  function getExecutingWork(facilityID: number, laneID: number, at: number, overclockedOnly = false, readOnly = false) {
-    const saved = read(jobKey(facilityID, laneID));
+  function getExecutingWork(facilityID: number, laneID: number, at: number, overclockedOnly = false, readOnly = false,
+    saved = read(jobKey(facilityID, laneID))) {
     if (!saved || (saved.state !== RUNNING && saved.state !== DISCONTINUING) ||
         (overclockedOnly && !saved.overclockerWork)) return null;
     const { paused, job } = jobClock(saved, at, readOnly);
     const startMs = wallTime(job.start_time);
-    return !paused && startMs <= at && at < wallTime(job.end_time) ? { saved, startMs } : null;
+    const endMs = wallTime(job.end_time);
+    return !paused && startMs <= at && at < endMs ? { saved, startMs, endMs } : null;
   }
   function getActiveFittedWorkStart(facilityID: number, at = now()) {
     return getExecutingWork(facilityID, 1, at)?.startMs ?? null;
@@ -702,17 +706,33 @@ function createFacilityChemistryRuntime(options: Record<string, any>, target3767
     return getExecutingWork(facilityID, 1, at, true) !== null;
   }
   function getExecutingWorkLanes(facilityID: number, fitted: boolean, at: number, readOnly = false) {
-    const lanes: Array<{ extraLaneModuleID?: number }> = [];
+    const lanes: Array<{ extraLaneModuleID?: number; endMs: number }> = [];
     const laneLimit = fitted ? 1 : maxLanes;
     for (let laneID = 1; laneID <= laneLimit; laneID += 1) {
       const executing = getExecutingWork(facilityID, laneID, at, false, readOnly);
       if (Number(executing?.saved.facility_id) === facilityID) {
-        lanes.push({ extraLaneModuleID: executing.saved.extraLaneModuleID });
+        lanes.push({ extraLaneModuleID: executing.saved.extraLaneModuleID, endMs: executing.endMs });
       }
     }
     return lanes;
   }
-  return { forFacility, getActiveJob, getActiveFittedWorkStart, getExecutingWorkLanes, hasPoweredOverclockedWork };
+  function readMapStorageAssignments(facilityID: number, fitted: boolean, characterID: number, at: number) {
+    const assignments: Array<{ sourceIDs: number[]; destinationID: number | null; active: boolean; extraLaneModuleID?: number }> = [];
+    const laneLimit = fitted ? 1 : maxLanes;
+    for (let laneID = 1; laneID <= laneLimit; laneID += 1) {
+      const job = read(jobKey(facilityID, laneID));
+      if (!hasPendingJob(job) || job.facility_id !== facilityID || job.character_id !== characterID) continue;
+      assignments.push({
+        sourceIDs: Array.isArray(job.mapStorageSourceIDs) ? job.mapStorageSourceIDs : [],
+        destinationID: job.destination_flag_id === SMART_STORAGE_FLAG ? job.destination_id : null,
+        active: Boolean(getExecutingWork(facilityID, laneID, at, false, true, job)),
+        extraLaneModuleID: job.extraLaneModuleID,
+      });
+    }
+    return assignments;
+  }
+  return { forFacility, getActiveJob, getActiveFittedWorkStart, getExecutingWorkLanes, hasPoweredOverclockedWork,
+    readMapStorageAssignments };
 }
 
 function createDigitalChemistry3712181Runtime(options: Record<string, any> = {}) {
@@ -785,6 +805,12 @@ function getExecutingDigitalChemistryLanes(item, at: number, readOnly = false) {
   const facilityID = Number(item?.itemID);
   if (!Number.isSafeInteger(facilityID) || facilityID <= 0) return [];
   return configuredFacilityRuntime(Number(item.typeID), readOnly)?.getExecutingWorkLanes(facilityID, Number(item.categoryID) === 7, at, readOnly) ?? [];
+}
+function readDigitalChemistryMapStorageAssignments(item, characterID: number, at: number) {
+  const facilityID = Number(item?.itemID);
+  if (!Number.isSafeInteger(facilityID) || facilityID <= 0) return [];
+  return configuredFacilityRuntime(Number(item.typeID), true)?.readMapStorageAssignments(
+    facilityID, Number(item.categoryID) === 7, characterID, at) ?? [];
 }
 const webJobStates = { [RUNNING]: "RUNNING", [DISCONTINUING]: "DISCONTINUING",
   [COMPLETING]: "AWAITING_COLLECTION", [STOPPED]: "SETTLED" };
@@ -884,5 +910,5 @@ module.exports = { createDigitalChemistry3712181Runtime, getDigitalChemistry3712
   createDigitalChemistry3767371Runtime, getDigitalChemistry3767371Runtime,
   getConfiguredDigitalChemistryRuntime, isDigitalChemistryFacilityType,
   getActiveDigitalChemistryJobForFacility, getActiveFittedChemistryWorkStart, getExecutingDigitalChemistryLanes,
-  hasPoweredOverclockedChemistryWork, listSmartAssemblyFittedChemistryStorage,
+  hasPoweredOverclockedChemistryWork, listSmartAssemblyFittedChemistryStorage, readDigitalChemistryMapStorageAssignments,
   admits3767371Work, hasDigitalChemistry3767371Job, readDigitalChemistry3767371Facility };

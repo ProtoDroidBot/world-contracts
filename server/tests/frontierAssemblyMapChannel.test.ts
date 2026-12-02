@@ -67,8 +67,11 @@ test("map channel requires the selected pilot and applies the native system open
   assert.equal(query(["system", "ownedActive", CHARTED]), null);
   assert.equal(readProjection.mock.callCount(), 0);
 
-  assert.deepEqual(query(["system", "ownedActive", VISITED]), { assets: [], links: [], nextCursor: null });
-  assert.equal(query(["system", "ownedActive", BigInt(CURRENT)]).assets[0].itemID, "100");
+  assert.equal(query(["system", "ownedActive", VISITED]), null);
+  assert.equal(query(["system", "ownedInactive", VISITED]), null);
+  const current = query(["system", "ownedActive", BigInt(CURRENT)]);
+  assert.equal(current.assets[0].itemID, "100");
+  assert.deepEqual([current.characterID, current.channel, current.systemID], [SESSION.characterID, "ownedActive", CURRENT]);
   const result = query(["galaxy", "owned"]);
   assert.deepEqual(result.systems.map(row => row.systemID), [CURRENT, CHARTED]);
   assert.deepEqual(result.systems[0].counts, {
@@ -76,6 +79,25 @@ test("map channel requires the selected pilot and applies the native system open
   });
   config.clientBuild = 3693609;
   assert.equal(query(["galaxy", "owned"]), null);
+});
+
+test("other System View channels still open visited systems while personal rows stay local", (t) => {
+  const { query } = setup(t);
+  const observed = asset(100, { systemID: VISITED });
+  t.mock.method(discoveries, "getAssemblyMapDiscoveryHistory", () => ({
+    project: () => ({ assets: [observed], links: [] }),
+  }));
+  assert.equal(query(["system", "ownedActive", VISITED]), null);
+  assert.equal(query(["system", "discoveries", VISITED]).assets[0].itemID, "100");
+  assert.equal(query(["system", "discoveries", CHARTED]), null);
+});
+
+test("an optional map projection error leaves the native visit call available", t => {
+  const { query, call, readProjection } = setup(t);
+  const stock = call("GetSolarSystemVisits", []);
+  readProjection.mock.mockImplementation(() => { throw new Error("fixture projection error"); });
+  assert.equal(query(["system", "ownedActive", CURRENT]), null);
+  assert.deepEqual(call("GetSolarSystemVisits", []), stock);
 });
 
 test("inactive system links include their active context without making it a primary asset", (t) => {

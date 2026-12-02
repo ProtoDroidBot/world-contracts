@@ -34,6 +34,10 @@ const changeEventCodec = bcs.struct("ChangeEvent", {
   operation_id: bcs.vector(bcs.u8()), storage_unit_id: bcs.Address, requester: bcs.Address,
   source_node_id: bcs.option(bcs.Address), destination_node_id: bcs.option(bcs.Address), revision: bcs.u64(),
 });
+const additionalEventCodec = bcs.struct("AdditionalChangeEvent", {
+  operation_id: bcs.vector(bcs.u8()), storage_unit_id: bcs.Address, requester: bcs.Address,
+  source_node_id: bcs.Address, additional_node_id: bcs.Address, attached: bcs.bool(), revision: bcs.u64(),
+});
 
 function id(value: string | number): string { return normalizeSuiAddress(`0x${Number(value).toString(16)}`); }
 function digest(value: number): string { return toBase58(Uint8Array.from({ length: 32 }, () => value)); }
@@ -126,15 +130,21 @@ function fixture(kind: SuiNetworkBindingKind = "storage_unit", travelTypeOrigin?
     throw new ObjectError("notFound", `Missing object ${objectId}`, { objectId, reason: "notFound" });
   }
   const guarded = { storage_unit: true, turret: true, gate: true, industry: true };
+  const additionalGuarded = { ...guarded };
   const client = {
     async getMoveFunction() { return { function: { returns: [
       { reference: null, body: { $kind: "datatype", datatype: { typeName: type("storage_unit", "NetworkBindingEndpoint") } } },
     ] } }; },
     async simulateTransaction({ transaction }) {
-      const module = transaction.getData().commands[0].MoveCall.module;
+      const call = transaction.getData().commands[0].MoveCall;
+      const module = call.module;
       const key = (module === "assembly" ? "industry" : module) as SuiNetworkBindingKind;
+      const additional = call.function === "is_additional_network_binding_supported";
       return { $kind: "Transaction", Transaction: { status: { success: true } },
-        commandResults: [{ returnValues: [{ bcs: Uint8Array.of(Number(guarded[key])) }] }, { returnValues: [{ bcs: Uint8Array.of(1) }] }] };
+        commandResults: [
+          { returnValues: [{ bcs: Uint8Array.of(Number((additional ? additionalGuarded : guarded)[key])) }] },
+          ...(additional ? [] : [{ returnValues: [{ bcs: Uint8Array.of(1) }] }]),
+        ] };
     },
     async getObject({ objectId }: { objectId: string }) {
       objectId = normalizeSuiAddress(objectId);
@@ -154,7 +164,10 @@ function fixture(kind: SuiNetworkBindingKind = "storage_unit", travelTypeOrigin?
   const service = createSuiStorageNetworkBinding({ client: client as any, world: { ...world, relocation: { travelTypeOrigin } },
     tenant, deriveId: id, serverSigner, now: () => now });
   return { service, intent, objects, transactions, approvals, addGrant, setMarker, destinationIds, storageIds, sourceIds, expiresAtMs,
-    terms, messages, signedProofs: () => messages.length, disableGuard: (family: SuiNetworkBindingKind = kind) => { guarded[family] = false; } };
+    terms, messages, signedProofs: () => messages.length,
+    disableGuard: (family: SuiNetworkBindingKind = kind) => { guarded[family] = false; },
+    disableAdditionalGuard: (family: SuiNetworkBindingKind = kind) => { additionalGuarded[family] = false; },
+  };
 }
 
 test("storage binding waits for checkpointed approvals from both node owners before signing pair proofs", async () => {
@@ -228,6 +241,114 @@ test("storage binding refuses a World that fails the guarded-origin readiness ch
   await assert.rejects(service.buildBindingTransaction(intent, approvals), /guarded base World deployment/);
   assert.equal(signedProofs(), 0);
 });
+
+test("additional attachment needs both scoped grants and readback of every retained node and both endpoints", async () => {
+  const { service, intent: stock, approvals, terms, addGrant, transactions, setMarker, storageIds, sourceIds, destinationIds } = fixture();
+  const retainedId = id(34);
+  const childKey = "storage_unit::AdditionalNetworkBindingKey";
+  const memberKey = "network_node::AdditionalNetworkBindingKey";
+  const primaryKey = "network_node::AdditionalNetworkBindingSourceKey";
+  const intent = { ...stock, operationKind: "attach_additional" as const, additionalNodeIds: ["34"] };
+  setMarker(storageIds.objectId, childKey, [retainedId]);
+  setMarker(sourceIds.objectId, primaryKey, [storageIds.objectId]);
+  const scopedTerms = { ...terms, operation_id: [...operation, 1] };
+  const sourceGrant = addGrant(stock.source, sourceIds, 15, sourceIds.capId, scopedTerms);
+  const destinationGrant = addGrant(stock.destination, destinationIds, 16, destinationIds.capId, scopedTerms);
+  await assert.rejects(service.verifyGrant(intent, approvals[0]), /exact binding terms/);
+  await assert.rejects(service.verifyGrant(stock, sourceGrant), /exact binding terms/);
+  await assert.rejects(service.buildBindingTransaction(intent, [destinationGrant]), /every affected Network Node owner/);
+  const grant = await service.buildGrantTransaction(intent, intent.destination.itemId, now + 50_000);
+  assert.equal(grant.tx.getData().commands.at(-2).MoveCall.function, "new_additional_network_binding_change");
+  const { tx } = await service.buildBindingTransaction(intent, [sourceGrant, destinationGrant]);
+  const commit = tx.getData().commands.at(-2).MoveCall;
+  assert.equal(commit.function, "attach_additional_network_node");
+  assert.equal(commit.arguments.length, 10);
+  const txDigest = digest(29);
+  transactions.set(txDigest, { digest: txDigest, checkpoint: "23", status: { success: true },
+    transaction: { sender: storageIds.address }, events: [{ eventType: type("storage_unit", "AdditionalNetworkBindingChangedEvent"),
+      sender: storageIds.address, bcs: additionalEventCodec.serialize({ operation_id: operation, storage_unit_id: storageIds.objectId,
+        requester: storageIds.owner, source_node_id: sourceIds.objectId, additional_node_id: destinationIds.objectId,
+        attached: true, revision: 1 }).toBytes() }],
+  });
+  setMarker(storageIds.objectId, "storage_unit::NetworkBindingKey", { revision: "1" });
+  setMarker(storageIds.objectId, childKey, [destinationIds.objectId, retainedId]);
+  await assert.rejects(service.confirmBinding(intent, txDigest), /fresh reciprocal chain topology/);
+  setMarker(destinationIds.objectId, memberKey, [storageIds.objectId]);
+  const topology = await service.confirmBinding(intent, txDigest);
+  assert.equal(topology.nodeId, sourceIds.objectId);
+  assert.deepEqual(topology.members, { 32: true, 33: false });
+  assert.deepEqual(topology.additionalNodeIds, [destinationIds.objectId, retainedId]);
+  setMarker(storageIds.objectId, childKey, [destinationIds.objectId]);
+  await assert.rejects(service.confirmBinding(intent, txDigest), /fresh reciprocal chain topology/);
+});
+
+test("additional readiness requires the specific family guard as well as its stock guard", async () => {
+  const { service, intent: stock, disableAdditionalGuard, disableGuard, signedProofs } = fixture("gate");
+  disableAdditionalGuard("gate");
+  disableGuard("industry");
+  assert.equal(await service.additionalSupported(), true);
+  assert.equal(await service.additionalSupported("turret"), true);
+  assert.equal(await service.supported("gate"), true);
+  assert.equal(await service.additionalSupported("gate"), false);
+  assert.equal(await service.additionalSupported("industry"), false);
+  const intent = { ...stock, operationKind: "attach_additional" as const, additionalNodeIds: [] };
+  await assert.rejects(service.buildBindingTransaction(intent, []), /Smart Gate additional Network Node binding requires/);
+  await assert.rejects(service.readTopology({ ...stock.storage, isCatapult: true }, [], true), /does not support/);
+  assert.equal(signedProofs(), 0);
+});
+
+for (const [kind, module, typeName] of [["turret", "turret", "Turret"], ["gate", "gate", "Gate"],
+    ["industry", "assembly", "Assembly"]] as const) {
+  test(`${kind} supplemental attach and detach use family authority and retain the primary power membership`, async () => {
+    const { service, intent: stock, terms, addGrant, transactions, setMarker, storageIds, sourceIds, destinationIds } = fixture(kind);
+    const childKey = "storage_unit::AdditionalNetworkBindingKey";
+    const memberKey = "network_node::AdditionalNetworkBindingKey";
+    const primaryKey = "network_node::AdditionalNetworkBindingSourceKey";
+    const otherOperationId = "a1e206c6-1234-45cf-9631-151a06d92d32";
+    for (const attaching of [true, false]) {
+      const tag = attaching ? 1 : 2;
+      const expectedRevision = attaching ? 0 : 1;
+      const operationId = attaching ? stock.operationId : otherOperationId;
+      const operationBytes = [...Buffer.from(operationId.replaceAll("-", ""), "hex")];
+      const intent = { ...stock, operationId, expectedRevision,
+        operationKind: attaching ? "attach_additional" as const : "detach_additional" as const,
+        additionalNodeIds: attaching ? [] : [stock.destination.itemId],
+      };
+      const scopedTerms = { ...terms, operation_id: [...operationBytes, tag], binding_revision: expectedRevision };
+      const sourceGrant = addGrant(stock.source, sourceIds, 15 + tag, sourceIds.capId, scopedTerms);
+      const destinationGrant = addGrant(stock.destination, destinationIds, 20 + tag, destinationIds.capId, scopedTerms);
+      await assert.rejects(service.buildBindingTransaction(intent, [sourceGrant]), /every affected Network Node owner/);
+      const grant = await service.buildGrantTransaction(intent, intent.destination.itemId, now + 50_000);
+      assert.equal(grant.tx.getData().commands.at(-2).MoveCall.module, module);
+      assert.equal(grant.tx.getData().commands.at(-2).MoveCall.function, "new_additional_network_binding_change");
+      const { tx } = await service.buildBindingTransaction(intent, [sourceGrant, destinationGrant]);
+      const commands = tx.getData().commands.map(command => command.MoveCall);
+      assert.deepEqual(commands.map(command => command.module), [module, module, "character", module, "character"]);
+      assert.deepEqual(commands[2].typeArguments, [type(module, typeName)]);
+      assert.equal(commands[3].function, `${attaching ? "attach" : "detach"}_additional_network_node`);
+      assert.equal(commands[3].arguments.length, 10);
+
+      const revision = expectedRevision + 1;
+      const txDigest = digest(30 + tag);
+      transactions.set(txDigest, { digest: txDigest, checkpoint: "23", status: { success: true },
+        transaction: { sender: storageIds.address }, events: [{ eventType: type("storage_unit", "AdditionalNetworkBindingChangedEvent"),
+          sender: storageIds.address, bcs: additionalEventCodec.serialize({ operation_id: operationBytes,
+            storage_unit_id: storageIds.objectId, requester: storageIds.owner, source_node_id: sourceIds.objectId,
+            additional_node_id: destinationIds.objectId, attached: attaching, revision }).toBytes() }],
+      });
+      setMarker(storageIds.objectId, `${module}::NetworkBindingKey`, { revision });
+      setMarker(storageIds.objectId, childKey, attaching ? [destinationIds.objectId] : []);
+      setMarker(sourceIds.objectId, primaryKey, attaching ? [storageIds.objectId] : []);
+      await assert.rejects(service.confirmBinding(intent, txDigest), /fresh reciprocal chain topology/);
+      setMarker(destinationIds.objectId, memberKey, attaching ? [storageIds.objectId] : []);
+      const topology = await service.confirmBinding(intent, txDigest);
+      assert.equal(topology.revision, revision);
+      assert.equal(topology.nodeId, sourceIds.objectId);
+      assert.deepEqual(topology.members, { 32: true, 33: false });
+      assert.deepEqual(topology.additionalNodeIds, attaching ? [destinationIds.objectId] : []);
+    }
+  });
+}
 
 test("turret binding waits for both finalized exact-cap approvals and uses the Turret ABI", async () => {
   const { service, intent, approvals, addGrant, destinationIds, transactions, messages, expiresAtMs } = fixture("turret");

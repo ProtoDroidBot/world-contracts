@@ -99,6 +99,7 @@ function fixture(t, actor, ship, storageType, storageFlag) {
   }
   return { actor, ship, printer, storage, plate, carbide, otherPlate, foreignPlate, args, service,
     session, updateItem, setStorageStatus, setStorageDistance, snapshot, job,
+    storageAssignments: (characterID = actor) => runtime.readMapStorageAssignments(printer, false, characterID, now),
     elapse: seconds => { now += seconds * 1000; } };
 }
 
@@ -160,6 +161,7 @@ test("Digital Chemistry lists real SSU stack IDs and commits whole-unit Lane 2 d
     assert.deepEqual(f.snapshot(), expected);
     assert.equal(f.job(1), null);
     assert.equal(f.job(LANE), null);
+    assert.deepEqual(f.storageAssignments(), []);
   }
   await assert.rejects(async () => f.service.Handle_start([
     f.printer, STRUCTURAL_BRACE_RECIPE, { 0: [f.foreignPlate], 1: [f.carbide] }, RUNS, LANE,
@@ -189,6 +191,10 @@ test("Digital Chemistry lists real SSU stack IDs and commits whole-unit Lane 2 d
   assert.equal(job.state, 1);
   assert.equal(job.recipe_id, STRUCTURAL_BRACE_RECIPE);
   assert.equal(job.multiplier, RUNS);
+  assert.equal("mapStorageSourceIDs" in job, false);
+  assert.deepEqual(f.storageAssignments().map(({ sourceIDs, destinationID, active }) => [sourceIDs, destinationID, active]),
+    [[[f.storage], null, true]]);
+  assert.deepEqual(f.storageAssignments(f.actor + 1), []);
   assert.equal(f.job(1), null);
   assert.equal(readDict(f.job(LANE)).recipe_job_id, job.recipe_job_id);
   const [plate, carbide, other, foreign] = f.snapshot();

@@ -133,11 +133,14 @@ function getProductions(facility, nowMs = Date.now(), options: { readOnly?: bool
     production: getProduction(facility, currentLaneID, nowMs, options),
   }));
 }
-function getExecutingProductionLaneCount(facility, nowMs: number, options: { readOnly?: boolean } = {}): number {
-  if (!blueprints.isIndustryFacilityType(facility?.typeID)) return 0;
+function getExecutingProductionLanes(facility, nowMs: number, options: { readOnly?: boolean } = {}) {
+  if (!blueprints.isIndustryFacilityType(facility?.typeID)) return [];
   return getProductions(facility, nowMs, options).filter(({ production }) =>
     production && production.state !== "STOPPED" &&
-    production.runStartedAtMs <= nowMs && nowMs < production.runEndAtMs).length;
+    production.runStartedAtMs <= nowMs && nowMs < production.runEndAtMs);
+}
+function getExecutingProductionLaneCount(facility, nowMs: number, options: { readOnly?: boolean } = {}): number {
+  return getExecutingProductionLanes(facility, nowMs, options).length;
 }
 function hasActiveProduction(facility) {
   return getProductions(facility).some(({ production }) =>
@@ -646,6 +649,7 @@ module.exports = {
   getProduction,
   getProductions,
   getExecutingProductionLaneCount,
+  getExecutingProductionLanes,
   getJobLanes,
   hasActiveProduction,
   invalidStoredProduction,

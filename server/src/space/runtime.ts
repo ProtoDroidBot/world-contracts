@@ -33784,13 +33784,19 @@ class SolarSystemScene {
       };
     }
 
-    const removeOptions = { removeContents: options.removeContents !== false, destroyAssemblyContents: true };
-    const released = removeOptions.removeContents && entity.kind === "deployable" &&
+    const removeOptions = {
+      removeContents: options.removeContents !== false,
+      destroyAssemblyContents: true,
+      assemblyDestructionPosition: entity.position,
+    };
+    const deployableItem = entity.kind === "deployable" ? findItemById(entity.itemID) : null;
+    const released = removeOptions.removeContents && deployableItem &&
       lazyRequire("../services/frontier/smartAssemblyRetirementStore")
-        .isDestroyedSuiRetirementCandidate(findItemById(entity.itemID));
-    // Keep the scene entity available for retry if the atomic destruction
-    // and retirement receipt cannot both be committed.
-    const durableRemoval = released ? removeInventoryItem(entity.itemID, removeOptions) : null;
+        .isDestroyedSuiRetirementCandidate(deployableItem);
+    const recordLoss = deployableItem && lazyRequire("../services/frontier/smartAssemblyMapDestructionStore")
+      .isAssemblyMapDestructionCandidate(deployableItem);
+    // Keep the entity available for retry until removal and its receipts commit together.
+    const durableRemoval = released || recordLoss ? removeInventoryItem(entity.itemID, removeOptions) : null;
     if (durableRemoval?.success === false) return durableRemoval;
 
     dischargeHeatTrapBeforeDestruction(

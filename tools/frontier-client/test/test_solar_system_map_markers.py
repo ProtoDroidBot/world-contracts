@@ -1,5 +1,6 @@
 """Exercise the System View overlay with the native renderer interfaces stubbed."""
 
+from dataclasses import dataclass
 from pathlib import Path
 import sys
 from types import SimpleNamespace
@@ -51,6 +52,7 @@ class Widget:
         self.fields = fields
         self.widgets = []
         self.destroyed = False
+        self.display = True
         self.projectBracket = SimpleNamespace()
         if isinstance(fields.get("parent"), Widget):
             fields["parent"].widgets.append(self)
@@ -61,48 +63,49 @@ class Widget:
             child.Close()
 
 
+@dataclass(frozen=True)
+class AssetKey:
+    item_id: int
+
+
+class PublishedKey(AssetKey):
+    pass
+
+
+class StructureKey(AssetKey):
+    pass
+
+
+class CelestialKey(AssetKey):
+    pass
+
+
+class ScannerKey(AssetKey):
+    pass
+
+
 class NativeBracketSource:
     active = True
     _system_id = SYSTEM
 
     def __init__(self):
-        self._assembly_ids = {int(NODE_ID)}
-        self._published_assembly_ids = {int(ASSEMBLY_ID), 123}
-        self._structure_ids = {200}
-        self.refreshes = 0
+        self._session = SimpleNamespace(charid=SCOPE[1], solarsystemid2=SYSTEM)
+        self.owned = type("SystemViewAssemblyKey", (AssetKey,), {})
+        self.keys = [self.owned(int(NODE_ID)), PublishedKey(int(ASSEMBLY_ID)),
+                     PublishedKey(123), StructureKey(200), ScannerKey(201)]
+        self.added, self.removed = [], []
 
-    def _clear_assemblies(self):
-        self._assembly_ids.clear()
+    def __contains__(self, key):
+        return key in self.keys
 
-    def _on_removed(self, _key):
-        pass
+    def __iter__(self):
+        return iter(self.keys)
 
-    def _load_assemblies(self):
-        self._assembly_ids.add(int(NODE_ID))
+    def on_removed(self, key):
+        self.removed.append(key)
 
-    def _reload_assemblies(self):
-        self.refreshes += 1
-        self._clear_assemblies()
-        self._load_assemblies()
-
-    def _fetch_published_assembly_ids(self):
-        return {int(ASSEMBLY_ID), 123}
-
-    def _remove_published_assembly(self, item_id):
-        self._published_assembly_ids.remove(item_id)
-
-    def _reload_published_assemblies(self):
-        self._published_assembly_ids = self._fetch_published_assembly_ids()
-
-    def _fetch_structure_ids(self):
-        possible = {int(ASSEMBLY_ID), 200}
-        return possible - self._published_assembly_ids
-
-    def _remove_structure(self, item_id):
-        self._structure_ids.remove(item_id)
-
-    def _reload_structures(self):
-        self._structure_ids = self._fetch_structure_ids()
+    def on_added(self, key):
+        self.added.append(key)
 
 
 class SolarSystemMapMarkerTests(unittest.TestCase):
@@ -112,25 +115,25 @@ class SolarSystemMapMarkerTests(unittest.TestCase):
         self.controller = SimpleNamespace(_system_id=SYSTEM, _suspended=False, trinity_scene=self.scene, scale=SCALE)
         self.state = SimpleNamespace(active=True, _system_scene_controller=self.controller,
                                      _bracket_state=SimpleNamespace(_system_view_bracket_source=self.stock))
-        self.tasks = []
-        self.overlay = adapter._SolarSceneOverlay(Widget(), self.state,
-                                                  lambda callback, *args: self.tasks.append((callback, args)))
+        self.handoffs = []
+        self.overlay = adapter._SolarSceneOverlay(Widget(), self.state, lambda *args: self.handoffs.append(args))
         self.enterContext(patch.dict(sys.modules, {
-            "carbonui": SimpleNamespace(Align=SimpleNamespace(TOALL="all", CENTER="center", CENTERLEFT="label"),
-                                         uiconst=SimpleNamespace(UI_DISABLED="disabled")),
+            "carbonui": SimpleNamespace(
+                Align=SimpleNamespace(TOALL="all", TOTOP="top", TOPLEFT="top-left", TOPRIGHT="top-right",
+                                      CENTER="center", CENTERLEFT="label"),
+                uiconst=SimpleNamespace(UI_DISABLED="disabled", UI_PICKCHILDREN="children")),
             "carbonui.primitives.container": SimpleNamespace(Container=Widget),
             "carbonui.primitives.bracket": SimpleNamespace(Bracket=Widget),
             "carbonui.primitives.sprite": SimpleNamespace(Sprite=Widget),
+            "carbonui.primitives.fill": SimpleNamespace(Fill=Widget),
+            "carbonui.control.button": SimpleNamespace(Button=Widget),
             "eve.client.script.ui.control.eveLabel": SimpleNamespace(EveLabelSmall=Widget),
             "brackets.client": SimpleNamespace(get_icon_texture=lambda _type_id: "type.png"),
             "trinity": SimpleNamespace(Load=lambda _path: LineSet()),
-            "frontier.hud.bracket.system_view.key": SimpleNamespace(SystemViewAssemblyKey=SimpleNamespace),
+            "frontier.hud.bracket.system_view.key": SimpleNamespace(
+                SystemViewAssemblyKey=self.stock.owned, SystemViewPublishedAssemblyKey=PublishedKey,
+                SystemViewStructureKey=StructureKey, ResolvedCelestialKey=CelestialKey),
         }))
-
-    def run_tasks(self):
-        for task, args in self.tasks:
-            task(*args)
-        self.tasks.clear()
 
     def test_projection_scales_only_authorized_finite_local_positions(self):
         assets = {
@@ -152,9 +155,12 @@ class SolarSystemMapMarkerTests(unittest.TestCase):
         rows = {"inactive": link(status="inactive"), "active": link(kind="creation"),
                 "hidden": link(kind="gate", destination=None, system_id=None),
                 "remote": link(kind="gate", system_id=NEIGHBOR),
-                "historical": link(destination="33", lastObservedAtMs=100)}
+                "historical": link(destination="33", lastObservedAtMs=100),
+                "directed": link(kind="production")}
         self.assertEqual(adapter._solar_local_links(rows, positions, SYSTEM),
-                         (((0, 0, 0), (4, 5, 6), True, False), ((0, 0, 0), (10, 10, 10), False, True)))
+                         (((0, 0, 0), (4, 5, 6), True, False, 0),
+                          ((0, 0, 0), (10, 10, 10), False, True, 0),
+                          ((0, 0, 0), (4, 5, 6), True, False, 1)))
 
     def test_native_projection_and_line_set_rebind_and_restore_stock(self):
         assets = {NODE_ID: asset(NODE_ID), ASSEMBLY_ID: asset(ASSEMBLY_ID, x=1000000)}
@@ -168,9 +174,8 @@ class SolarSystemMapMarkerTests(unittest.TestCase):
         self.assertTrue(first_line.submitted)
         self.assertIsNone(first_line.pickEffect)
         self.assertEqual(len(first_line.segments), 1)
-        self.assertEqual(self.stock._assembly_ids, set())
-        self.assertEqual(self.stock._published_assembly_ids, {123})
-        self.assertEqual(self.stock._fetch_structure_ids(), {200})
+        self.assertEqual(list(self.stock), self.stock.keys[2:])
+        self.assertCountEqual(self.stock.removed, self.stock.keys[:2])
 
         self.overlay.render(SCOPE, assets, rows)
         self.assertIs(self.scene.objects[0], first_line)
@@ -180,15 +185,11 @@ class SolarSystemMapMarkerTests(unittest.TestCase):
         self.assertEqual(self.scene.objects, [])
         self.assertTrue(marker.destroyed)
         self.assertEqual(len(self.controller.trinity_scene.objects), 1)
-        self.run_tasks()
-        self.assertEqual(self.stock.refreshes, 0)
 
         self.overlay.clear()
-        self.run_tasks()
         self.assertEqual(self.controller.trinity_scene.objects, [])
-        self.assertEqual(self.stock._assembly_ids, {int(NODE_ID)})
-        self.assertEqual(self.stock._published_assembly_ids, {int(ASSEMBLY_ID), 123})
-        self.assertEqual(self.stock._structure_ids, {200})
+        self.assertEqual(list(self.stock), self.stock.keys)
+        self.assertEqual(len(self.stock.keys), 5)
 
     def test_one_failed_projection_preserves_other_rows_without_false_geometry(self):
         create = self.overlay._create_marker
@@ -202,13 +203,41 @@ class SolarSystemMapMarkerTests(unittest.TestCase):
         self.overlay.render(SCOPE, {NODE_ID: asset(NODE_ID), ASSEMBLY_ID: asset(ASSEMBLY_ID)}, {"power": link()})
         self.assertEqual(list(self.overlay._markers), [ASSEMBLY_ID])
         self.assertEqual(self.scene.objects, [])
-        self.assertEqual(self.stock._assembly_ids, {int(NODE_ID)})
-        self.assertEqual(self.stock._published_assembly_ids, {123})
+        self.assertEqual(list(self.stock), [self.stock.keys[0], *self.stock.keys[2:]])
         self.controller._suspended = True
         self.overlay.sync()
-        self.run_tasks()
         self.assertEqual(self.overlay._markers, {})
-        self.assertEqual(self.stock._assembly_ids, {int(NODE_ID)})
+        self.assertEqual(list(self.stock), self.stock.keys)
+
+    def test_cluster_expands_and_route_indicator_only_hands_off_disclosed_route(self):
+        callbacks = []
+        self.controller._camera = SimpleNamespace(on_updated=SimpleNamespace(
+            connect=callbacks.append, disconnect=callbacks.remove))
+        repository = SimpleNamespace(_curve_set=object(), scale=SCALE,
+                                     viewport=SimpleNamespace(left=2, top=3))
+        self.state._bracket_state.get_system_view_projector_repository = lambda: repository
+        self.enterContext(patch.dict(sys.modules, {
+            "frontier.hud.bracket.system_view.projector": SimpleNamespace(
+                SystemViewProjectedPosition=lambda *_: SimpleNamespace(in_front=True, screen_position=(100, 100))),
+        }))
+        assets = {NODE_ID: asset(NODE_ID), ASSEMBLY_ID: asset(ASSEMBLY_ID)}
+        routes = {"remote": link(kind="catapult", system_id=NEIGHBOR, id="remote"),
+                  "redacted": link(kind="gate", system_id=None, destination=None, id="redacted")}
+        self.overlay.render(SCOPE, assets, routes)
+        self.assertEqual(len(callbacks), 1)
+        group, cluster = next(iter(self.overlay._clusters.items()))
+        self.assertEqual(len(group), 2)
+        self.assertFalse(cluster._evejs_members.display)
+        self.assertFalse(self.overlay._markers[NODE_ID][0].display)
+        self.overlay._toggle_cluster(group)
+        self.assertTrue(cluster._evejs_members.display)
+        self.assertTrue(self.overlay._markers[NODE_ID][0].display)
+        self.assertEqual(list(self.overlay._route_widgets), ["remote"])
+        widget = self.overlay._route_widgets["remote"][1]
+        widget.fields["func"](*widget.fields["args"])
+        self.assertEqual(self.handoffs, [("ownedActive", routes["remote"])])
+        self.overlay.clear()
+        self.assertFalse(callbacks)
 
 
 if __name__ == "__main__":

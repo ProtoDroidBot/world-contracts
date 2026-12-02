@@ -205,6 +205,8 @@ test("smart network visualization requires fresh reciprocal World evidence for a
     energy.projectSuiCreationResourceObservation({ itemId: "1", kind: "network_node" },
       { id: "0x1", online: false, fields: { connected_assembly_ids: connected } }, BINDING_DEPLOYMENT);
   }
+  const mapLinks = () => energy.readAssemblyMapEnergy([items.get(2)], id => items.get(id), now).get(2).links;
+  const powerLink = { kind: "power", nodeID: 1, online: false };
 
   assert.equal(readPrinter().creationLink, "unverified");
   assert.equal(readPrinter(3).assemblyLink, "unverified", "auto-attachment is awaiting World confirmation");
@@ -215,10 +217,13 @@ test("smart network visualization requires fresh reciprocal World evidence for a
   energy.projectSuiCreationResourceObservation({ itemId: "2", kind: "assembly", networkNodeId: "1" },
     { id: "0x2", online: false, networkNodeId: "0x1", fields: {} }, BINDING_DEPLOYMENT);
   assert.notEqual(readPrinter().creationLink, "valid", "the child pointer must appear in the node's member list");
+  assert.deepEqual(mapLinks(), [powerLink]);
   projectNode(["0x2"]);
   assert.equal(readPrinter().creationLink, "valid", "a reciprocally confirmed link can be offline");
+  assert.deepEqual(mapLinks(), [powerLink, { kind: "creation", nodeID: 1, online: false }]);
   now += 30_001;
   assert.equal(readPrinter().creationLink, "unverified");
+  assert.deepEqual(mapLinks(), [powerLink]);
 });
 
 test("projects local Creation resources for a Node and its eligible bound pilot fittings", t => {

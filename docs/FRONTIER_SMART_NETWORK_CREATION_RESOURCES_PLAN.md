@@ -20,6 +20,8 @@ The [Creation and Smart Assembly power plan](FRONTIER_CREATION_ASSEMBLY_POWER_PL
 
 Use each assembly's existing node binding for every design. The Creation editor can show the bound node or offer **Link to Network** through the existing topology workflow. Existing attachment, relink, and delink rules keep their current authority, including finalized OwnerCap approvals where required. A resource permission can be revoked independently of membership. Begin with an explicitly enabled same-owner node policy. Before allowing cross-owner imports or exports, require both owners' resource consent with direction and limits, tied to the confirmed binding and owner revisions. [Existing binding and consent flow](FRONTIER_SMART_ASSEMBLY_NETWORK_NODE_LINKING_PLAN.md)
 
+The proposed fitted-module linking action requests the topology binding. Resource imports still go through separate admission after that binding is confirmed. [Creation module linking](FRONTIER_SMART_ASSEMBLY_NETWORK_NODE_LINKING_PLAN.md#linking-through-creation-modules)
+
 ## Resource accounting and admission
 
 Track stock World energy, Creation MW, Creation tf, and bandwidth as independent balances. The native energy budget has no implied MW exchange rate. A chain-backed assembly must still satisfy its stock energy and lifecycle requirements. The supplemental balances govern only the fitted effects and workloads enrolled in the feature until a World can enforce them.

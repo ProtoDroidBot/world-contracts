@@ -31,7 +31,7 @@ function snapshot(itemID: number, ownerId: number, kind: AssemblySnapshot["kind"
   };
 }
 
-function fixture(kind: NetworkBindingAssemblyKind = "storage_unit") {
+function fixture(kind: NetworkBindingAssemblyKind = "storage_unit", operationKind?: "attach_additional") {
   const requester = actor(101);
   const sourceOwner = actor(102);
   const destinationOwner = actor(103);
@@ -40,6 +40,7 @@ function fixture(kind: NetworkBindingAssemblyKind = "storage_unit") {
     operationId: operationID, expectedRevision: 0, storage: snapshot(51, requester.characterID, kind === "industry" ? "assembly" : kind),
     source: snapshot(50, sourceOwner.characterID, "network_node"),
     destination: snapshot(60, destinationOwner.characterID, "network_node"),
+    ...(operationKind ? { operationKind, additionalNodeIds: [] } : {}),
   };
   const source = { nodeID: 50, grantID: address(500), transactionDigest: "source-digest" };
   const destination = { nodeID: 60, grantID: address(600), transactionDigest: "destination-digest" };
@@ -56,7 +57,10 @@ function fixture(kind: NetworkBindingAssemblyKind = "storage_unit") {
     async getCharacter(characterID: number) { return { address: address(characterID) }; },
     chain: { deriveId: (itemID: string) => address(Number(itemID)) },
     storageBinding: {
-      async readTopology() { return { revision: 0, nodeId: address(50), members: { 50: true, 60: false } }; },
+      async readTopology() { return { revision: 0, nodeId: address(50), members: { 50: true, 60: false },
+        ...(operationKind ? { additionalNodeIds: [], additionalMembers: { 50: false, 60: false },
+          additionalSourceMembers: { 50: false, 60: false } } : {}),
+      }; },
       async verifyGrant(operation: SuiStorageNetworkBindingIntent, proof: { nodeItemId: string; digest: string; grantId: string }) {
         assert.equal(operation, intent);
         state.calls.push(`verify:${proof.nodeItemId}`);
@@ -164,6 +168,30 @@ test("the binding worker cannot build, reserve gas, or fence an operation withou
   assert.equal(runtime.isFenced(51), false);
   assert.equal(runtime.hasPrepared(), false);
   assert.equal(state.calls.some(call => ["build", "prepare-sponsored", "simulate", "execute", "project"].includes(call)), false);
+});
+
+test("additional attachment recovers after restart with the same scoped approvals and journal", async () => {
+  const scenario = fixture("storage_unit", "attach_additional");
+  const { requester, sourceOwner, destinationOwner, source, destination, state } = scenario;
+  const add = { ...request, operationKind: "attach_additional" as const };
+  assert.equal((await scenario.runtime.request(requester, add)).operationKind, add.operationKind);
+  await assert.rejects(scenario.runtime.request(requester, request), { code: "BINDING_REQUEST_CONFLICT" });
+  await scenario.runtime.approve(destinationOwner, operationID, destination);
+  await assert.rejects(scenario.runtime.prepare(requester, operationID), { code: "BINDING_APPROVAL_REQUIRED", params: { nodeID: 50 } });
+  await scenario.runtime.approve(sourceOwner, operationID, source);
+  await scenario.runtime.prepare(requester, operationID);
+  await assert.rejects(scenario.runtime.submit(requester, operationID, signed), { code: "TRANSACTION_PENDING" });
+  assert.equal(state.calls.includes("project"), false);
+  scenario.restart();
+  assert.equal(scenario.runtime.isFenced(60), true);
+  state.readbackAvailable = true;
+  const confirmed = await scenario.runtime.submit(requester, operationID, signed);
+  assert.equal(confirmed.status, "confirmed");
+  assert.equal(confirmed.operationKind, "attach_additional");
+  assert.equal(confirmed.sourceNodeID, 50);
+  assert.equal(confirmed.destinationNodeID, 60);
+  assert.equal(state.calls.filter(call => call === "execute").length, 1);
+  assert.equal(state.calls.filter(call => call === "project").length, 1);
 });
 
 test("the binding worker scopes approvals to node owners and rechecks both exact grants before building a direct rebind", async () => {
@@ -317,6 +345,25 @@ test("Storage Unit monitor candidates use active identity and nearby viable owne
   assert.equal(listed[0].destinations[0].distanceMeters, 80_000);
   assert.equal(listed[0].destinations[0].ownerID, 103);
   assert.equal(listed[1].sourceNode, null);
+});
+
+test("supplemental candidates for each supported family preserve the source and include nodes without stock capacity", () => {
+  const source = snapshot(50, 102, "network_node");
+  const existing = snapshot(60, 103, "network_node");
+  const newNode = { ...snapshot(61, 104, "network_node"), maxEnergy: "0" };
+  for (const [family, kind] of [["turret", "turret"], ["gate", "gate"], ["industry", "assembly"]] as const) {
+    const host = { ...snapshot(51, 101, kind), energyRequired: 20 };
+    const rows = [host, source, existing, newNode];
+    const [candidate] = listStorageBindingCandidates(rows, 101, solarSystemID, () => true, family, () => [60]);
+    assert.equal(candidate.sourceNode.nodeID, 50);
+    assert.deepEqual(candidate.destinations, []);
+    assert.deepEqual(candidate.additionalNodeIDs, [60]);
+    assert.deepEqual(candidate.additionalNodes.map(node => node.nodeID), [60]);
+    assert.deepEqual(candidate.additionalDestinations.map(node => node.nodeID), [61]);
+    const [stockCandidate] = listStorageBindingCandidates(rows, 101, solarSystemID, () => true, family);
+    assert.equal(stockCandidate.additionalDestinations, undefined);
+    assert.deepEqual(stockCandidate.destinations.map(node => node.nodeID), [60]);
+  }
 });
 
 test("uncertain binding submission stays fenced across worker restart until confirmed readback projects the new binding", async () => {

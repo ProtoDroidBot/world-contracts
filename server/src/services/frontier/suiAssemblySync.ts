@@ -17,6 +17,8 @@ import { registerSuiStorageSingletonAvailability } from "./suiStorageSingletonSt
 import { createSuiStorageNetworkBinding, type SuiStorageNetworkBindingIntent } from "./suiStorageNetworkBinding";
 import { isDetachedNetworkBinding, NETWORK_BINDING_ASSEMBLY_KINDS, networkBindingKindForAssembly, readStorageNetworkBinding,
   STORAGE_NETWORK_BINDING_KEY, type NetworkBindingAssemblyKind } from "./storageNetworkBindingState";
+import { readSupplementalNetworkBinding, SUPPLEMENTAL_NETWORK_BINDING_KEY,
+  type SupplementalNetworkBindingState } from "./supplementalNetworkBindingState";
 import { bindingActorSystemID, bindingError, createStorageNetworkBindingRuntime, listStorageBindingCandidates,
   registerStorageNetworkBindingRuntime, storageBindingDistance,
   STORAGE_BINDING_TRANSACTION, type StorageNetworkBindingRequest } from "./storageNetworkBindingRuntime";
@@ -68,8 +70,12 @@ const { registerAssemblyCustodyChainVerifier } = require("./assemblyCrossOwnerIn
 
 let trackedNetworkNodeBinding: ((itemId: string) => string | null) | null = null;
 let storageNetworkBindingDeployment: ((kind: NetworkBindingAssemblyKind) => string | null) | null = null;
+let supplementalNetworkBindingSupported: ((kind: NetworkBindingAssemblyKind) => boolean) | null = null;
 export function getSuiStorageNetworkBindingDeploymentKey(kind: NetworkBindingAssemblyKind = "storage_unit"): string | null {
   return storageNetworkBindingDeployment?.(kind) ?? null;
+}
+export function getSuiSupplementalNetworkBindingDeploymentKey(kind: NetworkBindingAssemblyKind = "storage_unit"): string | null {
+  return supplementalNetworkBindingSupported?.(kind) ? getSuiStorageNetworkBindingDeploymentKey(kind) : null;
 }
 type EnergyMutationRunner = <T>(operation: () => T | Promise<T>) => Promise<T>;
 let energyMutationRunner: EnergyMutationRunner | null = null;
@@ -197,9 +203,11 @@ function gateFingerprint(assembly: any) {
   });
 }
 
-async function probeBindingFamilies(binding: ReturnType<typeof createSuiStorageNetworkBinding>, supported: Set<NetworkBindingAssemblyKind>) {
-  await Promise.all(NETWORK_BINDING_ASSEMBLY_KINDS.filter(kind => !supported.has(kind)).map(async kind => {
-    if (await binding.supported(kind)) supported.add(kind);
+async function probeBindingFamilies(binding: ReturnType<typeof createSuiStorageNetworkBinding>, supported: Set<NetworkBindingAssemblyKind>,
+  additional: Set<NetworkBindingAssemblyKind>) {
+  await Promise.all(NETWORK_BINDING_ASSEMBLY_KINDS.filter(kind => !additional.has(kind)).map(async kind => {
+    if (!supported.has(kind) && await binding.supported(kind)) supported.add(kind);
+    if (supported.has(kind) && await binding.additionalSupported(kind)) additional.add(kind);
   }));
 }
 
@@ -1042,6 +1050,7 @@ export function startSuiAssemblySync() {
       current.objectRegistryId === context.synced.objectRegistryId && current.adminAclId === context.synced.adminAclId &&
       current.modularManifestSha256 === context.synced.modularManifestSha256 ? context.storageBindingDeploymentKey : null;
   };
+  supplementalNetworkBindingSupported = kind => context?.additionalBindingFamilies.has(kind) === true;
   const industryEnv = () => ({ ...process.env, EVEJS_SUI_WORLD_CONFIG_PATH: env.EVEJS_SUI_WORLD_CONFIG_PATH });
 
   function currentRelocationDeploymentKey(typeID?: number) {
@@ -1400,7 +1409,8 @@ export function startSuiAssemblySync() {
       world.serverAddressRegistryId && world.energyConfigId
       ? createSuiStorageNetworkBinding({ client, world, deriveId: chain.deriveId, tenant: "dev", serverSigner: adminSigner }) : null;
     const supportedBindingFamilies = new Set<NetworkBindingAssemblyKind>();
-    if (storageBinding) await probeBindingFamilies(storageBinding, supportedBindingFamilies);
+    const additionalBindingFamilies = new Set<NetworkBindingAssemblyKind>();
+    if (storageBinding) await probeBindingFamilies(storageBinding, supportedBindingFamilies, additionalBindingFamilies);
     const storageBindingDeploymentKey = supportedBindingFamilies.size ? deploymentKey : null;
     const contents = createSuiAssemblyContents({ client, world, chain, execute: executor.execute, serverSigner: adminSigner, getCharacter,
       assertGateSnapshotCurrent(assembly) {
@@ -1443,7 +1453,7 @@ export function startSuiAssemblySync() {
     await assertCurrent();
     return {
       synced, world, client, adminSigner, chain, contents, storageSingletons, industry, industryDeployment, accessDeployment,
-      accessVerifier, executor, state, assertCurrent, getCharacter, storageBinding, storageBindingDeploymentKey,
+      accessVerifier, executor, state, assertCurrent, getCharacter, storageBinding, storageBindingDeploymentKey, additionalBindingFamilies,
       getLocalPlayerSigner: Number(config.clientBuild) === 3767371 ? (ownerId: number, session: any) => {
         if (npcPilotIdentityStore.get(ownerId)) return null;
         const accountID = Number(session?.userid);
@@ -1565,10 +1575,10 @@ export function startSuiAssemblySync() {
         energyRuntime.clearSuiNetworkNodeEnergy();
         context = await makeContext(synced, { characters: [] });
       }
-      if (context.storageBinding && context.supportedBindingFamilies.size < NETWORK_BINDING_ASSEMBLY_KINDS.length &&
+      if (context.storageBinding && context.additionalBindingFamilies.size < NETWORK_BINDING_ASSEMBLY_KINDS.length &&
           Date.now() >= context.storageBindingProbeAt) {
         context.storageBindingProbeAt = Date.now() + 30_000;
-        await probeBindingFamilies(context.storageBinding, context.supportedBindingFamilies);
+        await probeBindingFamilies(context.storageBinding, context.supportedBindingFamilies, context.additionalBindingFamilies);
         if (context.supportedBindingFamilies.size) context.storageBindingDeploymentKey = context.storageBindingKey;
       }
       // Recover and apply any confirmed owner operation BEFORE capturing the
@@ -1704,6 +1714,12 @@ export function startSuiAssemblySync() {
       Boolean(readSuiAssemblyStatusIntent(item));
   }
 
+  function supplementalBindingNodeIDs(item: any, deploymentKey?: string) {
+    const binding = readSupplementalNetworkBinding(item, deploymentKey);
+    return binding.kind === "invalid" ? null : binding.kind === "confirmed"
+      ? binding.state.links.map(link => link.networkNodeID) : [];
+  }
+
   function storageBindingIntent(request: StorageNetworkBindingRequest, targeted = false): SuiStorageNetworkBindingIntent {
     const item = itemStore.findItemById(request.assemblyID);
     const selected = targeted ? (() => {
@@ -1728,6 +1744,16 @@ export function startSuiAssemblySync() {
         (request.sourceNodeID === null ? null : String(request.sourceNodeID)) ||
         !context.state.assemblies[storage.itemId]) bindingError("ASSEMBLY_STATE_CHANGED");
     if (request.sourceNodeID === request.destinationNodeID) bindingError("INVALID_ACTION");
+    const supplementalDeploymentKey = getSuiSupplementalNetworkBindingDeploymentKey(kind);
+    if (request.operationKind && !supplementalDeploymentKey) bindingError("DEPLOYMENT_UNAVAILABLE");
+    if (request.operationKind && (!request.sourceNodeID || !request.destinationNodeID)) bindingError("INVALID_ACTION");
+    const additionalNodeIDs = supplementalBindingNodeIDs(item, supplementalDeploymentKey ?? undefined);
+    if (additionalNodeIDs === null) bindingError("ASSEMBLY_STATE_CHANGED");
+    if (request.operationKind) {
+      if (additionalNodeIDs.includes(request.destinationNodeID!) === (request.operationKind === "attach_additional")) {
+        bindingError("ASSEMBLY_STATE_CHANGED");
+      }
+    } else if (additionalNodeIDs.length) bindingError("ADDITIONAL_NETWORK_BINDINGS_EXIST");
     if (storageBindingOccupied(item, kind)) bindingError("ASSEMBLY_OCCUPIED");
     function endpoint(id: number | null) {
       if (id === null) return null;
@@ -1745,17 +1771,21 @@ export function startSuiAssemblySync() {
       if (!affected) continue;
       if (storageBindingTransitionPending(itemStore.findItemById(Number(affected.itemId)))) bindingError("ASSEMBLY_STATE_PENDING");
     }
-    if (destination && (storage.energyRequired ?? 0) > Number(destination.maxEnergy)) bindingError("NETWORK_NODE_ENERGY_CAPACITY");
+    if (!request.operationKind && destination && (storage.energyRequired ?? 0) > Number(destination.maxEnergy)) {
+      bindingError("NETWORK_NODE_ENERGY_CAPACITY");
+    }
     // Durable consent captures only fields relevant to the contract. Inventory is
     // checked separately while a binding transaction awaits the wallet signature.
     const identity = (value: AssemblySnapshot | null) => value && { ...value, inventory: [], singletons: undefined };
     return { operationId: request.operationID, storage: identity(storage)!, source: identity(source),
-      destination: identity(destination), expectedRevision: storage.networkBindingRevision ?? 0 };
+      destination: identity(destination), expectedRevision: storage.networkBindingRevision ?? 0,
+      ...(request.operationKind ? { operationKind: request.operationKind, additionalNodeIds: additionalNodeIDs.map(String) } : {}) };
   }
   function storageBindingFingerprint(intent: SuiStorageNetworkBindingIntent) {
     const identity = (value: AssemblySnapshot | null) => value && [value.itemId, value.ownerId, value.kind, value.typeId,
       value.solarSystemId, value.position.x, value.position.y, value.position.z, value.chainRelocationRevision ?? 0, value.networkNodeId];
-    return JSON.stringify([intent.operationId, intent.expectedRevision, identity(intent.storage), identity(intent.source), identity(intent.destination)]);
+    return JSON.stringify([intent.operationId, intent.expectedRevision, identity(intent.storage), identity(intent.source), identity(intent.destination),
+      intent.operationKind, intent.additionalNodeIds]);
   }
   function industryBindingItems(input: SuiAssemblySnapshotInput, itemId: string) {
     return Object.values<any>(input.items).filter(item => String(item.itemID) === itemId || String(item.locationID) === itemId);
@@ -1784,8 +1814,14 @@ export function startSuiAssemblySync() {
           (!kind || !storageBindingOccupied(item, kind));
       };
       const systemID = bindingActorSystemID(actor);
-      const forFamily = (kind: NetworkBindingAssemblyKind) => context.supportedBindingFamilies.has(kind)
-        ? listStorageBindingCandidates(assemblies, actor.characterID, systemID, isAvailable, kind) : [];
+      const forFamily = (kind: NetworkBindingAssemblyKind) => {
+        if (!context.supportedBindingFamilies.has(kind)) return [];
+        const supplementalDeploymentKey = getSuiSupplementalNetworkBindingDeploymentKey(kind);
+        return listStorageBindingCandidates(assemblies, actor.characterID, systemID, isAvailable, kind,
+          supplementalDeploymentKey
+            ? assembly => supplementalBindingNodeIDs(itemStore.findItemById(Number(assembly.itemId)), supplementalDeploymentKey)
+            : undefined);
+      };
       return {
         storageUnits: forFamily("storage_unit"), turrets: forFamily("turret"), gates: forFamily("gate"),
         industryFacilities: forFamily("industry"),
@@ -1799,7 +1835,7 @@ export function startSuiAssemblySync() {
     assertIntentCurrent(intent, targeted) {
       const current = storageBindingIntent({ operationID: intent.operationId, assemblyID: Number(intent.storage.itemId),
         sourceNodeID: intent.source ? Number(intent.source.itemId) : null,
-        destinationNodeID: intent.destination ? Number(intent.destination.itemId) : null }, targeted);
+        destinationNodeID: intent.destination ? Number(intent.destination.itemId) : null, operationKind: intent.operationKind }, targeted);
       if (storageBindingFingerprint(current) !== storageBindingFingerprint(intent)) bindingError("ASSEMBLY_STATE_CHANGED");
     },
     async assertBindingSettled(intent) {
@@ -1831,11 +1867,16 @@ export function startSuiAssemblySync() {
           deploymentKey !== getSuiStorageNetworkBindingDeploymentKey(kind) || revision !== intent.expectedRevision + 1) {
         throw new Error("Network Node binding confirmation no longer matches its World");
       }
+      if (intent.operationKind && (!intent.source || !intent.destination ||
+          deploymentKey !== getSuiSupplementalNetworkBindingDeploymentKey(kind))) {
+        throw new Error("Additional Network Node binding confirmation no longer matches its World");
+      }
       const itemID = Number(assembly.itemId);
+      const primary = intent.operationKind ? intent.source : intent.destination;
       const state = { ...(kind !== "storage_unit" ? { assemblyKind: kind } : {}),
         deploymentKey, assemblyOwnerID: assembly.ownerId,
-        networkNodeID: intent.destination ? Number(intent.destination.itemId) : null,
-        networkNodeOwnerID: intent.destination?.ownerId ?? null, revision, operationID: intent.operationId };
+        networkNodeID: primary ? Number(primary.itemId) : null,
+        networkNodeOwnerID: primary?.ownerId ?? null, revision, operationID: intent.operationId };
       const result = itemStore.updateInventoryItem(itemID, (item: any) => {
         if (item.typeID !== assembly.typeId || item.ownerID !== assembly.ownerId || item.locationID !== assembly.solarSystemId ||
             deploymentRuntime.readConstructionState(item)?.assemblyStatus !== 1 || isAssemblyRelocationSuspended(item)) return null;
@@ -1844,12 +1885,29 @@ export function startSuiAssemblySync() {
             previous.state.revision !== intent.expectedRevision &&
             (previous.state.operationID !== intent.operationId || previous.state.revision !== revision))) return null;
         const info = typeof item.customInfo === "object" ? item.customInfo : JSON.parse(item.customInfo || "{}");
+        let supplemental: SupplementalNetworkBindingState | undefined;
+        if (intent.operationKind) {
+          const saved = readSupplementalNetworkBinding(item, deploymentKey);
+          if (saved.kind === "invalid") return null;
+          const links = saved.kind === "confirmed" ? saved.state.links : [];
+          if (saved.kind === "confirmed" && saved.state.revision === revision && previous.kind === "confirmed" &&
+              previous.state.operationID === intent.operationId && previous.state.revision === revision) return item;
+          if (JSON.stringify(links.map(link => String(link.networkNodeID))) !== JSON.stringify(intent.additionalNodeIds)) return null;
+          const networkNodeID = Number(intent.destination!.itemId);
+          const updated = links.filter(link => link.networkNodeID !== networkNodeID);
+          if (intent.operationKind === "attach_additional") {
+            updated.push({ networkNodeID, networkNodeOwnerID: intent.destination!.ownerId, revision, operationID: intent.operationId });
+            updated.sort((a, b) => a.networkNodeID - b.networkNodeID);
+          }
+          supplemental = { deploymentKey, assemblyOwnerID: assembly.ownerId, revision, links: updated };
+        }
         return { ...item, customInfo: JSON.stringify({ ...info, [STORAGE_NETWORK_BINDING_KEY]: state,
+          ...(supplemental ? { [SUPPLEMENTAL_NETWORK_BINDING_KEY]: supplemental } : {}),
           [energyRuntime.ENERGY_INFO_KEY]: { networkNodeID: state.networkNodeID ?? 0, autoConnect: false } }) };
       }, { durable: true });
       if (!result.success) throw new Error("Could not durably project the confirmed Network Node binding");
       bindingContext.state.assemblies[assembly.itemId] = { ...(bindingContext.state.assemblies[assembly.itemId] ?? assembly),
-        networkNodeId: intent.destination?.itemId ?? null, networkBindingRevision: revision, status: 1 };
+        networkNodeId: primary?.itemId ?? null, networkBindingRevision: revision, status: 1 };
     },
   });
   const hasSponsoredOffer = () => sponsoredAdmin.hasPrepared() || storageBindingRuntime.hasPrepared();
@@ -1990,6 +2048,7 @@ export function startSuiAssemblySync() {
   return { ...worker, stop() {
     relocationSupport = null;
     storageNetworkBindingDeployment = null;
+    supplementalNetworkBindingSupported = null;
     unregisterStorageBinding();
     clearTravelRoutePresentation();
     unregisterStorageSingletons(); unregisterStorageSync(); unregisterGateSync(); unregisterIndustrySync(); unregisterTransferSnapshot(); unregisterActionQueue(); unregisterRequestLink(); unregisterCustodyVerifier(); unregisterAccessVerifier(); unregisterAdmin(); unregisterState(); trackedNetworkNodeBinding = null;

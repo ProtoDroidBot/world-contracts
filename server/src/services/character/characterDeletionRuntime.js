@@ -48,6 +48,7 @@ const FLUSH_TABLES = Object.freeze([
     "creationPresets",
     "smartAssemblyConstructionTemplates",
     "smartAssemblyDeploymentPlans",
+    "smartAssemblyMapDestructions",
     "calendarEvents",
     "calendarResponses",
     "missionRuntimeState",
@@ -496,6 +497,7 @@ function purgePrivateCharacterState(characterID) {
     removeTablePathIfPresent("creationPresets", `/owners/${numericCharacterID}`);
     removeTablePathIfPresent("smartAssemblyConstructionTemplates", `/owners/${numericCharacterID}`);
     removeTablePathIfPresent("smartAssemblyDeploymentPlans", `/owners/${numericCharacterID}`);
+    removeTablePathIfPresent("smartAssemblyMapDestructions", `/${numericCharacterID}`);
     clearCharacterPortraits(numericCharacterID);
     const bookmarkSummary = purgeBookmarkData(numericCharacterID);
     const calendarSummary = purgeCalendarData(numericCharacterID);

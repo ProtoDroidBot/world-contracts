@@ -17,7 +17,7 @@ const SYSTEM_CHANNELS = new Set(["ownedActive", "ownedInactive", "tribeActive", 
 
 type ChannelAsset = AssemblyMapAsset & { lastObservedAtMs?: number; ownerCategory?: string; tribeShared?: boolean };
 type ChannelLink = AssemblyMapLink & { lastObservedAtMs?: number };
-type ChannelProjection = { assets: ChannelAsset[]; links: ChannelLink[] };
+type ChannelProjection = { assets: ChannelAsset[]; links: ChannelLink[]; serverNowMs?: number; nextRefreshAtMs?: number | null };
 
 function cursorSignature(scope: string, offset: number) {
   return createHmac("sha256", cursorKey).update(scope).update(`:${offset}`).digest();
@@ -55,7 +55,7 @@ function galaxyRows({ assets, links }: ChannelProjection) {
   const systemCounts = (systemID: number) => ({ systemID, counts: { node: emptyCounts(), assembly: emptyCounts() } });
   const systems = new Map<number, ReturnType<typeof systemCounts> & { lastObservedAtMs?: number }>();
   for (const asset of assets) {
-    if (asset.context || asset.status === "unanchored") continue;
+    if (asset.context || asset.status === "unanchored" || asset.status === "destroyed") continue;
     const system = systems.get(asset.systemID) || { ...systemCounts(asset.systemID), lastObservedAtMs: undefined };
     const status = isActiveAsset(asset) ? "online" : asset.status === "offline" ? "offline" : "unknown";
     system.counts[asset.category][status]++;
@@ -73,7 +73,8 @@ function galaxyRows({ assets, links }: ChannelProjection) {
 }
 
 function systemRows({ assets, links }: ChannelProjection, systemID: number, active: boolean | null) {
-  const localLinks = links.filter(link => active === null || (link.status === "active") === active);
+  const localLinks = links.filter(link => (link.sourceSystemID === systemID || link.destinationSystemID === systemID) &&
+    (active === null || (link.status === "active") === active));
   const isPrimary = (asset: ChannelAsset) => !asset.context && (active === null || isActiveAsset(asset) === active);
   const contextIDs = new Set<number>();
   for (const link of localLinks) {
@@ -106,8 +107,9 @@ export function queryAssemblyMapChannel(args: unknown[], session: any, currentSy
   const { characterID, userID } = viewer;
   const { key: worldKey, explorationRevision, canDisplaySystem } = getAssemblyMapWorld();
   const systemID = system ? numericSystemID : null;
+  const personalSystem = system && (channel === "ownedActive" || channel === "ownedInactive");
   if (systemID !== null) {
-    if (!canDisplaySystem(systemID)) return null;
+    if (!canDisplaySystem(systemID) || (personalSystem && systemID !== currentSystemID)) return null;
     if (systemID !== currentSystemID) {
       const visited = explorationRevision
         ? explorationRuntime.getExplorationRuntime().hasVisitedSystem(viewer, systemID, explorationRevision)
@@ -126,8 +128,9 @@ export function queryAssemblyMapChannel(args: unknown[], session: any, currentSy
     if (!tribeScope) return null;
     result = tribeScope.project(systems, canDisplaySystem);
   } else {
-    result = projection.getOwnedAssemblyMapProjection(characterID, systems, canDisplaySystem);
+    result = projection.getOwnedAssemblyMapProjection(characterID, systems, canDisplaySystem, personalSystem);
     if (tribeScope) result = { ...result, assets: result.assets.map(asset => {
+      if (asset.status === "destroyed") return asset;
       const tribeShared = tribeScope.isSharedOwnedAsset(asset.itemID);
       return tribeShared === undefined ? asset : { ...asset, tribeShared };
     }) };
@@ -147,6 +150,9 @@ export function queryAssemblyMapChannel(args: unknown[], session: any, currentSy
     [galaxy ? "systems" : "assets"]: primaryRows.slice(offset, end),
     links: rows.links.slice(Math.max(0, offset - primarySize), Math.max(0, end - primarySize)),
     nextCursor: end < total ? `${end}.${cursorSignature(scope, end).toString("base64url")}` : null,
+    ...(system ? { characterID, systemID, channel } : {}),
+    ...(personalSystem && result.serverNowMs !== undefined
+      ? { serverNowMs: result.serverNowMs, nextRefreshAtMs: result.nextRefreshAtMs } : {}),
   });
 }
 

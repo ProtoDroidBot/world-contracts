@@ -8,7 +8,7 @@ import { assemblyLocationHash, suiAssemblyFields, suiAssemblyOption } from "./su
 import { createAssemblyLocationProof } from "./suiAssemblyContents";
 import { assemblyMoveBytes, readAssemblyDynamicField, readAssemblyMoveObject, type AssemblyMoveObject, type AssemblyReadClient } from "./suiAssemblyGrpc";
 import type { AssemblySnapshot } from "./suiAssemblySnapshot";
-import { networkBindingKindForAssembly, type NetworkBindingAssemblyKind } from "./storageNetworkBindingState";
+import { networkBindingKindForAssembly, type AdditionalNetworkBindingOperation, type NetworkBindingAssemblyKind } from "./storageNetworkBindingState";
 
 const MAX_GRANT_DURATION_MS = 600_000;
 const PROOF_DURATION_MS = 60_000;
@@ -62,6 +62,15 @@ const NetworkBindingChanged = bcs.struct("NetworkBindingChangedEvent", {
   destination_node_id: bcs.option(bcs.Address),
   revision: bcs.u64(),
 });
+const AdditionalNetworkBindingChanged = bcs.struct("AdditionalNetworkBindingChangedEvent", {
+  operation_id: bcs.vector(bcs.u8()),
+  storage_unit_id: bcs.Address,
+  requester: bcs.Address,
+  source_node_id: bcs.Address,
+  additional_node_id: bcs.Address,
+  attached: bcs.bool(),
+  revision: bcs.u64(),
+});
 
 export type SuiStorageNetworkBindingIntent = {
   operationId: string;
@@ -69,12 +78,40 @@ export type SuiStorageNetworkBindingIntent = {
   source: AssemblySnapshot | null;
   destination: AssemblySnapshot | null;
   expectedRevision: number;
+  operationKind?: AdditionalNetworkBindingOperation;
+  additionalNodeIds?: string[];
 };
 
 export type SuiNetworkBindingKind = NetworkBindingAssemblyKind;
 export type SuiStorageNetworkBindingApproval = { nodeItemId: string; digest: string; grantId?: string };
 export type FinalizedStorageNetworkBindingApproval = Required<SuiStorageNetworkBindingApproval> & { expiresAtMs: number };
-export type SuiStorageNetworkTopology = { revision: number; nodeId: string | null; members: Record<string, boolean> };
+export type SuiStorageNetworkTopology = {
+  revision: number;
+  nodeId: string | null;
+  members: Record<string, boolean>;
+  additionalNodeIds?: string[];
+  additionalMembers?: Record<string, boolean>;
+  additionalSourceMembers?: Record<string, boolean>;
+};
+
+export function matchesAdditionalNetworkTopology(deriveId: (itemId: string) => string,
+  intent: SuiStorageNetworkBindingIntent, topology: SuiStorageNetworkTopology, committed: boolean) {
+  const { source, destination, operationKind } = intent;
+  if (!source || !destination || !operationKind || !intent.additionalNodeIds || !topology.additionalNodeIds) return false;
+  const expected = new Set(intent.additionalNodeIds);
+  const attaching = operationKind === "attach_additional";
+  if (expected.has(destination.itemId) === attaching || expected.has(source.itemId)) return false;
+  if (committed) {
+    if (attaching) expected.add(destination.itemId);
+    else expected.delete(destination.itemId);
+  }
+  return topology.additionalNodeIds.length === expected.size &&
+    [...expected].every(id => topology.additionalNodeIds!.includes(normalizeSuiAddress(deriveId(id)))) &&
+    topology.additionalMembers?.[destination.itemId] === expected.has(destination.itemId) &&
+    topology.additionalMembers?.[source.itemId] === false &&
+    topology.additionalSourceMembers?.[source.itemId] === (expected.size > 0) &&
+    topology.additionalSourceMembers?.[destination.itemId] === false;
+}
 
 type World = {
   packageId: string;
@@ -158,6 +195,7 @@ export function createSuiStorageNetworkBinding({ client, world, tenant, deriveId
   const assemblyType = (kind: SuiNetworkBindingKind) => `${typeOrigin}::${BINDING_ASSEMBLIES[kind].module}::${BINDING_ASSEMBLIES[kind].type}`;
   const target = (kind: SuiNetworkBindingKind, name: string) => `${packageId}::${BINDING_ASSEMBLIES[kind].module}::${name}` as const;
   const verified = new Set<SuiNetworkBindingKind>();
+  const verifiedAdditional = new Set<SuiNetworkBindingKind>();
 
   async function supported(kind: SuiNetworkBindingKind = "storage_unit"): Promise<boolean> {
     if (verified.has(kind)) return true;
@@ -197,11 +235,45 @@ export function createSuiStorageNetworkBinding({ client, world, tenant, deriveId
     }
   }
 
+  async function additionalSupported(kind: SuiNetworkBindingKind = "storage_unit"): Promise<boolean> {
+    if (verifiedAdditional.has(kind)) return true;
+    if (!await supported(kind)) return false;
+    try {
+      const tx = new Transaction();
+      tx.setSender(serverSigner.toSuiAddress());
+      tx.moveCall({ target: target(kind, "is_additional_network_binding_supported") });
+      const result = await client.simulateTransaction({ transaction: tx, checksEnabled: false, include: { commandResults: true } });
+      const check = result.commandResults?.[0]?.returnValues[0]?.bcs;
+      const ready = result.$kind === "Transaction" && result.Transaction.status.success === true &&
+        result.commandResults?.length === 1 &&
+        check?.length === 1 && bcs.bool().parse(check);
+      if (ready) verifiedAdditional.add(kind);
+      return ready;
+    } catch {
+      return false;
+    }
+  }
+
+  async function requireAdditionalSupported(kind: SuiNetworkBindingKind) {
+    if (!await additionalSupported(kind)) {
+      throw new Error(`${BINDING_ASSEMBLIES[kind].label} additional Network Node binding requires a World published with the guarded ABI`);
+    }
+  }
+
   async function marker(parent: string, key: string, origin = typeOrigin) {
     const object = await readAssemblyDynamicField(client, parent, { type: `${origin}::${key}`, bcs: Uint8Array.of(0) }, true);
     if (!object) return null;
     if (object.json.value === undefined || object.json.value === null) throw new Error(`Empty Sui dynamic field ${key} on ${parent}`);
     return suiAssemblyFields(object.json.value);
+  }
+
+  async function memberMarker(parent: string, key: string): Promise<string[]> {
+    const value = await marker(parent, key);
+    if (value === null) return [];
+    if (!Array.isArray(value)) throw new Error(`Invalid Network Node membership ${key}`);
+    const members = value.map(member => address(member, "additional binding member ID"));
+    if (new Set(members).size !== members.length) throw new Error(`Duplicate Network Node membership ${key}`);
+    return members;
   }
 
   async function readGateTravel(object: AssemblyMoveObject, legacyRelocation: unknown) {
@@ -275,21 +347,28 @@ export function createSuiStorageNetworkBinding({ client, world, tenant, deriveId
     return { objectId: capId, version: cap.version, digest: cap.digest };
   }
 
-  async function readNode(assembly: AssemblySnapshot, childId: string) {
+  async function readNode(assembly: AssemblySnapshot, childId: string, includeAdditional = false) {
     if (assembly.kind !== "network_node") throw new Error(`Game item ${assembly.itemId} is not a Network Node`);
     const structure = await readStructure(assembly, nodeType);
     const members = structure.object.json.connected_assembly_ids;
     if (!Array.isArray(members)) throw new Error(`Network Node ${assembly.itemId} membership is unavailable`);
     const membership = members.map(value => address(value, "connected assembly ID"));
     if (new Set(membership).size !== membership.length) throw new Error(`Network Node ${assembly.itemId} has duplicate memberships`);
-    return { ...structure, assembly, containsChild: membership.includes(childId) };
+    const [additional, additionalSources] = includeAdditional ? await Promise.all([
+      memberMarker(structure.id, "network_node::AdditionalNetworkBindingKey"),
+      memberMarker(structure.id, "network_node::AdditionalNetworkBindingSourceKey"),
+    ]) : [[], []];
+    return { ...structure, assembly, containsChild: membership.includes(childId),
+      containsAdditional: additional.includes(childId), supportsAdditional: additionalSources.includes(childId) };
   }
 
-  async function readTopologyState(assembly: AssemblySnapshot, affectedNodes: AssemblySnapshot[], kind: SuiNetworkBindingKind) {
+  async function readTopologyState(assembly: AssemblySnapshot, affectedNodes: AssemblySnapshot[], kind: SuiNetworkBindingKind,
+    includeAdditional = false) {
     const id = objectId(assembly.itemId);
-    const [structure, binding, nodes] = await Promise.all([
+    const [structure, binding, nodes, additionalNodeIds] = await Promise.all([
       readStructure(assembly, assemblyType(kind)), marker(id, `${BINDING_ASSEMBLIES[kind].module}::NetworkBindingKey`),
-      Promise.all(affectedNodes.map(node => readNode(node, id))),
+      Promise.all(affectedNodes.map(node => readNode(node, id, includeAdditional))),
+      includeAdditional ? memberMarker(id, "storage_unit::AdditionalNetworkBindingKey") : undefined,
     ]);
     if (!Object.hasOwn(structure.object.json, "energy_source_id")) throw new Error("Assembly binding pointer is unavailable");
     const source = suiAssemblyOption(structure.object.json.energy_source_id);
@@ -297,20 +376,29 @@ export function createSuiStorageNetworkBinding({ client, world, tenant, deriveId
       revision: integer(binding === null ? 0 : binding.revision, "binding revision"),
       nodeId: source === null ? null : address(source, "bound node ID"),
       members: Object.fromEntries(nodes.map(node => [node.assembly.itemId, node.containsChild])),
+      ...(includeAdditional ? { additionalNodeIds,
+        additionalMembers: Object.fromEntries(nodes.map(node => [node.assembly.itemId, node.containsAdditional])),
+        additionalSourceMembers: Object.fromEntries(nodes.map(node => [node.assembly.itemId, node.supportsAdditional])),
+      } : {}),
     };
     return { structure, nodes, topology };
   }
 
-  async function readTopology(assembly: AssemblySnapshot, affectedNodes: AssemblySnapshot[]) {
+  async function readTopology(assembly: AssemblySnapshot, affectedNodes: AssemblySnapshot[], includeAdditional = false) {
     const kind = bindingKind(assembly);
     await requireSupported(kind);
-    return (await readTopologyState(assembly, affectedNodes, kind)).topology;
+    if (includeAdditional) await requireAdditionalSupported(kind);
+    return (await readTopologyState(assembly, affectedNodes, kind, includeAdditional)).topology;
   }
 
   async function readContext(intent: SuiStorageNetworkBindingIntent) {
     const { storage: assembly, source, destination, expectedRevision } = intent;
     const kind = bindingKind(assembly);
     const operation = uuidBytes(intent.operationId);
+    if (intent.operationKind) {
+      await requireAdditionalSupported(kind);
+      operation.push(intent.operationKind === "attach_additional" ? 1 : 2);
+    }
     if (assembly.status !== 1 || !Number.isSafeInteger(assembly.solarSystemId) || assembly.solarSystemId <= 0 ||
         !Number.isSafeInteger(expectedRevision) || expectedRevision < 0 || (!source && !destination) || source?.itemId === destination?.itemId ||
         assembly.networkNodeId !== (source?.itemId ?? null)) throw new Error("Invalid assembly binding endpoints");
@@ -324,11 +412,12 @@ export function createSuiStorageNetworkBinding({ client, world, tenant, deriveId
     }
     await requireSupported(kind);
     const [state, requester, clock] = await Promise.all([
-      readTopologyState(assembly, affected, kind), readCharacter(assembly.ownerId),
+      readTopologyState(assembly, affected, kind, Boolean(intent.operationKind)), readCharacter(assembly.ownerId),
       readAssemblyMoveObject(client, SUI_CLOCK_OBJECT_ID),
     ]);
     if (state.topology.revision !== expectedRevision || state.topology.nodeId !== (source ? objectId(source.itemId) : null) ||
-        (source && !state.topology.members[source.itemId]) || (destination && state.topology.members[destination.itemId])) {
+        (source && !state.topology.members[source.itemId]) || (destination && state.topology.members[destination.itemId]) ||
+        (intent.operationKind && !matchesAdditionalNetworkTopology(deriveId, intent, state.topology, false))) {
       throw new Error("Assembly binding or Network Node membership changed");
     }
     assertType(clock!.type, "0x2::clock::Clock");
@@ -428,10 +517,13 @@ export function createSuiStorageNetworkBinding({ client, world, tenant, deriveId
       arguments: snapshot ? [tx.moveCall({ target: target(context.kind, "network_binding_endpoint"),
         arguments: [tx.object(objectId(snapshot.itemId))] })] : [],
     });
-    const terms = tx.moveCall({ target: target(context.kind, "new_network_binding_change"), arguments: [
-      tx.object(context.structure.id), tx.object(context.requester.id), tx.pure.vector("u8", context.change.operation_id),
+    const termArgs = [
+      tx.object(context.structure.id), tx.object(context.requester.id), tx.pure.vector("u8", uuidBytes(intent.operationId)),
       endpointOption(intent.source), endpointOption(intent.destination), tx.pure.u64(context.change.solar_system_id),
-    ] });
+    ];
+    if (intent.operationKind) termArgs.push(tx.pure.bool(intent.operationKind === "attach_additional"));
+    const terms = tx.moveCall({ target: target(context.kind, intent.operationKind
+      ? "new_additional_network_binding_change" : "new_network_binding_change"), arguments: termArgs });
     tx.moveCall({ target: target(context.kind, "grant_network_binding_change"), arguments: [tx.object(context.structure.id), tx.object(node.id),
       tx.object(owner.id), tx.receivingRef(cap), terms, tx.pure.u64(expiresAtMs), tx.object(SUI_CLOCK_OBJECT_ID)] });
     tx.setSender(owner.wallet);
@@ -477,8 +569,10 @@ export function createSuiStorageNetworkBinding({ client, world, tenant, deriveId
       arguments: [requester, tx.receivingRef(context.requesterCap)] });
     const args = [assembly, requester, cap, receipt, ...nodeInputs.map(input => input.nodeObject),
       ...nodeInputs.map(input => input.ownerObject), ...nodeInputs.map(input => input.authorization)];
-    if (intent.destination) args.push(tx.object(energyConfigId));
-    const name = intent.source && intent.destination ? "relink_network_node" : intent.destination ? "link_network_node" : "delink_network_node";
+    if (intent.destination && !intent.operationKind) args.push(tx.object(energyConfigId));
+    const name = intent.operationKind === "attach_additional" ? "attach_additional_network_node" :
+      intent.operationKind === "detach_additional" ? "detach_additional_network_node" :
+        intent.source && intent.destination ? "relink_network_node" : intent.destination ? "link_network_node" : "delink_network_node";
     tx.moveCall({ target: target(context.kind, name), arguments: args });
     tx.moveCall({ target: `${packageId}::character::return_owner_cap`, typeArguments: [capType], arguments: [requester, cap, receipt] });
     return { tx, sender: context.requester.wallet, expiresAtMs: deadlineMs };
@@ -487,27 +581,35 @@ export function createSuiStorageNetworkBinding({ client, world, tenant, deriveId
   async function confirmBinding(intent: SuiStorageNetworkBindingIntent, digest: string): Promise<SuiStorageNetworkTopology> {
     const kind = bindingKind(intent.storage);
     await requireSupported(kind);
+    if (intent.operationKind) await requireAdditionalSupported(kind);
     const finalized = await readFinalized(digest);
     const assemblyId = objectId(intent.storage.itemId);
     const requesterId = objectId(String(intent.storage.ownerId));
     const sourceId = intent.source ? objectId(intent.source.itemId) : null;
     const destinationId = intent.destination ? objectId(intent.destination.itemId) : null;
-    const expected = NetworkBindingChanged.serialize({ operation_id: uuidBytes(intent.operationId), storage_unit_id: assemblyId,
-      requester: requesterId, source_node_id: sourceId, destination_node_id: destinationId, revision: intent.expectedRevision + 1,
-    }).toBytes();
+    const receipt = { operation_id: uuidBytes(intent.operationId), storage_unit_id: assemblyId,
+      requester: requesterId, source_node_id: sourceId, revision: intent.expectedRevision + 1 };
+    const expected = intent.operationKind ? AdditionalNetworkBindingChanged.serialize({ ...receipt,
+      additional_node_id: destinationId, attached: intent.operationKind === "attach_additional" }).toBytes()
+      : NetworkBindingChanged.serialize({ ...receipt, destination_node_id: destinationId }).toBytes();
+    const eventName = intent.operationKind ? "AdditionalNetworkBindingChangedEvent" : "NetworkBindingChangedEvent";
     const sender = address(finalized.transaction.sender, "binding transaction sender");
-    if (finalized.events.filter(event => event.eventType === `${typeOrigin}::storage_unit::NetworkBindingChangedEvent` &&
+    if (finalized.events.filter(event => event.eventType === `${typeOrigin}::storage_unit::${eventName}` &&
         address(event.sender, "binding event sender") === sender && sameBytes(event.bcs, expected)).length !== 1) {
       throw new Error("No finalized receipt for the exact assembly binding change");
     }
     const affected = [intent.source, intent.destination].filter((node): node is AssemblySnapshot => node !== null);
-    const { topology } = await readTopologyState(intent.storage, affected, kind);
-    if (topology.nodeId !== destinationId || topology.revision !== intent.expectedRevision + 1 ||
-        (intent.source && topology.members[intent.source.itemId]) || (intent.destination && !topology.members[intent.destination.itemId])) {
+    const { topology } = await readTopologyState(intent.storage, affected, kind, Boolean(intent.operationKind));
+    const exactMembership = intent.operationKind
+      ? matchesAdditionalNetworkTopology(deriveId, intent, topology, true) &&
+        topology.members[intent.source!.itemId] === true && topology.members[intent.destination!.itemId] === false
+      : (!intent.source || topology.members[intent.source.itemId] === false) &&
+        (!intent.destination || topology.members[intent.destination.itemId] === true);
+    if (!exactMembership || topology.revision !== receipt.revision || topology.nodeId !== (intent.operationKind ? sourceId : destinationId)) {
       throw new Error("Assembly binding receipt does not match fresh reciprocal chain topology");
     }
     return topology;
   }
 
-  return { supported, readTopology, buildGrantTransaction, verifyGrant, readLiveGrants, buildBindingTransaction, confirmBinding };
+  return { supported, additionalSupported, readTopology, buildGrantTransaction, verifyGrant, readLiveGrants, buildBindingTransaction, confirmBinding };
 }

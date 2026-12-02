@@ -110,7 +110,7 @@ export function readSmartAssemblyScene(session, scene, visible) {
 type SmartAssemblyNetworkLink = {
   sourceItemID: string;
   targetItemID: string | null;
-  kind: "power" | "creation";
+  kind: "power" | "creation" | "network";
   status: "online" | "offline" | "invalid";
 };
 
@@ -143,7 +143,7 @@ export function readSmartAssemblyNetworkScene(session, scene, visible) {
 
   const energy = readAssemblyMapEnergy([...visibleAssemblies.values()], findItem, nowMs);
   for (const [itemID, item] of visibleAssemblies) {
-    const { online, powerNodeID, invalidPowerNodeID, unanchoredPower, creationNodeID, creationActive } = energy.get(itemID);
+    const { online, links, invalidPowerNodeID } = energy.get(itemID);
     const sourceItemID = String(itemID);
     const owned = item.ownerID === scope.characterID;
     if (item.typeID === NETWORK_NODE_TYPE_ID) {
@@ -158,14 +158,14 @@ export function readSmartAssemblyNetworkScene(session, scene, visible) {
       assemblyMarkerStatuses.push({ itemID: sourceItemID, status: "invalid" });
     }
 
-    const boundNodeID = unanchoredPower?.nodeID ?? powerNodeID;
-    const powerOnline = unanchoredPower ? unanchoredPower.online : online;
-    const boundNode = visibleAssemblies.get(boundNodeID);
-    if (boundNodeID && (owned || boundNode?.ownerID === scope.characterID)) {
-      if (unanchoredPower) assemblyMarkerStatuses.push({ itemID: sourceItemID, status: "unanchored-linked" });
-      else if (powerOnline !== undefined) assemblyMarkerStatuses.push({ itemID: sourceItemID, status: powerOnline ? "online" : "offline" });
+    const visiblePower = links.find(link => link.kind === "power" &&
+      (owned || visibleAssemblies.get(link.nodeID)?.ownerID === scope.characterID));
+    if (visiblePower?.retained) {
+      assemblyMarkerStatuses.push({ itemID: sourceItemID, status: "unanchored-linked" });
+    } else if (visiblePower?.online !== undefined) {
+      assemblyMarkerStatuses.push({ itemID: sourceItemID, status: visiblePower.online ? "online" : "offline" });
     }
-    for (const [kind, nodeID, active] of [["power", boundNodeID, powerOnline], ["creation", creationNodeID, creationActive]] as const) {
+    for (const { kind, nodeID, online: active } of links) {
       const target = visibleAssemblies.get(nodeID);
       if (!target || active === undefined || (!owned && target.ownerID !== scope.characterID)) continue;
       networkLinks.push({ sourceItemID, targetItemID: String(nodeID), kind, status: active ? "online" : "offline" });

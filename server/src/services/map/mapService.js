@@ -579,8 +579,14 @@ class MapService extends BaseService {
         return buildRowset(VISITS_COLUMNS, rows, MAP_ROWSET);
     }
     Handle_GetAssemblyMapChannel(args, session) {
-        const { queryAssemblyMapChannel } = require("./assemblyMapChannelQuery");
-        return queryAssemblyMapChannel(args, session, getSessionSolarSystemID(session));
+        try {
+            const { queryAssemblyMapChannel } = require("./assemblyMapChannelQuery");
+            return queryAssemblyMapChannel(args, session, getSessionSolarSystemID(session));
+        }
+        catch (error) {
+            log.debug(`[MapService] Optional assembly map channel unavailable: ${error.message}`);
+            return null;
+        }
     }
     Handle_SetAssemblyMapTribeShare(args, session) {
         const { changeAssemblyMapTribeShare } = require("./assemblyMapChannelQuery");

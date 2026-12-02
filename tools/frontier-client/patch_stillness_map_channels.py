@@ -2,6 +2,7 @@
 """Install the optional assembly channels in the verified Stillness map modules."""
 
 import argparse
+from hashlib import sha256
 from pathlib import Path
 import sys
 from zipfile import BadZipFile, ZipFile
@@ -25,6 +26,10 @@ SOURCE_HASHES = {
         GALAXY_MEMBER: "37a2531b4ca80aaf2f5cefc456106d03f30cec05ef42370fa6bd1f88b7973252",
         SYSTEM_MEMBER: "c5da0176ac294f298d8e9cb151cf6128e1f504d9157caf61cc43308a415e49f8",
     },
+}
+PREVIOUS_SYSTEM_HASHES = {
+    3712181: "b8f1f3315ee900da89bbe84e3cabfcd693efe76c4809046c800b64f1cd0f3cd3",
+    3767371: "759d1c1e9c1c6571de172662c4fa58e799620b9e99831d7e816a77d61b148e5f",
 }
 ADAPTERS = {
     GALAXY_MEMBER: (
@@ -53,7 +58,10 @@ def inspect_archive(archive, build):
         for name, adapter in ADAPTERS.items():
             if names.count(name) != 1:
                 raise CreationTransformPatchError(f"Expected exactly one {name}")
-            members[name] = inspect_member(source.read(name), (SOURCE_HASHES[build][name], *adapter))
+            members[name] = inspect_member(
+                source.read(name), (SOURCE_HASHES[build][name], *adapter), optional=name == SYSTEM_MEMBER,
+                previous_hashes=(PREVIOUS_SYSTEM_HASHES[build],) if name == SYSTEM_MEMBER else (),
+            )
     states = {state for state, _ in members.values()}
     return (states.pop() if len(states) == 1 else "outdated"), members
 
@@ -61,13 +69,23 @@ def inspect_archive(archive, build):
 def patch_archive(archive, build):
     _, members = inspect_archive(archive, build)
     replacements = {
-        name: patched_member(original, *ADAPTERS[name])
+        name: patched_member(original, *ADAPTERS[name], optional=name == SYSTEM_MEMBER)
         for name, (state, original) in members.items() if state != "patched"
     }
     if replacements:
         rewrite_archive(archive, replacements)
     if inspect_archive(archive, build)[0] != "patched":
         raise CreationTransformPatchError("Stillness map channel patch verification failed")
+
+
+def expected_member_hashes(source_archive, build):
+    state, members = inspect_archive(source_archive, build)
+    if state != "source":
+        raise CreationTransformPatchError("Expected retail Stillness map channel members")
+    return {
+        name: sha256(patched_member(original, *ADAPTERS[name], optional=name == SYSTEM_MEMBER)).hexdigest()
+        for name, (_, original) in members.items()
+    }
 
 
 def main():

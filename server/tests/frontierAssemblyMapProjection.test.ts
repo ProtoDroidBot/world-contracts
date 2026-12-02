@@ -10,13 +10,20 @@ const ASSEMBLY = 77917;
 const LOCAL_ASSEMBLY = 87566;
 const GATE = 84955;
 const CATAPULT = 95627;
+const TURRET = 92279;
+const INDUSTRY = 87119;
+const { SUPPLEMENTAL_NETWORK_BINDING_KEY, readSupplementalNetworkBinding } =
+  require("../src/services/frontier/supplementalNetworkBindingState");
+const { STORAGE_NETWORK_BINDING_KEY } = require("../src/services/frontier/storageNetworkBindingState");
 
 const originalStaticRows = reference.readStaticRows;
 test.mock.method(reference, "readStaticRows", table => {
   if (table === reference.TABLE.SPACE_COMPONENTS_BY_TYPE) {
-    return [NODE, ASSEMBLY, GATE, CATAPULT, LOCAL_ASSEMBLY].map(typeID => ({
+    return [NODE, ASSEMBLY, GATE, CATAPULT, TURRET, INDUSTRY, LOCAL_ASSEMBLY].map(typeID => ({
       typeID, smartDeployable: { createOnChain: typeID === LOCAL_ASSEMBLY ? 0 : 1, constructionCost: { 34: 1 }, constructionSite: 91712 },
+      ...(typeID === ASSEMBLY ? { smartStorageUnit: { storageCapacity: 100 } } : {}),
       ...(typeID === GATE || typeID === CATAPULT ? { smartGate: { range: 2 } } : {}),
+      ...(typeID === TURRET ? { smartTurret: {} } : {}),
     }));
   }
   if (table === reference.TABLE.SOLAR_SYSTEMS) {
@@ -55,7 +62,7 @@ function fixture(t: import("node:test").TestContext, clientBuild = 3712181) {
   });
   t.mock.method(itemStore, "listContainerItems", (id, location, flag, options) => {
     assert.equal(options.readOnly, true);
-    return [...rows.values()].filter(item => item.ownerID === id && item.locationID === location && item.flagID === flag);
+    return [...rows.values()].filter(item => (id === null || item.ownerID === id) && item.locationID === location && item.flagID === flag);
   });
   t.mock.method(itemStore, "findItemById", (id, options) => {
     assert.equal(options.readOnly, true);
@@ -66,7 +73,7 @@ function fixture(t: import("node:test").TestContext, clientBuild = 3712181) {
   t.mock.method(energy, "reconcileNetworkNodeEnergy", () => assert.fail("map read must not reconcile power"));
   return (itemID: number, typeID: number, options: Record<string, any> = {}) => {
     const { ownerID = OWNER, systemID = LOCAL, status = 1, categoryID = 22, binding, quantity = 10,
-      relocation, x = itemID, ...route } = options;
+      relocation, primaryBinding, supplementalBinding, x = itemID, ...route } = options;
     rows.set(itemID, {
       itemID, typeID, ownerID, categoryID, locationID: systemID, flagID: 0,
       spaceState: { systemID, mode: "STOP", position: { x, y: 0, z: 0 } },
@@ -74,6 +81,8 @@ function fixture(t: import("node:test").TestContext, clientBuild = 3712181) {
         evejsFrontierConstruction: { ownerID, solarSystemID: systemID, assemblyTypeID: typeID, assemblyStatus: status, ...route },
         ...(typeID === NODE ? { evejsFrontierNetworkNodeFuel: { typeID: 88335, quantity, burnUpdatedAtMs: Date.now() } } : {}),
         ...(binding === undefined ? {} : { evejsFrontierEnergy: { networkNodeID: binding, autoConnect: false } }),
+        ...(primaryBinding ? { [STORAGE_NETWORK_BINDING_KEY]: primaryBinding } : {}),
+        ...(supplementalBinding ? { [SUPPLEMENTAL_NETWORK_BINDING_KEY]: supplementalBinding } : {}),
         ...(relocation ? { evejsFrontierAssemblyRelocation: relocation } : {}),
       }),
     });
@@ -173,6 +182,145 @@ test("Flight Deck projects current visible commitments with their effective powe
   });
 });
 
+test("map and Flight Deck project each committed link to an authorized node", t => {
+  const put = fixture(t, 3767371);
+  const ship = { itemID: 99, typeID: 82430, categoryID: 6 };
+  put(ship.itemID, ship.typeID, { categoryID: ship.categoryID });
+  for (const itemID of [1, 2, 3, 5]) put(itemID, NODE);
+  put(4, NODE, { ownerID: OWNER + 1 });
+  put(10, ASSEMBLY);
+  put(20, ASSEMBLY, { ownerID: OWNER + 1 });
+
+  type EnergyLink = import("../src/services/frontier/networkNodeEnergyRuntime").AssemblyMapEnergyLink;
+  const energyLinks = new Map<number, EnergyLink[]>([
+    [10, [
+      { kind: "power", nodeID: 1, online: true },
+      { kind: "creation", nodeID: 2, online: true },
+      { kind: "creation", nodeID: 3, online: false },
+      { kind: "creation", nodeID: 4, online: true },
+      { kind: "creation", nodeID: 5, online: true },
+    ]],
+    [20, [
+      { kind: "creation", nodeID: 2, online: true },
+      { kind: "creation", nodeID: 4, online: true },
+    ]],
+  ]);
+  t.mock.method(energy, "readAssemblyMapEnergy", (items: readonly { itemID: number }[]) => new Map(
+    items.map(({ itemID }) => [itemID, { online: true, links: energyLinks.get(itemID) ?? [] }]),
+  ));
+
+  const map = getOwnedAssemblyMapProjection(OWNER, [LOCAL], systemID => systemID === LOCAL);
+  assert.deepEqual(map.links.map(({ id, status }) => [id, status]), [
+    ["power:1:10", "active"], ["creation:2:10", "active"], ["creation:3:10", "inactive"], ["creation:5:10", "active"],
+  ]);
+
+  const entities = [1, 2, 3, 4, 10, 20].map(itemID => ({ itemID, typeID: itemID < 10 ? NODE : ASSEMBLY, categoryID: 22 }));
+  const session = { characterID: OWNER, _space: { shipID: ship.itemID, systemID: LOCAL } };
+  const scene = { getShipEntityForSession: () => ship };
+  const deck = readSmartAssemblyNetworkScene(session, scene, entities);
+  assert.deepEqual(deck.networkLinks.map(({ sourceItemID, targetItemID, kind, status }) => [sourceItemID, targetItemID, kind, status]), [
+    ["10", "1", "power", "online"], ["10", "2", "creation", "online"], ["10", "3", "creation", "offline"],
+    ["10", "4", "creation", "online"], ["20", "2", "creation", "online"],
+  ]);
+  assert.deepEqual(deck.assemblyMarkerStatuses.filter(({ itemID }) => itemID === "10" || itemID === "20"), [
+    { itemID: "10", status: "online" },
+  ]);
+});
+
+test("persisted additional links appear only for their confirmed endpoints and never replace power", t => {
+  const put = fixture(t, 3767371);
+  const sync = require("../src/services/frontier/suiAssemblySync");
+  const { registerSuiAssemblyStateRunner } = require("../src/services/frontier/suiAssemblyState");
+  t.after(registerSuiAssemblyStateRunner(async () => assert.fail("map reads must not fetch chain state")));
+  t.mock.method(sync, "getSuiStorageNetworkBindingDeploymentKey", () => "current");
+  const supported = t.mock.method(sync, "getSuiSupplementalNetworkBindingDeploymentKey", () => "current");
+  t.mock.method(sync, "getTrackedSuiAssemblyNetworkNodeID", id => id === "10" ? "1" : null);
+
+  const ship = { itemID: 99, typeID: 82430, categoryID: 6 };
+  put(ship.itemID, ship.typeID, { categoryID: ship.categoryID });
+  put(1, NODE);
+  put(2, NODE, { x: 80_010 });
+  put(3, NODE, { ownerID: OWNER + 1 });
+  put(4, NODE, { ownerID: OWNER + 2 });
+  put(5, NODE, { x: 80_011 });
+  const operationID = id => `6d9aa79d-95ed-486a-b516-00000000000${id}`;
+  const primaryBinding = { deploymentKey: "current", assemblyOwnerID: OWNER, networkNodeID: 1,
+    networkNodeOwnerID: OWNER, revision: 4, operationID: operationID(4) };
+  const links = [2, 3, 4, 5].map((networkNodeID, index) => ({ networkNodeID,
+    networkNodeOwnerID: networkNodeID === 3 ? OWNER + 1 : OWNER, revision: index + 1, operationID: operationID(index + 1) }));
+  const supplementalBinding = { deploymentKey: "current", assemblyOwnerID: OWNER, revision: 4, links };
+  put(10, ASSEMBLY, { primaryBinding, supplementalBinding });
+  const readMap = () => getOwnedAssemblyMapProjection(OWNER, [LOCAL], () => true).links.map(({ id, status }) => [id, status]);
+  assert.deepEqual(readMap(), [["power:1:10", "inactive"], ["network:2:10", "active"]]);
+
+  const entities = [1, 2, 3, 4, 5, 10].map(itemID => ({ itemID, typeID: itemID === 10 ? ASSEMBLY : NODE, categoryID: 22 }));
+  const session = { characterID: OWNER, _space: { shipID: ship.itemID, systemID: LOCAL } };
+  const deck = readSmartAssemblyNetworkScene(session, { getShipEntityForSession: () => ship }, entities);
+  assert.deepEqual(deck.networkLinks.map(({ targetItemID, kind, status }) => [targetItemID, kind, status]), [
+    ["1", "power", "offline"], ["2", "network", "online"], ["3", "network", "online"],
+  ]);
+  for (const itemID of [1, 2, 10]) {
+    assert.equal(energy.hasSupplementalNetworkBindingDependencies(itemStore.findItemById(itemID, { readOnly: true })), true);
+  }
+
+  put(10, ASSEMBLY, { primaryBinding, supplementalBinding: { ...supplementalBinding, links: [...links, links[0]] } });
+  assert.equal(readSupplementalNetworkBinding(itemStore.findItemById(10, { readOnly: true }), "current").kind, "invalid");
+  assert.deepEqual(readMap(), [["power:1:10", "inactive"]]);
+  put(10, ASSEMBLY, { primaryBinding, supplementalBinding: { ...supplementalBinding, links: [] } });
+  for (const itemID of [1, 2, 10]) {
+    assert.equal(energy.hasSupplementalNetworkBindingDependencies(itemStore.findItemById(itemID, { readOnly: true })), false);
+  }
+  put(10, ASSEMBLY, { primaryBinding, supplementalBinding });
+  supported.mock.mockImplementation(() => "different");
+  assert.deepEqual(readMap(), [["power:1:10", "inactive"]]);
+});
+
+test("additional bindings respect family readiness and keep primary and Gate travel links", t => {
+  const put = fixture(t, 3767371);
+  const sync = require("../src/services/frontier/suiAssemblySync");
+  const { registerSuiAssemblyStateRunner } = require("../src/services/frontier/suiAssemblyState");
+  t.after(registerSuiAssemblyStateRunner(async () => assert.fail("map reads must not fetch chain state")));
+  t.mock.method(sync, "getSuiStorageNetworkBindingDeploymentKey", kind => `${kind}-world`);
+  const supported = new Set(["turret", "gate", "industry"]);
+  const readiness = t.mock.method(sync, "getSuiSupplementalNetworkBindingDeploymentKey", kind => supported.has(kind) ? `${kind}-world` : null);
+  const tracked = t.mock.method(sync, "getTrackedSuiAssemblyNetworkNodeID", id => ({
+    101: "11", 102: "12", 103: "13", 104: "12", 106: "11",
+  }[id] ?? null));
+  const operationID = "6d9aa79d-95ed-486a-b516-000000000001";
+  const binding = (assemblyKind, networkNodeID, extraNodeID) => {
+    const deploymentKey = `${assemblyKind}-world`;
+    return {
+      primaryBinding: { assemblyKind, deploymentKey, assemblyOwnerID: OWNER, networkNodeID,
+        networkNodeOwnerID: OWNER, revision: 1, operationID },
+      supplementalBinding: { deploymentKey, assemblyOwnerID: OWNER, revision: 1,
+        links: [{ networkNodeID: extraNodeID, networkNodeOwnerID: OWNER, revision: 1, operationID }] },
+    };
+  };
+  for (const nodeID of [11, 12, 13, 21, 22, 23, 24]) put(nodeID, NODE);
+  put(101, TURRET, binding("turret", 11, 21));
+  put(102, GATE, { ...binding("gate", 12, 22), destinationGateID: 105, targetSolarSystemID: REMOTE });
+  put(103, INDUSTRY, binding("industry", 13, 23));
+  put(104, CATAPULT, { ...binding("gate", 12, 24), targetSolarSystemID: REMOTE });
+  put(105, GATE, { systemID: REMOTE, destinationGateID: 102, targetSolarSystemID: LOCAL });
+  put(106, TURRET, binding("turret", 11, 21));
+
+  const readLinks = kind => getOwnedAssemblyMapProjection(OWNER, null, () => true).links
+    .filter(link => link.kind === kind).map(link => link.id);
+  assert.deepEqual(readLinks("network"), ["network:21:101", "network:22:102", "network:23:103", "network:21:106"]);
+  assert.deepEqual(readiness.mock.calls.map(call => call.arguments[0]), ["turret", "gate", "industry"]);
+  assert.deepEqual(readLinks("power").filter(id => !id.endsWith(":104")), ["power:11:101", "power:12:102", "power:13:103", "power:11:106"]);
+  assert.deepEqual(readLinks("gate"), ["gate:102:105"]);
+  supported.delete("gate");
+  assert.deepEqual(readLinks("network"), ["network:21:101", "network:23:103", "network:21:106"]);
+  assert.deepEqual(readLinks("gate"), ["gate:102:105"]);
+
+  tracked.mock.mockImplementation(() => null);
+  for (const itemID of [11, 12, 13, 21, 22, 23, 101, 102, 103]) {
+    assert.equal(energy.hasSupplementalNetworkBindingDependencies(itemStore.findItemById(itemID, { readOnly: true })), true,
+      `durable dependencies block movement of ${itemID} even while the sync worker has no tracked primary`);
+  }
+});
+
 test("owned map validates reciprocal travel and strips hidden endpoints before returning it", t => {
   const put = fixture(t);
   put(1, GATE, { destinationGateID: 2, targetSolarSystemID: REMOTE });
@@ -192,6 +340,58 @@ test("owned map validates reciprocal travel and strips hidden endpoints before r
   assert.deepEqual(hidden.links.map(link => [link.id, link.destinationItemID, link.destinationSystemID, link.status]), [
     ["gate:1", null, null, "unknown"], ["catapult:3", null, null, "unknown"],
   ]);
+});
+
+test("personal System View projects confirmed storage and logistics alongside last anchored positions", t => {
+  const put = fixture(t, 3767371);
+  const chemistry = require("../src/services/frontier/digitalChemistry3712181Runtime");
+  const production = require("../src/services/frontier/smartAssemblyProductionActivity");
+  const logistics = require("../src/services/frontier/smartAssemblyRequestRuntime");
+  const destruction = require("../src/services/frontier/smartAssemblyMapDestructionStore");
+  const now = 1_795_000_000_000;
+  t.mock.method(Date, "now", () => now);
+  put(1, NODE, { status: 2 });
+  put(2, ASSEMBLY, { status: 2, binding: 1 });
+  put(3, ASSEMBLY, { status: 1 });
+  put(4, ASSEMBLY, { status: 2, binding: 1 });
+  put(5, ASSEMBLY, { ownerID: OWNER + 1 });
+  put(6, ASSEMBLY, { relocation: { phase: "unanchored", revision: 1, lastAnchoredPosition: { x: 7, y: 8, z: 9 } } });
+  t.mock.method(chemistry, "isDigitalChemistryFacilityType", typeID => typeID === ASSEMBLY);
+  t.mock.method(production, "readSmartAssemblyProductionActivity", item => ({
+    activeLaneCount: item.itemID === 2 ? 1 : 0, nextRefreshAtMs: item.itemID === 2 ? now + 450 : null,
+    continuousHeat: item.itemID === 2 ? 10 : 0, activeModuleIDs: new Set(),
+  }));
+  t.mock.method(chemistry, "readDigitalChemistryMapStorageAssignments", (item, characterID) => {
+    assert.equal(characterID, OWNER);
+    return item.itemID === 2 ? [
+      { sourceIDs: [3, 5], destinationID: 4, active: false },
+      { sourceIDs: [3], destinationID: 4, active: true },
+    ] : [];
+  });
+  t.mock.method(logistics, "readPersonalMapLogistics", (_characterID, endpoints) => {
+    assert.equal(endpoints.has(5), false);
+    assert.equal(endpoints.has(6), false);
+    return [{ supplierID: 3, requesterID: 2, active: false, nextRefreshAtMs: now + 900 }];
+  });
+  t.mock.method(destruction, "listPersonalAssemblyDestructions", (characterID, systemID) => {
+    assert.deepEqual([characterID, systemID], [OWNER, LOCAL]);
+    return [
+      { itemID: 7, typeID: ASSEMBLY, ownerID: OWNER, solarSystemID: LOCAL, destroyedAtMs: now - 5 },
+      { itemID: 8, typeID: ASSEMBLY, ownerID: OWNER + 1, solarSystemID: LOCAL, destroyedAtMs: now - 5 },
+    ];
+  });
+  const result = getOwnedAssemblyMapProjection(OWNER, [LOCAL], id => id === LOCAL, true);
+  assert.deepEqual([result.serverNowMs, result.nextRefreshAtMs], [now, now + 450]);
+  assert.deepEqual(result.assets.map(({ itemID, status, position, lastAnchored, activeLaneCount }) =>
+    [itemID, status, position?.x, lastAnchored, activeLaneCount]), [
+    [1, "online", 1, undefined, undefined], [2, "producing", 2, undefined, 1],
+    [3, "offline", 3, undefined, undefined], [4, "productionIdle", 4, undefined, undefined],
+    [6, "unanchored", 7, true, undefined], [7, "destroyed", undefined, undefined, undefined],
+  ]);
+  assert.deepEqual(result.links.filter(link => link.kind === "production").map(link => [link.id, link.status]), [
+    ["production:3:2", "active"], ["production:2:4", "active"],
+  ]);
+  assert.equal(getOwnedAssemblyMapProjection(OWNER, [LOCAL], id => id === LOCAL).links.some(link => link.kind === "production"), false);
 });
 
 function tribeFixture(t: import("node:test").TestContext, world: string) {

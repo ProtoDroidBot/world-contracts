@@ -1063,19 +1063,19 @@ function validateOwnedSmartGateForCharacter(characterID, itemID, options = {}) {
     }
     return { success: true, characterID, definition, item, state };
 }
-function validateSmartGate(itemID, findItem = itemStore.findItemById) {
+function validateSmartGate(itemID, findItem = itemStore.findItemById, includeUnavailable = false) {
     const item = findItem(itemID);
     const state = readConstructionState(item);
     if (!item || !state) {
         return { success: false, errorMsg: "ASSEMBLY_NOT_FOUND" };
     }
-    if (isAssemblyRelocationSuspended(item)) {
+    if (!includeUnavailable && isAssemblyRelocationSuspended(item)) {
         return { success: false, errorMsg: "ASSEMBLY_RELOCATION_NOT_ANCHORED" };
     }
     if (state.assemblyStatus === ASSEMBLY_STATUS_UNDER_CONSTRUCTION) {
         return { success: false, errorMsg: "ASSEMBLY_UNDER_CONSTRUCTION" };
     }
-    if (isAssemblyActivationPending(item)) {
+    if (!includeUnavailable && isAssemblyActivationPending(item)) {
         return { success: false, errorMsg: "ASSEMBLY_ACTIVATING" };
     }
     const definition = getBuildDefinition(state.assemblyTypeID);
@@ -1141,11 +1141,11 @@ function validateCatapultDestination(source, destinationSolarSystemID) {
     }
     return { success: true, destinationSystemID, distanceLightYears };
 }
-function validateConfiguredGateRoute(source, findItem = itemStore.findItemById) {
+function validateConfiguredGateRoute(source, findItem = itemStore.findItemById, includeUnavailable = false) {
     if (source.state.targetSolarSystemID <= 0 || source.state.destinationGateID <= 0) {
         return { success: false, errorMsg: "SMART_GATE_NOT_LINKED" };
     }
-    const destination = validateSmartGate(source.state.destinationGateID, findItem);
+    const destination = validateSmartGate(source.state.destinationGateID, findItem, includeUnavailable);
     if (destination.success === false)
         return destination;
     if (toInt(source.item.ownerID, 0) <= 0 ||
@@ -1159,9 +1159,13 @@ function validateConfiguredGateRoute(source, findItem = itemStore.findItemById) 
     }
     const distanceLightYears = getSolarSystemDistanceLightYears(source.state.solarSystemID, destination.state.solarSystemID);
     if (!Number.isFinite(distanceLightYears)) {
+        if (includeUnavailable)
+            return { success: true, destination, available: false };
         return { success: false, errorMsg: "SMART_GATE_SYSTEM_DATA_UNAVAILABLE" };
     }
     if (distanceLightYears > Math.min(source.definition.smartGate.rangeLightYears, destination.definition.smartGate.rangeLightYears)) {
+        if (includeUnavailable)
+            return { success: true, destination, available: false };
         return { success: false, errorMsg: "SMART_GATE_OUT_OF_RANGE" };
     }
     return { success: true, destination };
@@ -1216,31 +1220,33 @@ function getSmartTravelRouteState(item, state, definition) {
     return { routeVerified: true, routeAvailable: true, routeUnavailableReason: null };
 }
 /** Read configured travel endpoints through the caller's authorized item view. */
-function readAssemblyMapTravelRoute(item, state, findItem) {
+function readAssemblyMapTravelRoute(item, state, findItem, includeUnavailable = false) {
     if (state.targetSolarSystemID <= 0)
         return null;
     const definition = getBuildDefinition(state.assemblyTypeID);
-    if (!isSmartGateDefinition(definition) || isAssemblyRelocationSuspended(item) ||
-        isAssemblyActivationPending(item))
+    const sourceReady = !isAssemblyRelocationSuspended(item) && !isAssemblyActivationPending(item);
+    if (!isSmartGateDefinition(definition) || (!includeUnavailable && !sourceReady))
         return null;
     const source = { item, state, definition };
     if (isSlingshotGateType(state.assemblyTypeID)) {
         const route = validateConfiguredCatapultRoute(source);
-        if (!route.success || !isSuiTravelRouteConfirmed(source, null))
+        if ((!route.success && (!includeUnavailable || state.destinationGateID > 0 ||
+            state.targetSolarSystemID === state.solarSystemID)) || !isSuiTravelRouteConfirmed(source, null))
             return null;
         return {
-            kind: "catapult", destinationSystemID: route.destinationSystemID, destinationItemID: null,
-            available: state.assemblyStatus === ASSEMBLY_STATUS_ONLINE,
+            kind: "catapult", destinationSystemID: state.targetSolarSystemID, destinationItemID: null,
+            available: route.success && sourceReady && state.assemblyStatus === ASSEMBLY_STATUS_ONLINE,
         };
     }
-    const route = validateConfiguredGateRoute(source, findItem);
+    const route = validateConfiguredGateRoute(source, findItem, includeUnavailable);
     if (!route.success || !isSuiTravelRouteConfirmed(source, route.destination))
         return null;
     return {
         kind: "gate", destinationSystemID: route.destination.state.solarSystemID,
         destinationItemID: route.destination.item.itemID,
-        available: state.assemblyStatus === ASSEMBLY_STATUS_ONLINE &&
-            route.destination.state.assemblyStatus === ASSEMBLY_STATUS_ONLINE,
+        available: route.available !== false && sourceReady && state.assemblyStatus === ASSEMBLY_STATUS_ONLINE &&
+            route.destination.state.assemblyStatus === ASSEMBLY_STATUS_ONLINE &&
+            !isAssemblyRelocationSuspended(route.destination.item) && !isAssemblyActivationPending(route.destination.item),
     };
 }
 function getAvailableCatapultSystems(session, gateID) {
@@ -3933,6 +3939,9 @@ function validateDismantleAssembly(session, itemID) {
     }
     if (isAssemblyRelocationSuspended(item)) {
         return { success: false, errorMsg: "ASSEMBLY_RELOCATION_NOT_ANCHORED" };
+    }
+    if (require("./networkNodeEnergyRuntime").hasSupplementalNetworkBindingDependencies(item)) {
+        return { success: false, errorMsg: "NETWORK_NODE_HAS_ADDITIONAL_BINDINGS" };
     }
     if (state.destinationGateID > 0 || listAssemblies().some((candidate) => (candidate.itemID !== item.itemID && candidate.destinationGateID === item.itemID))) {
         return { success: false, errorMsg: "SMART_GATE_MUST_BE_UNLINKED" };

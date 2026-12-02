@@ -52,6 +52,7 @@ const ERROR_MESSAGES: Record<string, string> = {
   BINDING_GRANT_REVOCATION_REQUIRED: "Revoke the issued Network Node grant on Sui to withdraw approval.",
   BINDING_APPROVAL_REQUIRED: "Every affected Network Node owner must finalize their approval before you can prepare the binding transaction.",
   BINDING_APPROVAL_INVALID: "That approval is missing, expired, revoked, or does not match the exact Network Node OwnerCap and request.",
+  ADDITIONAL_NETWORK_BINDINGS_EXIST: "Remove additional Network Node links before changing the primary binding.",
   INVALID_BINDING_REQUEST: "Select a valid assembly binding change and operation ID.",
   INVALID_BINDING_APPROVAL: "Provide a valid Network Node ID, grant object ID, and finalized transaction digest.",
   INVALID_TRANSACTION: "The signed binding transaction is missing or invalid.",
@@ -250,10 +251,14 @@ export function createSmartAssemblyEnergyApi(overrides: Record<string, any> = {}
       const assemblyID = positiveID(body?.assemblyID);
       const sourceNodeID = body?.sourceNodeID == null ? null : positiveID(body.sourceNodeID);
       const destinationNodeID = body?.destinationNodeID == null ? null : positiveID(body.destinationNodeID);
+      const operationKind = body?.operationKind;
       if (!id || !assemblyID || sourceNodeID === 0 || destinationNodeID === 0 || sourceNodeID === destinationNodeID) {
         return failed("INVALID_BINDING_REQUEST");
       }
-      return callBinding("request", context, { operationID: id, assemblyID, sourceNodeID, destinationNodeID });
+      if (operationKind !== undefined && ((operationKind !== "attach_additional" && operationKind !== "detach_additional") ||
+          sourceNodeID === null || destinationNodeID === null)) return failed("INVALID_BINDING_REQUEST");
+      return callBinding("request", context, { operationID: id, assemblyID, sourceNodeID, destinationNodeID,
+        ...(operationKind ? { operationKind } : {}) });
     }),
     list: (authorization: unknown) => bindingOperation(authorization, (context) => callBinding("list", context)),
     candidates: (authorization: unknown) => bindingOperation(authorization, (context) => callBinding("candidates", context)),

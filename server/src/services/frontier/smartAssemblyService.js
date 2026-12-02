@@ -33,6 +33,7 @@ const ERROR_MESSAGES = Object.freeze({
     ASSEMBLY_MUST_BE_OFFLINE: "Take the assembly offline before unanchoring it.",
     NETWORK_NODE_HAS_ACTIVE_SCAN: "Wait for this node's scans to finish before relocating it.",
     NETWORK_NODE_HAS_ENERGY_HOLDS: "Wait for this node's energy reservations to clear before relocating it.",
+    NETWORK_NODE_HAS_ADDITIONAL_BINDINGS: "Remove the additional Network Node links before moving or dismantling this assembly.",
     NETWORK_NODE_FUEL_TRANSACTION_PENDING: "Wait for this node's fuel transaction to finish before relocating it.",
     NETWORK_NODE_OUT_OF_RANGE: "The new position must keep the Network Node and every retained attachment in range.",
     NETWORK_NODE_CONNECTION_REQUIRED: "Connect this assembly to a Network Node within 80 km before bringing it online.",

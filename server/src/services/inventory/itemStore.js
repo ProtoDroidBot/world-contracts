@@ -2988,7 +2988,12 @@ function removeInventoryItem(itemId, options = {}) {
     const removeContents = options.removeContents !== false;
     const retirementRow = removeContents && options.destroyAssemblyContents === true
         ? require("../frontier/smartAssemblyRetirementStore").prepareReleasedAssemblyDestruction(rootItem) : null;
-    const durable = options.durable === true || Boolean(retirementRow);
+    const mapDestructionRow = options.destroyAssemblyContents === true
+        ? require("../frontier/smartAssemblyMapDestructionStore")
+            .prepareAssemblyMapDestruction(rootItem, options.assemblyDestructionPosition)
+        : null;
+    const receiptRows = [retirementRow, mapDestructionRow].filter(Boolean);
+    const durable = options.durable === true || receiptRows.length > 0;
     const items = durable ? { ...currentItems } : currentItems;
     if ((isChemistryHardpointAttachment(rootItem) && options.chemistryHardpointDeathDisposition !== true) ||
         (!removeContents && (hasChemistryHardpointChildren(items, rootItem) || hasShipChemistryHardpoints(items, rootItem)))) {
@@ -3042,7 +3047,7 @@ function removeInventoryItem(itemId, options = {}) {
         removedIDs.push(removalID);
     }
     if (durable) {
-        const commit = commitStagedInventoryRows(items, changes, retirementRow ? [retirementRow] : []);
+        const commit = commitStagedInventoryRows(items, changes, receiptRows);
         if (!commit.success)
             return commit;
     }
