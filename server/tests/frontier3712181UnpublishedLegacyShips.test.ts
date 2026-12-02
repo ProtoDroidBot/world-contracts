@@ -1,9 +1,11 @@
 "use strict";
 
-// Run with EVEJS_TEST_3712181_UNPUBLISHED_LEGACY=1 through the isolated runner
-// against the exact 3712181 generated seed. Candidate hulls and engines are
-// provisioned for qualification without exposing a player acquisition path.
+// Use the isolated runner with the exact generated seed for the enabled build.
+// EVEJS_TEST_3712181_UNPUBLISHED_LEGACY=1 runs the original roster.
+// EVEJS_TEST_3767371_UNPUBLISHED_LEGACY=1 runs the target shipyard pilots.
+// Candidate hulls and engines are provisioned through inventory.
 const assert = require("node:assert/strict");
+const fs = require("node:fs");
 const path = require("node:path");
 const test = require("node:test");
 
@@ -18,6 +20,8 @@ const HACKATHON_FLEGEL = 83930;
 const UNSTABLE_FUEL = 77818;
 const EU40_FUEL = 78516;
 const START = 1700000000000;
+const TARGET_BUILD = 3767371;
+const TARGET_QUALIFICATION_TYPE_IDS = new Set([84213, 77799, 81810, 82427, FLEGEL, 82483, 81907, 81906]);
 const QUALIFICATIONS = [
   {
     facility: "Mini Berth",
@@ -113,21 +117,70 @@ function distance(left, right) {
 }
 
 let nextOwnerID = 990371075;
-for (const { facility, candidates, ...transport } of QUALIFICATIONS) {
-  for (const candidate of candidates) {
-    const ownerID = nextOwnerID++;
-    test(`3712181 qualifies ${candidate.name} ${candidate.typeID} for ${facility}`, {
-      skip: process.env.EVEJS_TEST_3712181_UNPUBLISHED_LEGACY !== "1",
-    }, t => qualifyCandidate(t, { ...transport, ownerID, candidate }));
+for (const build of [3712181, TARGET_BUILD]) {
+  for (const { facility, candidates, ...transport } of QUALIFICATIONS) {
+    for (const candidate of candidates.filter(({ typeID }) => build !== TARGET_BUILD || TARGET_QUALIFICATION_TYPE_IDS.has(typeID))) {
+      const ownerID = nextOwnerID++;
+      test(`${build} qualifies ${candidate.name} ${candidate.typeID} for ${facility}`, {
+        skip: process.env[`EVEJS_TEST_${build}_UNPUBLISHED_LEGACY`] !== "1",
+      }, t => qualifyCandidate(t, { ...transport, build, ownerID, candidate }));
+    }
   }
 }
 
-function qualifyCandidate(t, { ownerID, haulerTypeID, haulerCapacity, fuelTypeID, candidate }) {
+let verifiedCollision;
+
+function loadQualificationCollision(build: number) {
+  assert.equal(process.env.EVEJS_TEST_STORE_ISOLATED, "1", "run through the isolated test runner");
+  const baseline = process.env.EVEJS_TEST_STORE_BASELINE_ROOT;
+  if (verifiedCollision?.build === build && verifiedCollision.baseline === baseline) return verifiedCollision.bundle;
+  const manifestPath = baseline && path.join(baseline, "manifest.json");
+  assert.ok(manifestPath && fs.existsSync(manifestPath),
+    `set EVEJS_TEST_STORE_BASELINE_ROOT to the exact generated ${build} seed (manifest.json and assets)`);
+  const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+  const evidence = require("../../docs/FRONTIER_BUILD_3767371_COMPARISON_EVIDENCE.json").builds[build].sha256;
+  assert.equal(manifest.build, build, "seed build");
+  assert.equal(manifest.profile, "frontier", "seed compatibility profile");
+  assert.equal(manifest.targetCatalog?.build, build, "seed catalog build");
+  assert.equal(manifest.targetCatalog?.archiveSHA256, evidence["stillness/code.ccp"], "seed source archive");
+  const receipt = manifest.assets?.collisionBundle;
+  const relativePath = "assets/collision/bundle.collision";
+  assert.equal(receipt?.path, relativePath, "seed collision asset path");
+  assert.equal(receipt.sourceBuild, build, "seed collision source build");
+  assert.equal(receipt.sha256, evidence["stillness/bin64/bundle.collision"], "seed collision receipt");
+  const { loadCollisionBundle } = require("../src/space/destiny/collision/collisionBundle");
+  const bundle = loadCollisionBundle(path.join(baseline, relativePath), {
+    expectedBytes: receipt.bytes, expectedSha256: receipt.sha256,
+  });
+  verifiedCollision = { build, baseline, bundle };
+  return bundle;
+}
+
+function qualifyCandidate(t, { build, ownerID, haulerTypeID, haulerCapacity, fuelTypeID, candidate }) {
   const { typeID, name, groupID, graphicID, packagedVolume, cargo, fuel, slots, engineTypeID,
     accelerationSeconds = 15, brakeSeconds = 180, warpAlignmentSeconds = 90, reserveFuel = false,
     nativeCollision = true, skill } = candidate;
+  const collision = loadQualificationCollision(build);
   t.mock.timers.enable({ apis: ["Date"], now: START });
   const config = require("../src/config");
+  const snapshot = {
+    clientBuild: config.clientBuild,
+    clientBuildProfile: config.clientBuildProfile,
+    clientCompatibilityProfile: config.clientCompatibilityProfile,
+    frontierLocalShipyardEnabled: config.frontierLocalShipyardEnabled,
+  };
+  Object.assign(config, { clientBuild: build, clientBuildProfile: `frontier-${build}`,
+    clientCompatibilityProfile: "frontier", frontierLocalShipyardEnabled: true });
+  t.after(() => Object.assign(config, snapshot));
+
+  if (build === TARGET_BUILD) {
+    const { resetDefaultCollisionBundleForTesting, setDefaultCollisionBundleForTesting } =
+      require("../src/space/destiny/collision/collisionBundle");
+    // The isolated runner clones tables and the receipt. Install the verified
+    // baseline bundle in this process so the simulated scene uses it too.
+    setDefaultCollisionBundleForTesting(collision);
+    t.after(resetDefaultCollisionBundleForTesting);
+  }
   const database = require("../src/gameStore");
   const inventory = require("../src/services/inventory/itemStore");
   const fitting = require("../src/services/fitting/liveFittingState");
@@ -136,32 +189,22 @@ function qualifyCandidate(t, { ownerID, haulerTypeID, haulerCapacity, fuelTypeID
   const { getCreationTemplate, getCreationTemplateForItem } = require("../src/services/frontier/creationStaticData");
   const { readCreationState } = require("../src/services/frontier/creationRuntime");
   const { recipesAtFacility } = require("../src/services/frontier/digitalChemistry3712181Plan");
-  const { chemistry3712181Catalog } = require("../src/services/frontier/digitalChemistry3712181Catalog");
+  const catalog = build === TARGET_BUILD
+    ? require("../src/services/frontier/digitalChemistry3767371Catalog").chemistry3767371Catalog
+    : require("../src/services/frontier/digitalChemistry3712181Catalog").chemistry3712181Catalog;
   const { getShipFuelCharge } = require("../src/services/frontier/fuelTankRuntime");
-  const { loadCollisionBundle } = require("../src/space/destiny/collision/collisionBundle");
   const ShipService = require("../src/services/ship/shipService");
   const DogmaService = require("../src/services/dogma/dogmaService");
   const InvBrokerService = require("../src/services/inventory/invBrokerService");
   const BeyonceService = require("../src/services/ship/beyonceService");
   const { CARGO_HOLD, HANGAR, ENGINE_SLOT } = inventory.ITEM_FLAGS;
-  const snapshot = {
-    clientBuild: config.clientBuild,
-    clientCompatibilityProfile: config.clientCompatibilityProfile,
-    frontierLocalShipyardEnabled: config.frontierLocalShipyardEnabled,
-  };
   const previousScene = space.scenes.get(SYSTEM);
-  Object.assign(config, { clientBuild: 3712181, clientCompatibilityProfile: "frontier",
-    frontierLocalShipyardEnabled: true });
   t.after(() => {
     if (previousScene) space.scenes.set(SYSTEM, previousScene);
     else space.scenes.delete(SYSTEM);
     for (const item of inventory.listOwnedItems(ownerID)) inventory.removeInventoryItem(item.itemID, { removeContents: true });
     database.remove("characters", String(ownerID));
-    Object.assign(config, snapshot);
   });
-  const baseline = process.env.EVEJS_TEST_STORE_BASELINE_ROOT;
-  assert.ok(baseline, "the qualification needs the exact generated seed and its collision asset");
-  const collision = loadCollisionBundle(path.join(baseline, "assets", "collision", "bundle.collision"));
   ok(database.write("characters", String(ownerID), {
     characterID: ownerID, accountId: 1, characterName: "Isolated legacy candidates",
     corporationID: 1000442, solarSystemID: SYSTEM, stationID: STATION,
@@ -174,7 +217,7 @@ function qualifyCandidate(t, { ownerID, haulerTypeID, haulerCapacity, fuelTypeID
       characterID: ownerID, charid: ownerID, clientID: ownerID, accountID: 1, corporationID: 1000442,
       solarsystemid: SYSTEM, solarsystemid2: SYSTEM, shipid: shipID, shipID,
       stationid: stationID, stationid2: stationID, stationID,
-      compatibilityProfile: "frontier", clientBuild: 3712181,
+      compatibilityProfile: "frontier", clientBuild: build,
       socket: { destroyed: false, destroy() { this.destroyed = true; } },
       sendNotification() { return true; }, sendSessionChange() { return true; },
     };
@@ -186,7 +229,7 @@ function qualifyCandidate(t, { ownerID, haulerTypeID, haulerCapacity, fuelTypeID
   const controls = new BeyonceService();
   const find = itemID => inventory.findItemById(itemID);
   const enabledOutputs = [88069, 88070, 88071].flatMap(facilityTypeID =>
-    recipesAtFacility(chemistry3712181Catalog, facilityTypeID).flatMap(recipe => recipe.outputs.map(output => output.typeID)));
+    recipesAtFacility(catalog, facilityTypeID).flatMap(recipe => recipe.outputs.map(output => output.typeID)));
   assert.ok(enabledOutputs.includes(RUNNER), "existing opt-in recipes are visible during the qualification");
 
   function assertFlegelConversionBoundary(hull) {
@@ -259,10 +302,18 @@ function qualifyCandidate(t, { ownerID, haulerTypeID, haulerCapacity, fuelTypeID
   assert.equal(metadata.groupID, groupID);
   assert.equal(metadata.categoryID, 6);
   assert.equal(metadata.graphicID, graphicID);
-  assert.equal(metadata.published, true);
+  assert.equal(metadata.published, true, "effective inventory publication");
+  if (build === TARGET_BUILD) {
+    const { resolveShipByTypeID } = require("../src/services/chat/shipTypeRegistry");
+    const retailItem = ok(database.read("itemTypes", "/"), "read retail item types").types.find(row => row.typeID === typeID);
+    const retailShip = ok(database.read("shipTypes", "/"), "read retail ship types").ships.find(row => row.typeID === typeID);
+    assert.equal(retailItem?.published, false, "retail item publication");
+    assert.equal(retailShip?.published, false, "retail ship publication");
+    assert.equal(resolveShipByTypeID(typeID)?.published, true, "effective ship registry publication");
+  }
   assert.equal(collision.getMetadata(graphicID)?.boundingRadius > 0, nativeCollision, `${name}: native collision`);
   assert.equal(getCreationTemplate(typeID), null);
-  assert.ok(!enabledOutputs.includes(typeID), `${name}: qualification adds no recipe`);
+  if (build !== TARGET_BUILD) assert.ok(!enabledOutputs.includes(typeID), `${name}: qualification adds no recipe`);
   const count = fitting.getShipSlotCounts(typeID);
   assert.deepEqual([count.high, count.med, count.low], slots);
   assert.equal(count.engine, 1);
@@ -304,6 +355,18 @@ function qualifyCandidate(t, { ownerID, haulerTypeID, haulerCapacity, fuelTypeID
   assert.equal(find(engine.itemID).locationID, itemID);
   assert.equal(find(engine.itemID).flagID, ENGINE_SLOT);
   assert.equal(find(engine.itemID).moduleState.online, true);
+  if (build === TARGET_BUILD) {
+    const CreationService = require("../src/services/frontier/creationService");
+    const { unwrapMarshalValue } = require("../src/services/_shared/serviceHelpers");
+    const preview = ok(unwrapMarshalValue(new CreationService().Handle_preview_legacy_ship_conversion(
+      [itemID], session,
+    )), `${name} Creation fitting preview`);
+    assert.deepEqual(preview.blockers, []);
+    assert.deepEqual(preview.layout.diagnostics, []);
+    assert.equal(preview.layout.template._key, typeID);
+    assert.deepEqual(preview.layout.reusedModules.map(module => module.itemID), [engine.itemID]);
+    assert.equal(getCreationTemplateForItem(find(itemID)), null);
+  }
   if (fuelTypeID === EU40_FUEL) {
     const source = grant(fuelTypeID, 0, fuel);
     assert.equal(dogma.Handle_LoadFuel([itemID, fuelTypeID, fuel, [source.itemID], STATION], session), null);

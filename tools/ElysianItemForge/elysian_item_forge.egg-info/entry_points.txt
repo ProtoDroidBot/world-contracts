@@ -1,0 +1,2 @@
+[console_scripts]
+elysian-item-forge = elysian_item_forge.__main__:main

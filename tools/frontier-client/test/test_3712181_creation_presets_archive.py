@@ -1,7 +1,9 @@
 """Verify the Creation fitting and local module patch against build 3712181."""
 
 from hashlib import file_digest, sha256
+import importlib.util
 import json
+import marshal
 from pathlib import Path
 from shutil import copyfile
 import sys
@@ -32,6 +34,56 @@ RETAIL_MEMBER_HASHES = {
 def archive_hash(archive):
     with archive.open("rb") as stream:
         return file_digest(stream, "sha256").hexdigest()
+
+
+class Build3767371CreationPresetsArchiveTests(unittest.TestCase):
+    def test_replaces_previous_full_roster_with_the_target_policy(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            scratch = Path(scratch)
+            candidate = scratch / "code.ccp"
+            policy = scratch / "publication.json"
+            selected_ids = [84213, 84216]
+            policy.write_text(json.dumps({"publishedShipTypeIDs": selected_ids}), encoding="utf-8")
+            build = patcher.TARGET_BUILD
+            legacy_data = patcher._module_data(patcher.BUILD)
+            source = {
+                name: importlib.util.MAGIC_NUMBER + b"\x00" * 12 + marshal.dumps(compile("pass", name, "exec"))
+                for name in patcher.BUILD_MEMBERS[build]
+            }
+            member_config = {
+                name: ((sha256(source[name]).hexdigest(), *config[1:]), support_sources)
+                for name, (config, support_sources) in patcher.BUILD_MEMBERS[build].items()
+            }
+            with patch.dict(patcher.BUILD_MEMBERS, {build: member_config}), \
+                    patch.object(patcher, "TARGET_PUBLICATION_CATALOG", policy):
+                previous = {
+                    name: patcher._updated_member(name, original, legacy_data, build)
+                    for name, original in source.items()
+                }
+                with ZipFile(candidate, "w") as archive:
+                    for name, member in previous.items():
+                        archive.writestr(name, member)
+                target_data = patcher._module_data(build)
+                self.assertEqual(target_data[patcher.TYPE_MEMBER]["published_ship_type_ids"], tuple(selected_ids))
+                self.assertEqual(len(legacy_data[patcher.TYPE_MEMBER]["published_ship_type_ids"]), 58)
+                with self.assertRaises(CreationTransformPatchError):
+                    patcher.inspect_archive(candidate, build)
+                previous_type_hash = sha256(previous[patcher.TYPE_MEMBER]).hexdigest()
+                with patch.object(patcher, "PREVIOUS_TARGET_TYPE_SHA256", (previous_type_hash,)):
+                    state, members = patcher.inspect_archive(candidate, build)
+                    self.assertEqual(state, "outdated")
+                    self.assertEqual({name for name, (state, _) in members.items() if state == "outdated"},
+                                     {patcher.TYPE_MEMBER})
+                    patcher.patch_archive(candidate, build)
+                self.assertEqual(patcher.inspect_archive(candidate, build)[0], "patched")
+                with ZipFile(candidate) as archive:
+                    self.assertEqual({name for name, member in previous.items() if archive.read(name) != member},
+                                     {patcher.TYPE_MEMBER})
+                    self.assertEqual(patcher.expected_member_hashes(candidate, build),
+                                     {name: sha256(archive.read(name)).hexdigest() for name in source})
+                updated_hash = archive_hash(candidate)
+                patcher.patch_archive(candidate, build)
+                self.assertEqual(archive_hash(candidate), updated_hash)
 
 
 @unittest.skipUnless(sys.version_info[:2] == (3, 12) and RETAIL.is_file(),

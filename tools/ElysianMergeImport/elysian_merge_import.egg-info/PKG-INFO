@@ -1,0 +1,12 @@
+Metadata-Version: 2.4
+Name: elysian-merge-import
+Version: 0.1.0
+Summary: Unified FSD merge, editing, and import workflow for Elysian EVE
+Requires-Python: >=3.11
+Requires-Dist: elysian-fsd>=0.1.0
+Requires-Dist: elysian-serenity-importer>=0.1.0
+Requires-Dist: elysian-eve-online-importer>=0.1.0
+Requires-Dist: PySide6<7,>=6.8
+Requires-Dist: PyYAML>=6
+Requires-Dist: fissix>=24.4
+Requires-Dist: uncompyle6<4,>=3.9.2

@@ -1,0 +1,115 @@
+[
+  {
+    "recipeID": 10084213,
+    "name": "Crawler",
+    "facilityTypeIDs": [88069],
+    "duration": 50,
+    "maxMultiplier": 1,
+    "inputs": [
+      { "typeID": 78418, "quantity": 1 },
+      { "typeID": 84182, "quantity": 12 },
+      { "typeID": 89258, "quantity": 20 }
+    ],
+    "outputs": [{ "typeID": 84213, "quantity": 1 }]
+  },
+  {
+    "recipeID": 10077799,
+    "name": "Jauv",
+    "facilityTypeIDs": [88069],
+    "duration": 50,
+    "maxMultiplier": 1,
+    "inputs": [
+      { "typeID": 78418, "quantity": 1 },
+      { "typeID": 84182, "quantity": 28 },
+      { "typeID": 89258, "quantity": 40 }
+    ],
+    "outputs": [{ "typeID": 77799, "quantity": 1 }]
+  },
+  {
+    "recipeID": 10082431,
+    "name": "Flegel",
+    "facilityTypeIDs": [88070, 88071],
+    "duration": 230063,
+    "maxMultiplier": 1,
+    "inputs": [
+      { "typeID": 78416, "quantity": 1 },
+      { "typeID": 84206, "quantity": 49 },
+      { "typeID": 88842, "quantity": 32 },
+      { "typeID": 88844, "quantity": 31 },
+      { "typeID": 88780, "quantity": 7 },
+      { "typeID": 88565, "quantity": 2 }
+    ],
+    "outputs": [{ "typeID": 82431, "quantity": 1 }]
+  },
+  {
+    "recipeID": 10081810,
+    "name": "Samoskyd-1",
+    "facilityTypeIDs": [88070],
+    "duration": 8320,
+    "maxMultiplier": 1,
+    "inputs": [
+      { "typeID": 78417, "quantity": 1 },
+      { "typeID": 84204, "quantity": 58 },
+      { "typeID": 88841, "quantity": 29 },
+      { "typeID": 88843, "quantity": 29 }
+    ],
+    "outputs": [{ "typeID": 81810, "quantity": 1 }]
+  },
+  {
+    "recipeID": 10082427,
+    "name": "Harpia",
+    "facilityTypeIDs": [88070],
+    "duration": 99136,
+    "maxMultiplier": 1,
+    "inputs": [
+      { "typeID": 78416, "quantity": 1 },
+      { "typeID": 84204, "quantity": 211 },
+      { "typeID": 88841, "quantity": 123 },
+      { "typeID": 88843, "quantity": 123 },
+      { "typeID": 92483, "quantity": 7 }
+    ],
+    "outputs": [{ "typeID": 82427, "quantity": 1 }]
+  },
+  {
+    "recipeID": 10082483,
+    "name": "Axte",
+    "facilityTypeIDs": [88071],
+    "duration": 324000,
+    "maxMultiplier": 1,
+    "inputs": [
+      { "typeID": 78422, "quantity": 1 },
+      { "typeID": 88842, "quantity": 128 },
+      { "typeID": 88844, "quantity": 128 },
+      { "typeID": 84206, "quantity": 256 }
+    ],
+    "outputs": [{ "typeID": 82483, "quantity": 1 }]
+  },
+  {
+    "recipeID": 10081907,
+    "name": "Caruda",
+    "facilityTypeIDs": [88071],
+    "duration": 324000,
+    "maxMultiplier": 1,
+    "inputs": [
+      { "typeID": 78422, "quantity": 1 },
+      { "typeID": 88842, "quantity": 128 },
+      { "typeID": 88844, "quantity": 128 },
+      { "typeID": 84206, "quantity": 256 }
+    ],
+    "outputs": [{ "typeID": 81907, "quantity": 1 }]
+  },
+  {
+    "recipeID": 10081906,
+    "name": "Grus",
+    "facilityTypeIDs": [88071],
+    "duration": 324000,
+    "maxMultiplier": 1,
+    "inputs": [
+      { "typeID": 78422, "quantity": 1 },
+      { "typeID": 88842, "quantity": 128 },
+      { "typeID": 88844, "quantity": 128 },
+      { "typeID": 84206, "quantity": 256 }
+    ],
+    "outputs": [{ "typeID": 81906, "quantity": 1 }]
+  }
+]

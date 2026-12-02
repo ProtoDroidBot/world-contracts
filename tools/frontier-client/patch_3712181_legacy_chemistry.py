@@ -49,10 +49,19 @@ PREVIOUS_PATCHED_PAIRS = frozenset((
     ("3cca2d16e1a5f77ffb2a22ecf2b09e7b0103f70b8d35379b86975161d0af64f3",
      "bd2c84af95a0620f0d28bbaad91b678f4e778123da3c758f0657c0a4505e8bbd"),
 ))
+PREVIOUS_TARGET_PATCHED_PAIRS = frozenset((
+    ("46b74b105d9887b6afb20757b875b96263179830c9a479e77e25dd5eb3405c8b",
+     "58708d932045302dfb919802ad253ed7a30bf928a036fcb9b7f658cf4543ac23"),
+    ("58a7e3534c874e1f61dd2aaacf3b759c4348702eea7bfdaec611928c671c5457",
+     "58708d932045302dfb919802ad253ed7a30bf928a036fcb9b7f658cf4543ac23"),
+    ("4544b1ae11621c0d9910631f923ab63c956471aa59f6d799e29f0d1bced1cd2f",
+     "58708d932045302dfb919802ad253ed7a30bf928a036fcb9b7f658cf4543ac23"),
+))
 ADAPTER = Path(__file__).with_name("legacy_chemistry_3712181_adapter.py")
 RECIPE_ADAPTER = Path(__file__).with_name("legacy_chemistry_3712181_recipe_adapter.py")
 FRONTIER = Path(__file__).resolve().parents[2] / "server/src/services/frontier"
 LOCAL_MANUFACTURING_RECIPES = ("data/exotronicProcessorRecipe3712181.json", "data/optionalInputUpgradeRecipe3712181.json")
+TARGET_LEGACY_SHIPYARD_RECIPES = "data/legacyShipyardRecipes3767371.json"
 SOURCE_SENTINEL = b"EVEJS_3712181_LEGACY_CHEMISTRY_ORIGINAL_V1"
 ADAPTER_SENTINEL = b"EVEJS_3712181_LEGACY_CHEMISTRY_ADAPTER_V1"
 CATALOG_SENTINEL = b"EVEJS_3712181_LEGACY_CHEMISTRY_CATALOG_V1"
@@ -155,8 +164,10 @@ def local_recipe_catalog(build=BUILD):
             field_rows.setdefault(recipe_id, row)
 
     # Add new recipes after historical assignments have been shared with fitted printers.
-    for filename in LOCAL_MANUFACTURING_RECIPES:
-        recipe = _read_catalog(filename)
+    manufacturing = [_read_catalog(filename) for filename in LOCAL_MANUFACTURING_RECIPES]
+    if build == TARGET_BUILD:
+        manufacturing.extend(_read_catalog(TARGET_LEGACY_SHIPYARD_RECIPES))
+    for recipe in manufacturing:
         recipe_id = recipe["recipeID"]
         if recipe_id in retail_ids or recipe_id in definitions or str(recipe_id) in legacy["blueprints"]:
             raise ValueError(f"Duplicate local manufacturing recipe {recipe_id}")
@@ -258,7 +269,8 @@ def _inspect_archive(archive, build):
             originals = {MEMBER: original, RECIPE_MEMBER: recipe_original}
             if _replacements(originals, build) == payloads:
                 return "patched", originals
-            if build == BUILD and (catalog_hash, recipe_hash) in PREVIOUS_PATCHED_PAIRS:
+            previous_pairs = PREVIOUS_TARGET_PATCHED_PAIRS if build == TARGET_BUILD else PREVIOUS_PATCHED_PAIRS
+            if (catalog_hash, recipe_hash) in previous_pairs:
                 return "outdated", originals
     raise ValueError(f"Digital Chemistry catalog differs from the exact {build} source and patch")
 

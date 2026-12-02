@@ -1,0 +1,29 @@
+[build-system]
+requires = ["setuptools>=75", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "elysian-merge-import"
+version = "0.1.0"
+description = "Unified FSD merge, editing, and import workflow for Elysian EVE"
+requires-python = ">=3.11"
+dependencies = [
+  "elysian-fsd>=0.1.0",
+  "elysian-serenity-importer>=0.1.0",
+  "elysian-eve-online-importer>=0.1.0",
+  "PySide6>=6.8,<7",
+  "PyYAML>=6",
+  "fissix>=24.4",
+  "uncompyle6>=3.9.2,<4",
+]
+
+[project.scripts]
+elysian-merge-import = "elysian_merge_import.__main__:main"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["elysian_merge_import*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]

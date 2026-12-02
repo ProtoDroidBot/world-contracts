@@ -1,11 +1,15 @@
 ## MANUAL BUILD DOCKER / SERVER STUFF ##
-Set-Location C:\Users\ProtoDroid\Downloads\ce4\3767371custom
+$base = pwd
+$gameRoot = "$base.Path\3767371custom"
+$efiaRepoName = 'EFindustryautomate_demo1'
+$efiaRoot = "$base.Path\$efiaRepoName"
+
 # $build is the current supported client build number
 $build = 3767371
 # Point $root to the root unmodified client folder
-$root = "C:\Users\ProtoDroid\Downloads\ce4\3767371custom\clientbuilds\EF-3767371-Staging"
+$root = "$base.Path\3767371custom\clientbuilds\EF-3767371-Staging"
 # Point $stage to where you would like the staging folder location to be
-$stage = "C:\Users\ProtoDroid\Downloads\ce4\3767371custom\clientbuilds\stage3"
+# $stage = "$base.Path\3767371custom\clientbuilds\stage3"
 # Prior Images/Volumes/Containers NEED TO BE DELETED ON fresh world build and after ANY server/client changes
 npm run frontier:setup -- --build $build --client-root $root
 npm run frontier:world -- up --build $build
@@ -22,12 +26,12 @@ npm run frontier:server -- start --build $build
 
 
 ## CLIENT STUFF ##
-Set-Location C:\Users\ProtoDroid\Downloads\ce4\3767371custom
+Set-Location $base.Path\3767371custom
 $build = 3767371
 npm run frontier:launch -- --build $build
 
 ## EFIA WEBAPP STUFF ##
-Set-Location 'C:\Users\ProtoDroid\Downloads\ce4\EFIA_D1_localsrv'
+Set-Location '$base.Path\EFIA_D1_localsrv'
 $env:FRONTIER_LOCAL_ACCOUNT = 'test'
 $env:FRONTIER_GAME_SERVER = 'http://127.0.0.1:26102'
 if ([string]::IsNullOrWhiteSpace($env:EVEJS_WEB_GATEWAY_TOKEN)) {
@@ -41,13 +45,13 @@ npm start
 
 
 ## EFIA + SERVER FALLBACK STUFF: SETUP ##
-Set-Location C:\Users\ProtoDroid\Downloads\ce4\3767371custom
+Set-Location $base.Path\3767371custom
 # $build is the current supported client build number
 $build = 3767371
 # Point $root to the root unmodified client folder
-$root = "C:\Users\ProtoDroid\Downloads\ce4\3767371custom\clientbuilds\EF-3767371-Staging"
+$root = "$base.Path\3767371custom\clientbuilds\EF-3767371-Staging"
 # Point $stage to where you would like the staging folder location to be
-$stage = "C:\Users\ProtoDroid\Downloads\ce4\3767371custom\clientbuilds\stage3"
+$stage = "$base.Path\3767371custom\clientbuilds\stage3"
 # Prior Images/Volumes/Containers NEED TO BE DELETED ON fresh world build and after ANY server/client changes
 npm run frontier:setup -- --build $build --client-root $root
 npm run frontier:world -- up --build $build
@@ -57,11 +61,11 @@ if ([string]::IsNullOrWhiteSpace($env:EVEJS_WEB_GATEWAY_TOKEN)) {
     $env:EVEJS_WEB_GATEWAY_TOKEN = [Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(32))
 }
 
-Set-Location 'C:\Users\ProtoDroid\Downloads\ce4\3767371custom'
+Set-Location '$base.Path\3767371custom'
 npm run frontier:server -- start --build 3767371 -background
 if ($LASTEXITCODE -ne 0) { throw 'The game server failed to start. Stop any previous 3767371 server before relaunching.' }
 
-Set-Location 'C:\Users\ProtoDroid\Downloads\ce4\EFIA_D1_localsrv'
+Set-Location '$base.Path\EFIA_D1_localsrv'
 $env:FRONTIER_LOCAL_ACCOUNT = 'test'  # Change this if your local account has a different name.
 $env:FRONTIER_GAME_SERVER = 'http://127.0.0.1:26102'
 npm start

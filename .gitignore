@@ -73,17 +73,7 @@ server/tidi_probe.log
 *.tsbuildinfo
 
 # Ignore ElysianFSD / SerenityImporter tools until further notice
-/tools/Elysian*
-!/tools/ElysianNpcDogma/
-!/tools/ElysianNpcDogma/**
-/tools/.elysian*
-/tools/Serenity*
-/tools/Launch-*
-!/tools/Launch-Elysian-NPC-Dogma.bat
-/tools/EveOnlineImporter*
-tools/FRONTIER-COMPATIBILITY.md
 decompiled___init__.py
 /.pnpm-store
 /.tmp
-/docs/client-builds/E6C7mc-Stillness-3693609
-/tools/cfsd_reader
+/tools/ElysianFSD/profiles/*

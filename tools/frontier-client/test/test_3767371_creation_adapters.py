@@ -1,10 +1,13 @@
 """Check the Creation and fitting wrappers against exact target bytecode."""
 
+import hashlib
+import json
 from pathlib import Path
 import os
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 from zipfile import ZipFile
 
 TOOLS = Path(__file__).resolve().parents[1]
@@ -56,3 +59,30 @@ class CreationAdaptersArchiveTests(unittest.TestCase):
         donor = reflex.catalog_identity()
         self.assertNotIn("clientBuild", donor)
         self.assertEqual(reflex.catalog_identity(BUILD), {**donor, "clientBuild": BUILD})
+
+    def test_previous_target_ship_publication_upgrades_only_the_types_member(self):
+        first_ids = [77799, 82431, 84213, 84216]
+        next_ids = sorted([*first_ids, 81810, 82427, 82483])
+        self.assertEqual(set(presets._published_ship_type_ids(BUILD)), {*next_ids, 81906, 81907})
+        for previous_ids in (first_ids, next_ids):
+            with self.subTest(previous_ids=previous_ids), \
+                    tempfile.TemporaryDirectory() as scratch, ZipFile(STOCK) as stock:
+                scratch = Path(scratch)
+                candidate = scratch / "code.ccp"
+                policy = scratch / "publication.json"
+                policy.write_text(json.dumps({"publishedShipTypeIDs": previous_ids}), encoding="utf-8")
+                with ZipFile(candidate, "w") as archive:
+                    for name in presets.MEMBERS:
+                        archive.writestr(name, stock.read(name))
+                with patch.object(presets, "TARGET_PUBLICATION_CATALOG", policy):
+                    presets.patch_archive(candidate, build=BUILD)
+                with ZipFile(candidate) as archive:
+                    previous = {name: archive.read(name) for name in presets.MEMBERS}
+                previous_hash = hashlib.sha256(previous[presets.TYPE_MEMBER]).hexdigest()
+                self.assertIn(previous_hash, presets.PREVIOUS_TARGET_TYPE_SHA256)
+                self.assertEqual(presets.inspect_archive(candidate, build=BUILD)[0], "outdated")
+                presets.patch_archive(candidate, build=BUILD)
+                self.assertEqual(presets.inspect_archive(candidate, build=BUILD)[0], "patched")
+                with ZipFile(candidate) as archive:
+                    self.assertEqual({name for name, member in previous.items() if archive.read(name) != member},
+                                     {presets.TYPE_MEMBER})

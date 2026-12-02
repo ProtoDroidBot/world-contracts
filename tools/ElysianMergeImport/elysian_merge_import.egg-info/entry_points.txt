@@ -1,0 +1,2 @@
+[console_scripts]
+elysian-merge-import = elysian_merge_import.__main__:main

@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=75", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "elysian-eve-online-importer"
+version = "0.1.0"
+description = "EVE Online resource and static-data imports for EVE Frontier"
+requires-python = ">=3.11"
+dependencies = ["elysian-fsd>=0.1.0", "elysian-serenity-importer>=0.1.0", "PySide6>=6.8,<7", "PyYAML>=6"]
+
+[project.scripts]
+elysian-eve-online-importer = "eve_online_importer.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["eve_online_importer*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]

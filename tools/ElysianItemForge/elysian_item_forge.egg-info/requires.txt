@@ -1,0 +1,7 @@
+PySide6<7,>=6.8
+Pillow<13,>=10
+elysian-fsd==0.1.0
+
+[dev]
+pytest<10,>=8
+PyInstaller<7,>=6

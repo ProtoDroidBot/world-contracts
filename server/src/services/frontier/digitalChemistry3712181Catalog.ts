@@ -35,6 +35,8 @@ const processorRecipe: LocalManufacturingRecipe & { facilityTypeID: number } =
   require("./data/exotronicProcessorRecipe3712181.json");
 const optionalInputUpgradeRecipe: LocalManufacturingRecipe & { facilityTypeIDs: number[] } =
   require("./data/optionalInputUpgradeRecipe3712181.json");
+const legacyShipyardRecipes3767371: Array<LocalManufacturingRecipe & { facilityTypeIDs: number[] }> =
+  require("./data/legacyShipyardRecipes3767371.json");
 
 function recipeSlots(items: BlueprintSlot[]) {
   return items.map(({ typeID, quantity }, index) => ({ index, typeID, quantity }));
@@ -166,6 +168,11 @@ export function composeLocalChemistryCatalog(baseCatalog) {
   }
   addLocalManufacturingRecipe(processorRecipe, [processorRecipe.facilityTypeID]);
   addLocalManufacturingRecipe(optionalInputUpgradeRecipe, optionalInputUpgradeRecipe.facilityTypeIDs);
+  if (baseCatalog.build === 3767371) {
+    for (const recipe of legacyShipyardRecipes3767371) {
+      addLocalManufacturingRecipe(recipe, recipe.facilityTypeIDs);
+    }
+  }
 
   const catalog = { ...baseCatalog, recipes, facilities };
   const reservedRecipeIDs = new Set<number>([

@@ -1,0 +1,11 @@
+Metadata-Version: 2.4
+Name: elysian-item-forge
+Version: 0.1.0
+Summary: Schema-gated custom item authoring for Elysian EVE
+Requires-Python: >=3.11
+Requires-Dist: PySide6<7,>=6.8
+Requires-Dist: Pillow<13,>=10
+Requires-Dist: elysian-fsd==0.1.0
+Provides-Extra: dev
+Requires-Dist: pytest<10,>=8; extra == "dev"
+Requires-Dist: PyInstaller<7,>=6; extra == "dev"

@@ -27,6 +27,19 @@ COST = {98176: 12, 98210: 240, 98214: 1200, 98376: 40, 98381: 4}
 
 
 class RaspCatalogPreparationTests(unittest.TestCase):
+    def test_local_legacy_hulls_are_assigned_only_to_eligible_target_berths(self):
+        target = legacy.local_recipe_catalog(legacy.TARGET_BUILD)
+        donor = legacy.local_recipe_catalog(legacy.BUILD)
+        recipes = {row["recipeID"]: row for row in legacy._read_catalog(legacy.TARGET_LEGACY_SHIPYARD_RECIPES)}
+        self.assertEqual({recipe_id: row["facilityTypeIDs"] for recipe_id, row in recipes.items()},
+                         {10084213: [88069], 10077799: [88069], 10082431: [88070, 88071],
+                          10081810: [88070], 10082427: [88070], 10082483: [88071],
+                          10081906: [88071], 10081907: [88071]})
+        for recipe_id, recipe in recipes.items():
+            self.assertEqual({facility_id for facility_id, rows in target.items() if recipe_id in rows},
+                             set(recipe["facilityTypeIDs"]))
+            self.assertFalse(any(recipe_id in rows for rows in donor.values()))
+
     def test_rejects_in_place_and_unknown_source_without_writing(self):
         with tempfile.TemporaryDirectory() as scratch:
             source = Path(scratch) / "stock.ccp"
@@ -102,6 +115,52 @@ class RaspNativeCatalogTests(unittest.TestCase):
                 self.assertEqual(rows["inputs"], [(i, key, qty) for i, (key, qty) in enumerate(COST.items())])
                 transforms = data.RecipeOutputTransformData.GetData()[1010].transforms
                 self.assertEqual(next(row.fixedValue for row in transforms if row.propertyID == 142), 447.3265)
+                for recipe in legacy._read_catalog(legacy.TARGET_LEGACY_SHIPYARD_RECIPES):
+                    recipe_id = recipe["recipeID"]
+                    with self.subTest(recipe=recipe_id):
+                        self.assertEqual(data.get_recipe_name(recipe_id), recipe["name"])
+                        self.assertEqual(recipecatalog.read_recipe_duration(recipe_id), recipe["duration"])
+                        rows = recipecatalog.read_recipe_rows(recipe_id)
+                        for key in ("inputs", "outputs"):
+                            self.assertEqual(rows[key], [(index, row["typeID"], row["quantity"])
+                                                         for index, row in enumerate(recipe[key])])
+                        for facility_id in (88069, 88070, 88071):
+                            eligible = facility_id in recipe["facilityTypeIDs"]
+                            self.assertEqual(recipe_id in data.get_recipe_ids_for_facility(facility_id), eligible)
+                            if eligible:
+                                self.assertEqual(data.get_recipe_max_multiplier(facility_id, recipe_id), recipe["maxMultiplier"])
+
+    def test_previous_target_catalogs_upgrade_with_only_the_catalog_member_changed(self):
+        build = legacy.TARGET_BUILD
+        first_recipes = {10084213, 10077799, 10082431}
+        next_recipes = first_recipes | {10081810, 10082427, 10082483}
+        for previous_recipe_ids in (set(), first_recipes, next_recipes):
+            load = legacy._read_catalog
+
+            def read_previous_catalog(filename):
+                data = load(filename)
+                if filename == legacy.TARGET_LEGACY_SHIPYARD_RECIPES:
+                    return [row for row in data if row["recipeID"] in previous_recipe_ids]
+                return data
+
+            with self.subTest(previous_recipe_ids=previous_recipe_ids), \
+                    tempfile.TemporaryDirectory() as scratch, zipfile.ZipFile(RETAIL) as retail:
+                candidate = Path(scratch) / "code.ccp"
+                with zipfile.ZipFile(candidate, "w") as archive:
+                    for name in legacy.MEMBERS:
+                        archive.writestr(name, retail.read(name))
+                with mock.patch.object(legacy, "_read_catalog", side_effect=read_previous_catalog):
+                    legacy.patch_archive(candidate, build)
+                with zipfile.ZipFile(candidate) as archive:
+                    old = {name: archive.read(name) for name in legacy.MEMBERS}
+                self.assertIn(tuple(hashlib.sha256(old[member]).hexdigest() for member in legacy.MEMBERS),
+                              legacy.PREVIOUS_TARGET_PATCHED_PAIRS)
+                self.assertEqual(legacy.inspect_archive(candidate, build), "outdated")
+                legacy.patch_archive(candidate, build)
+                self.assertEqual(legacy.inspect_archive(candidate, build), "patched")
+                with zipfile.ZipFile(candidate) as archive:
+                    self.assertEqual({name for name, member in old.items() if archive.read(name) != member},
+                                     {legacy.MEMBER})
 
     def test_exact_archive_adds_one_native_recipe_and_preserves_stock(self):
         row = preparer.read_recipe()

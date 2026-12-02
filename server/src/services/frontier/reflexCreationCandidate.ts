@@ -61,14 +61,10 @@ export function supportsLegacyShipCreationFitting() {
     config.clientCompatibilityProfile === validationProfile.compatibilityProfile;
 }
 
-export function isLegacyShipCreationPublicationType(typeID: number) {
-  return Object.hasOwn(getUnpublishedShipRoster().ships, typeID);
-}
-
 export function isLegacyShipCreationType(typeID: unknown) {
   const id = Number(typeID);
   return Number.isSafeInteger(id) && id > 0 &&
-    (PUBLISHED_LEGACY_SHIP_CREATION_TYPES.has(id) || isLegacyShipCreationPublicationType(id));
+    (PUBLISHED_LEGACY_SHIP_CREATION_TYPES.has(id) || Object.hasOwn(getUnpublishedShipRoster().ships, id));
 }
 
 export function getLegacyShipCreationCandidate(typeID: number): ShipCandidate | null {

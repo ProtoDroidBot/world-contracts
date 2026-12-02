@@ -380,16 +380,14 @@ function restoreShipDogmaPrecision(payload) {
 }
 
 function publishLegacyCreationShips(payload, rowKey) {
-  const {
-    supportsLegacyShipCreationFitting,
-    isLegacyShipCreationPublicationType,
-  } = require("../frontier/reflexCreationCandidate");
+  const { getLegacyShipPublicationTypeIDs } = require("../frontier/legacyShipPublication");
+  const publishedTypeIDs = getLegacyShipPublicationTypeIDs();
   const rows = payload[rowKey];
-  if (!rows || typeof rows !== "object" || !supportsLegacyShipCreationFitting()) return payload;
+  if (!rows || typeof rows !== "object" || !publishedTypeIDs?.size) return payload;
 
   const publish = (row, key?: string) => {
     const typeID = Number(row?.typeID ?? row?._key ?? key);
-    return row?.published === false && isLegacyShipCreationPublicationType(typeID)
+    return row?.published === false && publishedTypeIDs.has(typeID)
       ? { ...row, published: true }
       : row;
   };

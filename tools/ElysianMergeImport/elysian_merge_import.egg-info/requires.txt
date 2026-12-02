@@ -1,0 +1,7 @@
+elysian-fsd>=0.1.0
+elysian-serenity-importer>=0.1.0
+elysian-eve-online-importer>=0.1.0
+PySide6<7,>=6.8
+PyYAML>=6
+fissix>=24.4
+uncompyle6<4,>=3.9.2

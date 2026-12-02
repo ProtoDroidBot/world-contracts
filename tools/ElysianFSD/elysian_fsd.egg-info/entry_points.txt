@@ -1,0 +1,3 @@
+[console_scripts]
+elysian-fsd = elysian_fsd.cli:main
+elysian-fsd-gui = elysian_fsd.__main__:main

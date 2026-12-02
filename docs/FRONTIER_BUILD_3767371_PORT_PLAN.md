@@ -72,6 +72,33 @@ $stage = 'clientbuilds/stage2/3767371'
 
 On the 3767371 server, enable `EVEJS_FRONTIER_3767371_RETAIL_CHEMISTRY_ENABLED` for new retail and converted Chemistry jobs and `EVEJS_FRONTIER_LOCAL_SHIPYARD_ENABLED` for new Berth jobs. The 3767371 Compose override defaults both flags to false. The corresponding legacy Industry recipe selection remains available while each flag is off. Paid jobs retain their recovery paths.
 
+### Legacy hull rollout
+
+The 3767371 server and the staged client publish the hulls in the table and Runner from a shared list. Run the standard stage upgrade on a stopped client stage to install both the type publication and Chemistry recipe overlays. Enable `EVEJS_FRONTIER_LOCAL_SHIPYARD_ENABLED` to start the new recipes through Digital Chemistry. [Publication list](../server/src/services/frontier/data/legacyShipPublication3767371.json) · [Local recipes](../server/src/services/frontier/data/legacyShipyardRecipes3767371.json)
+
+| Hull | Facilities | Recipe ID | Local cost and duration source |
+| --- | --- | ---: | --- |
+| Crawler `84213` | Mini Berth | `10084213` | Runner `10084216`, 50 seconds |
+| Jauv `77799` | Mini Berth | `10077799` | Reflex `1009`, 50 seconds |
+| Flegel `82431` | Berth and Heavy Berth | `10082431` | MAUL `1233`, 230,063 seconds |
+| Samoskyd-1 `81810` | Berth | `10081810` | LORHA `1228`, 8,320 seconds |
+| Harpia `82427` | Berth | `10082427` | TADES `1230`, 99,136 seconds |
+| Axte `82483` | Heavy Berth | `10082483` | Chumaq `1234`, 324,000 seconds |
+| Caruda `81907` | Heavy Berth | `10081907` | Chumaq `1234`, 324,000 seconds |
+| Grus `81906` | Heavy Berth | `10081906` | Chumaq `1234`, 324,000 seconds |
+
+The Heavy Berth jobs deliver Caruda and Grus directly into the same stock Chumaq cargo hold. The server check measured one 50,000 m³ package per job and 100,000 m³ used out of 312,000 m³. [Cargo delivery check](../server/tests/frontier3767371BerthChemistry.test.ts)
+
+Run the server checks against the generated 3767371 baseline on Node 24. The flight suite uses provisioned hulls to exercise conventional assembly, fitting, fuel, movement, warp, docking and reconnection. The Chemistry suite checks the facility assignments and produces and delivers packaged ships using the normal job service. It also exercises MAUL at both Berths and Chumaq at Heavy Berth. [Flight checks](../server/tests/frontier3712181UnpublishedLegacyShips.test.ts) · [Production checks](../server/tests/frontier3767371BerthChemistry.test.ts)
+
+```powershell
+$env:EVEJS_TEST_STORE_BASELINE_ROOT = '_local/frontier-gameStore/3767371'
+$env:EVEJS_TEST_3712181_UNPUBLISHED_LEGACY = $null
+$env:EVEJS_TEST_3767371_UNPUBLISHED_LEGACY = '1'
+$env:EVEJS_TEST_3767371_BERTH_CHEMISTRY = '1'
+npm run test:isolated -- --test-concurrency=1 server/tests/frontier3712181UnpublishedLegacyShips.test.js server/tests/frontier3767371BerthChemistry.test.js
+```
+
 The Nebula pilot still uses its separately audited 2703993 content, store and 3712181 deployment. [Nebula candidate](FRONTIER_2703993_CONTENT_CONVERSION_PLAN.md)
 
 ### Build standalone client archives

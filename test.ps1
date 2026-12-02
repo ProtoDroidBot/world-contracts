@@ -1,8 +1,9 @@
 ## EFIA + EFIA LOCALNET SUI + SERVER ##
 
 # Stage 1
-$gameRoot = 'C:\Users\ProtoDroid\Downloads\ce4\3767371custom'
-$efiaRoot = 'C:\Users\ProtoDroid\Downloads\ce4\EFIA_D1_localsrv'
+$gameRoot = $base.Path\3767371custom
+$efiaRepoName = 'EFindustryautomate_demo1'
+$efiaRoot = $base.Path\$efiaRepoName
 
 Set-Location $gameRoot
 
@@ -97,3 +98,5 @@ $env:FRONTIER_GAME_SERVER = 'http://127.0.0.1:26102'
 $env:PORT = '4173'
 
 npm start
+
+Set-Location $gameRoot
