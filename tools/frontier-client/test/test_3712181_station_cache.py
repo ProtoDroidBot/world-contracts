@@ -134,7 +134,10 @@ class StageUpgradeTest(unittest.TestCase):
                     "localShipyard": "source",
                     "legacyChemistry": "source",
                     "smartNetworkLinks": "source",
+                    "mapChannels": "source",
                 }
+                if build == 3767371:
+                    initial_states["schemaStatus"] = "source"
                 expected_writers = {
                     key: script for key, script in [
                         ("stationCache", windows.STATION_CACHE_PATCHER),
@@ -150,7 +153,9 @@ class StageUpgradeTest(unittest.TestCase):
                         ("localShipyard", windows.LOCAL_SHIPYARD_PATCHER),
                         ("legacyChemistry", windows.LEGACY_CHEMISTRY_PATCHER),
                         ("smartNetworkLinks", windows.SMART_NETWORK_LINKS_PATCHER),
-                    ] if initial_states[key] != "patched"
+                        ("mapChannels", windows.MAP_CHANNELS_PATCHER),
+                        ("schemaStatus", windows.SCHEMA_STATUS_PATCHER),
+                    ] if initial_states.get(key) in {"source", "outdated"}
                 }
                 writes = []
 

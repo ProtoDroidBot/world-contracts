@@ -96,6 +96,7 @@ function resolveChemistryAccess(session, facilityID, fittedHost: FittedChemistry
   const stationID = Number(session.stationid2 || session.stationid || 0);
   const anchorID = assembly?.itemID ?? (fitted ? ship.itemID : facility.itemID);
   const onboardCargo = assembly ? readSmartAssemblyChemistryCargoBay(assembly) : null;
+  const isBerth = !fitted && isLocalShipyardPolicyType(Number(facility.typeID));
   const assemblyLaneEffect = fitted ? null : require("./smartAssemblyFittingRuntime")
     .readSmartAssemblyChemistryLaneEffect(facility);
   const optionalInputModuleIDs: number[] = fitted && !assembly
@@ -108,10 +109,10 @@ function resolveChemistryAccess(session, facilityID, fittedHost: FittedChemistry
   const capacities = new Map<string, number>();
   const destinationOwners = new Map<string, number>();
   function container(locationID: number, flagID: number, rangeError: string,
-    storageSource = false, refreshingStatus = false) {
+    forInput = false, refreshingStatus = false) {
     if (onboardCargo) {
       if (locationID !== onboardCargo.location_id || flagID !== onboardCargo.flag_id ||
-          !(storageSource ? onboardCargo.allow_take : onboardCargo.allow_add)) return null;
+          !(forInput ? onboardCargo.allow_take : onboardCargo.allow_add)) return null;
       if (onboardCargo.inventory_kind) {
         // Structured holds retain their stock pilot-to-assembly access and capacity rules.
         const resolved = resolveIndustryInventory(session, locationID, flagID, { ...options, refreshingStatus });
@@ -129,16 +130,17 @@ function resolveChemistryAccess(session, facilityID, fittedHost: FittedChemistry
     if (fitted && stationID && locationID === stationID && flagID === inventory.ITEM_FLAGS.HANGAR) {
       return { flagID, capacity: Infinity, station: true };
     }
-    const resolved = resolveIndustryInventory(session, locationID, flagID, { ...options, refreshingStatus },
+    const resolved = resolveIndustryInventory(session, locationID, flagID,
+      { ...options, refreshingStatus, allowCapsuleCargoSource: forInput && isBerth },
       range, assembly?.itemID ?? null);
     if (["FACILITY_OUT_OF_RANGE", "FACILITY_NOT_IN_CURRENT_SYSTEM", "ASSEMBLY_OUT_OF_RANGE",
       "ASSEMBLY_NOT_IN_CURRENT_SYSTEM"].includes(resolved.errorMsg)) deny(rangeError);
     if (!resolved.success || resolved.data.virtualInventory) return null;
     if (resolved.data.smartAssemblyID &&
-        !(resolved.data.smartAssemblyKind === "storage_unit" && (assembly || (storageSource && !fitted)))) return null;
+        !(resolved.data.smartAssemblyKind === "storage_unit" && (assembly || (forInput && !fitted)))) return null;
     if (assembly && resolved.data.inventoryKind === "field_storage") {
       const policy = getFieldStorageComponent(resolved.data.item.typeID);
-      if (!(storageSource ? policy?.allowUserTake : policy?.allowUserAdd)) return null;
+      if (!(forInput ? policy?.allowUserTake : policy?.allowUserAdd)) return null;
     }
     if (!assembly && locationID !== ship.itemID && !stationID) {
       const anchor = space.getEntity(session, ship.itemID), other = space.getEntity(session, locationID);
@@ -162,7 +164,7 @@ function resolveChemistryAccess(session, facilityID, fittedHost: FittedChemistry
     return target;
   }
   function resolveShelterDestination(shelter, flagID: number, outputs) {
-    if (fitted || !isLocalShipyardPolicyType(Number(facility.typeID)) || flagID !== inventory.ITEM_FLAGS.CARGO_HOLD) {
+    if (!isBerth || flagID !== inventory.ITEM_FLAGS.CARGO_HOLD) {
       deny("DigitalChemistryJobError_DestinationRefused");
     }
     const target = validateShelterCargoAccess(session, shelter, "add");

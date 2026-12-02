@@ -5,7 +5,7 @@ import type { FittedChemistryHost } from "./digitalChemistry3712181Access";
 import { chemistry3712181Catalog } from "./digitalChemistry3712181Catalog";
 import { chemistry3767371Catalog } from "./digitalChemistry3767371Catalog";
 import { isLocalShipyardPolicyType, localShipyardProductionEnabled } from "./localShipyard3712181";
-import { isRaspBerth3767371Profile, RASP_BERTH_BUILD, RASP_BERTH_RECIPE_ID } from "./raspBerth3767371";
+import { isRaspBerth3767371Profile, RASP_BERTH_BUILD } from "./raspBerth3767371";
 
 const TABLE = "digitalChemistryState";
 const FILETIME_EPOCH = 116444736000000000n;
@@ -493,6 +493,7 @@ function createFacilityChemistryRuntime(options: Record<string, any>, target3767
         ...(overclockerWork ? { overclockerWork } : {}),
         ...(settlementTypes ? { settlementTypes } : {}),
       };
+      const preserveBerthStacks = target3767371 && isLocalShipyardPolicyType(Number(currentAccess.facilityTypeID));
       const debits = consumptions.map(entry => {
         const item = resolveItem(entry.itemID, currentAccess).item;
         const facts = getChemistryMaterialFacts(catalog, item);
@@ -501,8 +502,8 @@ function createFacilityChemistryRuntime(options: Record<string, any>, target3767
         // units. A partial debit must not convert them to a variant singleton.
         const plainStorageStack = isPlainStorageStack(item);
         // Berth materials are discrete. Retain ordinary cargo stacks after a partial debit.
-        const plainBerthStack = target3767371 && plan.recipe_id === RASP_BERTH_RECIPE_ID &&
-          !item.singleton && !item.chemistryVariant;
+        const plainBerthStack = preserveBerthStacks && !item.singleton && !item.chemistryVariant &&
+          Number.isSafeInteger(entry.quantity);
         if (storage && (plainStorageStack ? !Number.isSafeInteger(entry.quantity) : entry.quantity !== facts?.quantity)) {
           fail("DigitalChemistryInputError_SlotMismatch");
         }

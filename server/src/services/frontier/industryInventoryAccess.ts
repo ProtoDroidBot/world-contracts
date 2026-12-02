@@ -148,6 +148,11 @@ function resolveIndustryInventory(session, inventoryID, requestedFlagID, options
   let capacity;
   if (itemID === shipID) {
     capacity = getShipStorageCapacity(characterID, item, flagID);
+    // A Capsule can have existing cargo even though its hold cannot receive items.
+    if (capacity === 0 && options.allowCapsuleCargoSource === true &&
+        flagID === ITEM_FLAGS.CARGO_HOLD && itemStore.isCapsuleTypeID(ship.typeID)) {
+      return { success: true as const, data: { item, capacity, flagID } };
+    }
   } else {
     // Nearby containers expose their normal flag-0 contents. This explicit
     // classifier excludes industry escrow and arbitrary assembly bays.

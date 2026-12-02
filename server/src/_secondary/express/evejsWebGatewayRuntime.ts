@@ -6422,6 +6422,16 @@ function createEvejsWebGatewayRuntime({
                 // The overview is still usable when assembly data is unavailable.
               }
             }
+            if (request?.includeSmartAssemblyNetworkLinks === true && Array.isArray(visible)) {
+              try {
+                const { readSmartAssemblyNetworkScene } = require("../../services/frontier/smartAssemblyWeb");
+                const { networkLinks, assemblyMarkerStatuses } = readSmartAssemblyNetworkScene(session, scene, visible);
+                snapshot.networkLinks = networkLinks;
+                snapshot.assemblyMarkerStatuses = assemblyMarkerStatuses;
+              } catch {
+                // Network topology is optional overview data.
+              }
+            }
             snapshot.ship = projectActiveShipStatus(egoEntity);
             if (egoItemID > 0) {
               snapshot.shipID = egoItemID;

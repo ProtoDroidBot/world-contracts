@@ -786,6 +786,8 @@ export function getSmartNetworkLinks(characterID: number, nodeID: number, system
 type AssemblyMapEnergy = {
   online: boolean | undefined;
   powerNodeID?: number;
+  invalidPowerNodeID?: number | null;
+  unanchoredPower?: { nodeID: number; online: boolean | undefined };
   creationNodeID?: number;
   creationActive?: boolean;
 };
@@ -819,34 +821,57 @@ export function readAssemblyMapEnergy(
   const states = new Map<number, AssemblyMapEnergy>();
   for (const item of items) {
     const state = deployment().readConstructionState(item);
-    const canRun = state?.assemblyStatus === 2 && !isAssemblyRelocationSuspended(item) &&
-      !deployment().isAssemblyActivationPending(item);
+    const relocation = getAssemblyRelocationState(item);
+    const activationPending = deployment().isAssemblyActivationPending(item);
+    const canRun = state?.assemblyStatus === 2 && relocation.phase === "anchored" && !activationPending;
     const result: AssemblyMapEnergy = { online: canRun };
     states.set(Number(item.itemID), result);
     if (Number(item.typeID) === NETWORK_NODE_TYPE_ID) {
       result.online = readNodeOnline(item);
       continue;
     }
-    if (!requiresNode.has(Number(item.typeID)) || isAssemblyRelocationSuspended(item)) continue;
+    const unanchored = relocation.phase === "unanchored";
+    const retainedID = unanchored ? positiveID(relocation.retainedPowerNodeID) : 0;
+    const requiresGrid = requiresNode.has(Number(item.typeID));
+    if ((!requiresGrid && !retainedID) || (!unanchored && relocation.phase !== "anchored")) continue;
+    const tracksBindingOnChain = chain && requiresGrid;
+    // A pending or previous-deployment release cannot attest to a current lease.
+    if (unanchored && relocation.pendingChain) continue;
+    if (unanchored && (tracksBindingOnChain || relocation.chainDeploymentKey) &&
+        (!tracksBindingOnChain || !relocation.chainDeploymentKey || !Number.isSafeInteger(relocation.chainRevision) ||
+          relocation.chainDeploymentKey !== require("./suiAssemblySync").getSuiAssemblyRelocationDeploymentKey(item.typeID))) continue;
 
     const binding = storageNetworkBinding(item);
     const saved = info(item)[ENERGY_INFO_KEY];
-    const tracked = chain ? trackedNodeID(item.itemID) : 0;
+    const tracked = tracksBindingOnChain ? trackedNodeID(item.itemID) : 0;
     const savedID = positiveID(saved?.networkNodeID);
     const approvedID = binding.kind === "confirmed" ? positiveID(binding.state.networkNodeID) : 0;
-    const nodeID = binding.kind === "confirmed" ? approvedID : chain ? tracked : savedID;
+    const boundID = binding.kind === "confirmed" ? approvedID : tracksBindingOnChain ? tracked : savedID;
+    const nodeID = unanchored ? retainedID : boundID;
+    const detached = binding.kind === "confirmed" ? !approvedID : !savedID && saved?.autoConnect === false;
+    const mismatchedChainBinding = tracksBindingOnChain &&
+      (binding.kind === "confirmed" ? approvedID !== tracked : (savedID > 0 && savedID !== tracked));
+    const mismatchedRetainedBinding = unanchored && nodeID > 0 && (detached ||
+      ((tracksBindingOnChain || binding.kind === "confirmed" || savedID > 0) && nodeID !== boundID));
     const unverified = binding.kind === "invalid" || assemblyNetworkStatePending(item, { readOnly: true, nowMs }) ||
-      (chain && (binding.kind === "confirmed" ? approvedID !== tracked : (savedID > 0 && savedID !== tracked)));
+      mismatchedRetainedBinding || ((!unanchored || retainedID > 0) && mismatchedChainBinding);
     const node = nodeID ? findItem(nodeID) : null;
     const committed = !unverified && node && Number(node.typeID) === NETWORK_NODE_TYPE_ID &&
       node.flagID === 0 && node.spaceState?.systemID === node.locationID && completed(node) &&
+      (!unanchored || !isAssemblyRelocationSuspended(node)) &&
       boundGridEligible(item, node, binding);
     if (!committed) {
-      const detached = !nodeID && (binding.kind === "confirmed" || (!savedID && saved?.autoConnect === false));
-      if (canRun) result.online = detached && !unverified ? false : undefined;
+      if (canRun) result.online = !nodeID && detached && !unverified ? false : undefined;
+      if (!unverified && !activationPending && (nodeID || unanchored || !chain || detached)) {
+        result.invalidPowerNodeID = nodeID || null;
+      }
       continue;
     }
 
+    if (unanchored) {
+      result.unanchoredPower = { nodeID, online: state?.assemblyStatus === 2 && !activationPending ? readNodeOnline(node) : false };
+      continue;
+    }
     result.powerNodeID = nodeID;
     if (canRun) result.online = readNodeOnline(node);
     if (!isSmartNetworkResourceRecipient(item)) continue;

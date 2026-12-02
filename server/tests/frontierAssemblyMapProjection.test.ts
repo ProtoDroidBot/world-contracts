@@ -7,14 +7,15 @@ const LOCAL = 30000004;
 const REMOTE = 30000005;
 const NODE = 88092;
 const ASSEMBLY = 77917;
+const LOCAL_ASSEMBLY = 87566;
 const GATE = 84955;
 const CATAPULT = 95627;
 
 const originalStaticRows = reference.readStaticRows;
 test.mock.method(reference, "readStaticRows", table => {
   if (table === reference.TABLE.SPACE_COMPONENTS_BY_TYPE) {
-    return [NODE, ASSEMBLY, GATE, CATAPULT].map(typeID => ({
-      typeID, smartDeployable: { createOnChain: 1, constructionCost: { 34: 1 }, constructionSite: 91712 },
+    return [NODE, ASSEMBLY, GATE, CATAPULT, LOCAL_ASSEMBLY].map(typeID => ({
+      typeID, smartDeployable: { createOnChain: typeID === LOCAL_ASSEMBLY ? 0 : 1, constructionCost: { 34: 1 }, constructionSite: 91712 },
       ...(typeID === GATE || typeID === CATAPULT ? { smartGate: { range: 2 } } : {}),
     }));
   }
@@ -33,15 +34,17 @@ const deployment = require("../src/services/frontier/deploymentRuntime");
 const config = require("../src/config");
 const fuel = require("../src/services/frontier/networkNodeFuelRuntime");
 const energy = require("../src/services/frontier/networkNodeEnergyRuntime");
+const energyConfig = require("../src/services/frontier/networkNodeEnergyConfig");
+const { readSmartAssemblyNetworkScene } = require("../src/services/frontier/smartAssemblyWeb");
 const { createTableRepository } = require("../src/gameStore/tableRepository");
 const { getTribeAssemblyMapScope, setTribeAssemblyMapShare }: typeof import("../src/services/frontier/assemblyMapTribe") =
   require("../src/services/frontier/assemblyMapTribe");
 
-function fixture(t: import("node:test").TestContext) {
+function fixture(t: import("node:test").TestContext, clientBuild = 3712181) {
   const rows = new Map<number, any>();
   deployment._testing.clearBuildDefinitionCache();
   t.after(() => deployment._testing.clearBuildDefinitionCache());
-  t.mock.property(config, "clientBuild", 3712181);
+  t.mock.property(config, "clientBuild", clientBuild);
   t.mock.property(config, "clientCompatibilityProfile", "frontier");
   t.mock.method(itemStore, "getItemMetadata", typeID => ({
     typeID, categoryID: typeID === 34 ? 4 : 22, groupID: 1, volume: 1, name: String(typeID),
@@ -62,14 +65,15 @@ function fixture(t: import("node:test").TestContext) {
   t.mock.method(fuel, "settleNetworkNodeFuel", () => assert.fail("map read must not settle fuel"));
   t.mock.method(energy, "reconcileNetworkNodeEnergy", () => assert.fail("map read must not reconcile power"));
   return (itemID: number, typeID: number, options: Record<string, any> = {}) => {
-    const { ownerID = OWNER, systemID = LOCAL, status = 1, categoryID = 22, binding, quantity = 10, relocation, ...route } = options;
+    const { ownerID = OWNER, systemID = LOCAL, status = 1, categoryID = 22, binding, quantity = 10,
+      relocation, x = itemID, ...route } = options;
     rows.set(itemID, {
       itemID, typeID, ownerID, categoryID, locationID: systemID, flagID: 0,
-      spaceState: { systemID, mode: "STOP", position: { x: itemID, y: 0, z: 0 } },
+      spaceState: { systemID, mode: "STOP", position: { x, y: 0, z: 0 } },
       customInfo: JSON.stringify({
         evejsFrontierConstruction: { ownerID, solarSystemID: systemID, assemblyTypeID: typeID, assemblyStatus: status, ...route },
         ...(typeID === NODE ? { evejsFrontierNetworkNodeFuel: { typeID: 88335, quantity, burnUpdatedAtMs: Date.now() } } : {}),
-        ...(binding ? { evejsFrontierEnergy: { networkNodeID: binding, autoConnect: false } } : {}),
+        ...(binding === undefined ? {} : { evejsFrontierEnergy: { networkNodeID: binding, autoConnect: false } }),
         ...(relocation ? { evejsFrontierAssemblyRelocation: relocation } : {}),
       }),
     });
@@ -94,6 +98,79 @@ test("owned map projection reads confirmed power without connecting candidate no
     id: "power:1:2", kind: "power", sourceItemID: 1, sourceSystemID: LOCAL,
     destinationItemID: 2, destinationSystemID: LOCAL, status: "inactive",
   }]);
+});
+
+test("Flight Deck projects current visible commitments with their effective power status", t => {
+  const put = fixture(t, 3767371);
+  assert.equal(energyConfig.getAssemblyEnergyRequirements(reference.readStaticRows(reference.TABLE.SPACE_COMPONENTS_BY_TYPE))
+    .find(row => row.typeID === ASSEMBLY)?.energyRequired, 0);
+
+  const ship = { itemID: 99, typeID: 82430, categoryID: 6 };
+  put(ship.itemID, ship.typeID, { categoryID: ship.categoryID });
+  put(1, NODE, { status: 2 });
+  put(2, NODE, { status: 2, quantity: 0 });
+  put(3, NODE, { status: 2, x: 100_000 });
+  put(4, NODE, { status: 2, ownerID: OWNER + 1 });
+  put(5, NODE, { status: 2 });
+  put(10, ASSEMBLY, { status: 2, binding: 1 });
+  put(11, ASSEMBLY, { status: 2, binding: 2 });
+  put(12, ASSEMBLY, { status: 1, binding: 1 });
+  put(13, ASSEMBLY, { binding: 3 });
+  put(14, ASSEMBLY, { binding: 0 });
+  put(15, ASSEMBLY, { status: 2, binding: 5 });
+  put(16, ASSEMBLY, { status: 2, binding: 4, ownerID: OWNER + 1 });
+  put(17, ASSEMBLY, { status: 2, binding: 1, systemID: REMOTE });
+  put(18, ASSEMBLY, { status: 2, binding: 1 });
+  put(19, ASSEMBLY, { status: 5 });
+  const released = { phase: "unanchored", revision: 2 };
+  put(20, ASSEMBLY, { status: 2, relocation: { ...released, retainedPowerNodeID: 1 } });
+  put(21, ASSEMBLY, { status: 2, binding: 2, relocation: { ...released, retainedPowerNodeID: 2 } });
+  put(22, ASSEMBLY, { binding: 1, relocation: released });
+  put(23, ASSEMBLY, { status: 2, binding: 1,
+    relocation: { phase: "unanchoring", revision: 1, retainedPowerNodeID: 1 } });
+  put(24, ASSEMBLY, { status: 2, binding: 2, relocation: { ...released, retainedPowerNodeID: 1 } });
+  put(25, ASSEMBLY, { status: 2, binding: 3, relocation: { ...released, retainedPowerNodeID: 3 } });
+  put(26, ASSEMBLY, { status: 2, binding: 0, relocation: { ...released, retainedPowerNodeID: 1 } });
+  put(27, LOCAL_ASSEMBLY, { status: 2, relocation: { ...released, retainedPowerNodeID: 2 } });
+  put(28, LOCAL_ASSEMBLY, { relocation: released });
+  const entities = [1, 2, 3, 4, 10, 11, 12, 13, 14, 15, 16, 17, 19, 20, 21, 22, 23, 24, 25, 26].map(itemID => ({
+    itemID, typeID: itemID < 10 ? NODE : ASSEMBLY, categoryID: 22,
+  }));
+  entities.push({ itemID: 18, typeID: GATE, categoryID: 22 });
+  entities.push(...[27, 28].map(itemID => ({ itemID, typeID: LOCAL_ASSEMBLY, categoryID: 22 })));
+  const session = { characterID: OWNER, _space: { shipID: ship.itemID, systemID: LOCAL } };
+  const scene = { getShipEntityForSession: () => ship };
+  const read = () => readSmartAssemblyNetworkScene(session, scene, entities);
+  const link = (sourceItemID, targetItemID, status) => ({ sourceItemID, targetItemID, kind: "power", status });
+  const marker = (itemID, status) => ({ itemID, status });
+  assert.deepEqual(read(), {
+    networkLinks: [link("10", "1", "online"), link("11", "2", "offline"), link("12", "1", "offline"),
+      link("13", "3", "invalid"), link("14", null, "invalid"), link("20", "1", "online"),
+      link("21", "2", "offline"), link("22", null, "invalid"), link("25", "3", "invalid"), link("27", "2", "offline")],
+    assemblyMarkerStatuses: [marker("1", "online"), marker("2", "offline"), marker("3", "online"),
+      marker("10", "online"), marker("11", "offline"), marker("12", "offline"), marker("13", "invalid"),
+      marker("14", "invalid"), marker("15", "online"), marker("20", "unanchored-linked"),
+      marker("21", "unanchored-linked"), marker("22", "invalid"), marker("25", "invalid"), marker("27", "unanchored-linked")],
+  });
+
+  // Missing chain observations leave the color unknown instead of reporting an invalid link.
+  const sync = require("../src/services/frontier/suiAssemblySync");
+  const { registerSuiAssemblyStateRunner } = require("../src/services/frontier/suiAssemblyState");
+  t.after(registerSuiAssemblyStateRunner(async () => assert.fail("scene reads must not fetch chain state")));
+  t.mock.method(sync, "getSuiAssemblyRelocationDeploymentKey", () => "current");
+  t.mock.method(sync, "getTrackedSuiAssemblyNetworkNodeID", id => ({ "10": "1", "12": "1", "20": "1", "21": "2", "24": "2" })[id] ?? null);
+  put(2, NODE, { status: 1 });
+  const chainReleased = { ...released, chainDeploymentKey: "current", chainRevision: 1 };
+  put(20, ASSEMBLY, { status: 2, relocation: { ...chainReleased, retainedPowerNodeID: 1 } });
+  put(21, ASSEMBLY, { status: 2, binding: 2, relocation: { ...chainReleased, retainedPowerNodeID: 2 } });
+  put(22, ASSEMBLY, { binding: 1, relocation: chainReleased });
+  put(24, ASSEMBLY, { status: 2, binding: 2, relocation: { ...chainReleased, retainedPowerNodeID: 1 } });
+  assert.deepEqual(read(), {
+    networkLinks: [link("12", "1", "offline"), link("14", null, "invalid"), link("21", "2", "offline"),
+      link("22", null, "invalid"), link("27", "2", "offline")],
+    assemblyMarkerStatuses: [marker("2", "offline"), marker("12", "offline"), marker("14", "invalid"),
+      marker("20", "unanchored-linked"), marker("21", "unanchored-linked"), marker("22", "invalid"), marker("27", "unanchored-linked")],
+  });
 });
 
 test("owned map validates reciprocal travel and strips hidden endpoints before returning it", t => {

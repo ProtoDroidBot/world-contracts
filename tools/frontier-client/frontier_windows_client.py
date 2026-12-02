@@ -51,6 +51,7 @@ CHEMISTRY_LANES_PATCHER = SCRIPT_DIR / "patch_3712181_chemistry_lanes.py"
 CHEMISTRY_STORAGE_PATCHER = SCRIPT_DIR / "patch_3712181_chemistry_storage.py"
 LEGACY_CHEMISTRY_PATCHER = SCRIPT_DIR / "patch_3712181_legacy_chemistry.py"
 OPTIONAL_PRODUCTION_PATCHER = SCRIPT_DIR / "patch_3712181_optional_production.py"
+SCHEMA_STATUS_PATCHER = SCRIPT_DIR / "patch_3767371_schema_status.py"
 LOCAL_SHIPYARD_PATCHER = SCRIPT_DIR / "patch_3712181_local_shipyard.py"
 STORAGE_TRANSFER_PATCHER = SCRIPT_DIR / "patch_3712181_storage_transfer.py"
 STORAGE_SINGLETONS_PATCHER = SCRIPT_DIR / "patch_3712181_storage_singletons.py"
@@ -786,13 +787,15 @@ CODE_PATCH_ADAPTERS = {
     "mapChannels": _code_patch_adapter("mapChannels", MAP_CHANNELS_PATCHER,
         "Assembly map channels", ("source", "patched", "outdated"), ("source", "outdated")),
     "chemistryLanes": _code_patch_adapter("chemistryLanes", CHEMISTRY_LANES_PATCHER, "Digital Chemistry lanes",
-        ("source", "patched")),
+        ("source", "patched", "outdated"), ("source", "outdated")),
     "chemistryStorage": _code_patch_adapter("chemistryStorage", CHEMISTRY_STORAGE_PATCHER, "Digital Chemistry storage",
         ("source", "patched", "outdated"), ("source", "outdated")),
     "legacyChemistry": _code_patch_adapter("legacyChemistry", LEGACY_CHEMISTRY_PATCHER, "Assembler and Nursery Chemistry",
         ("source", "patched", "outdated"), ("source", "outdated")),
     "optionalProduction": _code_patch_adapter("optionalProduction", OPTIONAL_PRODUCTION_PATCHER, "Optional production",
         ("source", "patched", "outdated"), ("source", "outdated")),
+    "schemaStatus": _code_patch_adapter("schemaStatus", SCHEMA_STATUS_PATCHER, "Schema status refresh",
+        ("source", "patched")),
     "localShipyard": _code_patch_adapter("localShipyard", LOCAL_SHIPYARD_PATCHER, "Local shipyards",
         ("source", "patched", "outdated"), ("source", "outdated")),
     "storageTransfer": _code_patch_adapter("storageTransfer", STORAGE_TRANSFER_PATCHER, "Smart Storage transfer",
@@ -827,8 +830,15 @@ _STILLNESS_UPGRADE_PATCHES = ("stationCache", "dappConfig", "creationPresets", "
                           "chemistryStorage", "storageTransfer", "storageSingletons", "assemblyFitting",
                           "optionalProduction", "assemblyRelocation", "localShipyard", "legacyChemistry",
                           "smartNetworkLinks", "mapChannels")
-_STILLNESS_CODE_PATCHES = (*_BASE_CODE_PATCHES, *_STILLNESS_UPGRADE_PATCHES)
-_STILLNESS_ADAPTER_UPGRADE_BUILDS = (3712181, 3767371)
+_STILLNESS_UPGRADE_PATCHES_BY_BUILD = {
+    3712181: _STILLNESS_UPGRADE_PATCHES,
+    3767371: (*_STILLNESS_UPGRADE_PATCHES, "schemaStatus"),
+}
+_STILLNESS_ADAPTER_UPGRADE_BUILDS = tuple(_STILLNESS_UPGRADE_PATCHES_BY_BUILD)
+_STILLNESS_CODE_PATCHES = {
+    build: (*_BASE_CODE_PATCHES, *upgrades)
+    for build, upgrades in _STILLNESS_UPGRADE_PATCHES_BY_BUILD.items()
+}
 _3502403_CHECK_PATCHES = (*_BASE_CODE_PATCHES, "industryStorage", "mapViewLifecycle", "fittingCompatibility",
     "inventoryView", "collisionVfx", "asteroidVisualScale", "creationTransform", "dungeonPropHologram", "physicsGun", "turretTracking")
 _3502403_WRITE_PATCHES = (*_BASE_CODE_PATCHES, "industryStorage", "mapViewLifecycle", "fittingCompatibility",
@@ -844,8 +854,8 @@ CODE_PATCH_PLANS = {
     3502403: (_3502403_CHECK_PATCHES, _3502403_WRITE_PATCHES),
     3640684: (_BASE_CODE_PATCHES, _BASE_CODE_PATCHES),
     3693609: (_BASE_CODE_PATCHES, _BASE_CODE_PATCHES),
-    3712181: (_STILLNESS_CODE_PATCHES, _STILLNESS_CODE_PATCHES),
-    3767371: (_STILLNESS_CODE_PATCHES, _STILLNESS_CODE_PATCHES),
+    3712181: (_STILLNESS_CODE_PATCHES[3712181], _STILLNESS_CODE_PATCHES[3712181]),
+    3767371: (_STILLNESS_CODE_PATCHES[3767371], _STILLNESS_CODE_PATCHES[3767371]),
 }
 
 
@@ -1742,8 +1752,9 @@ def check_stage(
     if (allow_turret_tracking_outdated and build == 3502403
             and code_states.get("turretTracking") == "outdated"):
         expected_states["turretTracking"] = "outdated"
-    if allow_stillness_upgrade_sources and build in _STILLNESS_ADAPTER_UPGRADE_BUILDS:
-        for key in _STILLNESS_UPGRADE_PATCHES:
+    stillness_upgrade_patches = _STILLNESS_UPGRADE_PATCHES_BY_BUILD.get(build, ())
+    if allow_stillness_upgrade_sources:
+        for key in stillness_upgrade_patches:
             if code_states[key] in CODE_PATCH_ADAPTERS[key]["writeStates"]:
                 expected_states[key] = code_states[key]
     if code_states != expected_states:
@@ -1792,11 +1803,11 @@ def check_stage(
             raise FrontierWindowsError(f"Stage marker current hash mismatch: {relative}")
     backup_hashes = verify_backup(stage_root, marker, transaction_paths(paths))
     checked_upgrades = []
-    for key in _STILLNESS_UPGRADE_PATCHES:
+    for key in (*_STILLNESS_UPGRADE_PATCHES, "schemaStatus"):
         receipt = marker.get(f"{key}Upgrade")
         if receipt is None:
             continue
-        if build not in _STILLNESS_ADAPTER_UPGRADE_BUILDS or code_states[key] not in {"patched", "outdated"} or not isinstance(receipt, dict):
+        if key not in stillness_upgrade_patches or code_states[key] not in {"patched", "outdated"} or not isinstance(receipt, dict):
             raise FrontierWindowsError(f"Invalid {CODE_PATCH_ADAPTERS[key]['label']} upgrade receipt.")
         if receipt not in checked_upgrades:
             verify_backup(stage_root, receipt, [paths["code"], paths["manifest"], marker_path])
@@ -2270,7 +2281,7 @@ def upgrade_stillness_stage(stage_root: Path, *, adapter_keys: tuple[str, ...] |
         raise FrontierWindowsError("Client adapter upgrade requires a completed 3712181 or 3767371 stage.")
     marker_hash = sha256_file(marker_path)
     report = check_stage(stage_root, allow_stillness_upgrade_sources=True, **check_options)
-    selected = _STILLNESS_UPGRADE_PATCHES if adapter_keys is None else adapter_keys
+    selected = _STILLNESS_UPGRADE_PATCHES_BY_BUILD[build] if adapter_keys is None else adapter_keys
     upgrades = [key for key in selected
                 if report["codeStates"][key] in CODE_PATCH_ADAPTERS[key]["writeStates"]]
     if not upgrades:

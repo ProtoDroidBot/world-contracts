@@ -68,6 +68,14 @@ test("the 3767371 Smart Assembly gateway scopes reads and actions to an authenti
     assert.deepEqual(visible, [acquired, foreign]);
     return new Set([ASSEMBLY]);
   });
+  const networkLinks = [{ sourceItemID: String(ASSEMBLY), targetItemID: null, kind: "power", status: "invalid" }];
+  const assemblyMarkerStatuses = [{ itemID: String(ASSEMBLY), status: "invalid" }];
+  t.mock.method(web, "readSmartAssemblyNetworkScene", (session, liveScene, visible) => {
+    assert.equal(session.characterID, PILOT);
+    assert.equal(liveScene, scene);
+    assert.deepEqual(visible, [acquired, foreign]);
+    return { networkLinks, assemblyMarkerStatuses };
+  });
   let releaseAction: () => void;
   let enteredAction: () => void;
   const proceed = new Promise<void>(resolve => { releaseAction = resolve; });
@@ -145,7 +153,10 @@ test("the 3767371 Smart Assembly gateway scopes reads and actions to an authenti
   assert.equal((await call(fitPath, { ...detail, action: "module_online", moduleItemID: FUEL, sourceShipID: String(SHIP),
     revision: 0, relocationRevision: 0 })).status, 409);
   assert.equal((await call(fitPath, install)).data.acknowledged, true);
-  const [ownedRow, foreignRow] = (await call("/space/snapshot", context)).data.space.entities;
+  const snapshot = (await call("/space/snapshot", context)).data.space;
+  const [ownedRow, foreignRow] = snapshot.entities;
+  assert.deepEqual(snapshot.networkLinks, networkLinks);
+  assert.deepEqual(snapshot.assemblyMarkerStatuses, assemblyMarkerStatuses);
   assert.equal(ownedRow.ownedSmartAssembly, true);
   assert.equal(ownedRow.smartAssemblyID, String(ASSEMBLY));
   assert.equal(foreignRow.ownedSmartAssembly, undefined);
@@ -161,6 +172,9 @@ test("the 3767371 Smart Assembly gateway scopes reads and actions to an authenti
 
   const otherBuild = mountRoutes(runtime, { id: "frontier-3712181", clientBuild: 3712181 });
   assert.equal((await otherBuild("/status")).data.capabilities.smartAssemblies, undefined);
+  const otherSnapshot = (await otherBuild("/space/snapshot", context)).data.space;
+  assert.equal(otherSnapshot.networkLinks, undefined);
+  assert.equal(otherSnapshot.assemblyMarkerStatuses, undefined);
   assert.equal((await otherBuild("/assemblies/list", context)).status, 503);
   assert.equal((await otherBuild("/assemblies/fitting", detail)).status, 503);
   assert.equal((await otherBuild(fitPath, install)).status, 503);

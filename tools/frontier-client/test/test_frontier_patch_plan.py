@@ -41,6 +41,7 @@ SCRIPT_KEYS[core.LOCAL_SHIPYARD_PATCHER] = "localShipyard"
 SCRIPT_KEYS[core.LEGACY_CHEMISTRY_PATCHER] = "legacyChemistry"
 SCRIPT_KEYS[core.SMART_NETWORK_LINKS_PATCHER] = "smartNetworkLinks"
 SCRIPT_KEYS[core.MAP_CHANNELS_PATCHER] = "mapChannels"
+SCRIPT_KEYS[core.SCHEMA_STATUS_PATCHER] = "schemaStatus"
 
 
 class PatchPlanTests(unittest.TestCase):
@@ -91,8 +92,16 @@ class PatchPlanTests(unittest.TestCase):
                                   core.SMART_NETWORK_LINKS_PATCHER, core.MAP_CHANNELS_PATCHER])
         self.assertEqual([call.args[0] for call in run.call_args_list if call.kwargs["check"]], writes + writes)
 
-    def test_3767371_selects_the_full_stillness_adapter_plan(self):
-        self.assertEqual(core._resolve_code_patch_plan(3767371), core._resolve_code_patch_plan(3712181))
+    def test_3767371_adds_schema_refresh_to_the_stillness_adapter_plan(self):
+        for plan, base_plan in zip(core._resolve_code_patch_plan(3767371), core._resolve_code_patch_plan(3712181)):
+            self.assertEqual(plan, (*base_plan, core.CODE_PATCH_ADAPTERS["schemaStatus"]))
+
+        states = core.expected_code_states(3767371, "patched")
+        states["schemaStatus"] = "source"
+        writes = []
+        with mock.patch.object(core, "run_python_patcher", side_effect=self.dispatch(states, writes)):
+            self.assertEqual(core.patch_code_archive(ARCHIVE, 3767371), core.expected_code_states(3767371, "patched"))
+        self.assertEqual(writes, [core.SCHEMA_STATUS_PATCHER])
 
     def test_3712181_refuses_unrecognized_chemistry_state_before_any_writers(self):
         states = core.expected_code_states(3712181, "source")

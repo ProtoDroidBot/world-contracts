@@ -1370,6 +1370,7 @@ function mountEvejsWebGateway(app, runtimeContext = null) {
                 includeIndustry: Boolean(identity.capabilities.industry),
                 includeSmartAssemblies: identity.capabilities.smartAssemblies?.version === 1 &&
                     identity.capabilities.smartAssemblies.operations.includes("assembly"),
+                includeSmartAssemblyNetworkLinks: identity.clientBuild === 3767371 && identity.clientBuildProfile === "frontier-3767371",
             });
             res.status(200).json({
                 ok: true,

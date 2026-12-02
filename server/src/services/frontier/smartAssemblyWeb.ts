@@ -8,6 +8,9 @@ import { getPlayerSmartAssemblyLayout, isSmartNetworkNodePilotProvider, SMART_AS
 import { listCreationInteriorPlacementOptions } from "./legacyCreationPlacement3712181";
 import { getOptionalInputUpgrade3712181 } from "./optionalInputUpgrade3712181";
 import { isSmartNetworkResourcePilotEnabled } from "./smartAssemblyResourcePilot3712181";
+import { readDeployedAssemblyMapRecord } from "./assemblyMapProjection";
+import { NETWORK_NODE_TYPE_ID } from "./networkNodeEnergyConfig";
+import { readAssemblyMapEnergy } from "./networkNodeEnergyRuntime";
 import { canUseLocalSuiAssemblyPower, executeLocalSuiAssemblyPower, isLocalSuiAssemblyPowerPending } from "./suiAssemblyAdmin";
 import { readSuiAssemblyStatusIntent, runWithSuiAssemblyState } from "./suiAssemblyState";
 
@@ -102,6 +105,73 @@ export function readSmartAssemblyScene(session, scene, visible) {
     if (assembly && visibleAssembly(scope, assembly, entity)) ids.add(itemID);
   }
   return ids;
+}
+
+type SmartAssemblyNetworkLink = {
+  sourceItemID: string;
+  targetItemID: string | null;
+  kind: "power" | "creation";
+  status: "online" | "offline" | "invalid";
+};
+
+type SmartAssemblyMarkerStatus = {
+  itemID: string;
+  status: SmartAssemblyNetworkLink["status"] | "unanchored-linked";
+};
+
+export function readSmartAssemblyNetworkScene(session, scene, visible) {
+  const networkLinks: SmartAssemblyNetworkLink[] = [];
+  const assemblyMarkerStatuses: SmartAssemblyMarkerStatus[] = [];
+  const scope = liveScope(session, scene);
+  if (!scope) return { networkLinks, assemblyMarkerStatuses };
+
+  const nowMs = Date.now();
+  const items = new Map<number, any>();
+  const findItem = (itemID: number) => {
+    if (!items.has(itemID)) items.set(itemID, itemStore.findItemById(itemID, READ_ONLY));
+    return items.get(itemID);
+  };
+  const visibleAssemblies = new Map<number, any>();
+  for (const entity of visible) {
+    const itemID = positiveID(entity?.itemID);
+    if (!itemID || Number(entity.slimCategoryID || entity.categoryID) !== 22 ||
+        !canEntitiesInteractLocally(scope.shipEntity, entity)) continue;
+    const item = findItem(itemID);
+    if (item?.locationID === scope.systemID && item.typeID === Number(entity.slimTypeID || entity.typeID) &&
+        readDeployedAssemblyMapRecord(item, nowMs)) visibleAssemblies.set(itemID, item);
+  }
+
+  const energy = readAssemblyMapEnergy([...visibleAssemblies.values()], findItem, nowMs);
+  for (const [itemID, item] of visibleAssemblies) {
+    const { online, powerNodeID, invalidPowerNodeID, unanchoredPower, creationNodeID, creationActive } = energy.get(itemID);
+    const sourceItemID = String(itemID);
+    const owned = item.ownerID === scope.characterID;
+    if (item.typeID === NETWORK_NODE_TYPE_ID) {
+      if (owned && online !== undefined) assemblyMarkerStatuses.push({ itemID: sourceItemID, status: online ? "online" : "offline" });
+      continue;
+    }
+
+    if (invalidPowerNodeID !== undefined && owned) {
+      const target = visibleAssemblies.get(invalidPowerNodeID);
+      networkLinks.push({ sourceItemID, targetItemID: target?.typeID === NETWORK_NODE_TYPE_ID ? String(target.itemID) : null,
+        kind: "power", status: "invalid" });
+      assemblyMarkerStatuses.push({ itemID: sourceItemID, status: "invalid" });
+    }
+
+    const boundNodeID = unanchoredPower?.nodeID ?? powerNodeID;
+    const powerOnline = unanchoredPower ? unanchoredPower.online : online;
+    const boundNode = visibleAssemblies.get(boundNodeID);
+    if (boundNodeID && (owned || boundNode?.ownerID === scope.characterID)) {
+      if (unanchoredPower) assemblyMarkerStatuses.push({ itemID: sourceItemID, status: "unanchored-linked" });
+      else if (powerOnline !== undefined) assemblyMarkerStatuses.push({ itemID: sourceItemID, status: powerOnline ? "online" : "offline" });
+    }
+    for (const [kind, nodeID, active] of [["power", boundNodeID, powerOnline], ["creation", creationNodeID, creationActive]] as const) {
+      const target = visibleAssemblies.get(nodeID);
+      if (!target || active === undefined || (!owned && target.ownerID !== scope.characterID)) continue;
+      networkLinks.push({ sourceItemID, targetItemID: String(nodeID), kind, status: active ? "online" : "offline" });
+    }
+  }
+  return { networkLinks, assemblyMarkerStatuses };
 }
 
 function assemblyStateRestriction(item) {

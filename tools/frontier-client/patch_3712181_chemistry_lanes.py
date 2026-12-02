@@ -4,6 +4,7 @@
 import argparse
 import hashlib
 import importlib.util
+import inspect
 import marshal
 from pathlib import Path
 import sys
@@ -11,6 +12,7 @@ import types
 import zipfile
 
 from patch_frontier_features import rewrite_archive
+from patch_3767371_schema_status import _evejs_install_chemistry_schema_status
 
 
 BUILD = 3712181
@@ -33,15 +35,21 @@ SOURCE_SENTINEL = b"EVEJS_3712181_CHEMISTRY_LANES_ORIGINAL_V1"
 ADAPTER_SENTINEL = b"EVEJS_3712181_CHEMISTRY_LANES_ADAPTER_V1"
 
 
-def patched_member(source, member):
+def patched_member(source, member, *, refresh_schema=False):
     original = marshal.loads(source[16:])
-    adapter = compile(ADAPTER.read_text(encoding="utf-8"), "evejs/chemistry_lanes_adapter.py",
+    adapter_source = ADAPTER.read_text(encoding="utf-8")
+    schema_install = ""
+    if refresh_schema:
+        adapter_source += "\n\nimport uthread2\n\n" + inspect.getsource(_evejs_install_chemistry_schema_status)
+        schema_install = "_evejs_install_chemistry_schema_status(globals())\n"
+    adapter = compile(adapter_source, "evejs/chemistry_lanes_adapter.py",
                       "exec", dont_inherit=True)
     wrapper = compile(
         "import marshal as _evejs_chemistry_marshal\n"
         "exec(_evejs_chemistry_marshal.loads(b'EVEJS_3712181_CHEMISTRY_LANES_ORIGINAL_V1'[16:]))\n"
         "exec(_evejs_chemistry_marshal.loads(b'EVEJS_3712181_CHEMISTRY_LANES_ADAPTER_V1'))\n"
         f"_evejs_install_chemistry_lanes(globals(), {member!r})\n"
+        f"{schema_install}"
         "del _evejs_chemistry_marshal\n",
         original.co_filename, "exec", dont_inherit=True,
     )
@@ -50,7 +58,7 @@ def patched_member(source, member):
     return source[:16] + marshal.dumps(wrapper.replace(co_consts=constants))
 
 
-def _inspect_member(data, member, expected):
+def _inspect_member(data, member, expected, refresh_schema):
     if len(data) < 16 or data[:4] != importlib.util.MAGIC_NUMBER:
         raise ValueError("Unexpected Digital Chemistry bytecode header")
     if hashlib.sha256(data).hexdigest() == expected:
@@ -59,8 +67,12 @@ def _inspect_member(data, member, expected):
     if isinstance(wrapper, types.CodeType):
         originals = [value for value in wrapper.co_consts if isinstance(value, bytes)
                      and hashlib.sha256(value).hexdigest() == expected]
-        if len(originals) == 1 and patched_member(originals[0], member) == data:
-            return "patched", originals[0]
+        if len(originals) == 1:
+            original = originals[0]
+            if patched_member(original, member, refresh_schema=refresh_schema) == data:
+                return "patched", original
+            if refresh_schema and patched_member(original, member) == data:
+                return "outdated", original
     raise ValueError("Digital Chemistry module differs from the exact Stillness source and patch")
 
 
@@ -75,8 +87,12 @@ def _inspect_archive(archive, build):
             entries = [entry for entry in source.infolist() if entry.filename == name]
             if len(entries) != 1:
                 raise ValueError(f"Expected exactly one {name}")
-            members[name] = _inspect_member(source.read(entries[0]), member, expected)
+            members[name] = _inspect_member(
+                source.read(entries[0]), member, expected, refresh_schema=build == 3767371 and member == "page",
+            )
     states = {state for state, _ in members.values()}
+    if states == {"patched", "outdated"}:
+        return "outdated", members
     if len(states) != 1:
         raise ValueError("Digital Chemistry lane adapter is only partially installed")
     return states.pop(), members
@@ -88,11 +104,15 @@ def inspect_archive(archive, build=BUILD):
 
 def patch_archive(archive, build=BUILD):
     state, originals = _inspect_archive(archive, build)
-    if state == "source":
-        rewrite_archive(archive, {
-            name: patched_member(source, MEMBERS[name][0])
-            for name, (_, source) in originals.items()
-        })
+    if state in {"source", "outdated"}:
+        replacements = {}
+        for name, (member_state, source) in originals.items():
+            if member_state != "patched":
+                member, _ = MEMBERS[name]
+                replacements[name] = patched_member(
+                    source, member, refresh_schema=build == 3767371 and member == "page",
+                )
+        rewrite_archive(archive, replacements)
     if inspect_archive(archive, build) != "patched":
         raise ValueError("Digital Chemistry lane patch verification failed")
 
