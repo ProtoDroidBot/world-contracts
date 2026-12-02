@@ -22,6 +22,7 @@ const fuel = require("../src/services/frontier/networkNodeFuelRuntime");
 const sync = require("../src/services/frontier/suiAssemblySync");
 const requests = require("../src/services/frontier/smartAssemblyRequestRuntime");
 const { STORAGE_NETWORK_BINDING_KEY } = require("../src/services/frontier/storageNetworkBindingState");
+const { SUPPLEMENTAL_NETWORK_BINDING_KEY } = require("../src/services/frontier/supplementalNetworkBindingState");
 const { ASSEMBLY_RELOCATION_KEY } = require("../src/services/frontier/smartAssemblyRelocationState");
 const NOW = 1700000000000;
 const OWNER = 140000003;
@@ -34,7 +35,7 @@ let heldEnergy = 0;
 
 function assembly(itemID, typeID = 88092, options: Record<string, any> = {}) {
   const { ownerID = OWNER, systemID = SYSTEM, status = typeID === 88092 ? 2 : 1,
-    x = 0, y = 0, z = 0, quantity = 100, binding, industry, storageBinding, relocation, ...rest } = options;
+    x = 0, y = 0, z = 0, quantity = 100, binding, industry, storageBinding, supplementalBinding, relocation, ...rest } = options;
   const item = { itemID, typeID, itemName: `Assembly ${itemID}`, ownerID, locationID: systemID,
     spaceState: { position: { x, y, z } },
     customInfo: JSON.stringify({
@@ -42,6 +43,7 @@ function assembly(itemID, typeID = 88092, options: Record<string, any> = {}) {
       ...(typeID === 88092 ? { evejsFrontierNetworkNodeFuel: { typeID: 88335, quantity, burnUpdatedAtMs: NOW } } : {}),
       ...(binding ? { [energy.ENERGY_INFO_KEY]: binding } : {}),
       ...(storageBinding ? { [STORAGE_NETWORK_BINDING_KEY]: storageBinding } : {}),
+      ...(supplementalBinding ? { [SUPPLEMENTAL_NETWORK_BINDING_KEY]: supplementalBinding } : {}),
       ...(relocation ? { [ASSEMBLY_RELOCATION_KEY]: relocation } : {}),
       ...(industry ? { evejsFrontierIndustry: industry } : {}),
     }), ...rest };
@@ -135,13 +137,15 @@ test("smart network visualization shows valid, detached, and other-node links wi
   assert.equal(result.data.networkNodeID, 1);
   assert.equal(result.data.radiusMeters, 80_000);
   const assets = [...result.data.assets].sort((left, right) => left.itemID - right.itemID);
-  assert.deepEqual(assets.map(asset => [asset.itemID, asset.assemblyLink, asset.creationLink, asset.networkNodeID]), [
-    [3, "valid", "valid", 1],
-    [4, "valid", "disconnected", 1],
-    [5, "disconnected", "disconnected", null],
-    [6, "other_node", "other_node", 2],
-    [7, "valid", null, 1],
-    [12, "valid", null, 1],
+  assert.deepEqual(assets.map(asset => [
+    asset.itemID, asset.assemblyLink, asset.creationLink, asset.networkNodeID, asset.linkStatus,
+  ]), [
+    [3, "valid", "valid", 1, "offline"],
+    [4, "valid", "disconnected", 1, "offline"],
+    [5, "disconnected", "disconnected", null, "disconnected"],
+    [6, "other_node", "other_node", 2, "disconnected"],
+    [7, "valid", null, 1, "offline"],
+    [12, "valid", null, 1, "offline"],
   ]);
   assert.equal(assets[0].assemblyStatus, 1, "a valid link can be offline");
   assert.equal(assets[4].distanceMeters, 80_000);
@@ -150,10 +154,66 @@ test("smart network visualization shows valid, detached, and other-node links wi
   assert.equal("position" in assets[4], false);
 });
 
+test("tactical link status tracks the assembly and node independently of the connection", () => {
+  assembly(1);
+  assembly(2, 88082, { x: 10, status: 2, binding: { networkNodeID: 1 } });
+  assembly(3, 88082, { x: 20, binding: { networkNodeID: 1 } });
+  assembly(4, 88082, { x: 30, status: 2, binding: { autoConnect: false } });
+  assembly(5, 88082, { x: 40, status: 2, relocation: { phase: "unanchored", revision: 1, retainedPowerNodeID: 1 } });
+  const read = () => {
+    const result = energy.getSmartNetworkLinks(OWNER, 1, SYSTEM);
+    assert.equal(result.success, true, result.errorMsg);
+    return result.data.assets.map(asset => [asset.itemID, asset.linkStatus]);
+  };
+  assert.deepEqual(read(), [[2, "online"], [3, "offline"], [4, "disconnected"], [5, "online"]]);
+  updateStatus(1, 1);
+  assert.deepEqual(read(), [[2, "offline"], [3, "offline"], [4, "disconnected"], [5, "offline"]]);
+  assembly(1, 88092, { quantity: 0 });
+  assert.deepEqual(read(), [[2, "offline"], [3, "offline"], [4, "disconnected"], [5, "offline"]]);
+});
+
 test("smart network visualization requires the node owner in the current solar system", () => {
   assembly(1);
   assert.equal(energy.getSmartNetworkLinks(OWNER + 1, 1, SYSTEM).errorMsg, "ASSEMBLY_ACCESS_DENIED");
   assert.equal(energy.getSmartNetworkLinks(OWNER, 1, SYSTEM + 1).errorMsg, "ASSEMBLY_NOT_IN_CURRENT_SYSTEM");
+});
+
+test("smart network visualization includes only verified supplemental links to the requested node", t => {
+  const { registerSuiAssemblyStateRunner } = require("../src/services/frontier/suiAssemblyState");
+  t.after(registerSuiAssemblyStateRunner(async () => assert.fail("visualization must not fetch chain state")));
+  t.mock.method(sync, "getSuiStorageNetworkBindingDeploymentKey", () => BINDING_DEPLOYMENT);
+  const readiness = t.mock.method(sync, "getSuiSupplementalNetworkBindingDeploymentKey", () => BINDING_DEPLOYMENT);
+  t.mock.method(sync, "getTrackedSuiAssemblyNetworkNodeID", id => id === "10" ? "1" : null);
+
+  assembly(1, 88092, anchored(0));
+  assembly(2, 88092, anchored(10));
+  assembly(3, 88092, { ...anchored(20), ownerID: OWNER + 1 });
+  assembly(4, 88092, { ...anchored(30), ownerID: OWNER + 1 });
+  const operationID = id => `6d9aa79d-95ed-486a-b516-00000000000${id}`;
+  const storageBinding = { deploymentKey: BINDING_DEPLOYMENT, assemblyOwnerID: OWNER, networkNodeID: 1,
+    networkNodeOwnerID: OWNER, revision: 3, operationID: operationID(3) };
+  const supplementalBinding = { deploymentKey: BINDING_DEPLOYMENT, assemblyOwnerID: OWNER, revision: 3, links: [
+    { networkNodeID: 2, networkNodeOwnerID: OWNER, revision: 1, operationID: operationID(1) },
+    { networkNodeID: 3, networkNodeOwnerID: OWNER + 1, revision: 2, operationID: operationID(2) },
+    { networkNodeID: 4, networkNodeOwnerID: OWNER, revision: 3, operationID: operationID(3) },
+  ] };
+  assembly(10, 77917, { ...anchored(40), status: 2, storageBinding, supplementalBinding });
+  energy.projectSuiNetworkNodeEnergy(2, { maxEnergy: 1000, currentEnergyProduction: 1000, energyUsed: 0, observedAtMs: NOW });
+
+  const read = (nodeID, ownerID = OWNER) => {
+    const result = energy.getSmartNetworkLinks(ownerID, nodeID, SYSTEM);
+    assert.equal(result.success, true, result.errorMsg);
+    return result.data.assets.map(asset => [asset.itemID, asset.assemblyLink, asset.networkNodeID, asset.networkLink, asset.linkStatus]);
+  };
+  assert.deepEqual(read(1), [[10, "valid", 1, undefined, "offline"]]);
+  assert.deepEqual(read(2), [[10, "other_node", 1, "valid", "online"]]);
+  assert.equal(energy.getSmartNetworkLinks(OWNER, 3, SYSTEM).errorMsg, "ASSEMBLY_ACCESS_DENIED");
+  assert.deepEqual(read(3, OWNER + 1), [[10, "other_node", null, "valid", "offline"]]);
+  assert.deepEqual(read(4, OWNER + 1), []);
+
+  readiness.mock.mockImplementation(() => "other-deployment");
+  assert.deepEqual(read(2), [[10, "other_node", 1, undefined, "disconnected"]]);
+  assert.deepEqual(read(3, OWNER + 1), []);
 });
 
 test("native smart network links marshal as a dictionary and use the active ship scene", () => {
@@ -176,7 +236,7 @@ test("native smart network links marshal as a dictionary and use the active ship
     radiusMeters: 80_000,
     assets: [{ itemID: 2, typeID: 88082, name: "Assembly 2", assemblyStatus: 1,
       distanceMeters: 150, relativePosition: { x: 150, y: 0, z: 0 }, networkNodeID: 1,
-      assemblyLink: "valid", creationLink: null }],
+      assemblyLink: "valid", creationLink: null, linkStatus: "offline" }],
   });
   for (const _space of [{ systemID: SYSTEM }, { systemID: SYSTEM + 1, shipID: 10 }]) {
     assert.throws(() => call({ ...session, solarsystemid2: SYSTEM, _space }), { name: "MachoWrappedException" });

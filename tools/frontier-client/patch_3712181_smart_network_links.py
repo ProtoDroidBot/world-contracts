@@ -26,6 +26,18 @@ MODULE = (
 
 
 PROFILES = {BUILD: MODULE, 3767371: ("9ea1261cba9a9e6eda356cca47dc90bc68c619fa33203291803be41f09d25ef5", *MODULE[1:])}
+PREVIOUS_WRAPPER_HASHES = {
+    BUILD: (
+        "8a29718d6dcf2de8332f5d53d705cbb4b5c5d5a7356de218b5a871637170d450",
+        "55b3fa43fee1440759b3226823b40c603cb32b0021f433375348e4baec6f27cc",
+        "40f762b5895543a0ba5376d4d8762f3a42579f353cce3b2d9ae3f168ef856179",
+    ),
+    3767371: (
+        "49aa5401b15a3d2b2fc770108f08a67e736d600f4e639276d194f29c3f676b3a",
+        "c460c0f05d9a6f59ad71ca7b2efd307af8463d0604c0b1f70ac4e018c7d3fbed",
+        "db6f160729082d96a8afa81adac81f7e4770c631f292c2d98d651c60e1fb5e5c",
+    ),
+}
 
 
 def inspect_archive(archive, build=BUILD):
@@ -37,7 +49,9 @@ def inspect_archive(archive, build=BUILD):
         entries = [entry for entry in source.infolist() if entry.filename == MEMBER]
         if len(entries) != 1:
             raise CreationTransformPatchError(f"Expected exactly one {MEMBER}")
-        return inspect_member(source.read(entries[0]), PROFILES[build])
+        return inspect_member(
+            source.read(entries[0]), PROFILES[build], previous_hashes=PREVIOUS_WRAPPER_HASHES[build],
+        )
 
 
 def patch_archive(archive, build=BUILD):

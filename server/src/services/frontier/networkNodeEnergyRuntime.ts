@@ -7,6 +7,7 @@ import { getSuiAssemblyStateGeneration, isSuiAssemblyStateAuthoritative, readSui
 import { isSmartNetworkResourceRecipient } from "./smartAssemblyResourcePilot3712181";
 import {
   networkBindingKindForAssembly, readStorageNetworkBinding, type NetworkBindingAssemblyKind, type StorageNetworkBinding,
+  type StorageNetworkBindingState,
 } from "./storageNetworkBindingState";
 import { readSupplementalNetworkBinding } from "./supplementalNetworkBindingState";
 import { isSlingshotGateType } from "./suiGateSync";
@@ -175,7 +176,8 @@ function retainedNodeID(item) {
   return require("./suiAssemblyState").readSuiAssemblyStatusIntent(item)?.targetStatus === 2 ? nodeID : 0;
 }
 function snapshot(systemID?: number) {
-  const costs = new Map<number, number>(getAssemblyEnergyRequirements(components()).map(row => [row.typeID, row.energyRequired]));
+  const componentRows = components();
+  const costs = new Map<number, number>(getAssemblyEnergyRequirements(componentRows).map(row => [row.typeID, row.energyRequired]));
   const deployed = (systemID === undefined ? Object.values<any>(itemStore.getAllItems()) :
     itemStore.listSystemSpaceItems(systemID)).filter(item => completed(item));
   const items = deployed.filter(item => !isAssemblyRelocationSuspended(item) && costs.has(Number(item.typeID)))
@@ -210,7 +212,7 @@ function snapshot(systemID?: number) {
       .sort((a, b) => distance(item, a) - distance(item, b) || Number(a.itemID) - Number(b.itemID))[0]);
     if (selected) bindings.set(Number(item.itemID), Number(selected.itemID));
   }
-  return { deployed, items, nodes, bindings, costs, retained };
+  return { deployed, items, nodes, bindings, costs, retained, componentRows };
 }
 function nodeOnline(node) {
   if (!node || isAssemblyRelocationSuspended(node)) return false;
@@ -753,24 +755,27 @@ function validateNode(characterID, nodeID) {
 }
 
 type SmartNetworkLink = "valid" | "other_node" | "disconnected" | "unverified";
+type SmartNetworkLinkStatus = "online" | "offline" | "disconnected";
 
 function linkToNode(boundID: number | undefined, nodeID: number): SmartNetworkLink {
   return boundID === nodeID ? "valid" : boundID ? "other_node" : "disconnected";
 }
 
-function creationLinkToNode(item, nodeID: number, chain: boolean, assemblyLink: SmartNetworkLink): SmartNetworkLink | null {
-  if (!isSmartNetworkResourceRecipient(item)) return null;
-  if (assemblyNetworkStatePending(item)) return "unverified";
+function readTacticalCreationLink(
+  item, nodeID: number, chain: boolean, assemblyLink: SmartNetworkLink, readOptions: { readOnly: true; nowMs: number },
+): { state: SmartNetworkLink | null; online?: boolean } {
+  if (!isSmartNetworkResourceRecipient(item)) return { state: null };
+  if (assemblyNetworkStatePending(item, readOptions)) return { state: "unverified" };
   const binding = resolveCreationResourceNodeBinding(item);
-  if (!binding) return assemblyLink === "unverified" ? "unverified" : "disconnected";
-  if (chain) {
-    const source = itemStore.findItemById(binding.networkNodeID);
-    if (!source || !binding.bindingKey || assemblyNetworkStatePending(source) ||
-        readVerifiedCreationMemberOnline(item, binding, readSuiCreationResourceObservation(source)) === undefined) {
-      return "unverified";
-    }
-  }
-  return linkToNode(binding.networkNodeID, nodeID);
+  if (!binding) return { state: assemblyLink === "unverified" ? "unverified" : "disconnected" };
+  const state = linkToNode(binding.networkNodeID, nodeID);
+  if (!chain) return { state, online: state === "valid" };
+  const source = itemStore.findItemById(binding.networkNodeID);
+  if (!source || !binding.bindingKey || assemblyNetworkStatePending(source, readOptions)) return { state: "unverified" };
+  const nodeObservation = readSuiCreationResourceObservation(source);
+  const memberOnline = readVerifiedCreationMemberOnline(item, binding, nodeObservation);
+  if (memberOnline === undefined) return { state: "unverified" };
+  return { state, online: state === "valid" && memberOnline && nodeObservation?.online === true };
 }
 
 /** Read the tactical topology without settling fuel, reconciling bindings or publishing status. */
@@ -784,6 +789,11 @@ export function getSmartNetworkLinks(characterID: number, nodeID: number, system
   }
   const view = snapshot(systemID);
   const chain = isSuiAssemblyStateAuthoritative();
+  const componentsByType = chain ? new Map(view.componentRows.map(row => [Number(row.typeID ?? row._key), row])) : null;
+  const readSupplementalDeploymentKey = supplementalDeploymentReader();
+  const nowMs = Date.now();
+  const readOptions = { readOnly: true as const, nowMs };
+  const nodeIsOnline = !assemblyNetworkStatePending(node, readOptions) && readNetworkNodeOnline(node, chain, nowMs) === true;
   const nodes = new Map<number, any>(view.nodes.map(item => [Number(item.itemID), item]));
   const retained = new Map<number, number>(view.retained.map(({ item, nodeID: retainedID }) => [Number(item.itemID), retainedID]));
   const assets = view.deployed.flatMap(item => {
@@ -799,16 +809,30 @@ export function getSmartNetworkLinks(characterID: number, nodeID: number, system
       !positiveID(local?.networkNodeID) && local?.autoConnect === false;
     const awaitingWorldBinding = chain && (boundID ? trackedID !== boundID :
       !trackedID && !detached && !isAssemblyRelocationSuspended(item));
+    const activationPending = deployment().isAssemblyActivationPending(item);
     const assemblyLink = !keepingPower && (binding.kind === "invalid" || awaitingWorldBinding ||
-      deployment().isAssemblyActivationPending(item) || (chain && assemblyNetworkStatePending(item)))
+      activationPending || (chain && assemblyNetworkStatePending(item, readOptions)))
       ? "unverified" : linkToNode(boundID, nodeID);
-    if (item.ownerID !== node.ownerID && assemblyLink !== "valid") return [];
+    const supplemental = chain && !keepingPower && assemblyLink === "other_node" &&
+      binding.kind === "confirmed" && readSupplementalNetworkNodeIDs(
+        item, binding.state, componentsByType.get(typeID), readSupplementalDeploymentKey, nowMs,
+        id => id === nodeID ? node : null,
+      ).length > 0;
+    const sameOwner = item.ownerID === node.ownerID;
+    if (!sameOwner && assemblyLink !== "valid" && !supplemental) return [];
+    const assemblyStatus = deployment().readConstructionState(item).assemblyStatus;
+    const creation = readTacticalCreationLink(item, nodeID, chain, assemblyLink, readOptions);
+    const powerOrNetworkLinked = assemblyLink === "valid" || supplemental;
+    const connected = powerOrNetworkLinked || creation.state === "valid";
+    const online = nodeIsOnline && assemblyStatus === 2 && !activationPending && (powerOrNetworkLinked || creation.online);
+    const linkStatus: SmartNetworkLinkStatus = online ? "online" : connected ? "offline" : "disconnected";
     return [{ itemID, typeID,
       name: item.itemName || itemStore.getItemMetadata(typeID)?.name || `Assembly ${itemID}`,
-      assemblyStatus: deployment().readConstructionState(item).assemblyStatus,
+      assemblyStatus,
       distanceMeters: distance(item, node), relativePosition: relativePosition(item, node),
-      networkNodeID: assemblyLink === "valid" || assemblyLink === "other_node" ? boundID : null,
-      assemblyLink, creationLink: creationLinkToNode(item, nodeID, chain, assemblyLink),
+      networkNodeID: assemblyLink === "valid" || (sameOwner && assemblyLink === "other_node") ? boundID : null,
+      assemblyLink, creationLink: creation.state, linkStatus,
+      ...(supplemental ? { networkLink: "valid" as const } : {}),
     }];
   }).sort((left, right) => left.distanceMeters - right.distanceMeters || left.itemID - right.itemID);
   return { success: true as const, data: { networkNodeID: nodeID, radiusMeters: NETWORK_NODE_RADIUS_METERS, assets } };
@@ -835,6 +859,38 @@ function isSupplementalNetworkEndpoint(item, nowMs: number) {
     (!Number.isFinite(item.expiresAtMs) || item.expiresAtMs > nowMs);
 }
 
+function readSupplementalNetworkNodeIDs(
+  item, primary: StorageNetworkBindingState, component, readDeploymentKey: ReturnType<typeof supplementalDeploymentReader>,
+  nowMs: number, findItem: (itemID: number) => any,
+): number[] {
+  const { assemblyKind: kind = "storage_unit", deploymentKey, revision } = primary;
+  const supplemental = readSupplementalNetworkBinding(item, deploymentKey);
+  const typeId = Number(item.typeID);
+  if (supplemental.kind !== "confirmed" || supplemental.state.links.length === 0 || supplemental.state.revision !== revision ||
+      networkBindingKindForAssembly({ kind: componentAssemblyKind(component), typeId }) !== kind ||
+      readDeploymentKey(kind) !== deploymentKey || !isSupplementalNetworkEndpoint(item, nowMs)) return [];
+
+  return supplemental.state.links.flatMap(link => {
+    const peer = findItem(link.networkNodeID);
+    if (link.networkNodeID === primary.networkNodeID || peer?.typeID !== NETWORK_NODE_TYPE_ID ||
+        peer.ownerID !== link.networkNodeOwnerID || !isSupplementalNetworkEndpoint(peer, nowMs) ||
+        !radarEligible(item, peer)) return [];
+    return [link.networkNodeID];
+  });
+}
+
+function readNetworkNodeOnline(node, chain: boolean, nowMs: number): boolean | undefined {
+  const fuel = require("./networkNodeFuelRuntime");
+  const confirmedFuel = fuel.readSuiNetworkNodeFuel(node);
+  if (isAssemblyRelocationSuspended(node) || deployment().isAssemblyActivationPending(node) ||
+      deployment().readConstructionState(node)?.assemblyStatus === 1 || confirmedFuel?.quantity === 0) return false;
+  if (chain) {
+    const energy = readSuiNetworkNodeEnergy(node);
+    return energy ? energy.currentEnergyProduction > 0 : undefined;
+  }
+  return (confirmedFuel?.quantity ?? fuel.calculateNetworkNodeFuelBurn(node, nowMs).state.quantity) > 0;
+}
+
 /** Read effective power and committed links without settling fuel or choosing candidate nodes. */
 export function readAssemblyMapEnergy(
   items: readonly any[], findItem: (itemID: number) => any, nowMs: number,
@@ -844,22 +900,11 @@ export function readAssemblyMapEnergy(
   const requiresNode = new Set<number>(getAssemblyEnergyRequirements(componentRows).map(row => row.typeID));
   const componentsByType = chain ? new Map(componentRows.map(row => [Number(row.typeID ?? row._key), row])) : null;
   const readSupplementalDeploymentKey = supplementalDeploymentReader();
-  const fuel = require("./networkNodeFuelRuntime");
   const nodeStates = new Map<number, boolean | undefined>();
   const readNodeOnline = (node): boolean | undefined => {
     const nodeID = Number(node.itemID);
     if (nodeStates.has(nodeID)) return nodeStates.get(nodeID);
-    const confirmedFuel = fuel.readSuiNetworkNodeFuel(node);
-    let online: boolean | undefined;
-    if (isAssemblyRelocationSuspended(node) || deployment().isAssemblyActivationPending(node) ||
-        deployment().readConstructionState(node)?.assemblyStatus === 1 || confirmedFuel?.quantity === 0) {
-      online = false;
-    } else if (chain) {
-      const energy = readSuiNetworkNodeEnergy(node);
-      if (energy) online = energy.currentEnergyProduction > 0;
-    } else {
-      online = (confirmedFuel?.quantity ?? fuel.calculateNetworkNodeFuelBurn(node, nowMs).state.quantity) > 0;
-    }
+    const online = readNetworkNodeOnline(node, chain, nowMs);
     nodeStates.set(nodeID, online);
     return online;
   };
@@ -922,21 +967,12 @@ export function readAssemblyMapEnergy(
     if (canRun) result.online = readNodeOnline(node);
     result.links.push({ kind: "power", nodeID, online: result.online });
     if (chain && binding.kind === "confirmed") {
-      const { assemblyKind: kind = "storage_unit", deploymentKey, revision } = binding.state;
-      const supplemental = readSupplementalNetworkBinding(item, deploymentKey);
-      const typeId = Number(item.typeID);
-      if (supplemental.kind === "confirmed" && supplemental.state.links.length > 0 && supplemental.state.revision === revision &&
-          networkBindingKindForAssembly({ kind: componentAssemblyKind(componentsByType.get(typeId)), typeId }) === kind &&
-          readSupplementalDeploymentKey(kind) === deploymentKey &&
-          isSupplementalNetworkEndpoint(item, nowMs)) {
-        for (const link of supplemental.state.links) {
-          const peer = findItem(link.networkNodeID);
-          if (link.networkNodeID === nodeID || peer?.typeID !== NETWORK_NODE_TYPE_ID ||
-              peer.ownerID !== link.networkNodeOwnerID || !isSupplementalNetworkEndpoint(peer, nowMs) ||
-              !radarEligible(item, peer)) continue;
-          // Additional memberships are available independently of either endpoint's energy state.
-          result.links.push({ kind: "network", nodeID: link.networkNodeID, online: true });
-        }
+      const supplementalIDs = readSupplementalNetworkNodeIDs(
+        item, binding.state, componentsByType.get(Number(item.typeID)), readSupplementalDeploymentKey, nowMs, findItem,
+      );
+      for (const supplementalID of supplementalIDs) {
+        // Additional memberships are available independently of either endpoint's energy state.
+        result.links.push({ kind: "network", nodeID: supplementalID, online: true });
       }
     }
     if (!isSmartNetworkResourceRecipient(item)) continue;
