@@ -1,16 +1,26 @@
 ## MANUAL BUILD DOCKER / SERVER STUFF ##
+# $build is the current supported client build number
+$build = 3767371
+
+# base directiory and gameroot, run from one folder above 3767371custom
 $base = pwd
 $gameRoot = "$base.Path\3767371custom"
+
+# EF Industry Automate specific
 $efiaRepoName = 'EFindustryautomate_demo1'
 $efiaRoot = "$base.Path\$efiaRepoName"
 
-# $build is the current supported client build number
-$build = 3767371
 # Point $root to the root unmodified client folder
 $root = "$base.Path\3767371custom\clientbuilds\EF-3767371-Staging"
+
+
+
 # Point $stage to where you would like the staging folder location to be
 # $stage = "$base.Path\3767371custom\clientbuilds\stage3"
+npm ci
+
 # Prior Images/Volumes/Containers NEED TO BE DELETED ON fresh world build and after ANY server/client changes
+
 npm run frontier:setup -- --build $build --client-root $root
 npm run frontier:world -- up --build $build
 
