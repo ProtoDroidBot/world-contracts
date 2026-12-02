@@ -2,6 +2,8 @@
 
 The Frontier 3712181 pilot lets a Network Node supply Power Grid (MW) and CPU (tf) to linked Mini Printers. Power Grid comes from operating fitted generators. CPU comes from effective fitted CPU providers, so a Node with no CPU provider supplies zero tf. Future phases will account for each participating assembly's onboard generation and load, allow eligible assemblies to contribute surplus, and use spare capacity to support additional Network Node bandwidth.
 
+The [Creation and Smart Assembly power plan](FRONTIER_CREATION_ASSEMBLY_POWER_PLAN.md) defines the shared generation calculation, fitted fuel settlement, and qualification for 3767371.
+
 ## Starting point
 
 - **Network topology and stock power.** The energy runtime resolves one node per assembly. It honors valid saved or confirmed bindings and uses the nearest same-owner node for initial attachment within 80,000 m in the same system. Its membership candidates currently come from the `createOnChain` energy catalog. The stock ledger uses integer production and per-type assembly energy costs. With Sui enabled, confirmed `EnergySource` counters are authoritative, and pending online demand, relocation, and scan holds affect admission. [Energy runtime](../server/src/services/frontier/networkNodeEnergyRuntime.ts) · [Energy catalog](../server/src/services/frontier/networkNodeEnergyConfig.ts) · [World energy contract](../world-contracts/contracts/world/sources/primitives/energy.move)

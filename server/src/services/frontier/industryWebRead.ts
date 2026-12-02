@@ -1,5 +1,6 @@
 import { isAssemblyRelocationSuspended } from "./smartAssemblyRelocationState";
 import { isRaspBerth3767371Profile } from "./raspBerth3767371";
+import { chemistry3767371Catalog } from "./digitalChemistry3767371Catalog";
 
 const itemStore = require("../inventory/itemStore");
 const { canEntitiesInteractLocally } = require("../../space/destiny/identity/interactionScope");
@@ -108,12 +109,51 @@ function facilitySummary(result: NonNullable<ReturnType<typeof ownedFacility>>) 
   };
 }
 
-function readFacilityDetail(result: NonNullable<ReturnType<typeof ownedFacility>>, session) {
+function readRecipeInputItems(session, facilityID: number, visible, recipes) {
+  const { resolveChemistry3767371Access } = require("./digitalChemistry3712181Access");
+  const { requiredInputMaterial } = require("./digitalChemistry3712181Plan");
+  const access = resolveChemistry3767371Access(session, facilityID);
+  const inputTypes = new Set<string | null>(recipes.flatMap(recipe => recipe.inputs.map(slot => slot.typeID)));
+  const locations = new Set<number>([access.shipID]);
+  for (const entity of visible) {
+    const locationID = positiveID(entity?.itemID);
+    if (locationID) locations.add(locationID);
+  }
+  const items = [];
+  for (const locationID of locations) {
+    const materials = new Map<number, ReturnType<typeof requiredInputMaterial>>();
+    const candidates = itemStore.listContainerItems(access.characterID, locationID, null, READ_ONLY).filter(item => {
+      const fixedType = inputTypes.has(String(item.typeID));
+      if (!fixedType && !inputTypes.has(null)) return false;
+      const material = requiredInputMaterial(chemistry3767371Catalog, item);
+      if (!material || (!fixedType && material.quantity_kind !== "continuous")) return false;
+      materials.set(item.itemID, material);
+      return true;
+    });
+    const readable = access.filterReadableItems(candidates);
+    if (!readable.length) continue;
+    const source = locationID === access.shipID ? null : itemStore.findItemById(locationID, READ_ONLY);
+    const storageName = source && (source.itemName || itemStore.getItemMetadata(source.typeID)?.name || `Storage ${locationID}`);
+    for (const item of readable) {
+      const material = materials.get(item.itemID);
+      const sourceName = locationID !== access.shipID
+        ? storageName || `Storage ${locationID}`
+        : item.flagID === itemStore.ITEM_FLAGS.CARGO_HOLD ? "Ship cargo" : "Ship hold";
+      items.push({ itemID: String(item.itemID), typeID: String(item.typeID), quantity: material.quantity,
+        quantityKind: material.quantity_kind, sourceName });
+    }
+  }
+  return items;
+}
+
+function readFacilityDetail(result: ReturnType<typeof resolveIndustryFacility>, session) {
   const { item, online } = result;
   const facility = facilitySummary(result);
   const chemistryEnabled = facility.mode === "chemistry";
   const { readDigitalChemistry3767371Facility } = require("./digitalChemistry3712181Runtime");
-  const chemistry = readDigitalChemistry3767371Facility(item, item.ownerID, online);
+  const chemistryState = readDigitalChemistry3767371Facility(item, item.ownerID, online, Number(session._space.shipID));
+  const chemistry = chemistryState && { ...chemistryState, inputItems: online && chemistryState.admissionEnabled
+    ? readRecipeInputItems(session, item.itemID, result.visible, chemistryState.recipes) : [] };
   const typeIDs = new Set<string>();
   function slots(rows) {
     return Object.fromEntries(Object.entries<any>(rows).map(([id, row]) => {
@@ -146,8 +186,10 @@ function readFacilityDetail(result: NonNullable<ReturnType<typeof ownedFacility>
   }
   for (const lane of chemistry?.lanes || []) {
     if (!lane.job) continue;
-    for (const slot of [...lane.job.inputs, ...lane.job.outputs]) typeIDs.add(slot.typeID);
+    for (const slot of [...lane.job.inputs, ...lane.job.outputs, ...(lane.job.optionalInputs || [])]) typeIDs.add(slot.typeID);
   }
+  for (const item of chemistry?.optionalInputItems || []) typeIDs.add(item.typeID);
+  for (const item of chemistry?.inputItems || []) typeIDs.add(item.typeID);
   const typeNames = Object.fromEntries([...typeIDs].map(id => [id, itemStore.getItemMetadata(Number(id))?.name]));
   return { facility, details: {
     job_lane_count: lanes.filter(lane => lane.enabled).length, job_lanes: lanes,
@@ -168,7 +210,7 @@ function resolveIndustryFacility({ scope, visible }: ReturnType<typeof resolveIn
     refuse("INDUSTRY_FACILITY_UNAVAILABLE", "The facility is no longer acquired by this pilot.");
   }
   if (!result.inRange) refuse("INDUSTRY_FACILITY_OUT_OF_RANGE", "The Industry facility is out of range.");
-  return result;
+  return { ...result, visible };
 }
 
 export function resolveIndustryWebFacility(session, facilityID: number) {

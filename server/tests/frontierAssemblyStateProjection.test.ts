@@ -113,6 +113,24 @@ test("an older confirmation cannot clear a newer request for the same target sta
   assert.deepEqual(readSuiAssemblyStatusIntent(persisted(item)), intent);
 });
 
+test("confirmed empty node projects offline and removes only its matching Online request", () => {
+  const intent = { id: "unfuelled-online-request", targetStatus: 2 };
+  const item = createAssembly(2, { typeID: NODE_TYPE_ID, customInfo: {
+    evejsSuiAssemblyStatusIntent: intent,
+  } });
+  const fuel = { typeID: 0, quantity: 0, unitVolume: "0", observedAtMs: START_MS };
+  fuelRuntime.projectSuiNetworkNodeFuel(item.itemID, fuel, "test-deployment");
+
+  assert.equal(deployment.reconcileSuiAssemblyState(identity(item), 1, intent.id), false);
+  assert.equal(deployment.reconcileSuiAssemblyState(identity(item), 1, "old-online-request", true), false);
+  assert.deepEqual(readSuiAssemblyStatusIntent(persisted(item)), intent);
+
+  assert.equal(deployment.reconcileSuiAssemblyState(identity(item), 1, intent.id, true), true);
+  assert.equal(deployment.readConstructionState(persisted(item)).assemblyStatus, 1);
+  assert.equal(readSuiAssemblyStatusIntent(persisted(item)), null);
+  assert.equal(fuelRuntime.readSuiNetworkNodeFuel(persisted(item)).quantity, 0);
+});
+
 for (const initialStatus of [1, 2]) {
   test(`matching chain confirmation clears its intent when cached status is ${initialStatus}`, () => {
     const intent = { id: "confirmed-online", targetStatus: 2 };

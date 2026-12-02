@@ -42,8 +42,9 @@ test("the 3767371 Smart Assembly gateway scopes reads and actions to an authenti
   const space = require("../src/space/runtime");
   const capability = {
     version: 1,
-    operations: ["assemblies", "assembly", "assembly_fuel", "assembly_refuel_sources", "assembly_action"],
+    operations: ["assemblies", "assembly", "assembly_fitting", "assembly_fitting_action", "assembly_fuel", "assembly_refuel_sources", "assembly_action"],
     actions: ["refuel"],
+    fittingActions: ["fit", "unfit"],
   };
   t.mock.method(web, "getSmartAssemblyWebCapability", () => capability);
   t.mock.method(web, "readSmartAssemblyWeb", (session, operation, id) => {
@@ -51,6 +52,9 @@ test("the 3767371 Smart Assembly gateway scopes reads and actions to an authenti
     assert.equal(session._space.shipID, SHIP);
     if (id !== null && id !== ASSEMBLY) {
       throw Object.assign(new Error("The assembly is unavailable."), { code: "ASSEMBLY_UNAVAILABLE" });
+    }
+    if (operation === "assembly_fitting") {
+      return { assemblyID: String(id), typeID: "87119", revision: 0, modules: [], compatibleModules: [] };
     }
     return operation === "assemblies" ? { assemblies: [] } : { assembly: { itemID: String(id) } };
   });
@@ -86,6 +90,15 @@ test("the 3767371 Smart Assembly gateway scopes reads and actions to an authenti
     assertCurrent();
     return { assembly: { itemID: String(id) }, acknowledged: true };
   });
+  t.mock.method(web, "actOnSmartAssemblyFittingWeb", async (session, id, action, fitting, assertCurrent) => {
+    assert.equal(session.characterID, PILOT);
+    assert.equal(id, ASSEMBLY);
+    assert.equal(action, "fit");
+    assert.deepEqual(fitting, { moduleItemID: Number(FUEL), sourceShipID: SHIP,
+      revision: 0, relocationRevision: 0, placementID: "grid-0-0_0_0-0_0_0" });
+    assertCurrent();
+    return { assemblyID: String(id), acknowledged: true };
+  });
 
   let held;
   const runtime = createEvejsWebGatewayRuntime({ serviceManager: { lookup: () => ({
@@ -114,6 +127,24 @@ test("the 3767371 Smart Assembly gateway scopes reads and actions to an authenti
   assert.equal((await call("/assemblies/details", { ...detail, assemblyID: ASSEMBLY })).status, 400);
   assert.equal((await call("/assemblies/details", { ...detail, assemblyID: "10" })).data.error, "ASSEMBLY_UNAVAILABLE");
   assert.equal((await call("/assemblies/details", detail)).data.assembly.itemID, String(ASSEMBLY));
+  assert.equal((await call("/assemblies/fitting", detail, "wrong-token")).status, 401);
+  assert.equal((await call("/assemblies/fitting", { ...detail, characterID: PILOT })).status, 400);
+  assert.equal((await call("/assemblies/fitting", { ...detail, assemblyID: "10" })).data.error, "ASSEMBLY_UNAVAILABLE");
+  const fitting = await call("/assemblies/fitting", detail);
+  assert.equal(fitting.status, 200);
+  assert.equal(fitting.data.assemblyID, detail.assemblyID);
+  assert.equal(fitting.data.revision, 0);
+  const install = { ...detail, action: "fit", moduleItemID: FUEL, sourceShipID: String(SHIP),
+    revision: 0, relocationRevision: 0, placementID: "grid-0-0_0_0-0_0_0" };
+  const fitPath = "/assemblies/fitting-action";
+  assert.equal((await call(fitPath, install, "wrong-token")).status, 401);
+  assert.equal((await call(fitPath, { ...install, moduleItemID: Number(FUEL) })).status, 400);
+  assert.equal((await call(fitPath, { ...install, revision: "0" })).status, 400);
+  assert.equal((await call(fitPath, { ...install, placementID: "" })).status, 400);
+  assert.equal((await call(fitPath, { ...install, action: "unfit" })).status, 400);
+  assert.equal((await call(fitPath, { ...detail, action: "module_online", moduleItemID: FUEL, sourceShipID: String(SHIP),
+    revision: 0, relocationRevision: 0 })).status, 409);
+  assert.equal((await call(fitPath, install)).data.acknowledged, true);
   const [ownedRow, foreignRow] = (await call("/space/snapshot", context)).data.space.entities;
   assert.equal(ownedRow.ownedSmartAssembly, true);
   assert.equal(ownedRow.smartAssemblyID, String(ASSEMBLY));
@@ -131,6 +162,8 @@ test("the 3767371 Smart Assembly gateway scopes reads and actions to an authenti
   const otherBuild = mountRoutes(runtime, { id: "frontier-3712181", clientBuild: 3712181 });
   assert.equal((await otherBuild("/status")).data.capabilities.smartAssemblies, undefined);
   assert.equal((await otherBuild("/assemblies/list", context)).status, 503);
+  assert.equal((await otherBuild("/assemblies/fitting", detail)).status, 503);
+  assert.equal((await otherBuild(fitPath, install)).status, 503);
   delete process.env.EVEJS_WEB_GATEWAY_TOKEN;
   assert.equal((await call("/status")).data.capabilities.smartAssemblies, undefined);
   assert.equal((await call("/assemblies/list", context)).status, 503);

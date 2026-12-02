@@ -37,7 +37,7 @@ import {
   NETWORK_NODE_TYPE_ID,
   setAssemblyEnergyConfig,
 } from "./networkNodeEnergyConfig";
-import { registerSuiAssemblyStatesRunner, readSuiAssemblyStatusIntent } from "./suiAssemblyState";
+import { registerSuiAssemblyStatesRunner, readSuiAssemblyStatusIntent, type SuiAssemblyStateOptions } from "./suiAssemblyState";
 import {
   createSuiAssemblyRequestLinkBridge,
   registerSuiAssemblyRequestLinkBridge,
@@ -481,7 +481,7 @@ export async function restoreSuiAssemblyTemporaryStatuses(
 /** Import confirmed counters with status, using the same verified node object. */
 export async function refreshSuiAssemblyChainStates(
   context: any, currentSnapshotInput: () => SuiAssemblySnapshotInput, assemblyID?: number,
-  options: { settleFuel?: boolean } = {},
+  options: SuiAssemblyStateOptions & { settleFuel?: boolean } = {},
 ) {
   await context.assertCurrent();
   const identities = buildSuiAssemblyIdentitySnapshot(currentSnapshotInput());
@@ -532,11 +532,26 @@ export async function refreshSuiAssemblyChainStates(
     if (fuel) context.projectFuel(assembly, fuel);
     if (energy) context.projectEnergy(assembly, energy);
     const status = state.online ? 2 : 1;
+    let cancelUnfuelledOnlineIntent = false;
     if (intent && intent.targetStatus !== status) {
-      if (assemblyID !== undefined) throw Object.assign(new Error("Assembly state transition is pending"), { code: "ASSEMBLY_STATE_PENDING" });
-      continue;
+      const emptyOfflineNode = context.fuelAuthority === true && assembly.kind === "network_node" &&
+        state.online === false && !state.released && intent.targetStatus === 2 && fuel?.quantity === 0;
+      // A re-anchored or depleted node cannot fulfill an online request with
+      // an empty tank. Let a fuel transfer already in progress settle first.
+      cancelUnfuelledOnlineIntent = emptyOfflineNode && options.settleFuel === true &&
+        assemblyID === undefined && !assembly.fuelIntent;
+      if (emptyOfflineNode && options.allowEmptyNetworkNodeRefuel === true && assembly.itemId === String(assemblyID)) {
+        const current = context.getStatusIntent(assembly);
+        // Fuel is necessary for this Online request. Keep the intent until
+        // the worker has synchronized the deposit and confirmed the status.
+        if (current?.id === intent.id && current.targetStatus === intent.targetStatus) continue;
+      }
+      if (!cancelUnfuelledOnlineIntent) {
+        if (assemblyID !== undefined) throw Object.assign(new Error("Assembly state transition is pending"), { code: "ASSEMBLY_STATE_PENDING" });
+        continue;
+      }
     }
-    if (!context.projectStatus(assembly, status, intent?.id ?? null)) {
+    if (!context.projectStatus(assembly, status, intent?.id ?? null, cancelUnfuelledOnlineIntent)) {
       throw Object.assign(new Error("Assembly state transition changed during verification"), { code: "ASSEMBLY_STATE_PENDING" });
     }
     context.projectCreationResourceObservation?.(assembly, state);
@@ -1498,8 +1513,8 @@ export function startSuiAssemblySync() {
       },
       requestInitialStatus(assembly: any) { return deploymentRuntime.recordInitialSuiAssemblyState(assembly); },
       getStatusIntent(assembly: any) { return readSuiAssemblyStatusIntent(itemStore.findItemById(Number(assembly.itemId))); },
-      projectStatus(assembly: any, status: number, intentID: string | null = null) {
-        const applied = deploymentRuntime.reconcileSuiAssemblyState(assembly, status, intentID);
+      projectStatus(assembly: any, status: number, intentID: string | null = null, cancelUnfuelledOnlineIntent = false) {
+        const applied = deploymentRuntime.reconcileSuiAssemblyState(assembly, status, intentID, cancelUnfuelledOnlineIntent);
         if (applied && assembly.kind === "network_node") snapshotNodeStatuses.set(assembly.itemId, status);
         return applied;
       },
@@ -1524,8 +1539,8 @@ export function startSuiAssemblySync() {
     await restoreSuiAssemblyTemporaryStatuses(context, currentSnapshotInput(), itemStore.findItemById, requestedIDs);
   }
 
-  async function refreshChainStates(assemblyID?: number, settleFuel = false) {
-    await refreshSuiAssemblyChainStates(context, currentSnapshotInput, assemblyID, { settleFuel });
+  async function refreshChainStates(assemblyID?: number, options: SuiAssemblyStateOptions & { settleFuel?: boolean } = {}) {
+    await refreshSuiAssemblyChainStates(context, currentSnapshotInput, assemblyID, options);
   }
 
   const worker = createAssemblySyncWorker({
@@ -1571,7 +1586,7 @@ export function startSuiAssemblySync() {
       const relocationFailures = await reconcileSuiAssemblyRelocations(currentSnapshotInput(), context, {
         currentRelocationDeploymentKey, validDestination, trackedNodeDependents,
       });
-      await refreshChainStates(undefined, true);
+      await refreshChainStates(undefined, { settleFuel: true });
       // Replace the shared cache only after a complete successful read. A
       // transient RPC failure preserves the last valid table for this world.
       await context.assertCurrent();
@@ -1886,7 +1901,7 @@ export function startSuiAssemblySync() {
     getSnapshot: () => buildSuiAssemblySnapshot(currentSnapshotInput()),
     hasPrepared: hasSponsoredOffer,
   }));
-  const unregisterState = registerSuiAssemblyStatesRunner((assemblyIDs, operation) => worker.runExclusive(async () => {
+  const unregisterState = registerSuiAssemblyStatesRunner((assemblyIDs, operation, options) => worker.runExclusive(async () => {
     try {
       if (!context) throw new Error(worker.getLastError() || "Assembly synchronization is starting");
       if (hasSponsoredOffer()) throw Object.assign(new Error("Assembly owner transaction is pending"), { code: "ASSEMBLY_STATE_PENDING" });
@@ -1898,7 +1913,7 @@ export function startSuiAssemblySync() {
         if (isAssemblyRelocationSuspended(itemStore.findItemById(assemblyID))) {
           throw Object.assign(new Error("Assembly relocation is pending"), { code: "ASSEMBLY_STATE_PENDING" });
         }
-        await refreshChainStates(assemblyID);
+        await refreshChainStates(assemblyID, assemblyIDs.length === 1 ? options : undefined);
       }
     } catch (error: any) {
       if (error.code === "ASSEMBLY_STATE_PENDING") throw error;

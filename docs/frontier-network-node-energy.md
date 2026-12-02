@@ -35,6 +35,8 @@ The [Smart Assembly Network Node delinking and relinking plan](FRONTIER_SMART_AS
 
 The [Creation resource-sharing plan](FRONTIER_SMART_NETWORK_CREATION_RESOURCES_PLAN.md) covers supplying fitted Power Grid and CPU over these bindings, accounting for each assembly's onboard equipment, and converting eligible surplus into additional Network Node bandwidth. Its [overclocking follow-on](FRONTIER_SMART_NETWORK_CREATION_RESOURCES_PLAN.md#overclocking-and-whole-grid-trips) defines the proposed whole-grid overload and reset behavior.
 
+The [Creation and Smart Assembly power plan](FRONTIER_CREATION_ASSEMBLY_POWER_PLAN.md) covers shared generation and fuel calculations, the 3767371 rollout, and the [legacy Sui energy cost table](FRONTIER_CREATION_ASSEMBLY_POWER_PLAN.md#legacy-world-energy-costs).
+
 ## Temporary remote-scanning interface
 
 Until the dedicated scanning Smart Assembly and Creation module are authored,

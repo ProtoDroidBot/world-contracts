@@ -4,6 +4,7 @@ import {
   readSuiAssemblyStatusIntent,
   recordSuiAssemblyStatusIntent,
   registerSuiAssemblyStateRunner,
+  registerSuiAssemblyStatesRunner,
   runWithSuiAssemblyState,
 } from "../src/services/frontier/suiAssemblyState";
 import {
@@ -266,7 +267,11 @@ function chainRefreshFixture() {
     },
     projectFuel: (assembly, state) => { projectedFuel.push({ itemId: assembly.itemId, state }); },
     projectEnergy: (assembly, state) => { projectedEnergy.push({ itemId: assembly.itemId, state }); },
-    projectStatus: (assembly, status, intentID) => { projectedStatus.push({ itemId: assembly.itemId, status, intentID }); return true; },
+    projectStatus: (assembly, status, intentID, supersedeOnlineIntent = false) => {
+      projectedStatus.push({ itemId: assembly.itemId, status, intentID,
+        ...(supersedeOnlineIntent ? { supersedeOnlineIntent } : {}) });
+      return true;
+    },
   };
   return { input, objects, intents, fuel, energy, reads, cleared, fuelReads, energyReads,
     projectedFuel, projectedEnergy, projectedStatus, context };
@@ -574,4 +579,116 @@ test("pending local status keeps confirmed chain counters while requested refres
   assert.deepEqual(scan.projectedEnergy.map(entry => entry.itemId), ["1", "2"]);
   assert.deepEqual(scan.projectedStatus.map(entry => entry.itemId), ["2", "3", "4"]);
   assert.strictEqual(scan.intents.get("1"), intent, "A background scan must preserve an unconfirmed lifecycle request");
+});
+
+function emptyNodeAwaitingOnline() {
+  const fixture = chainRefreshFixture();
+  const intent = { id: "pending-empty-node-online", targetStatus: 2 as const };
+  fixture.intents.set("1", intent);
+  fixture.objects.get("1").online = false;
+  Object.assign(fixture.fuel, { typeID: 0, quantity: 0, unitVolume: "0" });
+  Object.assign(fixture.energy, { currentEnergyProduction: 0, energyUsed: 0 });
+  return { ...fixture, context: { ...fixture.context, fuelAuthority: true }, intent };
+}
+
+test("background fuel settlement reconciles an empty, confirmed-offline node with a stale Online intent", async () => {
+  const f = emptyNodeAwaitingOnline();
+  const context = { ...f.context, chain: { ...f.context.chain,
+    async updateFuel() { return false; },
+  } };
+
+  await refreshSuiAssemblyChainStates(context, () => f.input, undefined, { settleFuel: true });
+
+  assert.deepEqual(f.projectedStatus.find(entry => entry.itemId === "1"), {
+    itemId: "1", status: 1, intentID: f.intent.id, supersedeOnlineIntent: true,
+  });
+  assert.deepEqual(f.projectedFuel.find(entry => entry.itemId === "1"), { itemId: "1", state: f.fuel });
+});
+
+test("background fuel settlement preserves the Online intent while a committed deposit is pending", async () => {
+  const f = emptyNodeAwaitingOnline();
+  const node = Object.values(f.input.items).find(item => item.itemID === 1);
+  const info = JSON.parse(node.customInfo);
+  info.evejsSuiNetworkNodeFuel = {
+    ...f.fuel, pending: { id: "deposit-fuel", typeID: 88335, quantityDelta: 20 },
+  };
+  node.customInfo = JSON.stringify(info);
+  const context = { ...f.context, chain: { ...f.context.chain,
+    async updateFuel(assembly: AssemblySnapshot) {
+      assert.notEqual(assembly.itemId, "1", "A committed transfer must reach the chain before burning fuel");
+      return false;
+    },
+  } };
+
+  await refreshSuiAssemblyChainStates(context, () => f.input, undefined, { settleFuel: true });
+
+  assert.equal(f.projectedStatus.some(entry => entry.itemId === "1"), false);
+  assert.strictEqual(f.intents.get("1"), f.intent);
+});
+
+test("background fuel settlement keeps a Network Node online while its last fuel unit is still burning", async () => {
+  const f = emptyNodeAwaitingOnline();
+  f.objects.get("1").online = true;
+  f.fuel.typeID = 88335;
+  f.energy.currentEnergyProduction = 1000;
+  const context = { ...f.context, chain: { ...f.context.chain,
+    async updateFuel() { return false; },
+  } };
+
+  await refreshSuiAssemblyChainStates(context, () => f.input, undefined, { settleFuel: true });
+
+  assert.deepEqual(f.projectedStatus.find(entry => entry.itemId === "1"), {
+    itemId: "1", status: 2, intentID: f.intent.id,
+  });
+});
+
+test("an explicit refuel refreshes an empty anchored Network Node without clearing its Online intent", async t => {
+  const f = emptyNodeAwaitingOnline();
+  t.after(registerSuiAssemblyStatesRunner(async (ids, operation, options) => {
+    assert.deepEqual(ids, [1]);
+    await refreshSuiAssemblyChainStates(f.context, () => f.input, ids[0], options);
+    return operation();
+  }));
+  const operations: string[] = [];
+  await runWithSuiAssemblyState(1, () => operations.push("deposit"), { allowEmptyNetworkNodeRefuel: true });
+  assert.deepEqual(operations, ["deposit"]);
+  assert.deepEqual(f.reads, ["1"]);
+  assert.deepEqual(f.projectedFuel, [{ itemId: "1", state: f.fuel }]);
+  assert.deepEqual(f.projectedEnergy, [{ itemId: "1", state: f.energy }]);
+  assert.deepEqual(f.projectedStatus, []);
+  assert.strictEqual(f.intents.get("1"), f.intent);
+  await assert.rejects(async () => runWithSuiAssemblyState(1, () => assert.fail("Ordinary operations must stay blocked")),
+    { code: "ASSEMBLY_STATE_PENDING" });
+});
+
+test("the empty-node refuel exception keeps other chain and intent guards", async () => {
+  const options = { allowEmptyNetworkNodeRefuel: true };
+  const filled = emptyNodeAwaitingOnline();
+  filled.fuel.quantity = 1;
+  await assert.rejects(refreshSuiAssemblyChainStates(filled.context, () => filled.input, 1, options),
+    { code: "ASSEMBLY_STATE_PENDING" });
+
+  const child = emptyNodeAwaitingOnline();
+  await assert.rejects(refreshSuiAssemblyChainStates(child.context, () => child.input, 3, options),
+    { code: "ASSEMBLY_STATE_PENDING" });
+
+  const offlineRequest = emptyNodeAwaitingOnline();
+  offlineRequest.objects.get("1").online = true;
+  offlineRequest.intents.set("1", { id: "pending-offline", targetStatus: 1 });
+  await assert.rejects(refreshSuiAssemblyChainStates(offlineRequest.context, () => offlineRequest.input, 1, options),
+    { code: "ASSEMBLY_STATE_PENDING" });
+
+  const changed = emptyNodeAwaitingOnline();
+  changed.context.chain.readEnergyState = async () => {
+    changed.intents.set("1", { ...changed.intent, id: "new-online-request" });
+    return changed.energy;
+  };
+  await assert.rejects(refreshSuiAssemblyChainStates(changed.context, () => changed.input, 1, options),
+    { code: "ASSEMBLY_STATE_PENDING" });
+  assert.deepEqual(changed.projectedStatus, []);
+
+  const released = emptyNodeAwaitingOnline();
+  released.objects.get("1").released = true;
+  await assert.rejects(refreshSuiAssemblyChainStates(released.context, () => released.input, 1, options),
+    { code: "ASSEMBLY_STATE_PENDING" });
 });

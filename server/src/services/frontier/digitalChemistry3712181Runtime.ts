@@ -364,11 +364,12 @@ function createFacilityChemistryRuntime(options: Record<string, any>, target3767
       if (hasPendingJob(previous)) fail("DigitalChemistryFacilityError_FacilityBusy");
       return capacity;
     }
-    function previewReviewedStart(recipeID, inputs, multiplier) {
+    function previewReviewedStart(recipeID, inputs, multiplier, optionalInputSlots = null) {
       assertCanBeginWork();
       assertLaneAvailable(access, true);
-      const { plan, consumptions } = prepare(recipeID, inputs, multiplier, null);
-      return { plan, consumptions };
+      const { plan, consumptions, optionalProduction } =
+        prepare(recipeID, inputs, multiplier, null, resolveItem, access, optionalInputSlots);
+      return { plan, consumptions, optionalProduction };
     }
     function getStorageInventory(rawStorageID) {
       const storageID = ["number", "bigint"].includes(typeof rawStorageID) ? Number(rawStorageID) : NaN;
@@ -394,7 +395,7 @@ function createFacilityChemistryRuntime(options: Record<string, any>, target3767
     }
     function start(recipeID, inputs, multiplier = null, destinationID = null, destinationFlagID = null,
       optionalInputItemID = null, hardpointQuote = null, requestedOptionalSlots = null,
-      validateReview?: (prepared: { plan: unknown; consumptions: unknown }) => void) {
+      validateReview?: (prepared: { plan: unknown; consumptions: unknown; optionalProduction?: unknown }) => void) {
       assertCanBeginWork();
       const optionalInputSlots = readOptionalInputSlots(requestedOptionalSlots);
       const hasOptionalSelection = optionalInputItemID != null || optionalInputSlots.length > 0;
@@ -664,8 +665,8 @@ function createFacilityChemistryRuntime(options: Record<string, any>, target3767
     return {
       listRecipes,
       preview, previewFitted, previewReviewedStart,
-      startReviewed: (recipeID, inputs, multiplier, validateReview) =>
-        start(recipeID, inputs, multiplier, null, null, null, null, null, validateReview),
+      startReviewed: (recipeID, inputs, multiplier, validateReview, optionalInputSlots = null) =>
+        start(recipeID, inputs, multiplier, null, null, null, null, optionalInputSlots, validateReview),
       previewWithOptionalInputs: preview,
       startWithOptionalInputs: (recipeID, inputs, multiplier, optionalInputItemID) => start(recipeID, inputs, multiplier, null, null, optionalInputItemID),
       previewWithOptionalInputSlots,
@@ -774,10 +775,10 @@ function configuredFacilityRuntime(typeID: number, readOnly = false) {
     ? targetSingleton = createDigitalChemistry3767371Runtime({ initializeTable: false })
     : singleton = createDigitalChemistry3712181Runtime({ initializeTable: false });
 }
-function getActiveDigitalChemistryJobForFacility(item, extraLaneModuleID?: number) {
+function getActiveDigitalChemistryJobForFacility(item, extraLaneModuleID?: number, options: { readOnly?: boolean } = {}) {
   const facilityID = Number(item?.itemID);
   if (!Number.isSafeInteger(facilityID) || facilityID <= 0) return null;
-  return configuredFacilityRuntime(Number(item.typeID))?.getActiveJob(facilityID, extraLaneModuleID) ?? null;
+  return configuredFacilityRuntime(Number(item.typeID), options.readOnly)?.getActiveJob(facilityID, extraLaneModuleID) ?? null;
 }
 function getExecutingDigitalChemistryLanes(item, at: number, readOnly = false) {
   const facilityID = Number(item?.itemID);
@@ -810,7 +811,7 @@ function hasDigitalChemistry3767371Job(facilityID: number, characterID: number) 
 }
 
 // Read persisted jobs without starting timers or advancing expired work.
-function readDigitalChemistry3767371Facility(facility, characterID: number, online: boolean) {
+function readDigitalChemistry3767371Facility(facility, characterID: number, online: boolean, shipID: number) {
   const catalog = chemistry3767371Catalog;
   const { itemID: facilityID, typeID } = facility;
   const assignments = catalog.facilities[typeID];
@@ -819,7 +820,7 @@ function readDigitalChemistry3767371Facility(facility, characterID: number, onli
   const admissionEnabled = admits3767371Work(typeID, facility);
   const { isPortableAssemblyType } = require("./deploymentRuntime");
   const { configuredLaneCountForType } = require("./industryRuntime");
-  const { readSmartAssemblyChemistryLaneEffect } = require("./smartAssemblyFittingRuntime");
+  const { readSmartAssemblyChemistryLaneEffect, readSmartAssemblyOptionalInputModuleIDs } = require("./smartAssemblyFittingRuntime");
   const baseCount = isPortableAssemblyType(typeID) ? 1 : configuredLaneCountForType(typeID);
   const extraLane = baseCount < MAX_JOB_LANES && Boolean(
     readSmartAssemblyChemistryLaneEffect(facility, { readOnly: true })?.moduleItemID,
@@ -829,6 +830,12 @@ function readDigitalChemistry3767371Facility(facility, characterID: number, onli
     .flatMap(([index, row]) => Number.isSafeInteger(row?.type_id) && row.type_id > 0 &&
       Number.isFinite(row[side]) && row[side] >= 0 ? [{ index: Number(index), typeID: String(row.type_id),
         quantity: row[side] }] : []);
+  const projectOptionalInputs = rows => Array.isArray(rows) ? rows.flatMap(row =>
+    [row?.module_item_id, row?.item_id, row?.type_id].every(id => Number.isSafeInteger(id) && id > 0) &&
+      Number.isFinite(row.quantity) && row.quantity > 0 ? [{
+        moduleItemID: String(row.module_item_id), itemID: String(row.item_id),
+        typeID: String(row.type_id), quantity: row.quantity,
+      }] : []) : [];
   const lanes = [];
   const ownRecipeIDs = new Set<number>();
   for (const { id, saved } of read3767371WebJobLanes(facilityID)) {
@@ -837,12 +844,16 @@ function readDigitalChemistry3767371Facility(facility, characterID: number, onli
     const enabled = id <= enabledCount;
     const occupied = hasPendingJob(saved);
     if (!enabled && !occupied && !own) continue;
+    const plan = own ? saved.frozen_plan : null;
+    const optionalInputs = projectOptionalInputs(plan?.optional_inputs);
     lanes.push({ lane_id: id, enabled, occupied, can_use: online && enabled && (!occupied || Boolean(own)),
       job: own ? { recipe_job_id: String(saved.recipe_job_id), recipe_id: String(saved.recipe_id),
         state: webJobStates[saved.state], start_time: saved.start_time, end_time: saved.end_time,
         completed_time: saved.completed_time ?? null, discontinued_time: saved.discontinued_time ?? null,
-        inputs: projectMaterials(saved.frozen_plan?.inputs, "consumed"),
-        outputs: projectMaterials(saved.frozen_plan?.outputs, "quantity"),
+        inputs: projectMaterials(plan?.inputs, "consumed"),
+        outputs: projectMaterials(plan?.outputs, "quantity"),
+        ...(optionalInputs.length ? { optionalInputs,
+          optionalStats: Array.isArray(plan.optional_stats) ? plan.optional_stats : [] } : {}),
       } : null });
   }
   if (!admissionEnabled && !lanes.length) return null;
@@ -854,7 +865,19 @@ function readDigitalChemistry3767371Facility(facility, characterID: number, onli
     maxMultiplier: assignments[recipe.recipe_id] ?? null,
     inputs: recipe.inputs.map(projectSlot), outputs: recipe.outputs.map(projectSlot),
   }));
-  return { admissionEnabled, lanes, recipes };
+  const optionalInputSlots = online && admissionEnabled
+    ? readSmartAssemblyOptionalInputModuleIDs(facility, { readOnly: true }).map(id => ({ moduleItemID: String(id) }))
+    : [];
+  const inventory = require("../inventory/itemStore");
+  const optionalInputItems = optionalInputSlots.length
+    ? inventory.listContainerItems(characterID, shipID, inventory.ITEM_FLAGS.CARGO_HOLD, { readOnly: true }).flatMap(item => {
+      const material = optionalInputMaterial(catalog, item);
+      return material ? [{
+        itemID: String(item.itemID), typeID: String(material.type_id),
+        quantity: material.quantity, quantityKind: material.quantity_kind,
+      }] : [];
+    }) : [];
+  return { admissionEnabled, lanes, recipes, optionalInputSlots, optionalInputItems };
 }
 module.exports = { createDigitalChemistry3712181Runtime, getDigitalChemistry3712181Runtime,
   createDigitalChemistry3767371Runtime, getDigitalChemistry3767371Runtime,

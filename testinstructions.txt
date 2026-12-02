@@ -53,7 +53,7 @@ if ([string]::IsNullOrWhiteSpace($env:EVEJS_WEB_GATEWAY_TOKEN)) {
 }
 
 Set-Location 'C:\Users\ProtoDroid\Downloads\ce4\3767371custom'
-npm run frontier:server -- start --build 3767371 --background
+npm run frontier:server -- start --build 3767371 -background
 if ($LASTEXITCODE -ne 0) { throw 'The game server failed to start. Stop any previous 3767371 server before relaunching.' }
 
 Set-Location 'C:\Users\ProtoDroid\Downloads\ce4\EFIA_D1_localsrv'

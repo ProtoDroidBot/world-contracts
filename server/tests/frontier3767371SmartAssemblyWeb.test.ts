@@ -11,6 +11,10 @@ const ACTIVATING = SHIP + 5;
 const FUEL = SHIP + 6;
 const FOREIGN_FUEL = SHIP + 7;
 const HANGAR_FUEL = SHIP + 8;
+const PRINTER = SHIP + 9;
+const PRINTER_MODULE = SHIP + 10;
+const PRINTER_CARGO = SHIP + 11;
+const FOREIGN_MODULE = SHIP + 12;
 const SYSTEM = 30000004;
 
 test("3767371 Smart Assembly web view scopes owned state and physical actions to the selected pilot", async t => {
@@ -19,12 +23,17 @@ test("3767371 Smart Assembly web view scopes owned state and physical actions to
   const inventory = require("../src/services/inventory/itemStore");
   const deployment = require("../src/services/frontier/deploymentRuntime");
   const space = require("../src/space/runtime");
-  const { registerSuiAssemblyStateRunner } = require("../src/services/frontier/suiAssemblyState");
-  const { getSmartAssemblyWebCapability, readSmartAssemblyWeb, actOnSmartAssemblyWeb, readSmartAssemblyScene } =
+  const { readSuiAssemblyStatusIntent, registerSuiAssemblyStateRunner, registerSuiAssemblyStatesRunner } =
+    require("../src/services/frontier/suiAssemblyState");
+  const { getSmartAssemblyWebCapability, readSmartAssemblyWeb, actOnSmartAssemblyWeb, actOnSmartAssemblyFittingWeb,
+    readSmartAssemblyScene } =
     require("../src/services/frontier/smartAssemblyWeb");
-  if (!getSmartAssemblyWebCapability() || inventory.getItemMetadata(82430)?.categoryID !== 6) {
+  const capability = getSmartAssemblyWebCapability();
+  if (!capability || inventory.getItemMetadata(82430)?.categoryID !== 6) {
     return t.skip("The 3767371 build profile and generated game store are required.");
   }
+  assert.ok(capability.operations.includes("assembly_fitting"));
+  assert.ok(capability.operations.includes("assembly_fitting_action"));
   assert.equal(store.ensureTable("items"), true);
 
   const entities = new Map<number, any>();
@@ -34,18 +43,32 @@ test("3767371 Smart Assembly web view scopes owned state and physical actions to
   }
   for (const [id, type, owner, system, coordinates] of [[SHIP, 82430, OWNER, SYSTEM, 0], [NODE, 88092, OWNER, SYSTEM, 100],
     [LOCAL, 88098, OWNER, SYSTEM, 200], [FOREIGN, 88092, OWNER + 1, SYSTEM, 300], [REMOTE, 88092, OWNER, SYSTEM + 1, 0],
-    [ACTIVATING, 88092, OWNER, SYSTEM, 400]]) {
+    [ACTIVATING, 88092, OWNER, SYSTEM, 400], [PRINTER, 87119, OWNER, SYSTEM, 500]]) {
     const position = { x: coordinates, y: 0, z: 0 };
     const spaceState = { solarSystemID: system, position, mode: "STOP" };
-    const customInfo = id === SHIP ? "" : deployment._testing.writeConstructionState(null, {
+    let customInfo = id === SHIP ? "" : deployment._testing.writeConstructionState(null, {
       assemblyTypeID: type, ownerID: owner, solarSystemID: system,
       assemblyStatus: id === ACTIVATING ? deployment.ASSEMBLY_STATUS_ONLINE : deployment.ASSEMBLY_STATUS_OFFLINE,
       activationCompleteAtMs: id === ACTIVATING ? Date.now() + 10000 : 0,
     }, false);
     if (system === SYSTEM) entities.set(id, { itemID: id, typeID: type, ownerID: owner,
       position, kind: id === SHIP ? "ship" : "structure" });
+    if (id === PRINTER) {
+      customInfo = JSON.stringify({
+        ...JSON.parse(customInfo),
+        evejsFrontierAssemblyFitting: {
+          version: 1, templateTypeID: type, revision: 1, modules: [{ itemID: PRINTER_MODULE, typeID: 95302 }],
+          interiorPlacements: [{ itemID: PRINTER_MODULE, partID: 0, x: -3, y: 2, z: 0, rotation: { x: 0, y: 0, z: 0 } }],
+          hardpoints: [],
+        },
+      });
+    }
     seed(id, type, owner, system, 0, { singleton: 1, spaceState, customInfo });
   }
+  seed(PRINTER_MODULE, 95302, OWNER, PRINTER, inventory.ITEM_FLAGS.CREATION_FITTING,
+    { singleton: 1, moduleState: { online: true } });
+  seed(PRINTER_CARGO, 95302, OWNER, SHIP, inventory.ITEM_FLAGS.CARGO_HOLD, { stacksize: 2 });
+  seed(FOREIGN_MODULE, 95302, OWNER + 1, SHIP, inventory.ITEM_FLAGS.CARGO_HOLD, { stacksize: 2 });
   seed(FUEL, 88335, OWNER, SHIP, inventory.ITEM_FLAGS.CARGO_HOLD, { stacksize: 9 });
   seed(FOREIGN_FUEL, 88335, OWNER + 1, SHIP, inventory.ITEM_FLAGS.CARGO_HOLD, { stacksize: 9 });
   seed(HANGAR_FUEL, 88335, OWNER, SHIP, inventory.ITEM_FLAGS.HANGAR, { stacksize: 9 });
@@ -59,22 +82,80 @@ test("3767371 Smart Assembly web view scopes owned state and physical actions to
     getCommandTimeEntitySurfaceDistance: (first, second) => Math.abs(first.position.x - second.position.x),
   };
   t.mock.method(space, "getSceneForSession", () => scene);
+  t.mock.method(space, "getEntity", (_session, itemID) => entities.get(itemID));
   const pilot = { characterID: OWNER, shipid: SHIP, solarsystemid2: SYSTEM, _space: { shipID: SHIP, systemID: SYSTEM },
     stationid: 0, sendNotification() {} };
   const read = (operation: string, id: number | null = null) => readSmartAssemblyWeb(pilot, operation, id);
 
   const { assemblies } = read("assemblies");
-  assert.deepEqual(assemblies.map(row => row.itemID), [NODE, LOCAL, REMOTE, ACTIVATING].map(String));
-  assert.deepEqual([...readSmartAssemblyScene(pilot, scene, [...entities.values()])], [NODE, LOCAL, ACTIVATING]);
+  assert.deepEqual(assemblies.map(row => row.itemID), [NODE, LOCAL, REMOTE, ACTIVATING, PRINTER].map(String));
+  assert.deepEqual([...readSmartAssemblyScene(pilot, scene, [...entities.values()])], [NODE, LOCAL, ACTIVATING, PRINTER]);
   assert.throws(() => read("assembly", FOREIGN), { code: "ASSEMBLY_UNAVAILABLE" });
+  assert.throws(() => read("assembly_fitting"), { code: "CALL_INVALID" });
+  assert.throws(() => read("assembly_fitting", FOREIGN), { code: "ASSEMBLY_UNAVAILABLE" });
+  assert.throws(() => read("assembly_fitting", REMOTE), { code: "ASSEMBLY_FITTING_UNAVAILABLE" });
+  assert.throws(() => read("assembly_fitting", ACTIVATING), { code: "ASSEMBLY_FITTING_UNAVAILABLE" });
+  const fitting = read("assembly_fitting", PRINTER);
+  assert.equal(fitting.assemblyID, String(PRINTER));
+  assert.equal(fitting.typeID, "87119");
+  assert.equal(fitting.revision, 1);
+  assert.equal(fitting.relocationRevision, 0);
+  assert.equal(fitting.canEdit, true);
+  assert.deepEqual(fitting.modules, [{ itemID: String(PRINTER_MODULE), typeID: "95302", name: "Emergency Printer", online: true,
+    effectiveOnline: false, canSwitchPower: true, canUnfit: true, unfitDisabledReason: null }]);
+  assert.ok(fitting.compatibleModules.some(module => module.typeID === "95302"));
+  assert.deepEqual(fitting.cargoModules.map(source => [source.itemID, source.quantity, source.placements]),
+    [[String(PRINTER_CARGO), 2, []]]);
+
+  const fittingAction = (action, moduleItemID, revision, extra = {}) => actOnSmartAssemblyFittingWeb(pilot, PRINTER, action,
+    { moduleItemID, sourceShipID: SHIP, revision, relocationRevision: 0, ...extra });
+  await assert.rejects(fittingAction("module_offline", PRINTER_MODULE, 1, { sourceShipID: SHIP + 1 }),
+    { code: "ASSEMBLY_FITTING_UNAVAILABLE" });
+  const off = await fittingAction("module_offline", PRINTER_MODULE, 1);
+  assert.equal(off.acknowledged, true);
+  assert.equal(off.modules[0].online, false);
+  assert.equal(inventory.findItemById(PRINTER_MODULE).moduleState.online, false);
+  const unfitted = await fittingAction("unfit", PRINTER_MODULE, 1);
+  assert.equal(unfitted.revision, 2);
+  assert.deepEqual(unfitted.modules, []);
+  assert.equal(inventory.findItemById(PRINTER_MODULE).locationID, SHIP);
+  const placementID = unfitted.cargoModules.find(source => source.itemID === String(PRINTER_CARGO)).placements[0]?.id;
+  assert.ok(placementID);
+  await assert.rejects(fittingAction("fit", FOREIGN_MODULE, 2, { placementID }), { code: "ASSEMBLY_FITTING_UNAVAILABLE" });
+  await assert.rejects(fittingAction("fit", PRINTER_CARGO, 1, { placementID }), { code: "ASSEMBLY_FITTING_UNAVAILABLE" });
+  await assert.rejects(fittingAction("fit", PRINTER_CARGO, 2, { placementID: "missing" }), { code: "ASSEMBLY_FITTING_UNAVAILABLE" });
+  const fitted = await fittingAction("fit", PRINTER_CARGO, 2, { placementID });
+  assert.equal(fitted.revision, 3);
+  assert.equal(fitted.fittedItemID, fitted.modules[0].itemID);
+  assert.equal(inventory.findItemById(Number(fitted.fittedItemID)).locationID, PRINTER);
+  const on = await fittingAction("module_online", Number(fitted.fittedItemID), 3);
+  assert.equal(on.modules[0].online, true);
+  assert.equal(on.modules[0].effectiveOnline, false);
+  const stopFittingWorker = registerSuiAssemblyStateRunner(async (id, operation) => {
+    assert.equal(id, PRINTER);
+    entities.get(PRINTER).position.x = 5001;
+    return operation();
+  });
+  try {
+    await assert.rejects(fittingAction("module_offline", Number(fitted.fittedItemID), 3), { code: "ASSEMBLY_OUT_OF_RANGE" });
+    assert.equal(inventory.findItemById(Number(fitted.fittedItemID)).moduleState.online, true);
+  } finally {
+    stopFittingWorker();
+    entities.get(PRINTER).position.x = 500;
+  }
+  const nodeFitting = read("assembly_fitting", NODE);
+  assert.equal(nodeFitting.revision, 0);
+  assert.deepEqual(nodeFitting.modules, []);
+  assert.ok(!nodeFitting.compatibleModules.some(module => module.typeID === "95318"));
   assert.equal(read("assembly", ACTIVATING).assembly.state, "Unknown");
   assert.equal(read("assembly", REMOTE).assembly.canReadFuel, true);
   assert.equal(read("assembly", REMOTE).assembly.canRefuel, false);
   assert.equal(read("assembly_fuel", REMOTE).fuel.typeID, null);
 
   pilot.stationid = 60000001;
-  assert.equal(read("assemblies").assemblies.length, 4);
+  assert.equal(read("assemblies").assemblies.length, 5);
   assert.equal(read("assembly_fuel", NODE).fuel.quantity, 0);
+  assert.throws(() => read("assembly_fitting", NODE), { code: "ASSEMBLY_FITTING_UNAVAILABLE" });
   assert.throws(() => read("assembly_refuel_sources", NODE), { code: "ASSEMBLY_ACTION_UNAVAILABLE" });
   pilot.stationid = 0;
 
@@ -91,6 +172,7 @@ test("3767371 Smart Assembly web view scopes owned state and physical actions to
   await assert.rejects(actOnSmartAssemblyWeb(pilot, NODE, "refuel", { [FOREIGN_FUEL]: 2 }, SHIP), { code: "CALL_REFUSED" });
   entities.get(NODE).position.x = 5001;
   assert.equal(read("assembly_fuel", NODE).fuel.quantity, 0);
+  assert.throws(() => read("assembly_fitting", NODE), { code: "ASSEMBLY_OUT_OF_RANGE" });
   await assert.rejects(actOnSmartAssemblyWeb(pilot, NODE, "refuel", { [FUEL]: 2 }, SHIP), { code: "ASSEMBLY_OUT_OF_RANGE" });
   entities.get(NODE).position.x = 5000;
 
@@ -159,4 +241,49 @@ test("3767371 Smart Assembly web view scopes owned state and physical actions to
   assert.equal((await actOnSmartAssemblyWeb(pilot, NODE, "set_online")).assembly.state, "Online");
   assert.equal((await actOnSmartAssemblyWeb(pilot, NODE, "set_offline")).assembly.state, "Offline");
   assert.deepEqual(applied, ["online", "offline"]);
+
+  const fuelRuntime = require("../src/services/frontier/networkNodeFuelRuntime");
+  const deploymentKey = "first-fuel-localnet";
+  const readEmptyChainFuel = () => fuelRuntime.projectSuiNetworkNodeFuel(NODE,
+    { typeID: 0, quantity: 0, observedAtMs: Date.now() }, deploymentKey);
+  readEmptyChainFuel();
+  const powerIntent = { id: "pending-first-online", targetStatus: deployment.ASSEMBLY_STATUS_ONLINE };
+  assert.equal(inventory.updateInventoryItem(NODE, item => ({ ...item,
+    customInfo: JSON.stringify({
+      ...JSON.parse(deployment._testing.writeConstructionState(item, {
+        ...deployment.readConstructionState(item), assemblyStatus: deployment.ASSEMBLY_STATUS_ONLINE,
+      }, false)),
+      evejsSuiAssemblyStatusIntent: powerIntent,
+    }),
+  })).success, true);
+  const awaitingFuel = read("assembly_refuel_sources", NODE);
+  assert.equal(awaitingFuel.assembly.state, "Online");
+  assert.equal(awaitingFuel.assembly.canRefuel, true);
+  assert.equal(awaitingFuel.assembly.canOffline, false);
+  assert.equal(awaitingFuel.fuel.quantity, 0);
+  assert.equal(awaitingFuel.refuel.items[0]?.quantity, 6);
+
+  // The chain still reports Offline, so a normal state refresh would stop at
+  // the pending Online intent before allowing the first deposit.
+  const stopRefuelWorker = registerSuiAssemblyStatesRunner(async (ids, operation, options) => {
+    assert.deepEqual(ids, [NODE]);
+    if (!options?.allowEmptyNetworkNodeRefuel) {
+      throw Object.assign(new Error("Assembly state transition is pending"), { code: "ASSEMBLY_STATE_PENDING" });
+    }
+    readEmptyChainFuel();
+    return operation();
+  });
+  try {
+    const firstFuel = await actOnSmartAssemblyWeb(pilot, NODE, "refuel", { [FUEL]: 2 }, SHIP);
+    assert.equal(firstFuel.acknowledged, true);
+    assert.equal(firstFuel.fuel.quantity, 2);
+    inventory.resetInventoryStoreForTests();
+    assert.equal(inventory.findItemById(FUEL).stacksize, 4);
+    const node = inventory.findItemById(NODE);
+    assert.deepEqual(readSuiAssemblyStatusIntent(node), powerIntent);
+    const fuelIntent = fuelRuntime.readSuiNetworkNodeFuelIntent(node);
+    assert.equal(fuelIntent.typeID, 88335);
+    assert.equal(fuelIntent.quantityDelta, 2);
+    assert.equal(read("assembly_fuel", NODE).fuel.quantity, 2);
+  } finally { stopRefuelWorker(); }
 });

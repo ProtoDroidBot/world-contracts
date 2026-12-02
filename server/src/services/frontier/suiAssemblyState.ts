@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
 
-export type SuiAssemblyStateRunner = <T>(assemblyID: number, operation: () => T) => Promise<T>;
-export type SuiAssemblyStatesRunner = <T>(assemblyIDs: readonly number[], operation: () => T) => Promise<T>;
+export type SuiAssemblyStateOptions = { allowEmptyNetworkNodeRefuel?: boolean };
+export type SuiAssemblyStateRunner = <T>(assemblyID: number, operation: () => T, options?: SuiAssemblyStateOptions) => Promise<T>;
+export type SuiAssemblyStatesRunner = <T>(assemblyIDs: readonly number[], operation: () => T, options?: SuiAssemblyStateOptions) => Promise<T>;
 let runner: SuiAssemblyStateRunner | null = null;
 let statesRunner: SuiAssemblyStatesRunner | null = null;
 let stateGeneration = 0;
@@ -38,14 +39,14 @@ export function registerSuiAssemblyStateRunner(value: SuiAssemblyStateRunner) {
 
 /** Single and multi-assembly requests must share one worker queue entry. */
 export function registerSuiAssemblyStatesRunner(value: SuiAssemblyStatesRunner, readDeployment?: () => unknown) {
-  const single: SuiAssemblyStateRunner = (assemblyID, operation) => value([assemblyID], operation);
+  const single: SuiAssemblyStateRunner = (assemblyID, operation, options) => value([assemblyID], operation, options);
   runner = single;
   statesRunner = value;
   nextGeneration(readDeployment);
   return () => { if (runner === single) { runner = null; statesRunner = null; nextGeneration(); } };
 }
 
-export function runWithSuiAssemblyState<T>(assemblyID: number, operation: () => T): T | Promise<T> {
+export function runWithSuiAssemblyState<T>(assemblyID: number, operation: () => T, options?: SuiAssemblyStateOptions): T | Promise<T> {
   const current = runner;
   if (!current) return operation();
   if (!Number.isSafeInteger(assemblyID) || assemblyID <= 0) {
@@ -54,7 +55,7 @@ export function runWithSuiAssemblyState<T>(assemblyID: number, operation: () => 
   return current(assemblyID, () => {
     if (runner !== current) throw Object.assign(new Error("Assembly state worker changed"), { code: "ASSEMBLY_STATE_UNAVAILABLE" });
     return operation();
-  });
+  }, options);
 }
 
 /** Refresh all participating objects before a synchronous, atomic local commit. */

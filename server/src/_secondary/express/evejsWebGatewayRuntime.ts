@@ -6480,8 +6480,9 @@ function createEvejsWebGatewayRuntime({
     },
 
     useSmartAssemblies(request) {
-      const { getSmartAssemblyWebCapability, readSmartAssemblyWeb, actOnSmartAssemblyWeb } = require("../../services/frontier/smartAssemblyWeb");
-      const { operation, assemblyID, action, items, sourceShipID } = request;
+      const { getSmartAssemblyWebCapability, readSmartAssemblyWeb, actOnSmartAssemblyWeb, actOnSmartAssemblyFittingWeb } =
+        require("../../services/frontier/smartAssemblyWeb");
+      const { operation, assemblyID, action, items, sourceShipID, fitting } = request;
       const capability = getSmartAssemblyWebCapability();
       if (capability?.version !== 1 || !capability.operations.includes(operation)) {
         throw webCallError("CALL_SERVICE_UNAVAILABLE", "This Smart Assembly operation is unavailable on this runtime.");
@@ -6495,16 +6496,48 @@ function createEvejsWebGatewayRuntime({
       const session = entry.session;
       entry.lastUsedAtMs = nowMs();
       session.lastActivity = Date.now();
-      if (operation !== "assembly_action") return readSmartAssemblyWeb(session, operation, assemblyID);
-      if (!capability.actions.includes(action)) {
-        throw webCallError("ASSEMBLY_ACTION_UNAVAILABLE", "This Smart Assembly action is unavailable on this runtime.");
+      if (operation !== "assembly_action" && operation !== "assembly_fitting_action") {
+        return readSmartAssemblyWeb(session, operation, assemblyID);
       }
       const assertSessionCurrent = () => {
         if (getBrowserSessionEntry(bridgeSessionID, userid).session !== session) {
           throw webCallError("SESSION_NOT_FOUND", "Unknown, expired, or released bridge session.");
         }
       };
+      if (operation === "assembly_fitting_action") {
+        if (!capability.fittingActions?.includes(action)) {
+          throw webCallError("ASSEMBLY_FITTING_UNAVAILABLE", "This Smart Assembly fitting action is unavailable on this runtime.");
+        }
+        return actOnSmartAssemblyFittingWeb(session, assemblyID, action, fitting, assertSessionCurrent);
+      }
+      if (!capability.actions.includes(action)) {
+        throw webCallError("ASSEMBLY_ACTION_UNAVAILABLE", "This Smart Assembly action is unavailable on this runtime.");
+      }
       return actOnSmartAssemblyWeb(session, assemblyID, action, items, sourceShipID, assertSessionCurrent);
+    },
+
+    getCreationsCapability() {
+      if (!dependencies.gameStore) return null;
+      return require("../../services/frontier/creationWeb").getCreationWebCapability();
+    },
+
+    useCreations(request) {
+      const { getCreationWebCapability, readCreationWeb, actOnCreationWeb } = require("../../services/frontier/creationWeb");
+      const { operation, creationID, action, revision, moduleItemID, placementID } = request;
+      if (!getCreationWebCapability()?.operations.includes(operation)) {
+        throw webCallError("CALL_SERVICE_UNAVAILABLE", "This Creation operation is unavailable on this runtime.");
+      }
+      const bridgeSessionID = normalizeBridgeSessionID(request.bridgeSessionID);
+      const userid = request.session?.userid;
+      if (!Number.isSafeInteger(userid) || userid <= 0) {
+        throw webCallError("CALL_INVALID", "The Creation operation requires the held session’s account ID.");
+      }
+      const entry = getBrowserSessionEntry(bridgeSessionID, userid);
+      entry.lastUsedAtMs = nowMs();
+      entry.session.lastActivity = Date.now();
+      return operation === "creation_fitting_action"
+        ? actOnCreationWeb(entry.session, creationID, action, revision, moduleItemID, placementID)
+        : readCreationWeb(entry.session, operation, creationID);
     },
 
     // R7 chat read. Re-syncs the held session's Local/Corp presence (join on

@@ -66,6 +66,17 @@ function quantitySteps(quantity: number, kind: string): number {
   return steps > 0 && Number.isSafeInteger(steps) && Math.abs(raw - steps) <= 1e-5 ? steps : 0;
 }
 
+function requiredInputMaterial(catalog, item, quantityOverride?: number): Material | null {
+  if (item.singleton && !item.chemistryVariant) return null;
+  const material = getChemistryMaterialFacts(catalog, item);
+  const quantity = quantityOverride ?? material?.quantity ?? item.stacksize ?? item.quantity;
+  const kind = material?.quantity_kind ?? quantityKind(catalog, item.typeID);
+  const steps = quantity * (kind === "continuous" ? UNIT_SCALE : 1);
+  if (!(quantity > 0) || !Number.isSafeInteger(Math.round(steps)) ||
+      Math.abs(steps - Math.round(steps)) > 1e-5) return null;
+  return { quantity, type_id: item.typeID, quantity_kind: kind, properties: material?.properties ?? {} };
+}
+
 function optionalInputMaterial(catalog, item): Material | null {
   const material = getChemistryMaterialFacts(catalog, item);
   if (!material || !Object.values(material.properties).every(Number.isFinite)) return null;
@@ -168,13 +179,10 @@ function resolveMember(catalog, rawID, resolveItem, used: Set<number>): Member {
   const resolved = resolveItem(id);
   const item = resolved?.item;
   if (!item || item.itemID !== id) inputError("ItemNotFound");
-  const material = getChemistryMaterialFacts(catalog, item);
   if (item.singleton && !item.chemistryVariant) inputError("Singleton");
-  const quantity = resolved.quantity ?? material?.quantity ?? item.stacksize ?? item.quantity;
-  const kind = quantityKind(catalog, item.typeID);
-  const steps = quantity * (kind === "continuous" ? UNIT_SCALE : 1);
-  if (quantity <= 0 || !Number.isSafeInteger(Math.round(steps)) || Math.abs(steps - Math.round(steps)) > 1e-5) inputError("NotEnoughMaterial");
-  return { item, quantity, type_id: item.typeID, quantity_kind: kind, properties: resolved.properties ?? material?.properties ?? {} };
+  const material = requiredInputMaterial(catalog, item, resolved.quantity);
+  if (!material) inputError("NotEnoughMaterial");
+  return { ...material, item, properties: resolved.properties ?? material.properties };
 }
 
 function resolveSlots(catalog, recipe, inputs, resolveItem, used: Set<number>): Map<number, Slot> {
@@ -453,6 +461,6 @@ function preparePlan(catalog, { recipeID, facilityTypeID, inputs, multiplier: re
     ...(optional || selected ? { optionalProduction: (selected ?? optional).frozen } : {}) };
 }
 
-module.exports = { preparePlan, defaultProperties, matchingTraits, isNeotype, getChemistryMaterialFacts, quantityKind,
+module.exports = { preparePlan, defaultProperties, matchingTraits, isNeotype, getChemistryMaterialFacts, quantityKind, requiredInputMaterial,
   recipesAtFacility, roundDiscrete, floorToRealUnits, chemistryVariantID, optionalInputStackQuantity,
   optionalInputMaterial, readOptionalInputSlots };

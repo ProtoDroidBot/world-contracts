@@ -132,8 +132,12 @@ const CALL_ERROR_STATUS_CODES = Object.freeze({
   INDUSTRY_RECIPE_REVIEW_REQUIRED: 409,
   INDUSTRY_RECIPE_START_UNCONFIRMED: 502,
   CHEMISTRY_STORE_UNAVAILABLE: 503,
+  CREATION_UNAVAILABLE: 404,
+  CREATION_FITTING_UNAVAILABLE: 409,
+  CREATION_FITTING_CHANGED: 409,
   ASSEMBLY_UNAVAILABLE: 404,
   ASSEMBLY_OUT_OF_RANGE: 409,
+  ASSEMBLY_FITTING_UNAVAILABLE: 409,
   ASSEMBLY_ACTION_UNAVAILABLE: 409,
   ASSEMBLY_POWER_PENDING: 409,
   REQUEST_UNCERTAIN: 502,
@@ -1091,12 +1095,15 @@ function gatewayBuildIdentity(runtime, runtimeContext) {
     typeof runtime.getIndustryCapability === "function" ? runtime.getIndustryCapability() : null;
   const smartAssemblies = localBuild && typeof runtime.useSmartAssemblies === "function" &&
     typeof runtime.getSmartAssembliesCapability === "function" ? runtime.getSmartAssembliesCapability() : null;
+  const creations = localBuild && typeof runtime.useCreations === "function" &&
+    typeof runtime.getCreationsCapability === "function" ? runtime.getCreationsCapability() : null;
   return {
     clientBuild: profile?.clientBuild ?? null,
     clientBuildProfile: profile?.id ?? null,
     capabilities: {
       ...(industry ? { industry } : {}),
       ...(smartAssemblies ? { smartAssemblies } : {}),
+      ...(creations ? { creations } : {}),
     },
   };
 }
@@ -1644,7 +1651,7 @@ function mountEvejsWebGateway(app, runtimeContext = null) {
     start: { operation: "industry_start_production", method: "runIndustryJob",
       fields: ["laneID", "blueprintID", "blueprintHash", "runs", "expectedJobID"] },
     "recipe-preview": { operation: "industry_preview_recipe", method: "runIndustryJob",
-      fields: ["laneID", "recipeID", "requestedMultiplier", "inputItems"] },
+      fields: ["laneID", "recipeID", "requestedMultiplier", "inputItems", "optionalInputs"] },
     "recipe-start": { operation: "industry_start_recipe", method: "runIndustryJob", fields: ["previewID"] },
   } as const;
   for (const [route, { operation, method, ...payload }] of Object.entries(industryRoutes)) {
@@ -1689,6 +1696,8 @@ function mountEvejsWebGateway(app, runtimeContext = null) {
   const assemblyRoutes = {
     list: "assemblies",
     details: "assembly",
+    fitting: "assembly_fitting",
+    "fitting-action": "assembly_fitting_action",
     fuel: "assembly_fuel",
     "fuel-sources": "assembly_refuel_sources",
     action: "assembly_action",
@@ -1704,14 +1713,19 @@ function mountEvejsWebGateway(app, runtimeContext = null) {
         }
         const body = req.body || {};
         const assemblyID = operation === "assemblies" ? null : readPhysicalItemID(body.assemblyID);
-        const action = operation === "assembly_action" ? body.action : null;
+        const fittingAction = operation === "assembly_fitting_action";
+        const action = operation === "assembly_action" || fittingAction ? body.action : null;
         const refuel = action === "refuel";
         const allowed = new Set(["session", "bridgeSessionID"]);
         if (operation !== "assemblies") allowed.add("assemblyID");
         if (operation === "assembly_action") allowed.add("action");
-        if (refuel) {
+        if (operation === "assembly_action" && refuel) {
           allowed.add("items");
           allowed.add("sourceShipID");
+        }
+        if (fittingAction) {
+          for (const field of ["action", "moduleItemID", "sourceShipID", "revision", "relocationRevision"]) allowed.add(field);
+          if (action === "fit") allowed.add("placementID");
         }
         if (assemblyID === 0 || Object.keys(body).some((key) => !allowed.has(key))) {
           sendGatewayError(res, 400, "CALL_INVALID", "Provide the expected Smart Assembly request fields and safe decimal physical IDs.");
@@ -1721,14 +1735,28 @@ function mountEvejsWebGateway(app, runtimeContext = null) {
           sendGatewayError(res, 409, "ASSEMBLY_ACTION_UNAVAILABLE", "This Smart Assembly action is unavailable on this runtime.");
           return;
         }
-        const sourceShipID = refuel ? readPhysicalItemID(body.sourceShipID) : undefined;
-        const items = refuel ? readAssemblyFuelItems(body.items) : undefined;
-        if (refuel && (!sourceShipID || !items)) {
+        if (fittingAction && !capability.fittingActions?.includes(action)) {
+          sendGatewayError(res, 409, "ASSEMBLY_FITTING_UNAVAILABLE", "This Smart Assembly fitting action is unavailable on this runtime.");
+          return;
+        }
+        const sourceShipID = refuel || fittingAction ? readPhysicalItemID(body.sourceShipID) : undefined;
+        const items = refuel && !fittingAction ? readAssemblyFuelItems(body.items) : undefined;
+        if (refuel && !fittingAction && (!sourceShipID || !items)) {
           sendGatewayError(res, 400, "CALL_INVALID", "Refueling requires the acquired source ship and exact fuel stack quantities.");
+          return;
+        }
+        const fitting = fittingAction ? { moduleItemID: readPhysicalItemID(body.moduleItemID), sourceShipID,
+          revision: body.revision, relocationRevision: body.relocationRevision, placementID: body.placementID } : undefined;
+        if (fitting && (!fitting.moduleItemID || !fitting.sourceShipID ||
+            !Number.isSafeInteger(fitting.revision) || fitting.revision < 0 ||
+            !Number.isSafeInteger(fitting.relocationRevision) || fitting.relocationRevision < 0 ||
+            (action === "fit" && (typeof fitting.placementID !== "string" || !fitting.placementID.trim() || fitting.placementID.length > 128)))) {
+          sendGatewayError(res, 400, "CALL_INVALID", "Fitting requires the acquired ship and module IDs, fitting revisions and a location for installation.");
           return;
         }
         const outcome = await runtime.useSmartAssemblies({
           session: body.session, bridgeSessionID: body.bridgeSessionID, operation, assemblyID, action, items, sourceShipID,
+          ...(fitting ? { fitting } : {}),
         });
         res.status(200).json({
           ok: true,
@@ -1737,6 +1765,53 @@ function mountEvejsWebGateway(app, runtimeContext = null) {
           ...identity,
           ...outcome,
         });
+      } catch (error) {
+        sendCallFailure(res, error);
+      }
+    }));
+  }
+
+  const creationRoutes = {
+    list: "creations",
+    fitting: "creation_fitting",
+    "fitting-action": "creation_fitting_action",
+  };
+  for (const [route, operation] of Object.entries(creationRoutes)) {
+    app.post(`${GATEWAY_PREFIX}/creations/${route}`, requireAuthorizedRuntime(async (runtime, req, res) => {
+      try {
+        const identity = gatewayBuildIdentity(runtime, runtimeContext);
+        const capability = identity.capabilities.creations;
+        if (capability?.version !== 1 || !capability.operations.includes(operation)) {
+          sendGatewayError(res, 503, "CALL_SERVICE_UNAVAILABLE", "This Creation operation is unavailable on this runtime.");
+          return;
+        }
+        const body = req.body || {};
+        const action = operation === "creation_fitting_action" ? body.action : null;
+        if (operation === "creation_fitting_action" && !capability.actions.includes(action)) {
+          sendGatewayError(res, 400, "CALL_INVALID", "Choose a supported Creation fitting action.");
+          return;
+        }
+        const creationID = operation === "creations" ? null : readPhysicalItemID(body.creationID);
+        const shipSwitch = action === "set_online" || action === "set_offline";
+        const moduleAction = Boolean(action && !shipSwitch);
+        const moduleItemID = moduleAction ? readPhysicalItemID(body.moduleItemID) : undefined;
+        const allowed = new Set(["session", "bridgeSessionID"]);
+        if (operation !== "creations") allowed.add("creationID");
+        if (action) {
+          allowed.add("action");
+          allowed.add("revision");
+        }
+        if (moduleAction) allowed.add("moduleItemID");
+        if (action === "fit") allowed.add("placementID");
+        const digest = (value: unknown) => typeof value === "string" && /^[a-f0-9]{64}$/.test(value);
+        if (creationID === 0 || moduleItemID === 0 || (action && !digest(body.revision)) ||
+            (action === "fit" && !digest(body.placementID)) || Object.keys(body).some(key => !allowed.has(key))) {
+          sendGatewayError(res, 400, "CALL_INVALID", "Provide the expected Creation fitting request fields and physical IDs.");
+          return;
+        }
+        const outcome = await runtime.useCreations({ session: body.session, bridgeSessionID: body.bridgeSessionID,
+          operation, creationID, action, revision: body.revision, moduleItemID, placementID: body.placementID });
+        res.status(200).json({ ok: true, source: GATEWAY_SOURCE, apiVersion: GATEWAY_API_VERSION, ...identity, ...outcome });
       } catch (error) {
         sendCallFailure(res, error);
       }

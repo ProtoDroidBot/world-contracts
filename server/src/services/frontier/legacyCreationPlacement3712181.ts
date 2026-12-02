@@ -11,6 +11,11 @@ type InteriorPlacement = Readonly<{
 
 type LegacyFittedItem = Readonly<{ itemID: number; typeID: number; flagID: number }>;
 
+type GridTemplate = Readonly<{
+  parts: Readonly<Record<string, Readonly<{ type_id: number }>>>;
+  interior_modules: readonly InteriorPlacement[];
+}>;
+
 type BoxPlacement = InteriorPlacement & { itemID: number; hardpoints: [] };
 
 type PlacementBlocker = { code: string; itemID?: number; typeID?: number; flagID?: number };
@@ -51,7 +56,7 @@ function getGridPart(partID: number, definition: unknown): GridPart {
   return { partID, cells, freeCells: new Set(cells.map(cellKey)) };
 }
 
-function findBoxPlacement(parts: GridPart[], cells: ModuleCell[]) {
+function* findBoxPlacements(parts: GridPart[], cells: ModuleCell[]) {
   const footprints = BOX_ROTATIONS.map((rotation) => ({ rotation, offsets: rotatedCells(cells, rotation) }));
   for (const part of parts) {
     for (const position of part.cells) {
@@ -59,25 +64,19 @@ function findBoxPlacement(parts: GridPart[], cells: ModuleCell[]) {
       for (const { rotation, offsets } of footprints) {
         const keys = footprintKeys(position, offsets);
         if (keys.every((key) => part.freeCells.has(key))) {
-          return { part, position, rotation, keys };
+          yield { part, position, rotation, keys };
+          break;
         }
       }
     }
   }
-  return null;
 }
 
-export function planLegacyCreationBoxPlacements(
-  template: Readonly<{
-    parts: Readonly<Record<string, Readonly<{ type_id: number }>>>;
-    interior_modules: readonly InteriorPlacement[];
-  }>,
+function readGridParts(
+  template: GridTemplate,
   parts: Readonly<Record<number, unknown>>,
-  legacyItems: readonly LegacyFittedItem[],
   getModule: (typeID: number) => unknown,
-): { placements: BoxPlacement[]; blockers: PlacementBlocker[] } {
-  if (!legacyItems.length) return { placements: [], blockers: [] };
-
+) {
   const gridParts = Object.entries(template.parts)
     .map(([partID, part]) => getGridPart(Number(partID), parts[part.type_id]))
     .sort((left, right) => left.partID - right.partID);
@@ -87,16 +86,45 @@ export function planLegacyCreationBoxPlacements(
     const cells: ModuleCell[] | null = moduleCells369(getModule(type_id));
     const offsets = cells && rotatedCells(cells, rotation);
     if (!part || !offsets || !footprintKeys(position, offsets).every((key) => part.freeCells.delete(key))) {
-      return { placements: [], blockers: [{ code: "LEGACY_BOX_STOCK_LAYOUT_INVALID", typeID: type_id }] };
+      return { gridParts: null, blocker: { code: "LEGACY_BOX_STOCK_LAYOUT_INVALID", typeID: type_id } };
     }
   }
+  return { gridParts, blocker: null };
+}
+
+/** Returns one compatible free grid position per hull part. Native layout validation handles module limits. */
+export function listCreationInteriorPlacementOptions(
+  template: GridTemplate,
+  parts: Readonly<Record<number, unknown>>,
+  typeID: number,
+  getModule: (typeID: number) => unknown,
+): InteriorPlacement[] {
+  const cells: ModuleCell[] | null = moduleCells369(getModule(typeID));
+  const { gridParts } = readGridParts(template, parts, getModule);
+  if (!cells || !gridParts) return [];
+  return gridParts.flatMap(part => {
+    const candidate = findBoxPlacements([part], cells).next().value;
+    return candidate ? [{ type_id: typeID, part_id: part.partID,
+      position: candidate.position, rotation: [...candidate.rotation] as GridPoint }] : [];
+  });
+}
+
+export function planLegacyCreationBoxPlacements(
+  template: GridTemplate,
+  parts: Readonly<Record<number, unknown>>,
+  legacyItems: readonly LegacyFittedItem[],
+  getModule: (typeID: number) => unknown,
+): { placements: BoxPlacement[]; blockers: PlacementBlocker[] } {
+  if (!legacyItems.length) return { placements: [], blockers: [] };
+  const { gridParts, blocker } = readGridParts(template, parts, getModule);
+  if (!gridParts) return { placements: [], blockers: [blocker] };
 
   const placements: BoxPlacement[] = [];
   const sortedItems = [...legacyItems].sort((left, right) => left.flagID - right.flagID || left.itemID - right.itemID);
   for (const { itemID, typeID, flagID } of sortedItems) {
     const cells: ModuleCell[] | null = moduleCells369(getModule(typeID));
     if (!cells) return { placements: [], blockers: [{ code: "LEGACY_BOX_DEFINITION_MISSING", itemID, typeID, flagID }] };
-    const placement = findBoxPlacement(gridParts, cells);
+    const placement = findBoxPlacements(gridParts, cells).next().value;
     if (!placement) {
       return { placements: [], blockers: [{ code: "LEGACY_BOX_PLACEMENT_UNAVAILABLE", itemID, typeID, flagID }] };
     }

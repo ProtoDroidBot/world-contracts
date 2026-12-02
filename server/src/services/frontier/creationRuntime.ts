@@ -937,8 +937,9 @@ function findHardpoint(state, interiorItemID, hardpointIndex) {
     hardpoint.hardpointIndex === hardpointIndex);
 }
 
-function validateOwnedSourceItem(itemID, typeID, characterID, change, allowedOwnerIDs = null) {
-  const item = findItemById(itemID);
+function validateOwnedSourceItem(itemID, typeID, characterID, change, allowedOwnerIDs = null,
+  inventoryOptions?: { readOnly?: boolean }) {
+  const item = findItemById(itemID, inventoryOptions);
   if (
     !item ||
     !(allowedOwnerIDs || new Set([characterID])).has(toInt(item.ownerID, 0)) ||
@@ -961,13 +962,14 @@ function validatePart(template, partID) {
   return Boolean(template && template.parts && template.parts[String(partID)]);
 }
 
-function validateCreationModuleRemoval(item, change) {
+function validateCreationModuleRemoval(item, change, inventoryOptions?: { readOnly?: boolean }) {
   if (require("./digitalChemistry3712181Hardpoints").hasChemistryHardpointAttachment(item)) {
     return buildDiagnostic("invalid_post_commit_state", change, {
       reason: "CHEMISTRY_HARDPOINT_OCCUPIED",
     });
   }
-  const chemistryJob = require("./digitalChemistry3712181Runtime").getActiveDigitalChemistryJobForFacility(item);
+  const chemistryJob = require("./digitalChemistry3712181Runtime")
+    .getActiveDigitalChemistryJobForFacility(item, undefined, inventoryOptions);
   if (chemistryJob) {
     return buildDiagnostic("invalid_post_commit_state", change, {
       reason: "INDUSTRY_JOB_ACTIVE",
@@ -1001,9 +1003,9 @@ function validateCreationModuleRemoval(item, change) {
   const outputItems: any[] = [];
   for (let laneID = 1; laneID <= industryRuntime.MAX_INDUSTRY_JOB_LANES; laneID += 1) {
     inputItems.push(...listContainerItems(null, toInt(item && item.itemID, 0),
-      industryRuntime.industryInputFlagForLane(laneID)));
+      industryRuntime.industryInputFlagForLane(laneID), inventoryOptions));
     outputItems.push(...listContainerItems(null, toInt(item && item.itemID, 0),
-      industryRuntime.industryOutputFlagForLane(laneID)));
+      industryRuntime.industryOutputFlagForLane(laneID), inventoryOptions));
   }
   if (inputItems.length > 0 || outputItems.length > 0) {
     return buildDiagnostic("invalid_post_commit_state", change, {
@@ -1326,6 +1328,7 @@ function normalizeStructuredDraftPlacement(change, hardpoint) {
 
 // The caller validates source and destination access for its Creation host.
 function stageCreationChanges(state, template, creationID, characterID, changes, options: Record<string, any> = {}) {
+  const inventoryOptions = options.readOnly ? { readOnly: true } : undefined;
   const next = cloneValue(state);
   const inventoryActions: any[] = [];
   const draftAttachments = new Map<number, any>();
@@ -1357,7 +1360,7 @@ function stageCreationChanges(state, template, creationID, characterID, changes,
     if (op === "add") {
       const typeID = toInt(change.typeID, 0);
       const definition = resolveModule(typeID);
-      const source = validateOwnedSourceItem(itemID, typeID, characterID, change, allowedOwnerIDs);
+      const source = validateOwnedSourceItem(itemID, typeID, characterID, change, allowedOwnerIDs, inventoryOptions);
       if (
         !definition ||
         !definition.placement ||
@@ -1400,11 +1403,11 @@ function stageCreationChanges(state, template, creationID, characterID, changes,
       if (!next.modules.some((module) => module.itemID === itemID)) {
         return { diagnostic: buildDiagnostic("item_unavailable", change) };
       }
-      const item = findItemById(itemID);
+      const item = findItemById(itemID, inventoryOptions);
       if (!item || !allowedOwnerIDs.has(toInt(item.ownerID, 0))) {
         return { diagnostic: buildDiagnostic("item_unavailable", change) };
       }
-      const removalDiagnostic = validateCreationModuleRemoval(item, change);
+      const removalDiagnostic = validateCreationModuleRemoval(item, change, inventoryOptions);
       if (removalDiagnostic) {
         return { diagnostic: removalDiagnostic };
       }
@@ -1478,6 +1481,7 @@ function stageCreationChanges(state, template, creationID, characterID, changes,
         characterID,
         change,
         allowedOwnerIDs,
+        inventoryOptions,
       );
       if (!target || !hardpointType || !compatible.includes(hardpointType) || source.diagnostic) {
         return {
@@ -1498,7 +1502,7 @@ function stageCreationChanges(state, template, creationID, characterID, changes,
         if (splitDraftUnit) {
           // Layout validation uses positive IDs. The inventory transaction replaces
           // this local ID with the physical singleton allocated for the split.
-          while (findItemById(nextTemporaryID) || next.modules.some(module => module.itemID === nextTemporaryID)) {
+          while (findItemById(nextTemporaryID, inventoryOptions) || next.modules.some(module => module.itemID === nextTemporaryID)) {
             nextTemporaryID--;
           }
           attachedItemID = nextTemporaryID--;
@@ -1535,7 +1539,7 @@ function stageCreationChanges(state, template, creationID, characterID, changes,
     if (op === "detach") {
       const target = next.hardpoints
         .find((hardpoint) => hardpoint.attachedItemID === attachedItemID);
-      const item = pendingAttachment?.item ?? findItemById(attachedItemID);
+      const item = pendingAttachment?.item ?? findItemById(attachedItemID, inventoryOptions);
       if (!target || !item || !allowedOwnerIDs.has(toInt(item.ownerID, 0))) {
         return { diagnostic: buildDiagnostic("item_unavailable", change) };
       }
@@ -2560,6 +2564,15 @@ function sumCreationModulePowerGrid(moduleItems) {
   return { powerOutput, powerLoad, powerShortfall: Math.max(0, powerLoad - powerOutput), overclockerModuleIDs };
 }
 
+function readCreationFittedResources(item, characterID, state, moduleItemsByID) {
+  const moduleItems = buildCreationEffectiveModuleItems(item, characterID, state, { moduleItemsByID });
+  return {
+    effectiveOnline: new Map(moduleItems.map(module => [module.itemID, module.moduleState.online === true])),
+    grid: sumCreationModulePowerGrid(moduleItems),
+    cpu: getCreationCpuState(item, characterID, state, { moduleItems }),
+  };
+}
+
 function getEnforcedCreationPowerGrid(item, characterID, state, options: Record<string, any> = {}) {
   const moduleProvidedCapabilities = usesConvertedCreationModuleCapabilities(item);
   const upgrade = getOptionalInputUpgrade3712181();
@@ -2988,6 +3001,7 @@ module.exports = {
   getCreationModuleAbilities,
   isCreationModuleOnline,
   normalizeCreationState,
+  readCreationFittedResources,
   readCreationOptionalInputModuleIDs,
   readCreationState,
   remapCreationStateItemIDs,

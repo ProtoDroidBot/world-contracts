@@ -1735,7 +1735,7 @@ function recordInitialSuiAssemblyState(assembly) {
 }
 
 /** Project a verified chain read without turning that observation into a new request. */
-function reconcileSuiAssemblyState(assembly, targetStatus, expectedIntentID = null) {
+function reconcileSuiAssemblyState(assembly, targetStatus, expectedIntentID = null, cancelUnfuelledOnlineIntent = false) {
   const item = itemStore.findItemById(Number(assembly.itemId));
   const state = readConstructionState(item);
   if (!item || !state || Number(item.ownerID) !== assembly.ownerId || Number(item.typeID) !== assembly.typeId ||
@@ -1746,7 +1746,13 @@ function reconcileSuiAssemblyState(assembly, targetStatus, expectedIntentID = nu
   const intent = require("./suiAssemblyState").readSuiAssemblyStatusIntent(item);
   if (isAssemblyRelocationSuspended(item)) return false;
   if (targetStatus === ASSEMBLY_STATUS_ONLINE && isAssemblyActivationPending(item)) return false;
-  if ((intent?.id ?? null) !== expectedIntentID || (intent && intent.targetStatus !== targetStatus)) return false;
+  if ((intent?.id ?? null) !== expectedIntentID) return false;
+  if (intent && intent.targetStatus !== targetStatus) {
+    if (!cancelUnfuelledOnlineIntent || targetStatus !== ASSEMBLY_STATUS_OFFLINE ||
+        Number(item.typeID) !== NETWORK_NODE_ASSEMBLY_TYPE_ID) return false;
+    const fuel = require("./networkNodeFuelRuntime").readSuiNetworkNodeFuel(item);
+    if (fuel?.quantity !== 0 || fuel.pending) return false;
+  }
   if (state.assemblyStatus === targetStatus && !intent) return true;
   const result = itemStore.updateInventoryItem(item.itemID, currentItem => {
     const info = parseCustomInfo(currentItem.customInfo);

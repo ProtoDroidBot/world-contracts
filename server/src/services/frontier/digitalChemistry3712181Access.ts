@@ -179,6 +179,12 @@ function resolveChemistryAccess(session, facilityID, fittedHost: FittedChemistry
     }
     return target.data;
   }
+  function inputSource({ locationID, flagID }, refreshingStatus = false) {
+    return container(locationID, flagID, "DigitalChemistryInputError_OutOfRange", true, refreshingStatus);
+  }
+  function canReadFrom(source, item) {
+    return source && (source.station || isIndustryInventoryItemAllowed(source, item));
+  }
   return {
     characterID, facilityID: facility.itemID, facilityTypeID: facility.typeID,
     laneCount: fitted || isPortableAssemblyType(facility.typeID) ? 1 : industry.configuredLaneCountForType(facility.typeID),
@@ -193,11 +199,26 @@ function resolveChemistryAccess(session, facilityID, fittedHost: FittedChemistry
     resolveStorageSource, resolveStorageDestination,
     canReadItem(item, refreshingStatus = false) {
       if (!item || item.ownerID !== characterID) return false;
-      const source = container(item.locationID, item.flagID, "DigitalChemistryInputError_OutOfRange", true, refreshingStatus);
-      if (!source || (!source.station && !isIndustryInventoryItemAllowed(source, item))) return false;
+      if (!canReadFrom(inputSource(item, refreshingStatus), item)) return false;
       locations.add(item.locationID);
       flags.add(item.flagID);
       return true;
+    },
+    filterReadableItems<T extends { ownerID: number; locationID: number; flagID: number }>(items: T[]): T[] {
+      const sources = new Map<string, ReturnType<typeof inputSource>>();
+      return items.filter(item => {
+        if (item.ownerID !== characterID) return false;
+        const key = `${item.locationID}:${item.flagID}`;
+        if (!sources.has(key)) {
+          try {
+            sources.set(key, inputSource(item));
+          } catch (error) {
+            if (error?.code !== "DigitalChemistryInputError_OutOfRange") throw error;
+            sources.set(key, null);
+          }
+        }
+        return canReadFrom(sources.get(key), item);
+      });
     },
     validateDestination(locationID, flagID, outputs = [], storageDelivery = false) {
       if (locationID == null || flagID == null || !Number.isSafeInteger(Number(locationID)) ||
