@@ -1014,8 +1014,8 @@ test(
       fs.readFileSync(path.join(dappRoot, ".deployment-source.json"), "utf8"),
     );
     assert.equal(
-      path.resolve(sourceRecord.worldDir),
-      path.resolve(source, "world-contracts"),
+      fs.realpathSync.native(sourceRecord.worldDir),
+      fs.realpathSync.native(path.join(source, "world-contracts")),
     );
     assert.equal(sourceRecord.network, "localnet");
     const publicEnvironment = fs.readFileSync(path.join(dappRoot, ".env.local"), "utf8");
@@ -1054,9 +1054,13 @@ test(
     const upLog = fs.readFileSync(log, "utf8");
     assert.match(upLog, /--config-file/);
     assert.match(upLog, /env up/);
-    assert.match(upLog, /--workspace/);
     assert.match(upLog, /--with-graphql/);
-    assert.match(upLog, new RegExp(source.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
+    const workspace = upLog.match(/(?:^| )--workspace (?:"([^"]+)"|([^\r\n]+?))(?= --|[\r\n]|$)/);
+    assert.ok(workspace, upLog);
+    assert.equal(
+      fs.realpathSync.native(workspace[1] ?? workspace[2]),
+      fs.realpathSync.native(source),
+    );
 
     const down = runWorld(["down", ...common], { FAKE_EFCTL_LOG: log });
     assert.equal(down.status, 0, down.stderr || down.stdout);

@@ -9,6 +9,7 @@ import { createAssemblyLocationProof } from "./suiAssemblyContents";
 import { assemblyMoveBytes, readAssemblyDynamicField, readAssemblyMoveObject, type AssemblyMoveObject, type AssemblyReadClient } from "./suiAssemblyGrpc";
 import type { AssemblySnapshot } from "./suiAssemblySnapshot";
 import { networkBindingKindForAssembly, type AdditionalNetworkBindingOperation, type NetworkBindingAssemblyKind } from "./storageNetworkBindingState";
+import { worldModulePackage, type SuiWorldPackages } from "./suiWorldPackages";
 
 const MAX_GRANT_DURATION_MS = 600_000;
 const PROOF_DURATION_MS = 60_000;
@@ -113,9 +114,7 @@ export function matchesAdditionalNetworkTopology(deriveId: (itemId: string) => s
     topology.additionalSourceMembers?.[destination.itemId] === false;
 }
 
-type World = {
-  packageId: string;
-  typeOrigin?: string;
+type World = SuiWorldPackages & {
   objectRegistryId: string;
   energyConfigId: string;
   serverAddressRegistryId: string;
@@ -184,7 +183,7 @@ function bindingKind(assembly: AssemblySnapshot): SuiNetworkBindingKind {
 export function createSuiStorageNetworkBinding({ client, world, tenant, deriveId, serverSigner, now = Date.now }: Options) {
   const packageId = address(world.packageId, "World package");
   const typeOrigin = address(world.typeOrigin ?? packageId, "World type origin");
-  const travelTypeOrigin = address(world.relocation?.travelTypeOrigin ?? typeOrigin, "Gate travel type origin");
+  const travelTypeOrigin = address(world.relocation?.travelTypeOrigin ?? worldModulePackage(world, "gate").typeOrigin, "Gate travel type origin");
   const registryId = address(world.objectRegistryId, "Object Registry");
   const energyConfigId = address(world.energyConfigId, "Energy Config");
   const signerRegistryId = address(world.serverAddressRegistryId, "server address registry");
@@ -192,8 +191,9 @@ export function createSuiStorageNetworkBinding({ client, world, tenant, deriveId
   const endpointType = `${typeOrigin}::storage_unit::NetworkBindingEndpoint`;
   const grantType = `${typeOrigin}::storage_unit::NetworkBindingGrant`;
   const objectId = (itemId: string) => address(deriveId(itemId), "derived game object ID");
-  const assemblyType = (kind: SuiNetworkBindingKind) => `${typeOrigin}::${BINDING_ASSEMBLIES[kind].module}::${BINDING_ASSEMBLIES[kind].type}`;
-  const target = (kind: SuiNetworkBindingKind, name: string) => `${packageId}::${BINDING_ASSEMBLIES[kind].module}::${name}` as const;
+  const family = (kind: SuiNetworkBindingKind) => worldModulePackage(world, BINDING_ASSEMBLIES[kind].module);
+  const assemblyType = (kind: SuiNetworkBindingKind) => `${family(kind).typeOrigin}::${BINDING_ASSEMBLIES[kind].module}::${BINDING_ASSEMBLIES[kind].type}`;
+  const target = (kind: SuiNetworkBindingKind, name: string) => `${family(kind).packageId}::${BINDING_ASSEMBLIES[kind].module}::${name}` as const;
   const verified = new Set<SuiNetworkBindingKind>();
   const verifiedAdditional = new Set<SuiNetworkBindingKind>();
 
@@ -201,7 +201,7 @@ export function createSuiStorageNetworkBinding({ client, world, tenant, deriveId
     if (verified.has(kind)) return true;
     try {
       const [{ function: endpoint }, registry, energy, signers] = await Promise.all([
-        client.getMoveFunction({ packageId, moduleName: BINDING_ASSEMBLIES[kind].module, name: "network_binding_endpoint" }),
+        client.getMoveFunction({ packageId: family(kind).packageId, moduleName: BINDING_ASSEMBLIES[kind].module, name: "network_binding_endpoint" }),
         client.getObject({ objectId: registryId }),
         client.getObject({ objectId: energyConfigId }),
         client.getObject({ objectId: signerRegistryId }),
@@ -366,7 +366,7 @@ export function createSuiStorageNetworkBinding({ client, world, tenant, deriveId
     includeAdditional = false) {
     const id = objectId(assembly.itemId);
     const [structure, binding, nodes, additionalNodeIds] = await Promise.all([
-      readStructure(assembly, assemblyType(kind)), marker(id, `${BINDING_ASSEMBLIES[kind].module}::NetworkBindingKey`),
+      readStructure(assembly, assemblyType(kind)), marker(id, `${BINDING_ASSEMBLIES[kind].module}::NetworkBindingKey`, family(kind).typeOrigin),
       Promise.all(affectedNodes.map(node => readNode(node, id, includeAdditional))),
       includeAdditional ? memberMarker(id, "storage_unit::AdditionalNetworkBindingKey") : undefined,
     ]);

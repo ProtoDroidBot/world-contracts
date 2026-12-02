@@ -1,5 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import {
+  CONSTRUCTION_MATERIAL_TYPE_ID,
+  installMiniStorageFixture,
+  MINI_STORAGE_TYPE_ID as TYPE,
+} from "./helpers/miniStorageFixture";
 
 process.env.EVEJS_CLIENT_BUILD_PROFILE = "frontier-3712181";
 const database = require("../src/gameStore");
@@ -16,13 +21,13 @@ const OWNER = 140_972_555;
 const ROOT = 299_972_555;
 const MODULE = ROOT + 1;
 const CARGO = ROOT + 2;
-const TYPE = 88_082;
 const POSITION = { x: 20_000, y: 210_000_000_000, z: 310_000_000_000 };
 const DEPLOYMENT = "retirement fixture World deployment";
 const PACKAGE = "0x55";
 const TABLE = "smartAssemblyRetirements";
 
 test("combat destruction commits with its retirement receipt and retries preserve chain custody", async t => {
+  installMiniStorageFixture(t);
   const previousScene = space.scenes.get(SYSTEM);
   function seed(itemID, typeID, locationID, flagID, extra = {}) {
     const row = inventory.buildInventoryItem({ itemID, typeID, ownerID: OWNER, locationID, flagID, singleton: 1, ...extra });
@@ -31,11 +36,11 @@ test("combat destruction commits with its retirement receipt and retries preserv
   seed(ROOT, TYPE, SYSTEM, 0, { spaceState: { systemID: SYSTEM, position: POSITION },
     customInfo: JSON.stringify({
       evejsFrontierConstruction: { assemblyStatus: 1, assemblyTypeID: TYPE, ownerID: OWNER, solarSystemID: SYSTEM,
-        constructionCost: { 98212: 30 } },
+        constructionCost: { [CONSTRUCTION_MATERIAL_TYPE_ID]: 30 } },
       [ASSEMBLY_RELOCATION_KEY]: { phase: "unanchored", revision: 3, chainRevision: 1, chainDeploymentKey: DEPLOYMENT },
     }) });
   seed(MODULE, 95302, ROOT, inventory.ITEM_FLAGS.CREATION_FITTING);
-  seed(CARGO, 98212, MODULE, 0, { singleton: 0, quantity: 17 });
+  seed(CARGO, CONSTRUCTION_MATERIAL_TYPE_ID, MODULE, 0, { singleton: 0, quantity: 17 });
   assert.equal(database.flushAllSync().success, true);
   inventory.resetInventoryStoreForTests();
   const scene = new space._testing.SolarSystemScene(SYSTEM);
@@ -52,6 +57,7 @@ test("combat destruction commits with its retirement receipt and retries preserv
     inventory.resetInventoryStoreForTests();
   });
 
+  assert.equal(scene.getEntityByID(ROOT)?.kind, "deployable");
   const failDisk = t.mock.method(sqliteStore, "applyAtomicChanges", () => { throw new Error("injected disk failure"); });
   try {
     assert.equal(scene.destroyInventoryBackedDynamicEntity(ROOT, { broadcast: false }).success, false);

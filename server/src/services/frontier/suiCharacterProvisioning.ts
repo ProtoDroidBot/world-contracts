@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import fs = require("node:fs");
 import path = require("node:path");
 import { listLegacyEvmBuildAdapters } from "./legacyEvmBuildAdapters";
+import type { SuiWorldPackages } from "./suiWorldPackages";
 
 import { bcs } from "@mysten/sui/bcs";
 import { Ed25519Keypair } from "@mysten/sui/keypairs/ed25519";
@@ -68,12 +69,11 @@ type SuiCharacterWorld = {
   tribeId: number;
 };
 
-type SuiWorldSyncConfig = {
+type SuiWorldSyncConfig = SuiWorldPackages & {
   path: string;
   build: number;
   network: typeof SUI_GRPC_NETWORK;
   chainId: string;
-  packageId: string;
   objectRegistryId: string;
   adminAclId: string;
   adminPrivateKey: string;
@@ -85,6 +85,7 @@ type SuiWorldSyncConfig = {
   assemblyEnergy?: Array<{ typeID: number; energyRequired: number }>;
   travelRelocation?: {
     packageId: string;
+    gatePackageId?: string;
     typeOrigin: string;
     travelTypeOrigin: string;
     gateRouteTypeOrigin: string;
@@ -371,10 +372,13 @@ function readSyncedSuiWorldConfig(
   const travelRelocation = config.travelRelocation as SuiWorldSyncConfig["travelRelocation"];
   const travelFields = ["packageId", "typeOrigin", "travelTypeOrigin", "gateRouteTypeOrigin",
     "catapultTravelTypeOrigin", "catapultPackageId"] as const;
+  const optionalGatePackageId = travelRelocation?.gatePackageId;
   if (travelRelocation !== undefined && ((expectedBuild !== 3712181 && expectedBuild !== 3767371) || !hasArtifactSnapshot ||
       !travelRelocation || typeof travelRelocation !== "object" || Array.isArray(travelRelocation) ||
       travelFields.some(field => typeof travelRelocation[field] !== "string" ||
-        !/^0x[0-9a-f]{64}$/.test(travelRelocation[field]) || BigInt(travelRelocation[field]) === 0n))) {
+        !/^0x[0-9a-f]{64}$/.test(travelRelocation[field]) || BigInt(travelRelocation[field]) === 0n) ||
+      (optionalGatePackageId !== undefined && (typeof optionalGatePackageId !== "string" ||
+        !/^0x[0-9a-f]{64}$/.test(optionalGatePackageId) || BigInt(optionalGatePackageId) === 0n)))) {
     return invalid("contains an invalid travel relocation deployment");
   }
   if (
@@ -393,6 +397,7 @@ function readSyncedSuiWorldConfig(
       !/^[0-9a-f]{64}$/.test(modularManifestSha256))) {
     return invalid("contains incomplete modular world manifest metadata");
   }
+  let sourceWorld: Record<string, unknown> | undefined;
   if (hasArtifactSnapshot) {
     const deploymentPath = path.join(
       artifactWorkspace,
@@ -410,11 +415,10 @@ function readSyncedSuiWorldConfig(
     );
     let currentDeploymentSha256: string;
     let currentPublicationSha256: string;
-    let sourceTravelRelocation: SuiWorldSyncConfig["travelRelocation"];
+    let deploymentBytes: Buffer;
     try {
-      const deploymentBytes = fs.readFileSync(deploymentPath);
+      deploymentBytes = fs.readFileSync(deploymentPath);
       currentDeploymentSha256 = createHash("sha256").update(deploymentBytes).digest("hex");
-      if (travelRelocation) sourceTravelRelocation = JSON.parse(deploymentBytes.toString("utf8")).travelRelocation;
       currentPublicationSha256 = readSha256(publicationPath);
     } catch (cause) {
       throw new SuiCharacterProvisioningError(
@@ -431,9 +435,16 @@ function readSyncedSuiWorldConfig(
         "is stale relative to its deployment artifacts; run FrontierWorld.ps1 sync",
       );
     }
-    if (travelRelocation && travelFields.some(field => {
-      const source = sourceTravelRelocation?.[field];
-      return typeof source !== "string" || source.toLowerCase() !== travelRelocation[field];
+    let deployment;
+    try {
+      deployment = JSON.parse(deploymentBytes.toString("utf8"));
+    } catch {
+      return invalid("references a malformed deployment artifact");
+    }
+    sourceWorld = deployment?.world;
+    if (travelRelocation && [...travelFields, "gatePackageId" as const].some(field => {
+      const source = deployment?.travelRelocation?.[field];
+      return (typeof source === "string" ? source.toLowerCase() : source) !== travelRelocation[field];
     })) {
       return invalid("does not match the deployed travel metadata; run FrontierWorld.ps1 sync");
     }
@@ -514,12 +525,26 @@ function readSyncedSuiWorldConfig(
     return invalid("contains an invalid Ed25519 admin private key");
   }
 
+  function assemblyPackage(name: "gate" | "turret") {
+    const record = sourceWorld?.[name];
+    if (record === undefined) return undefined;
+    if (!record || typeof record !== "object" || Array.isArray(record)) return invalid(`contains an invalid ${name} deployment`);
+    const binding = record as Record<string, unknown>;
+    return {
+      packageId: syncedAddress(binding.packageId, `${name} package ID`),
+      typeOrigin: syncedAddress(binding.typeOrigin, `${name} type origin`),
+    };
+  }
+  const gate = assemblyPackage("gate");
+  const turret = assemblyPackage("turret");
   return {
     path: configPath,
     build: config.build,
     network: SUI_GRPC_NETWORK,
     chainId,
     packageId: syncedAddress(config.world.packageId, "world package ID"),
+    ...(gate ? { gate } : {}),
+    ...(turret ? { turret } : {}),
     objectRegistryId: syncedAddress(
       config.world.objectRegistryId,
       "ObjectRegistry ID",

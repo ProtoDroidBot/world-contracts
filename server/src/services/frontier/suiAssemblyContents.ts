@@ -7,6 +7,7 @@ import { type AssemblyReadClient, assemblyDynamicFieldName, readAssemblyDynamicF
 import { normalizeStructTag } from "@mysten/sui/utils";
 import type { AssemblySnapshot } from "./suiAssemblySnapshot";
 import { replaceConfirmedSuiTravelRoutes, type SuiTravelRouteIdentity } from "./suiGateSync";
+import { worldModulePackage, type SuiWorldPackages } from "./suiWorldPackages";
 
 export type SuiContentsCharacter = {
   id: string;
@@ -16,8 +17,7 @@ export type SuiContentsCharacter = {
 
 type ContentsOptions = {
   client: AssemblyReadClient;
-  world: {
-    packageId: string;
+  world: SuiWorldPackages & {
     objectRegistryId?: string;
     adminAclId: string;
     gateConfigId: string;
@@ -25,7 +25,7 @@ type ContentsOptions = {
     catapultPackageId: string;
     catapultTypeOrigin: string;
     catapultRegistryId: string;
-    relocation?: { packageId: string; typeOrigin: string; travelTypeOrigin?: string; gateRouteTypeOrigin?: string; catapultTravelTypeOrigin?: string };
+    relocation?: { packageId: string; typeOrigin: string; gatePackageId?: string; travelTypeOrigin?: string; gateRouteTypeOrigin?: string; catapultTravelTypeOrigin?: string };
   };
   chain: SuiAssemblyChain;
   execute(label: string, transaction: Transaction, ownerId?: number, assertSnapshotCurrent?: () => void,
@@ -245,10 +245,11 @@ function partitionChanges(partition: InventoryPartition): InventoryChange[] {
 export function createSuiAssemblyContents(options: ContentsOptions) {
   const { client, world, chain, execute, getCharacter, serverSigner } = options;
   const now = options.now || Date.now;
-  const target = (module: string, name: string) => `${world.packageId}::${module}::${name}`;
+  const target = (module: string, name: string) => `${worldModulePackage(world, module).packageId}::${module}::${name}`;
   const catapultTarget = (name: string) => `${world.catapultPackageId}::catapult::${name}`;
-  const travelGatePackage = world.relocation?.travelTypeOrigin ? world.relocation.packageId : undefined;
-  const gateLinkTarget = (name: string) => `${travelGatePackage ?? world.packageId}::gate::${name}`;
+  const travelGatePackage = world.relocation?.travelTypeOrigin
+    ? world.relocation.gatePackageId ?? world.relocation.packageId : undefined;
+  const gateLinkTarget = (name: string) => `${travelGatePackage ?? worldModulePackage(world, "gate").packageId}::gate::${name}`;
 
   async function readInventory(snapshot: AssemblySnapshot) {
     if (snapshot.kind !== "storage_unit") throw new Error(`Assembly ${snapshot.itemId} is not a storage unit`);

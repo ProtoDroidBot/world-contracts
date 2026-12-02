@@ -7,6 +7,11 @@ import { bcs } from "@mysten/sui/bcs";
 import { ObjectError } from "@mysten/sui/client";
 import { TransactionDataBuilder } from "@mysten/sui/transactions";
 import { normalizeSuiAddress } from "@mysten/sui/utils";
+import {
+  CONSTRUCTION_MATERIAL_TYPE_ID as CARGO,
+  installMiniStorageFixture,
+  MINI_STORAGE_TYPE_ID as STORAGE,
+} from "./helpers/miniStorageFixture";
 import { createAssemblyGrpcFixture } from "./suiAssemblyGrpcFixture";
 
 process.env.EVEJS_CLIENT_BUILD_PROFILE = "frontier-3712181";
@@ -36,7 +41,10 @@ const GAS_ID = address(99);
 const ADMIN_ID = address(98);
 const SYSTEM = 30_000_004;
 const OWNER = 140_972_501;
-const STORAGE = 88_082;
+const NODE = 88_092;
+const FIELD_STORAGE = 87_566;
+const SHIP = 95_276;
+const MODULE = 95_302;
 const STORAGE_ID = 299_972_500;
 const NODE_ID = 299_972_501;
 const BLOCKER_ID = 299_972_502;
@@ -55,6 +63,13 @@ function chainTransitHash(id: string, revision: number) {
 }
 
 function fixture(t: test.TestContext) {
+  installMiniStorageFixture(t, [
+    { typeID: NODE, name: "Network Node", groupID: 4849, categoryID: 22 },
+    { typeID: FIELD_STORAGE, name: "Field Storage", groupID: 4849, categoryID: 22 },
+    { typeID: SHIP, name: "Obstruction ship", groupID: 25, categoryID: 6 },
+    { typeID: MODULE, name: "Fitted module", groupID: 1, categoryID: 7 },
+  ]);
+
   const dir = fs.mkdtempSync(path.join(process.env.EVEJS_TEST_STORE_ROOT!, "relocation-journal-"));
   const journalPath = path.join(dir, "transactions.json");
   const mirrorPath = path.join(dir, "mirror.json");
@@ -67,9 +82,9 @@ function fixture(t: test.TestContext) {
     const row = inventory.buildInventoryItem({ itemID, typeID, ownerID: OWNER, locationID: SYSTEM,
       flagID: 0, singleton: 1, itemName: `Assembly ${itemID}`, spaceState: { systemID: SYSTEM, position },
       customInfo: JSON.stringify({ evejsFrontierConstruction: { assemblyTypeID: typeID, assemblyStatus: 1,
-        ownerID: OWNER, solarSystemID: SYSTEM, constructionCost: { 98212: 30 } },
+        ownerID: OWNER, solarSystemID: SYSTEM, constructionCost: { [CARGO]: 30 } },
         ...(itemID === STORAGE_ID ? { [FITTING_KEY]: { version: 1, templateTypeID: STORAGE, revision: 3,
-          modules: [{ itemID: MODULE_ID, typeID: 95302 }], hardpoints: [], interiorPlacements: [{
+          modules: [{ itemID: MODULE_ID, typeID: MODULE }], hardpoints: [], interiorPlacements: [{
             itemID: MODULE_ID, partID: 0, x: 0, y: 0, z: 0, rotation: { x: 0, y: 0, z: 0 },
           }] } } : {}),
       }), ...overrides });
@@ -80,10 +95,10 @@ function fixture(t: test.TestContext) {
     inventory.resetInventoryStoreForTests();
   }
   seed(STORAGE_ID, STORAGE, ORIGIN);
-  seed(NODE_ID, 88092, { ...ORIGIN, x: ORIGIN.x + 6_000 });
-  seed(MODULE_ID, 95302, ORIGIN, { locationID: STORAGE_ID, flagID: 183, spaceState: null,
+  seed(NODE_ID, NODE, { ...ORIGIN, x: ORIGIN.x + 6_000 });
+  seed(MODULE_ID, MODULE, ORIGIN, { locationID: STORAGE_ID, flagID: 183, spaceState: null,
     customInfo: '{"fixture":"unchanged fitted child"}', moduleState: { online: true } });
-  seed(CARGO_ID, 98212, ORIGIN, { locationID: STORAGE_ID, flagID: 66, spaceState: null,
+  seed(CARGO_ID, CARGO, ORIGIN, { locationID: STORAGE_ID, flagID: 66, spaceState: null,
     customInfo: '', singleton: 0, quantity: 17 });
   flushRows();
   const sqlite = new Database(database._sqliteDbPath, { readonly: true });
@@ -268,7 +283,7 @@ function fixture(t: test.TestContext) {
     assert.equal(saved.success, true);
   }
   function blockAnchor(withShip = false) {
-    seed(BLOCKER_ID, withShip ? 95276 : 87566, DESTINATION, withShip ? { customInfo: "" } : {});
+    seed(BLOCKER_ID, withShip ? SHIP : FIELD_STORAGE, DESTINATION, withShip ? { customInfo: "" } : {});
     flushRows();
     const scene = reloadScene();
     if (withShip) {

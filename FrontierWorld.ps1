@@ -993,6 +993,20 @@ function Read-SourceWorld {
     $worldFeatures = Read-WorldFeatureDeployment -Snapshot $snapshots.FeatureDeployment `
         -ChainId $chainId -PackageId $packageId `
         -ObjectRegistryId $objectRegistryId -AdminAclId $adminAclId
+    foreach ($name in @('gate', 'turret')) {
+        $extracted = $deployment.world.PSObject.Properties[$name]
+        $feature = if ($null -ne $worldFeatures) { $worldFeatures.Manifest.world[$name] }
+        if ($null -eq $extracted -and $null -eq $feature) { continue }
+        if ($null -eq $extracted -or $null -eq $feature -or
+            (Assert-SuiAddress -Value ([string]$extracted.Value.packageId) -Label "Extracted $name package") -cne $feature.packageId -or
+            (Assert-SuiAddress -Value ([string]$extracted.Value.typeOrigin) -Label "Extracted $name type origin") -cne $feature.typeOrigin) {
+            throw "The $name package does not match the world feature deployment."
+        }
+        $matching = @($publications | Where-Object { $_.Original -ceq $feature.typeOrigin })
+        if ($matching.Count -ne 1 -or $matching[0].Published -cne $feature.packageId) {
+            throw "The $name package does not match Pub.localnet.toml."
+        }
+    }
     $travelRelocation = $null
     $travelRecord = $deployment.PSObject.Properties['travelRelocation']
     if ($null -ne $travelRecord) {
@@ -1049,6 +1063,17 @@ function Read-TravelRelocationDeployment {
             throw "Travel relocation deployment is missing $field. Resume upgrade-travel before syncing."
         }
         $result[$field] = Assert-SuiAddress -Value $property.Value -Label "Travel relocation $field"
+    }
+    $gate = $WorldFeatures.Manifest.world['gate']
+    $gatePackage = $Record.PSObject.Properties['gatePackageId']
+    if ($null -ne $gate -or $null -ne $gatePackage) {
+        if ($null -eq $gate -or $null -eq $gatePackage -or $gatePackage.Value -isnot [string]) {
+            throw 'Travel relocation requires the split Gate package deployment.'
+        }
+        $result.gatePackageId = Assert-SuiAddress -Value $gatePackage.Value -Label 'Travel relocation Gate package'
+        if ($result.gatePackageId -cne $gate.packageId) {
+            throw 'The travel relocation Gate package does not match the world feature deployment.'
+        }
     }
     $catapult = $WorldFeatures.Manifest.capabilities['catapult']
     $extractedCatapult = $Deployment.features.catapult
@@ -1455,6 +1480,17 @@ function Read-WorldFeatureDeployment {
     foreach ($field in $expected.Keys) {
         if ($world[$field] -cne $expected[$field]) {
             throw "World feature deployment $field does not match the synchronized world."
+        }
+    }
+    foreach ($name in @('gate', 'turret')) {
+        if (-not $worldRecord.Contains($name)) { continue }
+        $record = $worldRecord[$name]
+        if ($record -isnot [Collections.IDictionary]) {
+            throw "World feature deployment $name package record is invalid."
+        }
+        $world[$name] = [ordered]@{
+            packageId = Assert-SuiAddress -Value ([string]$record['packageId']) -Label "$name package"
+            typeOrigin = Assert-SuiAddress -Value ([string]$record['typeOrigin']) -Label "$name type origin"
         }
     }
     $validated = [ordered]@{

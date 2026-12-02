@@ -213,7 +213,8 @@ type ExtensionInfo = {
 
 type TurretContext = {
   client: Pick<SuiGrpcClient, "simulateTransaction">;
-  packageId: string;
+  worldTypeOrigin: string;
+  turretPackageId: string;
   objectRegistryId: string;
   tenant: string;
   sender: string;
@@ -226,7 +227,8 @@ export function createSuiTurretPriorityResolver(options: Record<string, any> = {
     if (options.client && options.world) {
       return {
         client: options.client,
-        packageId: normalizeSuiAddress(options.world.packageId),
+        worldTypeOrigin: normalizeSuiAddress(options.world.typeOrigin ?? options.world.packageId),
+        turretPackageId: normalizeSuiAddress(options.world.turret?.packageId ?? options.world.packageId),
         objectRegistryId: normalizeSuiAddress(options.world.objectRegistryId),
         tenant: String(options.world.tenant || "dev"),
         sender: normalizeSuiAddress(options.sender || "0x0"),
@@ -245,7 +247,8 @@ export function createSuiTurretPriorityResolver(options: Record<string, any> = {
     const synced = readSyncedSuiWorldConfig(env);
     if (!synced) throw new Error("The synchronized Sui world is unavailable");
     const world = resolveSuiCharacterWorld({}, env);
-    const key = `${synced.chainId}:${world.packageId}:${world.objectRegistryId}`;
+    const turretPackageId = synced.turret?.packageId ?? world.packageId;
+    const key = `${synced.chainId}:${world.packageId}:${turretPackageId}:${world.objectRegistryId}`;
     if (cachedContext?.key === key) return cachedContext;
     cachedContext = {
       key,
@@ -253,7 +256,8 @@ export function createSuiTurretPriorityResolver(options: Record<string, any> = {
         baseUrl: String(env.EVEJS_SUI_RPC_URL || DEFAULT_RPC_URL),
         network: "localnet",
       }),
-      packageId: world.packageId,
+      worldTypeOrigin: world.packageId,
+      turretPackageId,
       objectRegistryId: world.objectRegistryId,
       tenant: world.tenant,
       sender: normalizeSuiAddress(env.EVEJS_SUI_DEV_INSPECT_SENDER || "0x0"),
@@ -287,7 +291,7 @@ export function createSuiTurretPriorityResolver(options: Record<string, any> = {
     const current = context();
     const configuredTx = new Transaction();
     configuredTx.moveCall({
-      target: `${current.packageId}::turret::is_extension_configured`,
+      target: `${current.turretPackageId}::turret::is_extension_configured`,
       arguments: [configuredTx.object(turretObjectID)],
     });
     const configuredResult = await inspect(configuredTx, "Sui turret extension lookup");
@@ -303,7 +307,7 @@ export function createSuiTurretPriorityResolver(options: Record<string, any> = {
     if (configured) {
       const typeTx = new Transaction();
       typeTx.moveCall({
-        target: `${current.packageId}::turret::extension_type`,
+        target: `${current.turretPackageId}::turret::extension_type`,
         arguments: [typeTx.object(turretObjectID)],
       });
       const typeResult = await inspect(typeTx, "Sui turret extension type lookup");
@@ -323,13 +327,13 @@ export function createSuiTurretPriorityResolver(options: Record<string, any> = {
     const current = context();
     const turretObjectID = deriveTenantObjectID(
       current.objectRegistryId,
-      current.packageId,
+      current.worldTypeOrigin,
       current.tenant,
       request.turretItemID,
     );
     const characterObjectID = deriveTenantObjectID(
       current.objectRegistryId,
-      current.packageId,
+      current.worldTypeOrigin,
       current.tenant,
       request.ownerCharacterID,
     );
@@ -337,11 +341,11 @@ export function createSuiTurretPriorityResolver(options: Record<string, any> = {
     const candidateBytes = serializeSuiTurretCandidates(request.candidates);
     const tx = new Transaction();
     const [receipt] = tx.moveCall({
-      target: `${current.packageId}::turret::verify_online`,
+      target: `${current.turretPackageId}::turret::verify_online`,
       arguments: [tx.object(turretObjectID)],
     });
     tx.moveCall({
-      target: `${extension.packageId || current.packageId}::${extension.moduleName || "turret"}::get_target_priority_list`,
+      target: `${extension.packageId || current.turretPackageId}::${extension.moduleName || "turret"}::get_target_priority_list`,
       arguments: [
         tx.object(turretObjectID),
         tx.object(characterObjectID),

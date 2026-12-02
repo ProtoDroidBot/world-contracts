@@ -8,10 +8,10 @@ import { assemblyDynamicFieldName, assertUnclaimedAssemblyObject, isMissingSuiOb
 import type { AssemblySnapshot } from "./suiAssemblySnapshot";
 import { normalizeAssemblyRelocationCallPackageID } from "./smartAssemblyRelocationState";
 import { isDetachedNetworkBinding, networkBindingKindForAssembly } from "./storageNetworkBindingState";
+import { worldModulePackage, type SuiWorldPackages } from "./suiWorldPackages";
 
 export type SuiAssemblyKind = AssemblySnapshot["kind"];
-export type SuiAssemblyWorld = {
-  packageId: string;
+export type SuiAssemblyWorld = SuiWorldPackages & {
   objectRegistryId: string;
   adminAclId: string;
   energyConfigId: string;
@@ -19,7 +19,7 @@ export type SuiAssemblyWorld = {
   locationRegistryId?: string;
   serverAddressRegistryId?: string;
   gateConfigId?: string;
-  relocation?: { packageId: string; typeOrigin: string; travelTypeOrigin?: string; catapultTravelTypeOrigin?: string };
+  relocation?: { packageId: string; typeOrigin: string; gatePackageId?: string; travelTypeOrigin?: string; catapultTravelTypeOrigin?: string };
 };
 export type SuiAssemblyCapRef = {
   id: string;
@@ -117,7 +117,7 @@ function objectId(value: any): string | null {
 }
 function kindForType(type: string, world: SuiAssemblyWorld): SuiAssemblyKind | null {
   for (const [kind, name] of Object.entries(STRUCT_NAMES)) {
-    if (kind !== "character" && normalizeStructTag(type) === normalizeStructTag(`${world.packageId}::${kind}::${name}`)) {
+    if (kind !== "character" && normalizeStructTag(type) === normalizeStructTag(`${worldModulePackage(world, kind).typeOrigin}::${kind}::${name}`)) {
       return kind as SuiAssemblyKind;
     }
   }
@@ -180,7 +180,7 @@ export async function withOwnerCaps(
     if (!sameId(objectId(fields?.authorized_object_id), ref.id)) {
       throw new Error(`OwnerCap ${ref.ownerCapId} is not authorized for ${ref.id}`);
     }
-    const type = `${world.packageId}::${ref.kind}::${STRUCT_NAMES[ref.kind]}`;
+    const type = `${worldModulePackage(world, ref.kind).typeOrigin}::${ref.kind}::${STRUCT_NAMES[ref.kind]}`;
     const [cap, receipt] = tx.moveCall({
       target: `${world.packageId}::character::borrow_owner_cap`, typeArguments: [type],
       arguments: [tx.object(characterId), tx.receivingRef({
@@ -199,7 +199,7 @@ export async function withOwnerCaps(
 export function createSuiAssemblyChain(options: SuiAssemblyChainOptions) {
   const { client, world, tenant, execute } = options;
   const deriveId = options.deriveId ?? ((itemId: string) => deriveObjectID(
-    world.objectRegistryId, `${world.packageId}::in_game_id::TenantItemId`,
+    world.objectRegistryId, `${worldModulePackage(world, "in_game_id").typeOrigin}::in_game_id::TenantItemId`,
     TenantItemId.serialize({ id: BigInt(itemId), tenant }).toBytes(),
   ));
   const withCaps = (tx: Transaction, ownerId: number, refs: SuiAssemblyCapRef[],
@@ -207,7 +207,8 @@ export function createSuiAssemblyChain(options: SuiAssemblyChainOptions) {
     withOwnerCaps(tx, client, world, deriveId(String(ownerId)), refs, callback);
 
   const callPackage = (state: SuiAssemblyChainObject, relocationPackageID?: string) =>
-    state.travelRevision ? relocationPackageID ?? world.relocation!.packageId : world.packageId;
+    state.travelRevision ? relocationPackageID ?? world.relocation!.gatePackageId ?? world.relocation!.packageId
+      : worldModulePackage(world, state.kind).packageId;
 
   async function readRelocationMarker(id: string, type: string) {
     const field = await readAssemblyDynamicField(client, id, { type, bcs: Uint8Array.of(0) }, true);
@@ -288,7 +289,7 @@ export function createSuiAssemblyChain(options: SuiAssemblyChainOptions) {
       }
       if (approvedBinding) {
         const marker = await readAssemblyDynamicField(client, state.id, {
-          type: `${world.packageId}::${assembly.kind}::NetworkBindingKey`, bcs: Uint8Array.of(0),
+          type: `${worldModulePackage(world, assembly.kind).typeOrigin}::${assembly.kind}::NetworkBindingKey`, bcs: Uint8Array.of(0),
         });
         assertIntegerEqual(suiAssemblyFields(marker!.json.value)?.revision, assembly.networkBindingRevision!,
           `Assembly ${assembly.itemId} network binding revision`);
@@ -486,8 +487,9 @@ export function createSuiAssemblyChain(options: SuiAssemblyChainOptions) {
       if (assembly.kind === "network_node") {
         args.push(tx.pure.u64(assembly.fuelCapacity), tx.pure.u64(assembly.burnRateMs), tx.pure.u64(assembly.maxEnergy));
       }
-      const [anchored] = tx.moveCall({ target: `${world.packageId}::${assembly.kind}::anchor`, arguments: args });
-      tx.moveCall({ target: `${world.packageId}::${assembly.kind}::share_${assembly.kind}`, arguments: [anchored, tx.object(world.adminAclId)] });
+      const packageId = worldModulePackage(world, assembly.kind).packageId;
+      const [anchored] = tx.moveCall({ target: `${packageId}::${assembly.kind}::anchor`, arguments: args });
+      tx.moveCall({ target: `${packageId}::${assembly.kind}::share_${assembly.kind}`, arguments: [anchored, tx.object(world.adminAclId)] });
       await execute(`assembly:${assembly.itemId}:anchor`, tx, undefined, assertAnchored, assembly.ownerId);
       state = await readAssembly(assembly);
       if (!state) throw new Error(`Assembly ${assembly.itemId} anchor was not visible after confirmation`);
@@ -885,7 +887,6 @@ export function createSuiAssemblyChain(options: SuiAssemblyChainOptions) {
       throw new Error(`Assembly ${assembly.itemId} has an invalid released retirement revision`);
     }
     const id = deriveId(assembly.itemId);
-    const packageID = normalizeSuiAddress(retirementPackageID);
     const markerName = { type: "vector<u8>", bcs: bcs.vector(bcs.u8()).serialize([
       ...Buffer.from("evejs:assembly-retirement:v1"), ...Buffer.from(normalizeSuiAddress(id).slice(2), "hex"),
     ]).toBytes() };
@@ -919,6 +920,9 @@ export function createSuiAssemblyChain(options: SuiAssemblyChainOptions) {
       assertStillDestroyed();
       return "never-created";
     }
+    const splitPackage = state.kind === "gate" ? relocation.gatePackageId ?? world.gate?.packageId
+      : state.kind === "turret" ? world.turret?.packageId : undefined;
+    const packageID = normalizeSuiAddress(splitPackage ?? retirementPackageID);
 
     const marker = state.kind === "gate"
       ? { released: Boolean(state.released), revision: state.travelRevision ?? 0 }
@@ -1055,7 +1059,7 @@ export function createSuiAssemblyChain(options: SuiAssemblyChainOptions) {
         tx.object(state.id), orphans, tx.object(world.adminAclId),
       ] });
     } else if (isDetachedNetworkBinding(assembly)) {
-      tx.moveCall({ target: `${world.packageId}::${state.kind}::unanchor_orphan`, arguments: [
+      tx.moveCall({ target: `${worldModulePackage(world, state.kind).packageId}::${state.kind}::unanchor_orphan`, arguments: [
         tx.object(state.id), tx.object(world.adminAclId),
       ] });
     } else {

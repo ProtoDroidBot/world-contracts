@@ -146,6 +146,7 @@ function readRelocationDeployment(env: NodeJS.ProcessEnv, synced: SuiWorldSyncCo
     .map(value => value.trim()).filter(value => /^[1-9]\d*$/.test(value))
     .map(Number).filter(Number.isSafeInteger));
   return { packageId, typeOrigin, typeIDs, localTravelTypeIDs: new Set(readLocalTravelRelocationTypes(synced)),
+    gatePackageId: published?.gatePackageId ?? synced.gate?.packageId,
     retirementPackageId: address("EVEJS_SUI_ASSEMBLY_RETIREMENT_PACKAGE_ID"),
     travelTypeOrigin: address("EVEJS_SUI_TRAVEL_RELOCATION_TYPE_ORIGIN", published?.travelTypeOrigin),
     gateRouteTypeOrigin: address("EVEJS_SUI_GATE_ROUTE_TYPE_ORIGIN", published?.gateRouteTypeOrigin),
@@ -1046,9 +1047,7 @@ export function startSuiAssemblySync() {
     if (!context?.storageBindingDeploymentKey || context.supervisorGeneration !== supervisor.getGeneration()) return null;
     if (!context.supportedBindingFamilies.has(kind)) return null;
     const current = readSyncedSuiWorldConfig(env);
-    return current?.chainId === context.synced.chainId && current.packageId === context.synced.packageId &&
-      current.objectRegistryId === context.synced.objectRegistryId && current.adminAclId === context.synced.adminAclId &&
-      current.modularManifestSha256 === context.synced.modularManifestSha256 ? context.storageBindingDeploymentKey : null;
+    return current && sameSuiAssemblyDeployment(current, context.synced) ? context.storageBindingDeploymentKey : null;
   };
   supplementalNetworkBindingSupported = kind => context?.additionalBindingFamilies.has(kind) === true;
   const industryEnv = () => ({ ...process.env, EVEJS_SUI_WORLD_CONFIG_PATH: env.EVEJS_SUI_WORLD_CONFIG_PATH });
@@ -1169,6 +1168,7 @@ export function startSuiAssemblySync() {
     if (!locationRegistryId) throw new Error("Deployed LocationRegistry was not found");
     const world = {
       packageId: synced.packageId, objectRegistryId: synced.objectRegistryId, adminAclId: synced.adminAclId,
+      gate: synced.gate, turret: synced.turret,
       energyConfigId: deployment.world.energyConfig, fuelConfigId: deployment.world.fuelConfig,
       gateConfigId: deployment.world.gateConfig, serverAddressRegistryId: deployment.world.serverAddressRegistry,
       locationRegistryId,
@@ -1176,6 +1176,7 @@ export function startSuiAssemblySync() {
       catapultTypeOrigin: accessDeployment.catapultTypeOrigin,
       catapultRegistryId: accessDeployment.catapultRegistryId,
       relocation: relocationDeployment ? { packageId: relocationDeployment.packageId, typeOrigin: relocationDeployment.typeOrigin,
+        gatePackageId: relocationDeployment.gatePackageId,
         travelTypeOrigin: relocationDeployment.travelTypeOrigin,
         gateRouteTypeOrigin: relocationDeployment.gateRouteTypeOrigin,
         catapultTravelTypeOrigin: relocationDeployment.catapultTravelTypeOrigin } : undefined,
@@ -1190,6 +1191,7 @@ export function startSuiAssemblySync() {
     const travel = world.relocation?.travelTypeOrigin && world.relocation;
     let travelSponsorship: { gatePackageId: string; catapultPackageId: string } | null = null;
     if (travel) {
+      const gatePackageId = travel.gatePackageId ?? travel.packageId;
       if (!world.catapultPackageId || !world.catapultTypeOrigin || !world.catapultRegistryId) {
         throw new Error("Travel relocation requires the upgraded Catapult deployment on the current world");
       }
@@ -1200,7 +1202,7 @@ export function startSuiAssemblySync() {
       const keyFunctions = [["travel_status_key", "TravelStatusKey"], ["travel_relocation_key", "TravelRelocationKey"]];
       await Promise.all([
         ...keyFunctions.map(async ([name, key]) => {
-          const { function: { returns } } = await client.getMoveFunction({ packageId: travel.packageId, moduleName: "gate", name });
+          const { function: { returns } } = await client.getMoveFunction({ packageId: gatePackageId, moduleName: "gate", name });
           const [result] = returns;
           const type = result?.body.$kind === "datatype" ? result.body.datatype.typeName : null;
           if (returns.length !== 1 || result.reference !== null || !type ||
@@ -1208,10 +1210,10 @@ export function startSuiAssemblySync() {
             throw new Error(`The deployed Gate ${name} does not match the configured travel relocation type origin`);
           }
         }),
-        client.getMoveFunction({ packageId: travel.packageId, moduleName: "gate", name: "release_for_travel_relocation" }),
+        client.getMoveFunction({ packageId: gatePackageId, moduleName: "gate", name: "release_for_travel_relocation" }),
         client.getMoveFunction({ packageId: world.catapultPackageId, moduleName: "catapult", name: "jump_at_travel_revisions" }),
       ]);
-      travelSponsorship = { gatePackageId: travel.packageId, catapultPackageId: world.catapultPackageId };
+      travelSponsorship = { gatePackageId, catapultPackageId: world.catapultPackageId };
     }
     const adminSigner = Ed25519Keypair.fromSecretKey(synced.adminPrivateKey);
     let characters = new Map<number, any>(snapshot.characters.map((character: any) => [character.gameCharacterId, character]));
@@ -1301,10 +1303,12 @@ export function startSuiAssemblySync() {
       ? `${relocationDeploymentKey}:travel:${travel!.travelTypeOrigin}` : null;
     const relocationTypeIDs = new Set<number>();
     const travelTypeIDs = new Set<number>();
+    const turretTypeIDs = new Set<number>();
     for (const row of readStaticRows(TABLE.SPACE_COMPONENTS_BY_TYPE)) {
       if (Number(row.smartDeployable?.createOnChain) !== 1) continue;
       const typeID = Number(row.typeID ?? row._key);
       if (row.smartGate) travelTypeIDs.add(typeID);
+      if (row.smartTurret) turretTypeIDs.add(typeID);
       const optedIn = relocationDeployment?.typeIDs.has(typeID) ||
         (row.smartGate && relocationDeployment?.localTravelTypeIDs.has(typeID));
       if (optedIn && (!row.smartGate || travelRelocationDeploymentKey)) {
@@ -1470,7 +1474,7 @@ export function startSuiAssemblySync() {
         packageID: relocationDeployment?.retirementPackageId, currentRelocationDeploymentKey, storageSingletons, industry,
       }),
       supportedBindingFamilies,
-      relocationDeploymentKey, relocationTypeIDs, travelRelocationDeploymentKey, travelTypeIDs,
+      relocationDeploymentKey, relocationTypeIDs, travelRelocationDeploymentKey, travelTypeIDs, turretTypeIDs,
       storageBindingProbeAt: Date.now() + 30_000,
       storageBindingKey: deploymentKey,
       supervisorGeneration: journalStore.generation,
@@ -1651,7 +1655,13 @@ export function startSuiAssemblySync() {
   });
   relocationSupport = {
     deploymentKey: currentRelocationDeploymentKey,
-    callPackageID: typeID => currentRelocationDeploymentKey(typeID) ? context.world.relocation?.packageId ?? null : null,
+    callPackageID(typeID) {
+      if (!currentRelocationDeploymentKey(typeID)) return null;
+      const { world } = context;
+      if (context.travelTypeIDs.has(typeID) && world.relocation?.gatePackageId) return world.relocation.gatePackageId;
+      if (context.turretTypeIDs.has(typeID) && world.turret) return world.turret.packageId;
+      return world.relocation?.packageId ?? null;
+    },
     supports: typeID => Boolean(currentRelocationDeploymentKey(typeID) && context.relocationTypeIDs.has(typeID)),
     validateDestination: validDestination,
     requestSync() { void worker.runOnce().catch(error => log.warn(`[SuiAssemblySync] Relocation wakeup failed: ${error.message}`)); },
