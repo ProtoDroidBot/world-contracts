@@ -6384,6 +6384,20 @@ function createEvejsWebGatewayRuntime({
                 // Unavailable Industry scope leaves the rest of the scene usable.
               }
             }
+            if (request?.includeSmartAssemblies === true && Array.isArray(visible)) {
+              try {
+                const { readSmartAssemblyScene } = require("../../services/frontier/smartAssemblyWeb");
+                const ids = readSmartAssemblyScene(session, scene, visible);
+                for (const row of snapshot.entities) {
+                  if (ids.has(row.itemID)) {
+                    row.ownedSmartAssembly = true;
+                    row.smartAssemblyID = String(row.itemID);
+                  }
+                }
+              } catch {
+                // The overview is still usable when assembly data is unavailable.
+              }
+            }
             snapshot.ship = projectActiveShipStatus(egoEntity);
             if (egoItemID > 0) {
               snapshot.shipID = egoItemID;
@@ -6422,6 +6436,41 @@ function createEvejsWebGatewayRuntime({
       entry.session.lastActivity = Date.now();
       return readIndustryWeb(entry.session, facilityID, capability.retailChemistry);
     },
+
+    getSmartAssembliesCapability() {
+      if (!dependencies.gameStore) return null;
+      const { getSmartAssemblyWebCapability } = require("../../services/frontier/smartAssemblyWeb");
+      return getSmartAssemblyWebCapability();
+    },
+
+    useSmartAssemblies(request) {
+      const { getSmartAssemblyWebCapability, readSmartAssemblyWeb, actOnSmartAssemblyWeb } = require("../../services/frontier/smartAssemblyWeb");
+      const { operation, assemblyID, action, items, sourceShipID } = request;
+      const capability = getSmartAssemblyWebCapability();
+      if (capability?.version !== 1 || !capability.operations.includes(operation)) {
+        throw webCallError("CALL_SERVICE_UNAVAILABLE", "This Smart Assembly operation is unavailable on this runtime.");
+      }
+      const bridgeSessionID = normalizeBridgeSessionID(request.bridgeSessionID);
+      const userid = request.session?.userid;
+      if (!Number.isSafeInteger(userid) || userid <= 0) {
+        throw webCallError("CALL_INVALID", "The Smart Assembly operation requires the held session’s account ID.");
+      }
+      const entry = getBrowserSessionEntry(bridgeSessionID, userid);
+      const session = entry.session;
+      entry.lastUsedAtMs = nowMs();
+      session.lastActivity = Date.now();
+      if (operation !== "assembly_action") return readSmartAssemblyWeb(session, operation, assemblyID);
+      if (!capability.actions.includes(action)) {
+        throw webCallError("ASSEMBLY_ACTION_UNAVAILABLE", "This Smart Assembly action is unavailable on this runtime.");
+      }
+      const assertSessionCurrent = () => {
+        if (getBrowserSessionEntry(bridgeSessionID, userid).session !== session) {
+          throw webCallError("SESSION_NOT_FOUND", "Unknown, expired, or released bridge session.");
+        }
+      };
+      return actOnSmartAssemblyWeb(session, assemblyID, action, items, sourceShipID, assertSessionCurrent);
+    },
+
     // R7 chat read. Re-syncs the held session's Local/Corp presence (join on
     // first read, move Local room after a dock/system-change — the browser
     // session's sendSessionChange is a capture stub so retail auto-sync never

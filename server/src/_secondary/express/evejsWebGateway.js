@@ -97,6 +97,10 @@ const CALL_ERROR_STATUS_CODES = Object.freeze({
     INDUSTRY_FACILITY_UNAVAILABLE: 404,
     INDUSTRY_FACILITY_OUT_OF_RANGE: 409,
     CHEMISTRY_STORE_UNAVAILABLE: 503,
+    ASSEMBLY_UNAVAILABLE: 404,
+    ASSEMBLY_OUT_OF_RANGE: 409,
+    ASSEMBLY_ACTION_UNAVAILABLE: 409,
+    REQUEST_UNCERTAIN: 502,
 });
 const DEPENDENCY_NAMES = Object.freeze([
     "serviceManager",
@@ -283,6 +287,17 @@ function readPositiveID(value) {
     return Number.isSafeInteger(numericValue) && numericValue > 0
         ? numericValue
         : 0;
+}
+function readAssemblyPhysicalID(value) {
+    return typeof value === "string" && /^[1-9]\d{0,15}$/.test(value) ? readPositiveID(value) : 0;
+}
+function readAssemblyFuelItems(value) {
+    if (!value || typeof value !== "object" || Array.isArray(value))
+        return null;
+    const entries = Object.entries(value);
+    if (!entries.length || entries.length > 1024 || entries.some(([id, quantity]) => !readAssemblyPhysicalID(id) || !Number.isSafeInteger(quantity) || quantity <= 0 || quantity > 0xffffffff))
+        return null;
+    return Object.fromEntries(entries);
 }
 function validateOwnedCharacter(runtime, accountValue, characterValue) {
     const accountID = readPositiveID(accountValue);
@@ -874,15 +889,20 @@ function sendCallFailure(res, error) {
     }
     sendGatewayError(res, 502, "CALL_FAILED", "EveJS service call failed.");
 }
-function industryBuildIdentity(runtime, runtimeContext) {
+function gatewayBuildIdentity(runtime, runtimeContext) {
     const profile = runtimeContext?.clientBuildProfile;
-    const industry = getGatewayToken() && profile?.clientBuild === 3767371 && profile.id === "frontier-3767371" &&
-        typeof runtime.readIndustry === "function" && typeof runtime.getIndustryCapability === "function"
-        ? runtime.getIndustryCapability() : null;
+    const localBuild = Boolean(getGatewayToken() && profile?.clientBuild === 3767371 && profile.id === "frontier-3767371");
+    const industry = localBuild && typeof runtime.readIndustry === "function" &&
+        typeof runtime.getIndustryCapability === "function" ? runtime.getIndustryCapability() : null;
+    const smartAssemblies = localBuild && typeof runtime.useSmartAssemblies === "function" &&
+        typeof runtime.getSmartAssembliesCapability === "function" ? runtime.getSmartAssembliesCapability() : null;
     return {
         clientBuild: profile?.clientBuild ?? null,
         clientBuildProfile: profile?.id ?? null,
-        capabilities: industry ? { industry } : {},
+        capabilities: {
+            ...(industry ? { industry } : {}),
+            ...(smartAssemblies ? { smartAssemblies } : {}),
+        },
     };
 }
 function mountEvejsWebGateway(app, runtimeContext = null) {
@@ -912,7 +932,7 @@ function mountEvejsWebGateway(app, runtimeContext = null) {
             source: GATEWAY_SOURCE,
             apiVersion: GATEWAY_API_VERSION,
             ...runtime.getStatus(),
-            ...industryBuildIdentity(runtime, runtimeContext),
+            ...gatewayBuildIdentity(runtime, runtimeContext),
         });
     }));
     app.get(`${GATEWAY_PREFIX}/accounts`, requireAuthorizedRuntime((runtime, req, res) => {
@@ -1319,11 +1339,13 @@ function mountEvejsWebGateway(app, runtimeContext = null) {
         }
         const body = req.body || {};
         try {
-            const identity = industryBuildIdentity(runtime, runtimeContext);
+            const identity = gatewayBuildIdentity(runtime, runtimeContext);
             const outcome = runtime.readSpaceSnapshot({
                 session: body.session,
                 bridgeSessionID: body.bridgeSessionID,
                 includeIndustry: Boolean(identity.capabilities.industry),
+                includeSmartAssemblies: identity.capabilities.smartAssemblies?.version === 1 &&
+                    identity.capabilities.smartAssemblies.operations.includes("assembly"),
             });
             res.status(200).json({
                 ok: true,
@@ -1341,7 +1363,7 @@ function mountEvejsWebGateway(app, runtimeContext = null) {
     for (const operation of ["discover", "detail"]) {
         app.post(`${GATEWAY_PREFIX}/industry/${operation}`, requireAuthorizedRuntime((runtime, req, res) => {
             try {
-                const identity = industryBuildIdentity(runtime, runtimeContext);
+                const identity = gatewayBuildIdentity(runtime, runtimeContext);
                 if (!identity.capabilities.industry) {
                     sendGatewayError(res, 503, "CALL_SERVICE_UNAVAILABLE", "Industry reads are unavailable on this runtime.");
                     return;
@@ -1354,6 +1376,65 @@ function mountEvejsWebGateway(app, runtimeContext = null) {
                     return;
                 }
                 const outcome = runtime.readIndustry({ session: body.session, bridgeSessionID: body.bridgeSessionID }, facilityID);
+                res.status(200).json({
+                    ok: true,
+                    source: GATEWAY_SOURCE,
+                    apiVersion: GATEWAY_API_VERSION,
+                    ...identity,
+                    ...outcome,
+                });
+            }
+            catch (error) {
+                sendCallFailure(res, error);
+            }
+        }));
+    }
+    const assemblyRoutes = {
+        list: "assemblies",
+        details: "assembly",
+        fuel: "assembly_fuel",
+        "fuel-sources": "assembly_refuel_sources",
+        action: "assembly_action",
+    };
+    for (const [route, operation] of Object.entries(assemblyRoutes)) {
+        app.post(`${GATEWAY_PREFIX}/assemblies/${route}`, requireAuthorizedRuntime(async (runtime, req, res) => {
+            try {
+                const identity = gatewayBuildIdentity(runtime, runtimeContext);
+                const capability = identity.capabilities.smartAssemblies;
+                if (capability?.version !== 1 || !capability.operations.includes(operation)) {
+                    sendGatewayError(res, 503, "CALL_SERVICE_UNAVAILABLE", "This Smart Assembly operation is unavailable on this runtime.");
+                    return;
+                }
+                const body = req.body || {};
+                const assemblyID = operation === "assemblies" ? null : readAssemblyPhysicalID(body.assemblyID);
+                const action = operation === "assembly_action" ? body.action : null;
+                const refuel = action === "refuel";
+                const allowed = new Set(["session", "bridgeSessionID"]);
+                if (operation !== "assemblies")
+                    allowed.add("assemblyID");
+                if (operation === "assembly_action")
+                    allowed.add("action");
+                if (refuel) {
+                    allowed.add("items");
+                    allowed.add("sourceShipID");
+                }
+                if (assemblyID === 0 || Object.keys(body).some((key) => !allowed.has(key))) {
+                    sendGatewayError(res, 400, "CALL_INVALID", "Provide the expected Smart Assembly request fields and safe decimal physical IDs.");
+                    return;
+                }
+                if (operation === "assembly_action" && !capability.actions.includes(action)) {
+                    sendGatewayError(res, 409, "ASSEMBLY_ACTION_UNAVAILABLE", "This Smart Assembly action is unavailable on this runtime.");
+                    return;
+                }
+                const sourceShipID = refuel ? readAssemblyPhysicalID(body.sourceShipID) : undefined;
+                const items = refuel ? readAssemblyFuelItems(body.items) : undefined;
+                if (refuel && (!sourceShipID || !items)) {
+                    sendGatewayError(res, 400, "CALL_INVALID", "Refueling requires the acquired source ship and exact fuel stack quantities.");
+                    return;
+                }
+                const outcome = await runtime.useSmartAssemblies({
+                    session: body.session, bridgeSessionID: body.bridgeSessionID, operation, assemblyID, action, items, sourceShipID,
+                });
                 res.status(200).json({
                     ok: true,
                     source: GATEWAY_SOURCE,
