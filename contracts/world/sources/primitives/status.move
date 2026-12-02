@@ -6,7 +6,7 @@
 module world::status;
 
 use sui::event;
-use world::in_game_id::TenantItemId;
+use world::{access::{Self, AssemblyAuthority}, in_game_id::TenantItemId};
 
 // === Errors ===
 #[error(code = 0)]
@@ -53,25 +53,25 @@ public fun is_anchored(assembly_status: &AssemblyStatus): bool {
 }
 
 // === Package Functions ===
-public(package) fun assert_anchored(assembly_status: &AssemblyStatus) {
+public fun assert_anchored(assembly_status: &AssemblyStatus) {
     assert!(is_anchored(assembly_status), EAssemblyInvalidStatus);
 }
 
-public(package) fun release_for_relocation(assembly_status: &mut AssemblyStatus) {
+public fun release_for_relocation(assembly_status: &mut AssemblyStatus) {
     assert!(assembly_status.status == Status::OFFLINE, EAssemblyInvalidStatus);
     assembly_status.status = Status::NULL;
 }
 
-public(package) fun anchor_after_relocation(assembly_status: &mut AssemblyStatus) {
+public fun anchor_after_relocation(assembly_status: &mut AssemblyStatus) {
     assert!(assembly_status.status == Status::NULL, EAssemblyInvalidStatus);
     assembly_status.status = Status::OFFLINE;
 }
 
-public(package) fun new_released(): AssemblyStatus {
+public fun new_released(): AssemblyStatus {
     AssemblyStatus { status: Status::NULL }
 }
 
-public(package) fun destroy_released(assembly_status: AssemblyStatus) {
+public fun destroy_released(assembly_status: AssemblyStatus) {
     let AssemblyStatus { status } = assembly_status;
     assert!(status == Status::NULL, EAssemblyInvalidStatus);
 }
@@ -134,6 +134,38 @@ public(package) fun offline(
 
     assembly_status.status = Status::OFFLINE;
     emit_status_changed(assembly_status.status, Action::OFFLINE, assembly_id, assembly_key);
+}
+
+// The split assembly modules own their status fields. Event IDs also require their scoped authority.
+public fun anchor_for_assembly<W>(authority: &AssemblyAuthority<W>, id: ID, key: TenantItemId): AssemblyStatus {
+    access::assert_assembly_id(authority, id);
+    anchor(id, key)
+}
+
+public fun online_for_assembly<W>(
+    authority: &AssemblyAuthority<W>, status: &mut AssemblyStatus, id: ID, key: TenantItemId,
+) {
+    access::assert_assembly_id(authority, id);
+    online(status, id, key);
+}
+
+public fun offline_for_assembly<W>(
+    authority: &AssemblyAuthority<W>, status: &mut AssemblyStatus, id: ID, key: TenantItemId,
+) {
+    access::assert_assembly_id(authority, id);
+    offline(status, id, key);
+}
+
+public fun unanchor_for_assembly<W>(authority: &AssemblyAuthority<W>, status: AssemblyStatus, id: ID, key: TenantItemId) {
+    access::assert_assembly_id(authority, id);
+    unanchor(status, id, key);
+}
+
+public fun retire_released_for_assembly<W>(
+    authority: &AssemblyAuthority<W>, status: AssemblyStatus, id: ID, key: TenantItemId,
+) {
+    access::assert_assembly_id(authority, id);
+    retire_released(status, id, key);
 }
 
 fun emit_status_changed(

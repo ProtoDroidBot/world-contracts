@@ -62,7 +62,7 @@ async function setupAccess() {
     console.log("   Digest:", r1.digest);
     await delay(5000);
 
-    console.log(`2. add_sponsor_to_acl (${sponsorAddresses.length} sponsors, atomic)...`);
+    console.log(`2. Configure ${sponsorAddresses.length} sponsors and authorize split assembly families...`);
     const tx2 = new Transaction();
     for (const sponsorAddress of sponsorAddresses) {
         tx2.moveCall({
@@ -72,6 +72,22 @@ async function setupAccess() {
                 tx2.object(governorCap),
                 tx2.pure.address(sponsorAddress),
             ],
+        });
+    }
+    for (const { module, type, origin } of [
+        { module: MODULES.GATE, type: "Gate", origin: config.gate?.typeOrigin },
+        { module: MODULES.TURRET, type: "Turret", origin: config.turret?.typeOrigin },
+    ]) {
+        if (!origin) continue;
+        const assemblyModule = `${origin}::${module}`;
+        tx2.moveCall({
+            target: `${target}::authorize_assembly_family`,
+            typeArguments: [
+                `${assemblyModule}::${type}`,
+                `${assemblyModule}::NetworkBindingKey`,
+                `${assemblyModule}::AssemblyWitness`,
+            ],
+            arguments: [tx2.object(adminAcl), tx2.object(governorCap)],
         });
     }
     const r2 = await executeGrpcTransaction(client, tx2, keypair);

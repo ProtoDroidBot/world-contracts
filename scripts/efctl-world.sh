@@ -14,7 +14,7 @@ DEPLOY_DIR="deployments/$ENV"
 export SUI_NETWORK="$ENV"
 
 legacy_packages=(
-    world world_npc world_catapult world_smart_industry world_transponder world_assembly_access
+    world world_gate world_turret world_npc world_catapult world_smart_industry world_transponder world_assembly_access
     world_action_queue world_industry_actions world_logistics_actions world_infrastructure_actions
     world_automation
 )

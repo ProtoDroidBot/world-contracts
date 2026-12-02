@@ -32,6 +32,7 @@ export interface InitializedContext<Client = SuiGrpcClient> {
 type PublishObjectChange = {
     type?: string;
     packageId?: string;
+    modules?: string[];
     objectType?: string;
     objectId?: string;
     owner?: { AddressOwner?: string } | unknown;

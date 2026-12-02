@@ -3,13 +3,13 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-import type { ExtractedObjectIds } from "./config";
+import type { ExtractedObjectIds, WorldModulePackage } from "./config";
 import {
     getPublishedPackageId,
     readPublishOutputFile,
     resolvePublishOutputPath,
 } from "./helper";
-import { getExtractedObjectIdsPath } from "./world-object-ids";
+import { getExtractedObjectIdsPath, readWorldPublication } from "./world-object-ids";
 
 export type WorldFeatureCapability = {
     status: "deployed";
@@ -26,6 +26,8 @@ export type FreshWorldFeatureManifest = {
         packageId: string;
         objectRegistryId: string;
         adminAclId: string;
+        gate?: WorldModulePackage;
+        turret?: WorldModulePackage;
     };
     capabilities: Record<string, WorldFeatureCapability>;
     factionConfig?: {
@@ -355,6 +357,7 @@ export function buildFreshWorldFeatureManifest(
     publishedLogisticsPackageId: string,
     publishedInfrastructurePackageId: string,
     publishedAutomationPackageId: string,
+    publishedWorldModules: { gate?: string; turret?: string } = {},
 ): FreshWorldFeatureManifest {
     const normalizedChain = String(chainId || "").trim().toLowerCase();
     if (!/^[0-9a-f]+$/.test(normalizedChain)) {
@@ -400,6 +403,23 @@ export function buildFreshWorldFeatureManifest(
     );
     if (canonicalAddress(ids.world.packageId, "Extracted world package ID") !== worldPackageId) {
         throw new Error("Publish output and extracted world IDs refer to different packages");
+    }
+    const worldModule = (name: "gate" | "turret"): WorldModulePackage | undefined => {
+        const extracted = ids.world[name];
+        const published = publishedWorldModules[name];
+        if (!extracted && !published) return undefined;
+        const id = canonicalAddress(published, `Published ${name} package ID`);
+        if (id === worldPackageId ||
+            canonicalAddress(extracted?.packageId, `Extracted ${name} package ID`) !== id ||
+            canonicalAddress(extracted?.typeOrigin, `Extracted ${name} type origin`) !== id) {
+            throw new Error(`Publish output and extracted ${name} IDs refer to different packages`);
+        }
+        return { packageId: id, typeOrigin: id };
+    };
+    const gate = worldModule("gate");
+    const turret = worldModule("turret");
+    if (gate && turret && gate.packageId === turret.packageId) {
+        throw new Error("Gate and Turret share a split package ID");
     }
     if (!ids.features) throw new Error("Extracted feature package IDs are missing");
     if (canonicalAddress(ids.features.npc.packageId, "Extracted NPC package ID") !== packageId) {
@@ -481,6 +501,8 @@ export function buildFreshWorldFeatureManifest(
             packageId: worldPackageId,
             objectRegistryId: canonicalAddress(ids.world.objectRegistry, "ObjectRegistry ID"),
             adminAclId: canonicalAddress(ids.world.adminAcl, "AdminACL ID"),
+            ...(gate && { gate }),
+            ...(turret && { turret }),
         },
         capabilities: {
             npc: capability(packageId, ids.features.npc.registryId, "NpcRegistry ID"),
@@ -502,9 +524,6 @@ export const buildFreshNpcDeployment = buildFreshWorldFeatureManifest;
 
 export function writeWorldFeatureManifest() {
     const network = process.env.SUI_NETWORK || "localnet";
-    const publishPath = resolvePublishOutputPath(
-        process.env.WORLD_PUBLISH_OUTPUT || `./deployments/${network}/world_package.json`,
-    );
     const npcPublishPath = resolvePublishOutputPath(
         process.env.NPC_PUBLISH_OUTPUT || `./deployments/${network}/world_npc_package.json`,
     );
@@ -549,7 +568,7 @@ export function writeWorldFeatureManifest() {
     );
     const idsPath = getExtractedObjectIdsPath(network);
     const outputPath = path.resolve(`./deployments/${network}/world-features.v1.json`);
-    const publish = readPublishOutputFile(publishPath);
+    const publish = readWorldPublication(network);
     const npcPublish = readPublishOutputFile(npcPublishPath);
     const accessPublish = readPublishOutputFile(accessPublishPath);
     const catapultPublish = readPublishOutputFile(catapultPublishPath);
@@ -604,7 +623,7 @@ export function writeWorldFeatureManifest() {
     const manifest = buildFreshWorldFeatureManifest(
         chain,
         ids,
-        getPublishedPackageId(publish.objectChanges),
+        publish.packageId,
         getPublishedPackageId(npcPublish.objectChanges),
         getPublishedPackageId(accessPublish.objectChanges),
         getPublishedPackageId(catapultPublish.objectChanges),
@@ -615,6 +634,7 @@ export function writeWorldFeatureManifest() {
         getPublishedPackageId(logisticsPublish.objectChanges),
         getPublishedPackageId(infrastructurePublish.objectChanges),
         getPublishedPackageId(automationPublish.objectChanges),
+        { gate: publish.gate?.package.packageId, turret: publish.turret?.package.packageId },
     );
     const repositoryFactionSourcePath = path.resolve(
         path.dirname(fileURLToPath(import.meta.url)),

@@ -1,4 +1,4 @@
-module world::storage_network_binding_tests;
+module world_turret::storage_network_binding_tests;
 
 use std::{bcs, unit_test::assert_eq};
 use sui::{clock::{Self, Clock}, test_scenario as ts, transfer::Receiving};
@@ -12,8 +12,8 @@ use world::{
     object_registry::ObjectRegistry,
     storage_unit::{Self, NetworkBindingAuthorization, NetworkBindingChange, NetworkBindingGrant, StorageUnit},
     test_helpers::{Self, admin, governor, server_admin, tenant, user_a, user_b},
-    turret::{Self, Turret},
 };
+use world_turret::turret::{Self, Turret};
 
 const STORAGE_WALLET: address = @0xe;
 const SOURCE_NODE_ITEM_ID: u64 = 5000;
@@ -136,7 +136,7 @@ macro fun change_additional_binding<$Host: key>(
     assert_eq!(host.network_binding_revision(), if (attach) 1 else 2);
     assert_eq!(host.additional_network_node_ids(), if (attach) vector[ids.destination] else vector[]);
     assert!(source.is_assembly_connected(ids.storage) && !destination.is_assembly_connected(ids.storage));
-    assert_eq!(source.has_additional_binding_source(ids.storage), attach);
+    assert_eq!(test_helpers::has_additional_binding_source(&source, ids.storage), attach);
     assert_eq!(destination.additional_binding_assemblies().contains(&ids.storage), attach);
     assert_eq!(host.id(), ids.storage);
     ts::return_shared(host);
@@ -175,6 +175,7 @@ fun industry_host_additional_binding_keeps_its_primary_power_and_native_identity
 fun setup_with_source_owner(owned_by_requester: bool): (ts::Scenario, Fixture, Clock) {
     let mut ts = ts::begin(governor());
     test_helpers::setup_world(&mut ts);
+    test_helpers::authorize_assembly_family<Turret, turret::NetworkBindingKey, turret::AssemblyWitness>(&mut ts);
     test_helpers::configure_assembly_energy(&mut ts);
     test_helpers::register_server_address(&mut ts);
 
@@ -459,7 +460,7 @@ fun assert_additional_binding(ts: &mut ts::Scenario, ids: &Fixture, expected: ve
     assert_eq!(storage.additional_network_node_ids(), expected);
     let linked = expected.contains(&ids.destination);
     assert_eq!(destination.additional_binding_assemblies(), if (linked) vector[ids.storage] else vector[]);
-    assert_eq!(source.has_additional_binding_source(ids.storage), !expected.is_empty());
+    assert_eq!(test_helpers::has_additional_binding_source(&source, ids.storage), !expected.is_empty());
     let primary_connection = storage.resource_connection(&source);
     let (primary_node_id, primary_assembly_id) = network_node::resource_connection_endpoints(&primary_connection);
     assert_eq!(primary_node_id, ids.source);

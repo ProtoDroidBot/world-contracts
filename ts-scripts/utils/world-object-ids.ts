@@ -24,6 +24,82 @@ function getWorldPublishOutputPath(network: string): string {
     return `./deployments/${network}/world_package.json`;
 }
 
+export function readWorldPublication(network: string) {
+    const { objectChanges } = readPublishOutputFile(
+        resolvePublishOutputPath(getWorldPublishOutputPath(network))
+    );
+    const packageId = getPublishedPackageId(objectChanges);
+    const baseModules = objectChanges.find(change => change.type === "published")?.modules;
+    const readSplitModule = (moduleName: "gate" | "turret", pathOverride: string | undefined) => {
+        if (!Array.isArray(baseModules) || baseModules.includes(moduleName)) return undefined;
+
+        const publishPath = resolvePublishOutputPath(
+            pathOverride || `./deployments/${network}/world_${moduleName}_package.json`
+        );
+        const split = readPublishOutputFile(publishPath);
+        const published = split.objectChanges.find(change => change.type === "published");
+        const splitPackageId = getPublishedPackageId(split.objectChanges);
+        if (splitPackageId === packageId || !Array.isArray(published?.modules) || !published.modules.includes(moduleName)) {
+            throw new Error(`Invalid ${moduleName} publish output: ${publishPath}`);
+        }
+        return {
+            package: { packageId: splitPackageId, typeOrigin: splitPackageId },
+            objectChanges: split.objectChanges,
+        };
+    };
+    return {
+        packageId,
+        objectChanges,
+        gate: readSplitModule("gate", process.env.WORLD_GATE_PUBLISH_OUTPUT),
+        turret: readSplitModule("turret", process.env.WORLD_TURRET_PUBLISH_OUTPUT),
+    };
+}
+
+export function extractPublishedWorldIds(
+    publication: ReturnType<typeof readWorldPublication>,
+    governorAddress: string
+): WorldObjectIds & { packageId: string } {
+    const { packageId, objectChanges, gate, turret } = publication;
+    return {
+        packageId,
+        governorCap: requireId(
+            `GovernorCap (owner ${governorAddress})`,
+            findCreatedObjectId(objectChanges, typeName(packageId, MODULES.WORLD, "GovernorCap"), {
+                addressOwner: governorAddress,
+            })
+        ),
+        serverAddressRegistry: requireId(
+            "ServerAddressRegistry",
+            findCreatedObjectId(objectChanges, typeName(packageId, MODULES.ACCESS, "ServerAddressRegistry"))
+        ),
+        adminAcl: requireId(
+            "AdminACL",
+            findCreatedObjectId(objectChanges, typeName(packageId, MODULES.ACCESS, "AdminACL"))
+        ),
+        objectRegistry: requireId(
+            "ObjectRegistry",
+            findCreatedObjectId(objectChanges, typeName(packageId, "object_registry", "ObjectRegistry"))
+        ),
+        energyConfig: requireId(
+            "EnergyConfig",
+            findCreatedObjectId(objectChanges, typeName(packageId, MODULES.ENERGY, "EnergyConfig"))
+        ),
+        fuelConfig: requireId(
+            "FuelConfig",
+            findCreatedObjectId(objectChanges, typeName(packageId, MODULES.FUEL, "FuelConfig"))
+        ),
+        gateConfig: requireId(
+            "GateConfig",
+            findCreatedObjectId(
+                gate?.objectChanges ?? objectChanges,
+                typeName(gate?.package.typeOrigin ?? packageId, MODULES.GATE, "GateConfig")
+            )
+        ),
+        ...(gate && { gate: gate.package }),
+        ...(turret && { turret: turret.package }),
+    };
+}
+
 export async function resolveWorldObjectIds(
     _client: SuiGrpcClient,
     worldPackageId: string,
@@ -31,9 +107,8 @@ export async function resolveWorldObjectIds(
     network?: string
 ): Promise<WorldObjectIds> {
     const net = network ?? process.env.SUI_NETWORK ?? "localnet";
-    const worldPublishOutputPath = resolvePublishOutputPath(getWorldPublishOutputPath(net));
-    const { objectChanges: worldObjectChanges } = readPublishOutputFile(worldPublishOutputPath);
-    const publishedWorldPackageId = getPublishedPackageId(worldObjectChanges);
+    const publication = readWorldPublication(net);
+    const publishedWorldPackageId = publication.packageId;
 
     if (worldPackageId && publishedWorldPackageId !== worldPackageId) {
         throw new Error(
@@ -45,68 +120,14 @@ export async function resolveWorldObjectIds(
         );
     }
 
-    const key = `${publishedWorldPackageId}:${governorAddress}`;
+    const key = `${publishedWorldPackageId}:${publication.gate?.package.packageId ?? ""}:${publication.turret?.package.packageId ?? ""}:${governorAddress}`;
     const cached = cache.get(key);
     if (cached) return await cached;
 
-    const idsPromise = (async (): Promise<WorldObjectIds> => {
-        const ids: WorldObjectIds = {
-            governorCap: requireId(
-                `GovernorCap (owner ${governorAddress})`,
-                findCreatedObjectId(
-                    worldObjectChanges,
-                    typeName(publishedWorldPackageId, MODULES.WORLD, "GovernorCap"),
-                    {
-                        addressOwner: governorAddress,
-                    }
-                )
-            ),
-            serverAddressRegistry: requireId(
-                "ServerAddressRegistry",
-                findCreatedObjectId(
-                    worldObjectChanges,
-                    typeName(publishedWorldPackageId, MODULES.ACCESS, "ServerAddressRegistry")
-                )
-            ),
-            adminAcl: requireId(
-                "AdminACL",
-                findCreatedObjectId(
-                    worldObjectChanges,
-                    typeName(publishedWorldPackageId, MODULES.ACCESS, "AdminACL")
-                )
-            ),
-            objectRegistry: requireId(
-                "ObjectRegistry",
-                findCreatedObjectId(
-                    worldObjectChanges,
-                    typeName(publishedWorldPackageId, "object_registry", "ObjectRegistry")
-                )
-            ),
-            energyConfig: requireId(
-                "EnergyConfig",
-                findCreatedObjectId(
-                    worldObjectChanges,
-                    typeName(publishedWorldPackageId, MODULES.ENERGY, "EnergyConfig")
-                )
-            ),
-            fuelConfig: requireId(
-                "FuelConfig",
-                findCreatedObjectId(
-                    worldObjectChanges,
-                    typeName(publishedWorldPackageId, MODULES.FUEL, "FuelConfig")
-                )
-            ),
-            gateConfig: requireId(
-                "GateConfig",
-                findCreatedObjectId(
-                    worldObjectChanges,
-                    typeName(publishedWorldPackageId, MODULES.GATE, "GateConfig")
-                )
-            ),
-        };
-
+    const idsPromise = Promise.resolve().then(() => {
+        const { packageId: _packageId, ...ids } = extractPublishedWorldIds(publication, governorAddress);
         return ids;
-    })();
+    });
 
     cache.set(key, idsPromise);
     return await idsPromise;

@@ -7,11 +7,11 @@ use world::{
     access::{AdminACL, OwnerCap},
     character::{Self, Character},
     energy::EnergyConfig,
-    gate::{Self, Gate, GateConfig},
     network_node::{Self, NetworkNode},
     object_registry::ObjectRegistry,
     test_helpers::{Self, admin, governor, tenant, user_a}
 };
+use world_gate::gate::{Self, Gate, GateConfig};
 use world_catapult::catapult::{Self, Catapult, CatapultRegistry};
 
 const CATAPULT_TYPE_ID: u64 = 95_627;
@@ -26,6 +26,7 @@ const CATAPULT_ENERGY: u64 = 50;
 fun setup(ts: &mut ts::Scenario, type_id: u64): (ID, ID, ID) {
     catapult::init_for_testing(ts.ctx());
     test_helpers::setup_world(ts);
+    test_helpers::authorize_assembly_family<Gate, gate::NetworkBindingKey, gate::AssemblyWitness>(ts);
     gate::init_for_testing(ts.ctx());
 
     ts::next_tx(ts, admin());

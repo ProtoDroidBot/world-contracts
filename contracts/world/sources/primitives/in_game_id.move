@@ -22,6 +22,6 @@ public fun tenant(key: &TenantItemId): String {
     key.tenant
 }
 
-public(package) fun create_key(item_id: u64, tenant: String): TenantItemId {
+public fun create_key(item_id: u64, tenant: String): TenantItemId {
     TenantItemId { item_id, tenant }
 }

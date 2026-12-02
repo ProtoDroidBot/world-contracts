@@ -1,5 +1,5 @@
 #[test_only]
-module world::turret_tests;
+module world_turret::turret_tests;
 
 use std::{bcs, string::utf8, unit_test::assert_eq};
 use sui::{clock::{Self, Clock}, test_scenario as ts};
@@ -11,9 +11,9 @@ use world::{
     network_node::{Self, NetworkNode},
     object_registry::ObjectRegistry,
     storage_unit::{Self, NetworkBindingAuthorization, NetworkBindingChange, NetworkBindingGrant},
-    test_helpers::{Self, admin, governor, server_admin, tenant, user_a, user_b},
-    turret::{Self, Turret, OnlineReceipt}
+    test_helpers::{Self, admin, governor, server_admin, tenant, user_a, user_b}
 };
+use world_turret::turret::{Self, Turret, OnlineReceipt};
 
 // Turret constants
 const TURRET_TYPE_ID: u64 = 5555;
@@ -82,6 +82,7 @@ public fun get_target_priority_list(
 
 fun setup(ts: &mut ts::Scenario) {
     test_helpers::setup_world(ts);
+    test_helpers::authorize_assembly_family<Turret, turret::NetworkBindingKey, turret::AssemblyWitness>(ts);
     test_helpers::configure_fuel(ts);
     test_helpers::configure_assembly_energy(ts);
     test_helpers::register_server_address(ts);
@@ -1058,7 +1059,7 @@ fun binding_approval(
     let cap = ts::receiving_ticket_by_id<OwnerCap<NetworkNode>>(node.owner_cap_id());
     let grant = ts.take_shared_by_id<NetworkBindingGrant>(grant_id);
     let proof = bcs::to_bytes(&location::create_location_proof(
-        server_admin(), TURRET_OWNER, turret.id(), turret.location().hash(), node.id(), node.binding_location().hash(),
+        server_admin(), TURRET_OWNER, turret.id(), turret.location().hash(), node.id(), test_helpers::binding_location_hash(node),
         80_000, turret::network_binding_proof_data(change), BINDING_APPROVAL_EXPIRES_MS * 2, x"00",
     ));
     let approval = turret::authorize_network_binding_change_for_testing(

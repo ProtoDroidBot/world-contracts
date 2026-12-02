@@ -114,7 +114,7 @@ start_logging() {
     exec 1> >(tee -a "$LOG") 2>&1
 }
 
-# Run `sui <cmd> --json` from contracts/$pkg, capture output, fail on non-JSON.
+# Run `sui <cmd> --json` from contracts/$pkg and require successful effects when reported.
 # Args: pkg env action out_file cmd...
 _run_pkg_cmd() {
     local pkg=$1 env=$2 action=$3 out_file=$4

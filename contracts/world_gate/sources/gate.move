@@ -12,20 +12,20 @@
 /// validates the pass/ticket before allowing the jump.
 ///
 /// Extension pattern: https://github.com/evefrontier/world-contracts/blob/main/docs/architechture.md#layer-3-player-extensions-moddability
-module world::gate;
+module world_gate::gate;
 
 use std::{bcs, string::String, type_name::{Self, TypeName}};
 use sui::{clock::Clock, derived_object, dynamic_field as df, event, hash, table::{Self, Table}, transfer::Receiving};
 use world::{
-    access::{Self, OwnerCap, ReturnOwnerCapReceipt, ServerAddressRegistry, AdminACL},
+    access::{Self, AssemblyAuthority, OwnerCap, ReturnOwnerCapReceipt, ServerAddressRegistry, AdminACL},
     character::{Self, Character},
     energy::EnergyConfig,
     extension_freeze,
     in_game_id::{Self, TenantItemId},
     location::{Self, Location, LocationRegistry},
     metadata::{Self, Metadata},
-    network_node::{NetworkNode, OfflineAssemblies, HandleOrphanedAssemblies, UpdateEnergySources, ResourceConnection},
-    object_registry::ObjectRegistry,
+    network_node::{Self, NetworkNode, OfflineAssemblies, HandleOrphanedAssemblies, UpdateEnergySources, ResourceConnection},
+    object_registry::{Self, ObjectRegistry},
     status::{Self, AssemblyStatus},
     storage_unit::{Self, NetworkBindingAuthorization, NetworkBindingChange, NetworkBindingEndpoint,
         NetworkBindingGrant, NetworkBindingTarget},
@@ -111,6 +111,9 @@ public struct GateRouteValidation has copy, drop, store {
     partner_revision: u64,
 }
 
+/// The package constructs this witness to authenticate its own assembly objects.
+public struct AssemblyWitness has drop {}
+
 public struct Gate has key {
     id: UID,
     key: TenantItemId,
@@ -122,6 +125,7 @@ public struct Gate has key {
     energy_source_id: Option<ID>,
     metadata: Option<Metadata>,
     extension: Option<TypeName>,
+    authority: AssemblyAuthority<AssemblyWitness>,
 }
 
 // Note : Can add more fields later
@@ -220,7 +224,7 @@ public fun freeze_extension_config(gate: &mut Gate, owner_cap: &OwnerCap<Gate>) 
     assert!(access::is_authorized(owner_cap, gate_id), EGateNotAuthorized);
     assert!(option::is_some(&gate.extension), EExtensionNotConfigured);
     assert!(!extension_freeze::is_extension_frozen(&gate.id), EExtensionConfigFrozen);
-    extension_freeze::freeze_extension_config(&mut gate.id, gate_id);
+    extension_freeze::freeze_extension_config_for_assembly(&gate.authority, &mut gate.id, gate_id);
 }
 
 /// Clears extension authorization and restores default gate behaviour (e.g. `jump` without extension permits).
@@ -268,7 +272,9 @@ public fun online_at_travel_revision(
     );
     reserve_energy(gate, network_node, energy_config);
 
-    travel_status_mut(gate).online(gate_id, gate_key);
+    status::online_for_assembly(
+        &gate.authority, travel_status_mut(&mut gate.id, &mut gate.status), gate_id, gate_key,
+    );
 }
 
 public fun offline(
@@ -297,7 +303,9 @@ public fun offline_at_travel_revision(
     );
     release_energy(gate, network_node, energy_config);
 
-    travel_status_mut(gate).offline(gate_id, gate_key);
+    status::offline_for_assembly(
+        &gate.authority, travel_status_mut(&mut gate.id, &mut gate.status), gate_id, gate_key,
+    );
 }
 
 public fun link_gates(
@@ -543,7 +551,9 @@ public fun update_energy_source_connected_gate(
     mut update_energy_sources: UpdateEnergySources,
     _network_node: &NetworkNode,
 ): UpdateEnergySources {
-    let found = update_energy_sources.remove_energy_sources_assembly_id(object::id(gate));
+    let found = network_node::remove_energy_sources_assembly_id_for_assembly(
+        &gate.authority, &mut update_energy_sources, object::id(gate),
+    );
     assert!(!found, EGateBindingApprovalRequired);
     update_energy_sources
 }
@@ -558,11 +568,13 @@ public fun offline_connected_gate(
     if (offline_assemblies.ids_length() > 0) {
         let gate_id = object::id(gate);
 
-        let found = offline_assemblies.remove_assembly_id(gate_id);
+        let found = network_node::remove_assembly_id_for_assembly(&gate.authority, &mut offline_assemblies, gate_id);
         if (found) {
             if (is_travel_online(gate)) {
                 let gate_key = gate.key;
-                travel_status_mut(gate).offline(gate_id, gate_key);
+                status::offline_for_assembly(
+                    &gate.authority, travel_status_mut(&mut gate.id, &mut gate.status), gate_id, gate_key,
+                );
                 release_energy(gate, network_node, energy_config);
             };
         }
@@ -580,13 +592,15 @@ public fun offline_orphaned_gate(
     energy_config: &EnergyConfig,
 ): HandleOrphanedAssemblies {
     let gate_id = object::id(gate);
-    if (orphaned_assemblies.remove_orphaned_assembly_id(network_node, gate_id)) {
+    if (network_node::remove_orphaned_assembly_id_for_assembly(&gate.authority, &mut orphaned_assemblies, network_node, gate_id)) {
         storage_unit::assert_no_additional_bindings(&gate.id);
         travel_status(gate).assert_anchored();
         assert!(gate.energy_source_id.contains(&object::id(network_node)), ENetworkNodeMismatch);
         if (is_travel_online(gate)) {
             let gate_key = gate.key;
-            travel_status_mut(gate).offline(gate_id, gate_key);
+            status::offline_for_assembly(
+                &gate.authority, travel_status_mut(&mut gate.id, &mut gate.status), gate_id, gate_key,
+            );
             release_energy(gate, network_node, energy_config);
         };
         gate.energy_source_id = option::none();
@@ -647,7 +661,8 @@ fun publish_location(
     y: String,
     z: String,
 ) {
-    location::reveal_location(
+    location::reveal_location_for_assembly(
+        &gate.authority,
         registry,
         object::id(gate),
         gate.key,
@@ -685,12 +700,12 @@ public fun release_for_travel_relocation(
     admin_acl.verify_sponsor(ctx);
     storage_unit::assert_no_additional_bindings(&gate.id);
     assert!(location::relocation_revision(&gate.id) == 0, EStaleRouteRevision);
-    travel_status_mut(gate).release_for_relocation();
+    travel_status_mut(&mut gate.id, &mut gate.status).release_for_relocation();
     if (!df::exists_(&gate.id, travel_status_key())) {
         df::add(&mut gate.id, travel_status_key(), status::new_released());
     };
-    location::release_for_relocation_with_key(
-        &mut gate.id, &mut gate.location, registry, travel_relocation_key(), expected_revision, revision,
+    location::release_for_relocation_with_key_for_assembly(
+        &gate.authority, &mut gate.id, &mut gate.location, registry, travel_relocation_key(), expected_revision, revision,
     );
 }
 
@@ -728,9 +743,9 @@ public fun anchor_after_travel_relocation(
 ) {
     admin_acl.verify_sponsor(ctx);
     assert!(df::exists_(&gate.id, travel_status_key()), EStaleRouteRevision);
-    travel_status_mut(gate).anchor_after_relocation();
-    location::anchor_after_relocation_with_key(
-        &mut gate.id, &mut gate.location, travel_relocation_key(), expected_revision, revision, location_hash,
+    travel_status_mut(&mut gate.id, &mut gate.status).anchor_after_relocation();
+    location::anchor_after_relocation_with_key_for_assembly(
+        &gate.authority, &mut gate.id, &mut gate.location, travel_relocation_key(), expected_revision, revision, location_hash,
     );
     publish_location(gate, registry, solarsystem, x, y, z);
 }
@@ -790,11 +805,11 @@ public fun is_travel_anchored(gate: &Gate): bool {
     location::relocation_revision(&gate.id) == 0 && status::is_anchored(travel_status(gate))
 }
 
-fun travel_status_mut(gate: &mut Gate): &mut AssemblyStatus {
-    if (df::exists_(&gate.id, travel_status_key())) {
-        df::borrow_mut<TravelStatusKey, AssemblyStatus>(&mut gate.id, travel_status_key())
+fun travel_status_mut(id: &mut UID, legacy_status: &mut AssemblyStatus): &mut AssemblyStatus {
+    if (df::exists_(id, travel_status_key())) {
+        df::borrow_mut<TravelStatusKey, AssemblyStatus>(id, travel_status_key())
     } else {
-        &mut gate.status
+        legacy_status
     }
 }
 
@@ -850,8 +865,8 @@ public fun energy_source_id(gate: &Gate): &Option<ID> {
 
 /// Scope resource operations to this assembly and one of its confirmed nodes.
 public fun resource_connection(gate: &Gate, node: &NetworkNode): ResourceConnection<Gate> {
-    storage_unit::resource_connection_for(
-        &gate.id, &gate.status, gate.key, gate.owner_cap_id,
+    storage_unit::resource_connection_for_assembly(
+        &gate.authority, &gate.id, &gate.status, gate.key, gate.owner_cap_id,
         gate.energy_source_id, network_binding_revision(gate), node,
     )
 }
@@ -866,7 +881,7 @@ public fun is_network_binding_supported(): bool {
 }
 
 public fun is_additional_network_binding_supported(): bool {
-    is_network_binding_supported() && storage_unit::additional_network_binding_family_supported<Gate>()
+    is_network_binding_supported() && storage_unit::is_additional_network_binding_supported()
 }
 
 public fun additional_network_node_ids(gate: &Gate): vector<ID> {
@@ -1085,7 +1100,10 @@ public fun anchor(
     let gate_key = in_game_id::create_key(item_id, character::tenant(character));
     assert!(!registry.object_exists(gate_key), EGateAlreadyExists);
 
-    let gate_uid = derived_object::claim(registry.borrow_registry_id(), gate_key);
+    let (registry_uid, authority) = object_registry::borrow_assembly_registry<Gate, NetworkBindingKey, AssemblyWitness>(
+        registry, gate_key, admin_acl, AssemblyWitness {}, ctx,
+    );
+    let gate_uid = derived_object::claim(registry_uid, gate_key);
     let gate_id = object::uid_to_inner(&gate_uid);
     let network_node_id = object::id(network_node);
 
@@ -1099,11 +1117,12 @@ public fun anchor(
         owner_cap_id,
         type_id,
         linked_gate_id: option::none(),
-        status: status::anchor(gate_id, gate_key),
+        status: status::anchor_for_assembly(&authority, gate_id, gate_key),
         location: location::attach(location_hash),
         energy_source_id: option::some(network_node_id),
         metadata: std::option::some(
-            metadata::create_metadata(
+            metadata::create_metadata_for_assembly(
+                &authority,
                 gate_id,
                 gate_key,
                 b"".to_string(),
@@ -1112,9 +1131,10 @@ public fun anchor(
             ),
         ),
         extension: option::none(),
+        authority,
     };
 
-    network_node.connect_assembly(gate_id);
+    network_node::connect_assembly_for_assembly(&gate.authority, network_node, gate_id);
     access::transfer_owner_cap(owner_cap, object::id_address(character));
 
     event::emit(GateCreatedEvent {
@@ -1167,7 +1187,9 @@ public fun retire_released_with_node(
 ) {
     admin_acl.verify_sponsor(ctx);
     assert!(gate.energy_source_id.contains(&object::id(network_node)), ENetworkNodeMismatch);
-    network_node.disconnect_retiring_assembly(object::id(&gate));
+    network_node::disconnect_retiring_assembly_for_assembly(
+        &gate.authority, network_node, object::id(&gate),
+    );
     retire_released_gate(gate, registry, expected_revision);
 }
 
@@ -1175,16 +1197,17 @@ fun retire_released_gate(gate: Gate, registry: &mut LocationRegistry, expected_r
     storage_unit::assert_no_additional_bindings(&gate.id);
     assert!(gate.linked_gate_id.is_none(), EGatesLinked);
     assert!(gate.extension.is_none(), ERetirementExtensionActive);
-    let Gate { mut id, key, status, location, metadata, .. } = gate;
+    let Gate { mut id, key, status, location, metadata, authority, .. } = gate;
     let gate_id = object::uid_to_inner(&id);
-    location::retire_released_with_key(&mut id, &location, registry, travel_relocation_key(), expected_revision);
+    location::retire_released_with_key_for_assembly(&authority, &mut id, &location, registry, travel_relocation_key(), expected_revision);
     status::destroy_released(status);
-    df::remove<TravelStatusKey, AssemblyStatus>(&mut id, travel_status_key()).retire_released(gate_id, key);
+    let travel_status = df::remove<TravelStatusKey, AssemblyStatus>(&mut id, travel_status_key());
+    status::retire_released_for_assembly(&authority, travel_status, gate_id, key);
     remove_route_validation_from_id(&mut id);
     location.remove();
-    extension_freeze::remove_frozen_marker_if_present(&mut id);
+    extension_freeze::remove_frozen_marker_if_present_for_assembly(&authority, &mut id);
     metadata.do!(|metadata| metadata.delete());
-    storage_unit::remove_network_binding_state(&mut id, NetworkBindingKey {});
+    storage_unit::remove_network_binding_state_for_assembly(&authority, &mut id, NetworkBindingKey {});
     id.delete();
 }
 
@@ -1199,6 +1222,7 @@ public fun unanchor(
     storage_unit::assert_no_additional_bindings(&gate.id);
     let Gate {
         mut id,
+        authority,
         key,
         status,
         location,
@@ -1214,25 +1238,25 @@ public fun unanchor(
 
     // Verify gate is not linked before unanchoring
     assert!(option::is_none(&linked_gate_id), EGatesLinked);
-    let status = take_retiring_status(&mut id, status);
+    let status = take_retiring_status(&authority, &mut id, status);
 
     // Release energy if gate is online
     if (status.is_online()) {
-        release_energy_by_type(network_node, energy_config, type_id);
+        network_node::release_energy_for_assembly(&authority, network_node, energy_config, type_id, nwn_id);
     };
 
     // Disconnect gate from network node
     let gate_id = object::uid_to_inner(&id);
-    network_node.disconnect_assembly(gate_id);
-    status.unanchor(gate_id, key);
+    network_node::disconnect_assembly_for_assembly(&authority, network_node, gate_id);
+    status::unanchor_for_assembly(&authority, status, gate_id, key);
 
     // TODO: drop everything
-    extension_freeze::remove_frozen_marker_if_present(&mut id);
+    extension_freeze::remove_frozen_marker_if_present_for_assembly(&authority, &mut id);
     location.remove();
     metadata.do!(|metadata| metadata.delete());
     let _ = option::destroy_with_default(energy_source_id, nwn_id);
-    storage_unit::remove_network_binding_state(&mut id, NetworkBindingKey {});
-    location::remove_relocation(&mut id);
+    storage_unit::remove_network_binding_state_for_assembly(&authority, &mut id, NetworkBindingKey {});
+    location::remove_relocation_for_assembly(&authority, &mut id);
     id.delete();
 }
 
@@ -1241,6 +1265,7 @@ public fun unanchor_orphan(gate: Gate, admin_acl: &AdminACL, ctx: &TxContext) {
     storage_unit::assert_no_additional_bindings(&gate.id);
     let Gate {
         mut id,
+        authority,
         key,
         status,
         location,
@@ -1250,19 +1275,19 @@ public fun unanchor_orphan(gate: Gate, admin_acl: &AdminACL, ctx: &TxContext) {
         ..,
     } = gate;
 
-    let status = take_retiring_status(&mut id, status);
+    let status = take_retiring_status(&authority, &mut id, status);
     assert!(option::is_none(&energy_source_id), EGateHasEnergySource);
     assert!(!status.is_online(), EGateOnline);
     // Verify gate is not linked before unanchoring
     assert!(option::is_none(&linked_gate_id), EGatesNotLinked);
 
     let gate_id = object::uid_to_inner(&id);
-    status.unanchor(gate_id, key);
-    extension_freeze::remove_frozen_marker_if_present(&mut id);
+    status::unanchor_for_assembly(&authority, status, gate_id, key);
+    extension_freeze::remove_frozen_marker_if_present_for_assembly(&authority, &mut id);
     location.remove();
     metadata.do!(|metadata| metadata.delete());
-    storage_unit::remove_network_binding_state(&mut id, NetworkBindingKey {});
-    location::remove_relocation(&mut id);
+    storage_unit::remove_network_binding_state_for_assembly(&authority, &mut id, NetworkBindingKey {});
+    location::remove_relocation_for_assembly(&authority, &mut id);
     id.delete();
 }
 
@@ -1330,40 +1355,21 @@ public fun max_distance(gate_config: &GateConfig, type_id: u64): u64 {
 
 // === Private Functions ===
 fun binding_target(gate: &Gate): NetworkBindingTarget {
-    storage_unit::network_binding_target(
-        &gate.id, gate.key, gate.type_id, gate.owner_cap_id, travel_status(gate),
+    storage_unit::network_binding_target_for_assembly(
+        &gate.authority, &gate.id, gate.key, gate.type_id, gate.owner_cap_id, travel_status(gate),
         gate.energy_source_id, NetworkBindingKey {}, relocation_revision(gate), is_network_binding_supported(),
     )
 }
 
 fun reserve_energy(gate: &Gate, network_node: &mut NetworkNode, energy_config: &EnergyConfig) {
-    let network_node_id = object::id(network_node);
-    network_node
-        .borrow_energy_source()
-        .reserve_energy(
-            network_node_id,
-            energy_config,
-            gate.type_id,
-        );
+    network_node::reserve_energy_for_assembly(&gate.authority, network_node, energy_config, gate.type_id);
 }
 
 fun release_energy(gate: &Gate, network_node: &mut NetworkNode, energy_config: &EnergyConfig) {
-    release_energy_by_type(network_node, energy_config, gate.type_id);
-}
-
-fun release_energy_by_type(
-    network_node: &mut NetworkNode,
-    energy_config: &EnergyConfig,
-    type_id: u64,
-) {
-    let network_node_id = object::id(network_node);
-    network_node
-        .borrow_energy_source()
-        .release_energy(
-            network_node_id,
-            energy_config,
-            type_id,
-        );
+    let expected_node_id = *gate.energy_source_id.borrow();
+    network_node::release_energy_for_assembly(
+        &gate.authority, network_node, energy_config, gate.type_id, expected_node_id,
+    );
 }
 
 /// Verifies that two gates are within the maximum allowed distance using a location proof.
@@ -1469,10 +1475,14 @@ fun assert_route_revisions(source: &Gate, destination: &Gate, source_revision: u
         EStaleRouteRevision);
 }
 
-fun take_retiring_status(id: &mut UID, legacy_status: AssemblyStatus): AssemblyStatus {
+fun take_retiring_status(
+    authority: &AssemblyAuthority<AssemblyWitness>,
+    id: &mut UID,
+    legacy_status: AssemblyStatus,
+): AssemblyStatus {
     if (!df::exists_(id, travel_status_key())) return legacy_status;
     status::destroy_released(legacy_status);
-    location::remove_relocation_with_key(id, travel_relocation_key());
+    location::remove_relocation_with_key_for_assembly(authority, id, travel_relocation_key());
     remove_route_validation_from_id(id);
     df::remove<TravelStatusKey, AssemblyStatus>(id, travel_status_key())
 }

@@ -11,7 +11,7 @@ module world::network_node;
 use std::{string::String, type_name};
 use sui::{clock::Clock, derived_object, dynamic_field as df, event};
 use world::{
-    access::{Self, OwnerCap, AdminACL},
+    access::{Self, OwnerCap, AdminACL, AssemblyAuthority},
     character::Character,
     energy::{Self, EnergySource},
     fuel::{Self, FuelConfig, Fuel},
@@ -963,6 +963,63 @@ public(package) fun disconnect_retiring_assembly(nwn: &mut NetworkNode, assembly
             nwn.energy_source.total_reserved_energy() == 0, EActiveEnergySource);
     };
     assert!(remove_id_from_assembly_ids(&mut nwn.connected_assembly_ids, assembly_id), EAssemblyNotConnected);
+}
+
+public fun remove_orphaned_assembly_id_for_assembly<W>(
+    authority: &AssemblyAuthority<W>, orphaned_assemblies: &mut HandleOrphanedAssemblies,
+    nwn: &mut NetworkNode, assembly_id: ID,
+): bool {
+    access::assert_assembly_id(authority, assembly_id);
+    remove_orphaned_assembly_id(orphaned_assemblies, nwn, assembly_id)
+}
+
+public fun remove_assembly_id_for_assembly<W>(
+    authority: &AssemblyAuthority<W>, offline_assemblies: &mut OfflineAssemblies, assembly_id: ID,
+): bool {
+    access::assert_assembly_id(authority, assembly_id);
+    remove_assembly_id(offline_assemblies, assembly_id)
+}
+
+public fun remove_energy_sources_assembly_id_for_assembly<W>(
+    authority: &AssemblyAuthority<W>, update_energy_sources: &mut UpdateEnergySources, assembly_id: ID,
+): bool {
+    access::assert_assembly_id(authority, assembly_id);
+    remove_energy_sources_assembly_id(update_energy_sources, assembly_id)
+}
+
+public fun connect_assembly_for_assembly<W>(authority: &AssemblyAuthority<W>, nwn: &mut NetworkNode, assembly_id: ID) {
+    access::assert_assembly_id(authority, assembly_id);
+    connect_assembly(nwn, assembly_id);
+}
+
+public fun disconnect_assembly_for_assembly<W>(authority: &AssemblyAuthority<W>, nwn: &mut NetworkNode, assembly_id: ID) {
+    access::assert_assembly_id(authority, assembly_id);
+    disconnect_assembly(nwn, assembly_id);
+}
+
+public fun disconnect_retiring_assembly_for_assembly<W>(
+    authority: &AssemblyAuthority<W>, nwn: &mut NetworkNode, assembly_id: ID,
+) {
+    access::assert_assembly_id(authority, assembly_id);
+    disconnect_retiring_assembly(nwn, assembly_id);
+}
+
+public fun reserve_energy_for_assembly<W>(
+    authority: &AssemblyAuthority<W>, nwn: &mut NetworkNode, config: &energy::EnergyConfig, type_id: u64,
+) {
+    assert!(is_assembly_connected(nwn, access::authorized_assembly_id(authority)), EAssemblyNotConnected);
+    let node_id = object::id(nwn);
+    borrow_energy_source(nwn).reserve_energy(node_id, config, type_id);
+}
+
+/// The assembly's previous node can still owe a release after orphan removal.
+public fun release_energy_for_assembly<W>(
+    _authority: &AssemblyAuthority<W>, nwn: &mut NetworkNode, config: &energy::EnergyConfig,
+    type_id: u64, expected_node_id: ID,
+) {
+    let node_id = object::id(nwn);
+    assert!(node_id == expected_node_id, EAssemblyNotConnected);
+    borrow_energy_source(nwn).release_energy(node_id, config, type_id);
 }
 
 // === Private Functions ===

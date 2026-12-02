@@ -1,5 +1,5 @@
 #[test_only]
-module world::gate_tests;
+module world_gate::gate_tests;
 
 use std::{bcs, string::utf8, unit_test::assert_eq};
 use sui::{clock::{Self, Clock}, test_scenario as ts};
@@ -7,13 +7,13 @@ use world::{
     access::{Self, AdminACL, OwnerCap, ServerAddressRegistry},
     character::{Self, Character},
     energy::EnergyConfig,
-    gate::{Self, Gate, GateConfig, JumpPermit},
     location::{Self, LocationRegistry},
     network_node::{Self, NetworkNode},
-    object_registry::ObjectRegistry,
+    object_registry::{Self, ObjectRegistry},
     storage_unit::{Self, NetworkBindingAuthorization, NetworkBindingChange, NetworkBindingEndpoint, NetworkBindingGrant},
     test_helpers::{Self, admin, governor, server_admin, tenant, user_a, user_b}
 };
+use world_gate::gate::{Self, Gate, GateConfig, JumpPermit};
 
 // Gate constants
 const GATE_TYPE_ID_1: u64 = 8888;
@@ -64,6 +64,7 @@ public fun claim_ticket(
 
 fun setup(ts: &mut ts::Scenario) {
     test_helpers::setup_world(ts);
+    test_helpers::authorize_assembly_family<Gate, gate::NetworkBindingKey, gate::AssemblyWitness>(ts);
     test_helpers::configure_fuel(ts);
     test_helpers::configure_assembly_energy(ts);
     test_helpers::register_server_address(ts);
@@ -86,6 +87,24 @@ fun setup(ts: &mut ts::Scenario) {
         ts::return_shared(gate_config);
         ts::return_shared(admin_acl);
     };
+}
+
+#[test]
+#[expected_failure(abort_code = access::EAssemblyFamilyUnauthorized)]
+fun authorized_sponsor_cannot_claim_a_gate_with_an_unregistered_witness() {
+    let mut ts = ts::begin(governor());
+    test_helpers::setup_world(&mut ts);
+    test_helpers::authorize_assembly_family<Gate, gate::NetworkBindingKey, gate::AssemblyWitness>(&mut ts);
+
+    ts.next_tx(admin());
+    let acl = ts.take_shared<AdminACL>();
+    let mut registry = ts.take_shared<ObjectRegistry>();
+    let (_, _) = object_registry::borrow_assembly_registry<Gate, gate::NetworkBindingKey, WrongGateAuth>(
+        &mut registry, test_helpers::in_game_id(GATE_ITEM_ID_1), &acl, WrongGateAuth {}, ts.ctx(),
+    );
+    ts::return_shared(registry);
+    ts::return_shared(acl);
+    ts.end();
 }
 
 fun create_character(ts: &mut ts::Scenario, user: address, item_id: u32): ID {
@@ -426,7 +445,7 @@ fun power_binding_approval(
     let ticket = ts::receiving_ticket_by_id<OwnerCap<NetworkNode>>(node.owner_cap_id());
     let grant = ts.take_shared_by_id<NetworkBindingGrant>(grant_id);
     let proof = bcs::to_bytes(&location::create_location_proof(
-        server_admin(), user_a(), gate.id(), gate.location().hash(), node.id(), node.binding_location().hash(),
+        server_admin(), user_a(), gate.id(), gate.location().hash(), node.id(), test_helpers::binding_location_hash(node),
         80_000, gate::network_binding_proof_data(terms), POWER_GRANT_EXPIRES_MS * 2, x"00",
     ));
     let approval = gate::authorize_network_binding_change_for_testing(
@@ -501,7 +520,7 @@ fun additional_network_binding_preserves_the_reciprocal_travel_route_and_primary
         };
         requester.return_owner_cap(cap, receipt);
         assert_eq!(gate.additional_network_node_ids(), if (attach) vector[fixture.destination] else vector[]);
-        assert_eq!(source.has_additional_binding_source(fixture.gate), attach);
+        assert_eq!(test_helpers::has_additional_binding_source(&source, fixture.gate), attach);
         assert_eq!(destination.additional_binding_assemblies().contains(&fixture.gate), attach);
         ts::return_shared(gate);
         ts::return_shared(source);

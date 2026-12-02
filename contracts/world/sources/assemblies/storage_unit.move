@@ -31,7 +31,7 @@ use std::{bcs, string::String, type_name::{Self, TypeName}};
 use sui::{address, clock::Clock, derived_object, dynamic_field as df, event, hash,
     table::{Self, Table}, transfer::Receiving};
 use world::{
-    access::{Self, OwnerCap, ReturnOwnerCapReceipt, ServerAddressRegistry, AdminACL},
+    access::{Self, OwnerCap, ReturnOwnerCapReceipt, ServerAddressRegistry, AdminACL, AssemblyAuthority},
     character::Character,
     energy::EnergyConfig,
     extension_freeze,
@@ -220,6 +220,7 @@ public struct NetworkBindingTarget has drop {
     source: Option<ID>,
     binding_revision: u64,
     location_revision: u64,
+    external_binding_key: Option<TypeName>,
 }
 
 // === Events ===
@@ -824,7 +825,7 @@ public(package) fun additional_network_binding_family_supported<T: key>(): bool 
         type_name::defining_id<T>() == type_name::defining_id<AdditionalNetworkBindingFamilyGuard>()
 }
 
-public(package) fun additional_node_ids(uid: &UID): vector<ID> {
+public fun additional_node_ids(uid: &UID): vector<ID> {
     let key = AdditionalNetworkBindingKey {};
     if (df::exists(uid, key)) {
         *df::borrow<AdditionalNetworkBindingKey, vector<ID>>(uid, key)
@@ -892,7 +893,7 @@ public fun grant_network_binding_change(
     )
 }
 
-public(package) fun grant_binding_change<K: copy + drop + store>(
+public fun grant_binding_change<K: copy + drop + store>(
     target: &NetworkBindingTarget,
     uid: &UID,
     state_key: K,
@@ -966,7 +967,7 @@ public fun authorize_network_binding_change(
     )
 }
 
-public(package) fun authorize_binding_change<K: copy + drop + store>(
+public fun authorize_binding_change<K: copy + drop + store>(
     grant: NetworkBindingGrant,
     target: &NetworkBindingTarget,
     uid: &UID,
@@ -1458,7 +1459,7 @@ fun binding_operation_id(change: &NetworkBindingChange): vector<u8> {
     operation_id
 }
 
-public(package) fun assert_no_additional_bindings(uid: &UID) {
+public fun assert_no_additional_bindings(uid: &UID) {
     assert!(!df::exists(uid, AdditionalNetworkBindingKey {}), EAdditionalNetworkBindings);
 }
 
@@ -1486,6 +1487,21 @@ public(package) fun resource_connection_for<Peer: key>(
     )
 }
 
+public fun resource_connection_for_assembly<Peer: key, W>(
+    authority: &AssemblyAuthority<W>,
+    uid: &UID,
+    status: &AssemblyStatus,
+    key: TenantItemId,
+    owner_cap_id: ID,
+    primary: Option<ID>,
+    binding_revision: u64,
+    node: &NetworkNode,
+): ResourceConnection<Peer> {
+    access::assert_assembly_type<Peer, W>(authority);
+    access::assert_assembly_uid(authority, uid);
+    resource_connection_for(uid, status, key, owner_cap_id, primary, binding_revision, node)
+}
+
 fun binding_target(storage_unit: &StorageUnit): NetworkBindingTarget {
     network_binding_target(
         &storage_unit.id, storage_unit.key, storage_unit.type_id, storage_unit.owner_cap_id,
@@ -1494,7 +1510,7 @@ fun binding_target(storage_unit: &StorageUnit): NetworkBindingTarget {
     )
 }
 
-public(package) fun binding_revision<K: copy + drop + store>(uid: &UID, state_key: K): u64 {
+public fun binding_revision<K: copy + drop + store>(uid: &UID, state_key: K): u64 {
     if (df::exists(uid, state_key)) {
         df::borrow<K, NetworkBindingState>(uid, state_key).revision
     } else {
@@ -1524,10 +1540,33 @@ public(package) fun network_binding_target<K: copy + drop + store>(
         source,
         binding_revision: binding_revision(uid, state_key),
         location_revision,
+        external_binding_key: option::none(),
     }
 }
 
-public(package) fun new_binding_change<K: copy + drop + store>(
+/// The target is transaction-local and can only be built by an admitted assembly's module.
+public fun network_binding_target_for_assembly<W, K: copy + drop + store>(
+    authority: &AssemblyAuthority<W>,
+    uid: &UID,
+    key: TenantItemId,
+    type_id: u64,
+    owner_cap_id: ID,
+    status: &AssemblyStatus,
+    source: Option<ID>,
+    state_key: K,
+    location_revision: u64,
+    supported: bool,
+): NetworkBindingTarget {
+    access::assert_assembly_uid(authority, uid);
+    access::assert_assembly_binding_key<K, W>(authority);
+    let mut target = network_binding_target(
+        uid, key, type_id, owner_cap_id, status, source, state_key, location_revision, supported,
+    );
+    target.external_binding_key = option::some(type_name::with_defining_ids<K>());
+    target
+}
+
+public fun new_binding_change<K: copy + drop + store>(
     target: &NetworkBindingTarget,
     uid: &UID,
     state_key: K,
@@ -1541,7 +1580,7 @@ public(package) fun new_binding_change<K: copy + drop + store>(
     build_binding_change(target, uid, state_key, requester, operation_id, source, destination, solar_system_id)
 }
 
-public(package) fun new_additional_binding_change<K: copy + drop + store>(
+public fun new_additional_binding_change<K: copy + drop + store>(
     target: &NetworkBindingTarget,
     uid: &UID,
     state_key: K,
@@ -1592,6 +1631,11 @@ fun assert_binding_change<K: copy + drop + store>(
     state_key: K,
     change: &NetworkBindingChange,
 ) {
+    let state_key_type = type_name::with_defining_ids<K>();
+    let external_family = target.external_binding_key.is_some();
+    if (external_family) {
+        assert!(target.external_binding_key.contains(&state_key_type), ENetworkBindingWorldUnsupported);
+    };
     let mode = binding_mode(change);
     let source_id = endpoint_id(&change.source);
     let destination_id = endpoint_id(&change.destination);
@@ -1606,7 +1650,7 @@ fun assert_binding_change<K: copy + drop + store>(
     } else {
         // Storage Units were guarded one publication earlier than the other families.
         assert!(is_additional_network_binding_supported() &&
-            (type_name::with_defining_ids<K>() == type_name::with_defining_ids<NetworkBindingKey>() ||
+            (external_family || state_key_type == type_name::with_defining_ids<NetworkBindingKey>() ||
                 type_name::defining_id<K>() == type_name::defining_id<AdditionalNetworkBindingFamilyGuard>()),
             ENetworkBindingWorldUnsupported);
         assert!(source_id.is_some() && destination_id.is_some(), EInvalidNetworkBinding);
@@ -1708,7 +1752,7 @@ fun assert_binding_capacity(target: &NetworkBindingTarget, node: &NetworkNode, e
         ENetworkBindingCapacityExceeded);
 }
 
-public(package) fun apply_delink<T: key, K: copy + drop + store>(
+public fun apply_delink<T: key, K: copy + drop + store>(
     target: &NetworkBindingTarget,
     uid: &mut UID,
     energy_source: &mut Option<ID>,
@@ -1731,7 +1775,7 @@ public(package) fun apply_delink<T: key, K: copy + drop + store>(
     record_network_binding_change(uid, energy_source, state_key, change, ctx);
 }
 
-public(package) fun apply_link<T: key, K: copy + drop + store>(
+public fun apply_link<T: key, K: copy + drop + store>(
     target: &NetworkBindingTarget,
     uid: &mut UID,
     energy_source: &mut Option<ID>,
@@ -1756,7 +1800,7 @@ public(package) fun apply_link<T: key, K: copy + drop + store>(
     record_network_binding_change(uid, energy_source, state_key, change, ctx);
 }
 
-public(package) fun apply_relink<T: key, K: copy + drop + store>(
+public fun apply_relink<T: key, K: copy + drop + store>(
     target: &NetworkBindingTarget,
     uid: &mut UID,
     energy_source: &mut Option<ID>,
@@ -1788,7 +1832,7 @@ public(package) fun apply_relink<T: key, K: copy + drop + store>(
     record_network_binding_change(uid, energy_source, state_key, change, ctx);
 }
 
-public(package) fun apply_additional_binding<T: key, K: copy + drop + store>(
+public fun apply_additional_binding<T: key, K: copy + drop + store>(
     target: &NetworkBindingTarget,
     uid: &mut UID,
     state_key: K,
@@ -1883,6 +1927,14 @@ public(package) fun remove_network_binding_state<K: copy + drop + store>(id: &mu
         let NetworkBindingState { operations, .. } = df::remove<K, NetworkBindingState>(id, state_key);
         operations.drop();
     };
+}
+
+public fun remove_network_binding_state_for_assembly<W, K: copy + drop + store>(
+    authority: &AssemblyAuthority<W>, id: &mut UID, state_key: K,
+) {
+    access::assert_assembly_uid(authority, id);
+    access::assert_assembly_binding_key<K, W>(authority);
+    remove_network_binding_state(id, state_key);
 }
 
 /// Deterministic key for open inventory derived from storage unit id (no collision with owner_cap_id).
@@ -1999,7 +2051,7 @@ public fun authorize_network_binding_change_for_testing(
 }
 
 #[test_only]
-public(package) fun authorize_binding_change_for_testing<K: copy + drop + store>(
+public fun authorize_binding_change_for_testing<K: copy + drop + store>(
     grant: NetworkBindingGrant,
     target: &NetworkBindingTarget,
     uid: &UID,

@@ -10,24 +10,24 @@
 /// The owner can define custom logic through extension contracts using the typed witness pattern to
 /// control the target priority queue.
 ///
-/// By default the game calls `world::turret::get_target_priority_list` to get the priority list of targets to attack.
+/// By default the game calls `world_turret::turret::get_target_priority_list` to get the priority list of targets to attack.
 /// If an extension is configured via the auth witness pattern (`authorize_extension`), the game
 /// resolves the package id from the configured/authorised type name and calls the
 /// `get_target_priority_list` function in the extension package where that auth type is defined.
-module world::turret;
+module world_turret::turret;
 
 use std::{string::String, type_name::{Self, TypeName}};
 use sui::{bcs, clock::Clock, derived_object, event, transfer::Receiving};
 use world::{
-    access::{Self, OwnerCap, ReturnOwnerCapReceipt, ServerAddressRegistry, AdminACL},
+    access::{Self, AssemblyAuthority, OwnerCap, ReturnOwnerCapReceipt, ServerAddressRegistry, AdminACL},
     character::{Self, Character},
     energy::EnergyConfig,
     extension_freeze,
     in_game_id::{Self, TenantItemId},
     location::{Self, Location, LocationRegistry},
     metadata::{Self, Metadata},
-    network_node::{NetworkNode, UpdateEnergySources, OfflineAssemblies, HandleOrphanedAssemblies, ResourceConnection},
-    object_registry::ObjectRegistry,
+    network_node::{Self, NetworkNode, UpdateEnergySources, OfflineAssemblies, HandleOrphanedAssemblies, ResourceConnection},
+    object_registry::{Self, ObjectRegistry},
     status::{Self, AssemblyStatus},
     storage_unit::{Self, NetworkBindingAuthorization, NetworkBindingChange, NetworkBindingEndpoint,
         NetworkBindingGrant, NetworkBindingTarget},
@@ -78,6 +78,9 @@ public enum BehaviourChangeReason has copy, drop, store {
 }
 
 // === Structs ===
+/// The package constructs this witness to authenticate its own assembly objects.
+public struct AssemblyWitness has drop {}
+
 public struct Turret has key {
     id: UID,
     key: TenantItemId,
@@ -88,6 +91,7 @@ public struct Turret has key {
     energy_source_id: Option<ID>,
     metadata: Option<Metadata>,
     extension: Option<TypeName>,
+    authority: AssemblyAuthority<AssemblyWitness>,
 }
 
 /// Dedicated state key and fresh-publication marker for guarded Turret bindings.
@@ -187,7 +191,7 @@ public fun freeze_extension_config(turret: &mut Turret, owner_cap: &OwnerCap<Tur
     assert!(access::is_authorized(owner_cap, turret_id), ETurretNotAuthorized);
     assert!(option::is_some(&turret.extension), EExtensionNotConfigured);
     assert!(!extension_freeze::is_extension_frozen(&turret.id), EExtensionConfigFrozen);
-    extension_freeze::freeze_extension_config(&mut turret.id, turret_id);
+    extension_freeze::freeze_extension_config_for_assembly(&turret.authority, &mut turret.id, turret_id);
 }
 
 /// Clears extension authorization and restores default turret behaviour.
@@ -222,7 +226,7 @@ public fun online(
         ENetworkNodeMismatch,
     );
     reserve_energy(turret, network_node, energy_config);
-    turret.status.online(turret_id, turret.key);
+    status::online_for_assembly(&turret.authority, &mut turret.status, turret_id, turret.key);
 }
 
 public fun offline(
@@ -239,7 +243,7 @@ public fun offline(
     );
     release_energy(turret, network_node, energy_config);
 
-    turret.status.offline(turret_id, turret.key);
+    status::offline_for_assembly(&turret.authority, &mut turret.status, turret_id, turret.key);
 }
 
 /// Keep the historical ABI while preventing sponsor-only binding changes.
@@ -249,7 +253,9 @@ public fun update_energy_source_connected_turret(
     mut update_energy_sources: UpdateEnergySources,
     _network_node: &NetworkNode,
 ): UpdateEnergySources {
-    let found = update_energy_sources.remove_energy_sources_assembly_id(object::id(turret));
+    let found = network_node::remove_energy_sources_assembly_id_for_assembly(
+        &turret.authority, &mut update_energy_sources, object::id(turret),
+    );
     assert!(!found, ETurretBindingApprovalRequired);
     update_energy_sources
 }
@@ -264,10 +270,10 @@ public fun offline_connected_turret(
     if (offline_assemblies.ids_length() > 0) {
         let turret_id = object::id(turret);
 
-        let found = offline_assemblies.remove_assembly_id(turret_id);
+        let found = network_node::remove_assembly_id_for_assembly(&turret.authority, &mut offline_assemblies, turret_id);
         if (found) {
             if (turret.status.is_online()) {
-                turret.status.offline(turret_id, turret.key);
+                status::offline_for_assembly(&turret.authority, &mut turret.status, turret_id, turret.key);
                 release_energy(turret, network_node, energy_config);
             };
         }
@@ -285,12 +291,12 @@ public fun offline_orphaned_turret(
     energy_config: &EnergyConfig,
 ): HandleOrphanedAssemblies {
     let turret_id = object::id(turret);
-    if (orphaned_assemblies.remove_orphaned_assembly_id(network_node, turret_id)) {
+    if (network_node::remove_orphaned_assembly_id_for_assembly(&turret.authority, &mut orphaned_assemblies, network_node, turret_id)) {
         storage_unit::assert_no_additional_bindings(&turret.id);
         turret.status.assert_anchored();
         assert!(turret.energy_source_id.contains(&object::id(network_node)), ENetworkNodeMismatch);
         if (turret.status.is_online()) {
-            turret.status.offline(turret_id, turret.key);
+            status::offline_for_assembly(&turret.authority, &mut turret.status, turret_id, turret.key);
             release_energy(turret, network_node, energy_config);
         };
         turret.energy_source_id = option::none();
@@ -421,7 +427,8 @@ fun publish_location(
     y: String,
     z: String,
 ) {
-    location::reveal_location(
+    location::reveal_location_for_assembly(
+        &turret.authority,
         registry,
         object::id(turret),
         turret.key,
@@ -447,8 +454,8 @@ public fun release_for_relocation(
     admin_acl.verify_sponsor(ctx);
     storage_unit::assert_no_additional_bindings(&turret.id);
     turret.status.release_for_relocation();
-    location::release_for_relocation(
-        &mut turret.id, &mut turret.location, registry, expected_revision, revision,
+    location::release_for_relocation_for_assembly(
+        &turret.authority, &mut turret.id, &mut turret.location, registry, expected_revision, revision,
     );
 }
 
@@ -468,8 +475,8 @@ public fun anchor_after_relocation(
 ) {
     admin_acl.verify_sponsor(ctx);
     turret.status.anchor_after_relocation();
-    location::anchor_after_relocation(
-        &mut turret.id, &mut turret.location, expected_revision, revision, location_hash,
+    location::anchor_after_relocation_for_assembly(
+        &turret.authority, &mut turret.id, &mut turret.location, expected_revision, revision, location_hash,
     );
     publish_location(turret, registry, solarsystem, x, y, z);
 }
@@ -507,8 +514,8 @@ public fun energy_source_id(turret: &Turret): &Option<ID> {
 
 /// Scope resource operations to this assembly and one of its confirmed nodes.
 public fun resource_connection(turret: &Turret, node: &NetworkNode): ResourceConnection<Turret> {
-    storage_unit::resource_connection_for(
-        &turret.id, &turret.status, turret.key, turret.owner_cap_id,
+    storage_unit::resource_connection_for_assembly(
+        &turret.authority, &turret.id, &turret.status, turret.key, turret.owner_cap_id,
         turret.energy_source_id, network_binding_revision(turret), node,
     )
 }
@@ -523,7 +530,7 @@ public fun is_network_binding_supported(): bool {
 }
 
 public fun is_additional_network_binding_supported(): bool {
-    is_network_binding_supported() && storage_unit::additional_network_binding_family_supported<Turret>()
+    is_network_binding_supported() && storage_unit::is_additional_network_binding_supported()
 }
 
 public fun additional_network_node_ids(turret: &Turret): vector<ID> {
@@ -825,7 +832,10 @@ public fun anchor(
     let turret_key = in_game_id::create_key(item_id, character.tenant());
     assert!(!registry.object_exists(turret_key), ETurretAlreadyExists);
 
-    let turret_uid = derived_object::claim(registry.borrow_registry_id(), turret_key);
+    let (registry_uid, authority) = object_registry::borrow_assembly_registry<Turret, NetworkBindingKey, AssemblyWitness>(
+        registry, turret_key, admin_acl, AssemblyWitness {}, ctx,
+    );
+    let turret_uid = derived_object::claim(registry_uid, turret_key);
     let turret_id = object::uid_to_inner(&turret_uid);
     let network_node_id = object::id(network_node);
 
@@ -838,11 +848,12 @@ public fun anchor(
         key: turret_key,
         owner_cap_id,
         type_id,
-        status: status::anchor(turret_id, turret_key),
+        status: status::anchor_for_assembly(&authority, turret_id, turret_key),
         location: location::attach(location_hash),
         energy_source_id: option::some(network_node_id),
         metadata: std::option::some(
-            metadata::create_metadata(
+            metadata::create_metadata_for_assembly(
+                &authority,
                 turret_id,
                 turret_key,
                 b"".to_string(),
@@ -851,9 +862,10 @@ public fun anchor(
             ),
         ),
         extension: option::none(),
+        authority,
     };
 
-    network_node.connect_assembly(turret_id);
+    network_node::connect_assembly_for_assembly(&turret.authority, network_node, turret_id);
     access::transfer_owner_cap(owner_cap, object::id_address(character));
 
     event::emit(TurretCreatedEvent {
@@ -902,21 +914,23 @@ public fun retire_released_with_node(
 ) {
     admin_acl.verify_sponsor(ctx);
     assert!(turret.energy_source_id.contains(&object::id(network_node)), ENetworkNodeMismatch);
-    network_node.disconnect_retiring_assembly(object::id(&turret));
+    network_node::disconnect_retiring_assembly_for_assembly(
+        &turret.authority, network_node, object::id(&turret),
+    );
     retire_released_turret(turret, registry, expected_revision);
 }
 
 fun retire_released_turret(turret: Turret, registry: &mut LocationRegistry, expected_revision: u64) {
     storage_unit::assert_no_additional_bindings(&turret.id);
     assert!(turret.extension.is_none(), EExtensionConfigured);
-    let Turret { mut id, key, status, location, metadata, .. } = turret;
+    let Turret { mut id, key, status, location, metadata, authority, .. } = turret;
     let turret_id = object::uid_to_inner(&id);
-    location::retire_released(&mut id, &location, registry, expected_revision);
-    status.retire_released(turret_id, key);
+    location::retire_released_for_assembly(&authority, &mut id, &location, registry, expected_revision);
+    status::retire_released_for_assembly(&authority, status, turret_id, key);
     location.remove();
-    extension_freeze::remove_frozen_marker_if_present(&mut id);
+    extension_freeze::remove_frozen_marker_if_present_for_assembly(&authority, &mut id);
     metadata.do!(|metadata| metadata.delete());
-    storage_unit::remove_network_binding_state(&mut id, NetworkBindingKey {});
+    storage_unit::remove_network_binding_state_for_assembly(&authority, &mut id, NetworkBindingKey {});
     id.delete();
 }
 
@@ -931,6 +945,7 @@ public fun unanchor(
     storage_unit::assert_no_additional_bindings(&turret.id);
     let Turret {
         mut id,
+        authority,
         key,
         status,
         location,
@@ -945,21 +960,21 @@ public fun unanchor(
 
     // Release energy if turret is online
     if (status.is_online()) {
-        release_energy_by_type(network_node, energy_config, type_id);
+        network_node::release_energy_for_assembly(&authority, network_node, energy_config, type_id, nwn_id);
     };
 
     // Disconnect turret from network node
     let turret_id = object::uid_to_inner(&id);
-    network_node.disconnect_assembly(turret_id);
-    status.unanchor(turret_id, key);
+    network_node::disconnect_assembly_for_assembly(&authority, network_node, turret_id);
+    status::unanchor_for_assembly(&authority, status, turret_id, key);
 
     // TODO: drop everything
-    extension_freeze::remove_frozen_marker_if_present(&mut id);
+    extension_freeze::remove_frozen_marker_if_present_for_assembly(&authority, &mut id);
     location.remove();
     metadata.do!(|metadata| metadata.delete());
     let _ = option::destroy_with_default(energy_source_id, nwn_id);
-    storage_unit::remove_network_binding_state(&mut id, NetworkBindingKey {});
-    location::remove_relocation(&mut id);
+    storage_unit::remove_network_binding_state_for_assembly(&authority, &mut id, NetworkBindingKey {});
+    location::remove_relocation_for_assembly(&authority, &mut id);
     id.delete();
 }
 
@@ -968,6 +983,7 @@ public fun unanchor_orphan(turret: Turret, admin_acl: &AdminACL, ctx: &TxContext
     storage_unit::assert_no_additional_bindings(&turret.id);
     let Turret {
         mut id,
+        authority,
         key,
         status,
         location,
@@ -980,12 +996,12 @@ public fun unanchor_orphan(turret: Turret, admin_acl: &AdminACL, ctx: &TxContext
     assert!(!status.is_online(), ENotOnline);
 
     let turret_id = object::uid_to_inner(&id);
-    status.unanchor(turret_id, key);
-    extension_freeze::remove_frozen_marker_if_present(&mut id);
+    status::unanchor_for_assembly(&authority, status, turret_id, key);
+    extension_freeze::remove_frozen_marker_if_present_for_assembly(&authority, &mut id);
     location.remove();
     metadata.do!(|metadata| metadata.delete());
-    storage_unit::remove_network_binding_state(&mut id, NetworkBindingKey {});
-    location::remove_relocation(&mut id);
+    storage_unit::remove_network_binding_state_for_assembly(&authority, &mut id, NetworkBindingKey {});
+    location::remove_relocation_for_assembly(&authority, &mut id);
     id.delete();
 }
 
@@ -993,8 +1009,8 @@ public fun unanchor_orphan(turret: Turret, admin_acl: &AdminACL, ctx: &TxContext
 
 // === Private Functions ===
 fun binding_target(turret: &Turret): NetworkBindingTarget {
-    storage_unit::network_binding_target(
-        &turret.id, turret.key, turret.type_id, turret.owner_cap_id, &turret.status,
+    storage_unit::network_binding_target_for_assembly(
+        &turret.authority, &turret.id, turret.key, turret.type_id, turret.owner_cap_id, &turret.status,
         turret.energy_source_id, NetworkBindingKey {}, location::relocation_revision(&turret.id),
         is_network_binding_supported(),
     )
@@ -1019,33 +1035,14 @@ public fun authorize_network_binding_change_for_testing(
 }
 
 fun reserve_energy(turret: &Turret, network_node: &mut NetworkNode, energy_config: &EnergyConfig) {
-    let network_node_id = object::id(network_node);
-    network_node
-        .borrow_energy_source()
-        .reserve_energy(
-            network_node_id,
-            energy_config,
-            turret.type_id,
-        );
+    network_node::reserve_energy_for_assembly(&turret.authority, network_node, energy_config, turret.type_id);
 }
 
 fun release_energy(turret: &Turret, network_node: &mut NetworkNode, energy_config: &EnergyConfig) {
-    release_energy_by_type(network_node, energy_config, turret.type_id);
-}
-
-fun release_energy_by_type(
-    network_node: &mut NetworkNode,
-    energy_config: &EnergyConfig,
-    type_id: u64,
-) {
-    let network_node_id = object::id(network_node);
-    network_node
-        .borrow_energy_source()
-        .release_energy(
-            network_node_id,
-            energy_config,
-            type_id,
-        );
+    let expected_node_id = *turret.energy_source_id.borrow();
+    network_node::release_energy_for_assembly(
+        &turret.authority, network_node, energy_config, turret.type_id, expected_node_id,
+    );
 }
 
 fun peel_target_candidate_from_bcs(bcs_data: &mut bcs::BCS): TargetCandidate {

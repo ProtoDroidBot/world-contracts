@@ -1,3 +1,8 @@
+export type WorldModulePackage = {
+    packageId: string;
+    typeOrigin: string;
+};
+
 export type WorldObjectIds = {
     governorCap: string;
     serverAddressRegistry: string;
@@ -6,6 +11,8 @@ export type WorldObjectIds = {
     energyConfig: string;
     fuelConfig: string;
     gateConfig: string;
+    gate?: WorldModulePackage;
+    turret?: WorldModulePackage;
 };
 
 /** Extracted object IDs written by extract-object-ids script (run once per deploy). */
@@ -14,6 +21,7 @@ export type ExtractedObjectIds = {
     world: WorldObjectIds & { packageId: string };
     travelRelocation?: {
         packageId: string;
+        gatePackageId?: string;
         typeOrigin: string;
         travelTypeOrigin: string;
         gateRouteTypeOrigin: string;

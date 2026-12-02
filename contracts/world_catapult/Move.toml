@@ -4,6 +4,7 @@ edition = "2024.beta"
 
 [dependencies]
 world = { local = "../world" }
+world_gate = { local = "../world_gate" }
 
 [environments]
 testnet_internal = "4c78adac"

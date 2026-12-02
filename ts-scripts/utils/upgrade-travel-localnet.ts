@@ -16,7 +16,7 @@ type Publication = {
     "upgrade-capability": string;
     version: number;
 };
-type PackageName = "world" | "world_catapult";
+type PackageName = "world" | "world_gate" | "world_turret" | "world_catapult";
 type LivePackage = NonNullable<Awaited<ReturnType<SuiGrpcClient["movePackageService"]["getPackage"]>>["response"]["package"]>;
 
 const root = process.cwd();
@@ -159,6 +159,26 @@ async function main(mode: string) {
     }
     locatePublication(publication, "world", worldOriginal, worldCap);
     locatePublication(publication, "world_catapult", catapultOriginal, catapultCap);
+    function splitAssembly(module: "gate" | "turret") {
+        const name = `world_${module}` as const;
+        const config = extracted.world[module];
+        const published = manifest.world[module];
+        if (!config && !published) return undefined;
+        if (!config || !published || config.typeOrigin !== published.typeOrigin ||
+            config.packageId !== published.packageId) {
+            throw new Error(`Extracted and public ${module} deployment records disagree`);
+        }
+        const receipt = readPublishOutputFile(path.join(directory, `${name}_package.json`));
+        const original = address(getPublishedPackageId(receipt.objectChanges), `${module} original package`);
+        const cap = findUpgradeCapId(receipt);
+        if (address(config.typeOrigin, `${module} type origin`) !== original) {
+            throw new Error(`${module} deployment does not match its original publish receipt`);
+        }
+        locatePublication(publication, name, original, cap);
+        return { name, original, cap, packageId: address(config.packageId, `${module} call package`) };
+    }
+    const gate = splitAssembly("gate");
+    const turret = splitAssembly("turret");
     function assertCliChain() {
         const actual = execFileSync("sui", [...cli, "chain-identifier", "--format", "hex"], { encoding: "utf8" }).trim();
         if (chainIdentifier(actual) !== chainId) throw new Error("Sui CLI is outside the recorded Localnet chain");
@@ -169,25 +189,41 @@ async function main(mode: string) {
     }
     assertCliChain();
 
-    let [world, latestCatapult] = await Promise.all([
+    let [world, latestCatapult, latestGate, latestTurret] = await Promise.all([
         readUpgradeCap(worldCap, worldOriginal), readUpgradeCap(catapultCap, catapultOriginal),
+        gate && readUpgradeCap(gate.cap, gate.original),
+        turret && readUpgradeCap(turret.cap, turret.original),
     ]);
+    for (const [assembly, latest] of [[gate, latestGate], [turret, latestTurret]] as const) {
+        if (assembly && latest?.packageId !== assembly.packageId) {
+            await readPackage(assembly.packageId, assembly.original);
+        }
+    }
     for (const id of new Set([catapult.packageId, extractedCatapult.packageId])) {
         const packageId = address(id, "recorded Catapult package");
         if (packageId !== latestCatapult.packageId) await readPackage(packageId, catapultOriginal);
     }
-    const retirementKinds = ["assembly", "storage_unit", "turret", "gate", "network_node"];
-    const retirementReady = (live: LivePackage) => hasFunction(live, "location", "retired_relocation_revision") &&
-        retirementKinds.every(kind => hasFunction(live, kind, "retire_released") &&
-            (kind === "network_node" || hasFunction(live, kind, "retire_released_with_node")));
-    const worldReady = (live: LivePackage) => hasFunction(live, "gate", "release_for_travel_relocation") &&
+    const retirementReady = (live: LivePackage, kind: string) => hasFunction(live, kind, "retire_released") &&
+        (kind === "network_node" || hasFunction(live, kind, "retire_released_with_node"));
+    const gateReady = (live: LivePackage) => hasFunction(live, "gate", "release_for_travel_relocation") &&
         hasFunction(live, "gate", "anchor_after_travel_relocation") && hasFunction(live, "gate", "jump_with_permit_at_revisions") &&
-        retirementReady(live);
+        retirementReady(live, "gate");
+    const worldReady = (live: LivePackage) => hasFunction(live, "location", "retired_relocation_revision") &&
+        ["assembly", "storage_unit", "network_node"].every(kind => retirementReady(live, kind)) &&
+        (gate || gateReady(live)) && (turret || retirementReady(live, "turret"));
+    const links = (live: LivePackage, original: string, current: string) => live.linkage.some(link =>
+        normalizeSuiAddress(link.originalId ?? "0x0") === original &&
+        normalizeSuiAddress(link.upgradedId ?? "0x0") === current);
+    const splitGateReady = () => !latestGate || gateReady(latestGate.live) && links(latestGate.live, worldOriginal, world.packageId);
+    const splitTurretReady = () => !latestTurret || retirementReady(latestTurret.live, "turret") &&
+        links(latestTurret.live, worldOriginal, world.packageId);
     const catapultReady = () => hasFunction(latestCatapult.live, "catapult", "jump_at_travel_revisions") &&
-        latestCatapult.live.linkage.some(link => normalizeSuiAddress(link.originalId ?? "0x0") === worldOriginal &&
-            normalizeSuiAddress(link.upgradedId ?? "0x0") === world.packageId);
+        links(latestCatapult.live, worldOriginal, world.packageId) &&
+        (!gate || !!latestGate && links(latestCatapult.live, gate.original, latestGate.packageId));
     if (mode === "--plan") {
         console.log(`World ${world.packageId}: ${worldReady(world.live) ? "guarded" : "upgrade required"}`);
+        if (latestGate) console.log(`Gate ${latestGate.packageId}: ${splitGateReady() ? "guarded" : "upgrade required"}`);
+        if (latestTurret) console.log(`Turret ${latestTurret.packageId}: ${splitTurretReady() ? "guarded" : "upgrade required"}`);
         console.log(`Catapult ${latestCatapult.packageId}: ${catapultReady() ? "guarded with current world linkage" : "upgrade required"}`);
         return;
     }
@@ -198,6 +234,8 @@ async function main(mode: string) {
         let changed = false;
         for (const [name, original, cap, state] of [
             ["world", worldOriginal, worldCap, world], ["world_catapult", catapultOriginal, catapultCap, latestCatapult],
+            ...(gate && latestGate ? [[gate.name, gate.original, gate.cap, latestGate] as const] : []),
+            ...(turret && latestTurret ? [[turret.name, turret.original, turret.cap, latestTurret] as const] : []),
         ] as const) {
             const entry = locatePublication(latest, name, original, cap);
             if (Number(entry.version) > state.version) throw new Error(`${name} publication advanced during travel rollout`);
@@ -213,6 +251,9 @@ async function main(mode: string) {
 
     function upgrade(name: PackageName, capOwner: string | null, capId: string) {
         if (mode !== "--execute") throw new Error(`The guarded ${name} package is missing. Run with --execute to upgrade it.`);
+        if (!gate || !turret) {
+            throw new Error("A monolithic deployment requires the corresponding monolithic contract sources to upgrade.");
+        }
         assertCliChain();
         const sender = address(capOwner, `${name} UpgradeCap owner`);
         savePublication();
@@ -227,29 +268,44 @@ async function main(mode: string) {
         world = await readUpgradeCap(worldCap, worldOriginal);
         if (!worldReady(world.live)) throw new Error("The world UpgradeCap has not advanced to the guarded package");
     }
+    if (gate && latestGate && !splitGateReady()) {
+        upgrade(gate.name, latestGate.owner, gate.cap);
+        latestGate = await readUpgradeCap(gate.cap, gate.original);
+        if (!splitGateReady()) throw new Error("The Gate UpgradeCap has not advanced to the guarded package");
+    }
+    if (turret && latestTurret && !splitTurretReady()) {
+        upgrade(turret.name, latestTurret.owner, turret.cap);
+        latestTurret = await readUpgradeCap(turret.cap, turret.original);
+        if (!splitTurretReady()) throw new Error("The Turret UpgradeCap has not advanced to the guarded package");
+    }
     if (!catapultReady()) {
         upgrade("world_catapult", latestCatapult.owner, catapultCap);
         latestCatapult = await readUpgradeCap(catapultCap, catapultOriginal);
         if (!catapultReady()) throw new Error("The Catapult UpgradeCap has not advanced to the guarded world linkage");
     }
-    const travelTypeOrigin = typeOrigin(world.live, "gate", "TravelStatusKey");
-    if (typeOrigin(world.live, "gate", "TravelRelocationKey") !== travelTypeOrigin) {
+    const liveGate = latestGate?.live ?? world.live;
+    const travelTypeOrigin = typeOrigin(liveGate, "gate", "TravelStatusKey");
+    if (typeOrigin(liveGate, "gate", "TravelRelocationKey") !== travelTypeOrigin) {
         throw new Error("Gate travel state keys use different defining packages");
     }
     const travelRelocation: NonNullable<ExtractedObjectIds["travelRelocation"]> = {
         packageId: world.packageId,
+        ...(latestGate && { gatePackageId: latestGate.packageId }),
         typeOrigin: typeOrigin(world.live, "location", "RelocationKey"),
         travelTypeOrigin,
-        gateRouteTypeOrigin: typeOrigin(world.live, "gate", "GateRouteKey"),
+        gateRouteTypeOrigin: typeOrigin(liveGate, "gate", "GateRouteKey"),
         catapultPackageId: latestCatapult.packageId,
         catapultTravelTypeOrigin: typeOrigin(latestCatapult.live, "catapult", "CatapultGateRevisionKey"),
     };
 
-    const [currentWorld, currentCatapult] = await Promise.all([
+    const [currentWorld, currentCatapult, currentGate, currentTurret] = await Promise.all([
         readUpgradeCap(worldCap, worldOriginal), readUpgradeCap(catapultCap, catapultOriginal),
+        gate && readUpgradeCap(gate.cap, gate.original),
+        turret && readUpgradeCap(turret.cap, turret.original),
     ]);
     assertCliChain();
-    if (currentWorld.packageId !== world.packageId || currentCatapult.packageId !== latestCatapult.packageId) {
+    if (currentWorld.packageId !== world.packageId || currentCatapult.packageId !== latestCatapult.packageId ||
+        currentGate?.packageId !== latestGate?.packageId || currentTurret?.packageId !== latestTurret?.packageId) {
         throw new Error("A package advanced during travel rollout. Rerun to publish the current upgrade state.");
     }
     if (JSON.stringify(readJson(extractedPath)) !== JSON.stringify(extracted) ||
@@ -260,6 +316,11 @@ async function main(mode: string) {
     extractedCatapult.packageId = latestCatapult.packageId;
     extracted.travelRelocation = travelRelocation;
     catapult.packageId = latestCatapult.packageId;
+    for (const [module, latest] of [["gate", latestGate], ["turret", latestTurret]] as const) {
+        if (!latest) continue;
+        extracted.world[module].packageId = latest.packageId;
+        manifest.world[module].packageId = latest.packageId;
+    }
     // Publish the manifest last so sync can reject a partially published pair.
     atomicWrite(extractedPath, `${JSON.stringify(extracted, null, 2)}\n`);
     atomicWrite(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);

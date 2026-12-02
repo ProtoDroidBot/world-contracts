@@ -3,7 +3,7 @@ module world::metadata;
 
 use std::string::String;
 use sui::event;
-use world::in_game_id::TenantItemId;
+use world::{access::{Self, AssemblyAuthority}, in_game_id::TenantItemId};
 
 // === Structs ===
 public struct Metadata has store {
@@ -54,16 +54,28 @@ public(package) fun create_metadata(
     metadata
 }
 
-public(package) fun delete(metadata: Metadata) {
+public fun create_metadata_for_assembly<W>(
+    authority: &AssemblyAuthority<W>,
+    assembly_id: ID,
+    assembly_key: TenantItemId,
+    name: String,
+    description: String,
+    url: String,
+): Metadata {
+    access::assert_assembly_id(authority, assembly_id);
+    create_metadata(assembly_id, assembly_key, name, description, url)
+}
+
+public fun delete(metadata: Metadata) {
     let Metadata { .. } = metadata;
 }
 
-public(package) fun update_name(metadata: &mut Metadata, assembly_key: TenantItemId, name: String) {
+public fun update_name(metadata: &mut Metadata, assembly_key: TenantItemId, name: String) {
     metadata.name = name;
     metadata.emit_metadata_changed(assembly_key);
 }
 
-public(package) fun update_description(
+public fun update_description(
     metadata: &mut Metadata,
     assembly_key: TenantItemId,
     description: String,
@@ -72,7 +84,7 @@ public(package) fun update_description(
     metadata.emit_metadata_changed(assembly_key);
 }
 
-public(package) fun update_url(metadata: &mut Metadata, assembly_key: TenantItemId, url: String) {
+public fun update_url(metadata: &mut Metadata, assembly_key: TenantItemId, url: String) {
     metadata.url = url;
     metadata.emit_metadata_changed(assembly_key);
 }

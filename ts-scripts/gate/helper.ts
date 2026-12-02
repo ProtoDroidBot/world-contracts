@@ -11,7 +11,7 @@ export async function getOwnerCap(
 ): Promise<string | null> {
     try {
         const bytes = await devInspectMoveCallFirstReturnValueBytes(client, {
-            target: `${config.packageId}::${MODULES.GATE}::owner_cap_id`,
+            target: `${config.gate?.packageId ?? config.packageId}::${MODULES.GATE}::owner_cap_id`,
             senderAddress,
             arguments: (tx) => [tx.object(gateId)],
         });

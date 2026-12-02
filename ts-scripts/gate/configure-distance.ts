@@ -22,7 +22,7 @@ async function setGateMaxDistanceByType(
 
     const tx = new Transaction();
     tx.moveCall({
-        target: `${config.packageId}::${MODULES.GATE}::set_max_distance`,
+        target: `${config.gate?.packageId ?? config.packageId}::${MODULES.GATE}::set_max_distance`,
         arguments: [
             tx.object(gateConfigId),
             tx.object(adminAcl),

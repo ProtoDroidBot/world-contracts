@@ -25,5 +25,11 @@ deps = { std = "MoveStdlib", sui = "Sui" }
 [pinned.testnet.world_catapult]
 source = { root = true }
 use_environment = "testnet"
+manifest_digest = "F3FE373F6790B278FB8BB4BAC1883B0A06E6AF20D0468117F74425A336767E87"
+deps = { std = "MoveStdlib", sui = "Sui", world = "world", world_gate = "world_gate" }
+
+[pinned.testnet.world_gate]
+source = { local = "../world_gate" }
+use_environment = "testnet"
 manifest_digest = "E9574F71A43395992B500A1B8F01686D6B9EEA23A526CFB47C269A8372F3842B"
 deps = { std = "MoveStdlib", sui = "Sui", world = "world" }

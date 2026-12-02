@@ -10,9 +10,9 @@ use sui::{clock::{Self, Clock}, derived_object, dynamic_field as df, event};
 use world::{
     access::AdminACL,
     character::{Self, Character},
-    gate::{Self, Gate, GateConfig},
     in_game_id::TenantItemId
 };
+use world_gate::gate::{Self, Gate, GateConfig};
 
 #[error(code = 0)]
 const ENotCatapultType: vector<u8> = b"Gate type is not a Smart Catapult";

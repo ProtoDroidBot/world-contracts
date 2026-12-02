@@ -10,6 +10,7 @@ use world::{
     in_game_id::{Self, TenantItemId},
     killmail_registry,
     location::{Self, LocationProof},
+    network_node::{Self, NetworkNode},
     object_registry,
     world::{Self, GovernorCap}
 };
@@ -117,6 +118,25 @@ public fun setup_world(ts: &mut ts::Scenario) {
         ts::return_to_sender(ts, gov_cap);
         ts::return_shared(admin_acl);
     };
+}
+
+public fun authorize_assembly_family<T: key, K: copy + drop + store, W: drop>(
+    ts: &mut ts::Scenario,
+) {
+    ts::next_tx(ts, governor());
+    let gov_cap = ts::take_from_sender<GovernorCap>(ts);
+    let mut admin_acl = ts::take_shared<AdminACL>(ts);
+    access::authorize_assembly_family<T, K, W>(&mut admin_acl, &gov_cap);
+    ts::return_to_sender(ts, gov_cap);
+    ts::return_shared(admin_acl);
+}
+
+public fun binding_location_hash(node: &NetworkNode): vector<u8> {
+    network_node::binding_location(node).hash()
+}
+
+public fun has_additional_binding_source(node: &NetworkNode, assembly_id: ID): bool {
+    network_node::has_additional_binding_source(node, assembly_id)
 }
 
 /// Create and transfer an owner cap for a specific object

@@ -7,6 +7,7 @@ import {
     buildFreshWorldFeatureManifest,
     migrateLegacyNpcDeployment,
 } from "../ts-scripts/utils/write-world-features";
+import { extractPublishedWorldIds } from "../ts-scripts/utils/world-object-ids";
 
 const PACKAGE = `0x${"1".repeat(64)}`;
 const REGISTRY = `0x${"2".repeat(64)}`;
@@ -123,6 +124,57 @@ test("legacy migration preserves complete features and isolates incomplete ones"
     assert.equal(migrated.capabilities.catapult.registryId, CATAPULT_REGISTRY);
     assert.equal(migrated.capabilities.assemblyAccess, undefined);
     assert.deepEqual(migrated.migration?.incompleteCapabilities, ["assemblyAccess"]);
+});
+
+test("fresh manifest records separately published Gate and Turret identities", () => {
+    const gate = `0x${"07".repeat(32)}`;
+    const turret = `0x${"08".repeat(32)}`;
+    const ids = {
+        ...IDS,
+        world: {
+            ...IDS.world,
+            gate: { packageId: gate, typeOrigin: gate },
+            turret: { packageId: turret, typeOrigin: turret },
+        },
+    };
+    const build = (publishedTurret: string) => buildFreshWorldFeatureManifest(
+        "a1b2c3d4", ids, PACKAGE, NPC_PACKAGE, ACCESS_PACKAGE, CATAPULT_PACKAGE,
+        INDUSTRY_PACKAGE, TRANSPONDER_PACKAGE, ACTION_PACKAGE, INDUSTRY_ACTIONS_PACKAGE,
+        LOGISTICS_PACKAGE, INFRASTRUCTURE_PACKAGE, AUTOMATION_PACKAGE, { gate, turret: publishedTurret },
+    );
+    assert.deepEqual(build(turret).world, {
+        packageId: PACKAGE, objectRegistryId: REGISTRY, adminAclId: ACL,
+        gate: ids.world.gate, turret: ids.world.turret,
+    });
+    assert.throws(() => build(gate), /different packages/);
+});
+
+test("split deployment extracts GateConfig from the Gate publish output", () => {
+    const gate = `0x${"07".repeat(32)}`;
+    const governorAddress = `0x${"08".repeat(32)}`;
+    const created = (type: string, objectId: string) => ({
+        type: "created", objectType: `${PACKAGE}::${type}`, objectId,
+    });
+    const ids = extractPublishedWorldIds({
+        packageId: PACKAGE,
+        objectChanges: [
+            { ...created("world::GovernorCap", IDS.world.governorCap), owner: { AddressOwner: governorAddress } },
+            created("access::ServerAddressRegistry", IDS.world.serverAddressRegistry),
+            created("access::AdminACL", ACL),
+            created("object_registry::ObjectRegistry", REGISTRY),
+            created("energy::EnergyConfig", IDS.world.energyConfig),
+            created("fuel::FuelConfig", IDS.world.fuelConfig),
+        ],
+        gate: {
+            package: { packageId: gate, typeOrigin: gate },
+            objectChanges: [{
+                type: "created", objectType: `${gate}::gate::GateConfig`, objectId: IDS.world.gateConfig,
+            }],
+        },
+        turret: undefined,
+    }, governorAddress);
+    assert.equal(ids.gateConfig, IDS.world.gateConfig);
+    assert.deepEqual(ids.gate, { packageId: gate, typeOrigin: gate });
 });
 
 test("split faction configs reference and inherit the default policy", () => {

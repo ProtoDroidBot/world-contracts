@@ -35,12 +35,12 @@ async function onlineGate(
 
     const [gateOwnerCap, receipt] = tx.moveCall({
         target: `${config.packageId}::${MODULES.CHARACTER}::borrow_owner_cap`,
-        typeArguments: [`${config.packageId}::${MODULES.GATE}::Gate`],
+        typeArguments: [`${config.gate?.typeOrigin ?? config.packageId}::${MODULES.GATE}::Gate`],
         arguments: [tx.object(characterObjectId), tx.object(gateOwnerCapId)],
     });
 
     tx.moveCall({
-        target: `${config.packageId}::${MODULES.GATE}::online`,
+        target: `${config.gate?.packageId ?? config.packageId}::${MODULES.GATE}::online`,
         arguments: [
             tx.object(gateId),
             tx.object(networkNodeObjectId),
@@ -51,7 +51,7 @@ async function onlineGate(
 
     tx.moveCall({
         target: `${config.packageId}::${MODULES.CHARACTER}::return_owner_cap`,
-        typeArguments: [`${config.packageId}::${MODULES.GATE}::Gate`],
+        typeArguments: [`${config.gate?.typeOrigin ?? config.packageId}::${MODULES.GATE}::Gate`],
         arguments: [tx.object(characterObjectId), gateOwnerCap, receipt],
     });
 

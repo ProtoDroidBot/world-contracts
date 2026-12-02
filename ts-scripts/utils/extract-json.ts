@@ -24,7 +24,11 @@ async function main() {
     const raw = filePath ? fs.readFileSync(filePath, "utf8") : await readStdin();
     const jsonText = extractJson(raw);
 
-    const parsed = JSON.parse(jsonText) as unknown;
+    const parsed = JSON.parse(jsonText) as { effects?: { status?: { status?: string; error?: string } } } | null;
+    const status = parsed?.effects?.status;
+    if (status?.status === "failure") {
+        throw new Error(status.error || "Sui transaction failed");
+    }
     process.stdout.write(JSON.stringify(parsed, null, 2) + "\n");
 }
 

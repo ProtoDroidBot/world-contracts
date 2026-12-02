@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { bcs } from "@mysten/sui/bcs";
 import { Ed25519Keypair } from "@mysten/sui/keypairs/ed25519";
+import { normalizeSuiAddress } from "@mysten/sui/utils";
 import { getOwnedJumpPermitId } from "../ts-scripts/builder_extension/jump-permit";
 import {
     getTurretPriorityListFromWorld,
@@ -18,8 +19,8 @@ test("JumpPermit lookup uses native owned objects and follows empty filtered pag
                 : { objects: [{ objectId: "0xpermit" }], hasNextPage: false, cursor: null };
         },
     };
-    assert.equal(await getOwnedJumpPermitId(client as any, "0xowner", "0xworld"), "0xpermit");
-    assert.equal(requests[0].type, "0xworld::gate::JumpPermit");
+    assert.equal(await getOwnedJumpPermitId(client as any, "0xowner", "0xgate"), "0xpermit");
+    assert.equal(requests[0].type, "0xgate::gate::JumpPermit");
     assert.equal(requests[0].owner, "0xowner");
     assert.equal(requests[1].cursor, "next-page");
 });
@@ -81,10 +82,14 @@ test("Turret priority simulation decodes the second command's native BCS result"
     const bytes = bcs.vector(bcs.u8()).serialize(inner).toBytes();
     const ctx = {
         keypair,
-        config: { packageId: "0x1" },
+        config: { packageId: "0x1", turret: { packageId: "0x4", typeOrigin: "0x5" } },
         client: {
             async simulateTransaction({ transaction, include }: any) {
-                assert.equal(transaction.getData().sender, keypair.toSuiAddress());
+                const data = transaction.getData();
+                assert.equal(data.sender, keypair.toSuiAddress());
+                assert.deepEqual(data.commands.map((command: any) => command.MoveCall?.package), [
+                    normalizeSuiAddress("0x4"), normalizeSuiAddress("0x4"),
+                ]);
                 assert.deepEqual(include, { commandResults: true });
                 return {
                     $kind: "Transaction",

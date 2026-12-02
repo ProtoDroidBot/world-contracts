@@ -54,18 +54,18 @@ async function linkGates(
 
     const [gateAOwnerCap, gateAReceipt] = tx.moveCall({
         target: `${config.packageId}::${MODULES.CHARACTER}::borrow_owner_cap`,
-        typeArguments: [`${config.packageId}::${MODULES.GATE}::Gate`],
+        typeArguments: [`${config.gate?.typeOrigin ?? config.packageId}::${MODULES.GATE}::Gate`],
         arguments: [tx.object(characterId), tx.object(gateAOwnerCapId)],
     });
 
     const [gateBOwnerCap, gateBReceipt] = tx.moveCall({
         target: `${config.packageId}::${MODULES.CHARACTER}::borrow_owner_cap`,
-        typeArguments: [`${config.packageId}::${MODULES.GATE}::Gate`],
+        typeArguments: [`${config.gate?.typeOrigin ?? config.packageId}::${MODULES.GATE}::Gate`],
         arguments: [tx.object(characterId), tx.object(gateBOwnerCapId)],
     });
 
     tx.moveCall({
-        target: `${config.packageId}::${MODULES.GATE}::link_gates`,
+        target: `${config.gate?.packageId ?? config.packageId}::${MODULES.GATE}::link_gates`,
         arguments: [
             tx.object(gateAId),
             tx.object(gateBId),
@@ -81,13 +81,13 @@ async function linkGates(
 
     tx.moveCall({
         target: `${config.packageId}::${MODULES.CHARACTER}::return_owner_cap`,
-        typeArguments: [`${config.packageId}::${MODULES.GATE}::Gate`],
+        typeArguments: [`${config.gate?.typeOrigin ?? config.packageId}::${MODULES.GATE}::Gate`],
         arguments: [tx.object(characterId), gateAOwnerCap, gateAReceipt],
     });
 
     tx.moveCall({
         target: `${config.packageId}::${MODULES.CHARACTER}::return_owner_cap`,
-        typeArguments: [`${config.packageId}::${MODULES.GATE}::Gate`],
+        typeArguments: [`${config.gate?.typeOrigin ?? config.packageId}::${MODULES.GATE}::Gate`],
         arguments: [tx.object(characterId), gateBOwnerCap, gateBReceipt],
     });
 

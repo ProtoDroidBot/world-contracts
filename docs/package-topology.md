@@ -1,6 +1,6 @@
 # Package topology and deployment identity
 
-EveJS localnet publishes both package families on the same Sui chain. The 3712181 game stack uses the legacy `world` package and ten feature packages for its Smart Assembly and dApp calls. The 0607 SDK uses separately published `core`, `character`, `metadata`, `creation`, `variant`, `power`, `inventory`, `generic_module`, and `killmail` packages. Each family has its own Object Registry, Admin ACL, and package addresses. An object ID derived using one family's registry and key type applies only in that family.
+EveJS localnet publishes both package families on the same Sui chain. The legacy game stack uses `world`, the `world_gate` and `world_turret` assembly packages, and ten feature packages for its Smart Assembly and dApp calls. The 0607 SDK uses separately published `core`, `character`, `metadata`, `creation`, `variant`, `power`, `inventory`, `generic_module`, and `killmail` packages. Each family has its own Object Registry, Admin ACL, and package addresses. An object ID derived using one family's registry and key type applies only in that family.
 
 ## Localnet entry points
 
@@ -23,10 +23,12 @@ Runtime callers use a feature's configured call-package ID. Object derivation an
 
 | Package directory | Runtime module | Direct local dependencies | Manifest fields |
 | --- | --- | --- | --- |
-| `contracts/world` | Base world modules such as `character`, `assembly`, `gate`, and `storage_unit` | None | `worldPackageId`, `objectRegistryId`, `adminAclId` |
+| `contracts/world` | Base world modules such as `character`, `assembly`, `network_node`, and `storage_unit` | None | `world.packageId`, `world.objectRegistryId`, `world.adminAclId` |
+| `contracts/world_gate` | `gate` | `world` | `world.gate.packageId`, `world.gate.typeOrigin` |
+| `contracts/world_turret` | `turret` | `world` | `world.turret.packageId`, `world.turret.typeOrigin` |
 | `contracts/world_npc` | `npc` | `world` | `packageId`, `typeOrigin`, `npcRegistryId` |
 | `contracts/world_assembly_access` | `assembly_access` | `world`, `world_npc` | `accessPackageId`, `accessTypeOrigin`, `accessRegistryId` |
-| `contracts/world_catapult` | `catapult` | `world` | `catapultPackageId`, `catapultTypeOrigin`, `catapultRegistryId` |
+| `contracts/world_catapult` | `catapult` | `world`, `world_gate` | `catapultPackageId`, `catapultTypeOrigin`, `catapultRegistryId` |
 | `contracts/world_smart_industry` | `smart_industry` | `world` | `industryPackageId`, `industryTypeOrigin`, `industryRegistryId` |
 | `contracts/world_transponder` | `transponder` | `world`, `world_npc` | `transponderPackageId`, `transponderTypeOrigin`, `transponderRegistryId` |
 | `contracts/world_action_queue` | `action_queue` | `world` | `actionPackageId`, `actionTypeOrigin`, `actionRegistryId` |
@@ -49,21 +51,25 @@ The base-world package, Object Registry, and Admin ACL are separate invariants. 
 
 `scripts/efctl-world.sh deploy` publishes the legacy packages in dependency order:
 
-1. `world`;
-2. `world_npc`;
-3. `world_catapult`;
-4. `world_smart_industry`;
-5. `world_transponder`;
-6. `world_assembly_access`;
-7. `world_action_queue`;
-8. `world_industry_actions`;
-9. `world_logistics_actions`;
-10. `world_infrastructure_actions`;
-11. `world_automation`.
+1. `world`
+2. `world_gate`
+3. `world_turret`
+4. `world_npc`
+5. `world_catapult`
+6. `world_smart_industry`
+7. `world_transponder`
+8. `world_assembly_access`
+9. `world_action_queue`
+10. `world_industry_actions`
+11. `world_logistics_actions`
+12. `world_infrastructure_actions`
+13. `world_automation`
 
 It then writes `deployments/<network>/extracted-object-ids.json` and the combined public feature manifest. On a fresh deployment, every feature's call package and type origin are the same newly published feature-package ID.
 
 The feature packages share `contracts/world/Pub.localnet.toml` so their local `world` and `world_npc` dependencies resolve to the packages published earlier in the same deployment.
+
+The publish results record Gate and Turret call packages and type origins under `world.gate` and `world.turret` in both deployment JSON files. Both families use the base `ObjectRegistry` and `TenantItemId` to derive object IDs. The Gate package initializes `GateConfig`, which is recorded as `world.gateConfig` in `extracted-object-ids.json`. The configure phase uses the base `GovernorCap` to register each split assembly family before seeding. Historical monolithic deployments use the base `world` address for both modules.
 
 Use the upgrade flow below when preserving an existing feature identity.
 
@@ -136,7 +142,7 @@ A supported feature upgrade must:
 
 The feature packages also require a compatible base ABI. `world_npc` calls NPC bridge functions in `character`; access and transponder depend on `world_npc`; the other sidecars call base assembly/gate APIs. Package splitting isolates feature type origins, but does not make the features installable on an arbitrary older base package. Historical base-package bytecode remains callable after an upgrade, so new guard logic does not retroactively constrain old entry points.
 
-For the 3712181 Localnet travel rollout, `FrontierWorld.ps1 upgrade-travel -Build 3712181` runs the travel upgrade inside the existing efctl container. It upgrades the legacy `world` and then `world_catapult` using their existing capabilities. The extracted deployment preserves the original world and registry identity and records the guarded world call package and travel key origins in `travelRelocation`. Only the callable package in the Catapult feature record advances. The normal sync sends those values to EveJS and refreshes the dApp feature manifest. Assembly type admission still requires `EVEJS_SUI_ASSEMBLY_RELOCATION_TYPES`.
+For the 3712181 Localnet travel rollout, `FrontierWorld.ps1 upgrade-travel -Build 3712181` runs the travel upgrade inside the existing efctl container. On a split deployment it checks `world`, `world_gate`, `world_turret`, and `world_catapult` in dependency order and uses each package's existing upgrade capability when an upgrade is required. The extracted deployment preserves the original world and registry identity and records the guarded call packages and travel key origins in `travelRelocation`. The normal sync sends those values to EveJS and refreshes the dApp feature manifest. Assembly type admission still requires `EVEJS_SUI_ASSEMBLY_RELOCATION_TYPES`. A monolithic deployment that needs an upgrade requires its matching monolithic contract sources.
 
 ## Synchronization and verification boundary
 
@@ -167,6 +173,8 @@ Focused Move suites can be run independently:
 
 ```sh
 sui move test --path contracts/world
+sui move test --path contracts/world_gate
+sui move test --path contracts/world_turret
 sui move test --path contracts/world_npc
 sui move test --path contracts/world_assembly_access
 sui move test --path contracts/world_catapult

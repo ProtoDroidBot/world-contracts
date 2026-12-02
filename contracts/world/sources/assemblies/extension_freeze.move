@@ -10,6 +10,7 @@
 module world::extension_freeze;
 
 use sui::{dynamic_field as df, event};
+use world::access::{Self, AssemblyAuthority};
 
 /// Dynamic field key for the "extension config frozen" slot on an assembly.
 public struct ExtensionFrozenKey has copy, drop, store {}
@@ -39,4 +40,15 @@ public(package) fun remove_frozen_marker_if_present(parent: &mut UID) {
     if (df::exists_<ExtensionFrozenKey>(parent, ExtensionFrozenKey {})) {
         let _ = df::remove<ExtensionFrozenKey, ExtensionFrozen>(parent, ExtensionFrozenKey {});
     };
+}
+
+public fun freeze_extension_config_for_assembly<W>(authority: &AssemblyAuthority<W>, parent: &mut UID, assembly_id: ID) {
+    access::assert_assembly_uid(authority, parent);
+    access::assert_assembly_id(authority, assembly_id);
+    freeze_extension_config(parent, assembly_id);
+}
+
+public fun remove_frozen_marker_if_present_for_assembly<W>(authority: &AssemblyAuthority<W>, parent: &mut UID) {
+    access::assert_assembly_uid(authority, parent);
+    remove_frozen_marker_if_present(parent);
 }

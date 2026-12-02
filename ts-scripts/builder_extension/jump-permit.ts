@@ -5,14 +5,14 @@ import { MODULES } from "../utils/config";
 export async function getOwnedJumpPermitId(
     client: Pick<SuiGrpcClient, "listOwnedObjects">,
     owner: string,
-    worldPackageId: string
+    gateTypeOrigin: string
 ): Promise<string | null> {
     let cursor: string | null | undefined;
     const visitedCursors = new Set<string>();
     do {
         const page = await client.listOwnedObjects({
             owner,
-            type: `${worldPackageId}::${MODULES.GATE}::JumpPermit`,
+            type: `${gateTypeOrigin}::${MODULES.GATE}::JumpPermit`,
             limit: 1,
             cursor,
         });

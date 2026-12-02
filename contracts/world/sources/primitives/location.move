@@ -8,7 +8,7 @@ module world::location;
 
 use std::{hash as std_hash, string::String};
 use sui::{bcs, clock::Clock, dynamic_field as df, event, table::{Self, Table}};
-use world::{access::{Self, AdminACL, ServerAddressRegistry}, in_game_id::TenantItemId, sig_verify};
+use world::{access::{Self, AdminACL, AssemblyAuthority, ServerAddressRegistry}, in_game_id::TenantItemId, sig_verify};
 
 // === Errors ===
 #[error(code = 0)]
@@ -255,7 +255,7 @@ public fun verify_distance_between(
         server_registry, proof_bytes, max_distance, option::none(), clock, ctx);
 }
 
-public(package) fun verify_distance_between_with_data(
+public fun verify_distance_between_with_data(
     source_location: &Location,
     target_location: &Location,
     source_id: ID,
@@ -391,11 +391,11 @@ public(package) fun reveal_location(
 
 // === Package Functions ===
 
-public(package) fun relocation_revision(id: &UID): u64 {
+public fun relocation_revision(id: &UID): u64 {
     relocation_revision_with_key(id, RelocationKey {})
 }
 
-public(package) fun relocation_revision_with_key<K: copy + drop + store>(id: &UID, key: K): u64 {
+public fun relocation_revision_with_key<K: copy + drop + store>(id: &UID, key: K): u64 {
     if (df::exists_(id, key)) {
         df::borrow<K, RelocationState>(id, key).revision
     } else {
@@ -566,15 +566,92 @@ public(package) fun record_revealed_coordinates(
     registry.locations.add(object_id, data);
 }
 
-public(package) fun attach(location_hash: vector<u8>): Location {
+public fun attach(location_hash: vector<u8>): Location {
     assert!(location_hash.length() == 32, EInvalidHashLength);
     Location {
         location_hash,
     }
 }
 
-public(package) fun remove(location: Location) {
+public fun remove(location: Location) {
     let Location { .. } = location;
+}
+
+public fun reveal_location_for_assembly<W>(
+    authority: &AssemblyAuthority<W>,
+    registry: &mut LocationRegistry,
+    assembly_id: ID,
+    assembly_key: TenantItemId,
+    type_id: u64,
+    owner_cap_id: ID,
+    location_hash: vector<u8>,
+    solarsystem: u64,
+    x: String,
+    y: String,
+    z: String,
+) {
+    access::assert_assembly_id(authority, assembly_id);
+    reveal_location(registry, assembly_id, assembly_key, type_id, owner_cap_id, location_hash, solarsystem, x, y, z);
+}
+
+public fun release_for_relocation_for_assembly<W>(
+    authority: &AssemblyAuthority<W>, id: &mut UID, location: &mut Location,
+    registry: &mut LocationRegistry, expected_revision: u64, revision: u64,
+) {
+    access::assert_assembly_uid(authority, id);
+    release_for_relocation(id, location, registry, expected_revision, revision);
+}
+
+public fun release_for_relocation_with_key_for_assembly<W, K: copy + drop + store>(
+    authority: &AssemblyAuthority<W>, id: &mut UID, location: &mut Location,
+    registry: &mut LocationRegistry, key: K, expected_revision: u64, revision: u64,
+) {
+    access::assert_assembly_uid(authority, id);
+    release_for_relocation_with_key(id, location, registry, key, expected_revision, revision);
+}
+
+public fun anchor_after_relocation_for_assembly<W>(
+    authority: &AssemblyAuthority<W>, id: &mut UID, location: &mut Location,
+    expected_revision: u64, revision: u64, location_hash: vector<u8>,
+) {
+    access::assert_assembly_uid(authority, id);
+    anchor_after_relocation(id, location, expected_revision, revision, location_hash);
+}
+
+public fun anchor_after_relocation_with_key_for_assembly<W, K: copy + drop + store>(
+    authority: &AssemblyAuthority<W>, id: &mut UID, location: &mut Location,
+    key: K, expected_revision: u64, revision: u64, location_hash: vector<u8>,
+) {
+    access::assert_assembly_uid(authority, id);
+    anchor_after_relocation_with_key(id, location, key, expected_revision, revision, location_hash);
+}
+
+public fun retire_released_for_assembly<W>(
+    authority: &AssemblyAuthority<W>, id: &mut UID, location: &Location,
+    registry: &mut LocationRegistry, expected_revision: u64,
+) {
+    access::assert_assembly_uid(authority, id);
+    retire_released(id, location, registry, expected_revision);
+}
+
+public fun retire_released_with_key_for_assembly<W, K: copy + drop + store>(
+    authority: &AssemblyAuthority<W>, id: &mut UID, location: &Location,
+    registry: &mut LocationRegistry, key: K, expected_revision: u64,
+) {
+    access::assert_assembly_uid(authority, id);
+    retire_released_with_key(id, location, registry, key, expected_revision);
+}
+
+public fun remove_relocation_for_assembly<W>(authority: &AssemblyAuthority<W>, id: &mut UID) {
+    access::assert_assembly_uid(authority, id);
+    remove_relocation(id);
+}
+
+public fun remove_relocation_with_key_for_assembly<W, K: copy + drop + store>(
+    authority: &AssemblyAuthority<W>, id: &mut UID, key: K,
+) {
+    access::assert_assembly_uid(authority, id);
+    remove_relocation_with_key(id, key);
 }
 
 // === Private Functions ===

@@ -81,11 +81,11 @@ export const ReturnTargetPriorityListBcs = bcs.struct("ReturnTargetPriorityList"
  */
 export async function getTurretExtensionInfo(
     client: SuiGrpcClient,
-    worldPackageId: string,
+    turretPackageId: string,
     turretId: string
 ): Promise<TurretExtensionInfo> {
     const configuredBytes = await devInspectMoveCallFirstReturnValueBytes(client, {
-        target: `${worldPackageId}::${MODULES.TURRET}::is_extension_configured`,
+        target: `${turretPackageId}::${MODULES.TURRET}::is_extension_configured`,
         arguments: (tx) => [tx.object(turretId)],
     });
     if (!configuredBytes || configuredBytes.length === 0 || configuredBytes[0] !== 1) {
@@ -93,7 +93,7 @@ export async function getTurretExtensionInfo(
     }
 
     const typeNameBytes = await devInspectMoveCallFirstReturnValueBytes(client, {
-        target: `${worldPackageId}::${MODULES.TURRET}::extension_type`,
+        target: `${turretPackageId}::${MODULES.TURRET}::extension_type`,
         arguments: (tx) => [tx.object(turretId)],
     });
     if (!typeNameBytes || typeNameBytes.length === 0) {
@@ -154,11 +154,11 @@ export async function getTurretPriorityListFromWorld(
 
     const tx = new Transaction();
     const [receipt] = tx.moveCall({
-        target: `${config.packageId}::${MODULES.TURRET}::verify_online`,
+        target: `${config.turret?.packageId ?? config.packageId}::${MODULES.TURRET}::verify_online`,
         arguments: [tx.object(turretId)],
     });
     tx.moveCall({
-        target: `${config.packageId}::${MODULES.TURRET}::get_target_priority_list`,
+        target: `${config.turret?.packageId ?? config.packageId}::${MODULES.TURRET}::get_target_priority_list`,
         arguments: [
             tx.object(turretId),
             tx.object(characterId),
@@ -190,7 +190,9 @@ export async function getTurretPriorityList(
     candidates: TargetCandidateArg[],
     ctx: ReturnType<typeof initializeContext>
 ): Promise<ReturnTargetPriorityListArg[]> {
-    const extensionInfo = await getTurretExtensionInfo(ctx.client, ctx.config.packageId, turretId);
+    const extensionInfo = await getTurretExtensionInfo(
+        ctx.client, ctx.config.turret?.packageId ?? ctx.config.packageId, turretId
+    );
 
     if (
         extensionInfo.hasExtension &&
@@ -203,7 +205,7 @@ export async function getTurretPriorityList(
 
         const tx = new Transaction();
         const [receipt] = tx.moveCall({
-            target: `${config.packageId}::${MODULES.TURRET}::verify_online`,
+            target: `${config.turret?.packageId ?? config.packageId}::${MODULES.TURRET}::verify_online`,
             arguments: [tx.object(turretId)],
         });
         tx.moveCall({
@@ -252,7 +254,7 @@ async function main() {
 
         const extensionInfo = await getTurretExtensionInfo(
             ctx.client,
-            ctx.config.packageId,
+            ctx.config.turret?.packageId ?? ctx.config.packageId,
             turretId
         );
         console.log(

@@ -13,7 +13,7 @@
 
 module world::access;
 
-use std::type_name;
+use std::type_name::{Self, TypeName};
 use sui::{dynamic_field, event, table::{Self, Table}, transfer::Receiving};
 use world::world::GovernorCap;
 
@@ -25,6 +25,10 @@ const EUnauthorizedSponsor: vector<u8> = b"Unauthorized sponsor";
 const EOwnerIdMismatch: vector<u8> = b"Owner ID mismatch";
 #[error(code = 3)]
 const EOwnerCapIdMismatch: vector<u8> = b"Owner Cap ID mismatch";
+#[error(code = 4)]
+const EAssemblyFamilyUnauthorized: vector<u8> = b"Assembly family is not authorized";
+#[error(code = 5)]
+const EAssemblyAuthorityMismatch: vector<u8> = b"Assembly authority does not match the object";
 
 /// Proof that an owner cap was borrowed from an object; must be used to either return or transfer the cap.
 public struct ReturnOwnerCapReceipt {
@@ -36,6 +40,21 @@ public struct ReturnOwnerCapReceipt {
 public struct AdminACL has key {
     id: UID,
     authorized_sponsors: Table<address, bool>,
+}
+
+/// Exact family recorded by governance. Only the family module can construct its witness.
+public struct AssemblyFamilyKey<phantom T> has copy, drop, store {}
+
+public struct AssemblyFamily has drop, store {
+    binding_key: TypeName,
+    witness: TypeName,
+}
+
+/// Scoped authority embedded privately in an authorized assembly at creation.
+public struct AssemblyAuthority<phantom W> has drop, store {
+    assembly_id: ID,
+    assembly_type: TypeName,
+    binding_key: TypeName,
 }
 
 /// `OwnerCap` serves as a transferable capability ("KeyCard") for accessing and mutating shared objects.
@@ -195,6 +214,67 @@ public fun verify_sponsor(admin_acl: &AdminACL, ctx: &TxContext) {
         @0x0
     };
     assert!(authorized_participant(admin_acl, ctx.sender(), sponsor, has_sponsor), EUnauthorizedSponsor);
+}
+
+public fun authorize_assembly_family<T: key, K: copy + drop + store, W: drop>(
+    admin_acl: &mut AdminACL,
+    _: &GovernorCap,
+) {
+    let key = AssemblyFamilyKey<T> {};
+    let origin = type_name::defining_id<T>();
+    assert!(
+        origin == type_name::defining_id<K>() && origin == type_name::defining_id<W>(),
+        EAssemblyFamilyUnauthorized,
+    );
+    let binding_key = type_name::with_defining_ids<K>();
+    let witness = type_name::with_defining_ids<W>();
+    if (dynamic_field::exists(&admin_acl.id, key)) {
+        let family: &AssemblyFamily = dynamic_field::borrow(&admin_acl.id, key);
+        assert!(
+            family.binding_key == binding_key && family.witness == witness,
+            EAssemblyFamilyUnauthorized,
+        );
+    } else {
+        dynamic_field::add(&mut admin_acl.id, key, AssemblyFamily { binding_key, witness });
+    };
+}
+
+public(package) fun issue_assembly_authority<T: key, K: copy + drop + store, W: drop>(
+    admin_acl: &AdminACL,
+    _: W,
+    assembly_id: ID,
+    ctx: &TxContext,
+): AssemblyAuthority<W> {
+    verify_sponsor(admin_acl, ctx);
+    let key = AssemblyFamilyKey<T> {};
+    assert!(dynamic_field::exists(&admin_acl.id, key), EAssemblyFamilyUnauthorized);
+    let family: &AssemblyFamily = dynamic_field::borrow(&admin_acl.id, key);
+    let binding_key = type_name::with_defining_ids<K>();
+    assert!(
+        family.binding_key == binding_key && family.witness == type_name::with_defining_ids<W>(),
+        EAssemblyFamilyUnauthorized,
+    );
+    AssemblyAuthority { assembly_id, assembly_type: type_name::with_defining_ids<T>(), binding_key }
+}
+
+public(package) fun assert_assembly_id<W>(authority: &AssemblyAuthority<W>, assembly_id: ID) {
+    assert!(authority.assembly_id == assembly_id, EAssemblyAuthorityMismatch);
+}
+
+public(package) fun assert_assembly_uid<W>(authority: &AssemblyAuthority<W>, id: &UID) {
+    assert_assembly_id(authority, object::uid_to_inner(id));
+}
+
+public(package) fun assert_assembly_type<T: key, W>(authority: &AssemblyAuthority<W>) {
+    assert!(authority.assembly_type == type_name::with_defining_ids<T>(), EAssemblyAuthorityMismatch);
+}
+
+public(package) fun assert_assembly_binding_key<K, W>(authority: &AssemblyAuthority<W>) {
+    assert!(authority.binding_key == type_name::with_defining_ids<K>(), EAssemblyAuthorityMismatch);
+}
+
+public(package) fun authorized_assembly_id<W>(authority: &AssemblyAuthority<W>): ID {
+    authority.assembly_id
 }
 
 fun authorized_participant(admin_acl: &AdminACL, sender: address, sponsor: address, has_sponsor: bool): bool {

@@ -37,7 +37,7 @@ async function createGate(
     const tx = new Transaction();
 
     const [gate] = tx.moveCall({
-        target: `${config.packageId}::${MODULES.GATE}::anchor`,
+        target: `${config.gate?.packageId ?? config.packageId}::${MODULES.GATE}::anchor`,
         arguments: [
             tx.object(config.objectRegistry),
             tx.object(networkNodeObjectId),
@@ -49,7 +49,7 @@ async function createGate(
         ],
     });
     tx.moveCall({
-        target: `${config.packageId}::${MODULES.GATE}::share_gate`,
+        target: `${config.gate?.packageId ?? config.packageId}::${MODULES.GATE}::share_gate`,
         arguments: [gate, tx.object(adminAcl)],
     });
 
