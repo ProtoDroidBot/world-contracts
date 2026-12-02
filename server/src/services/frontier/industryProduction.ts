@@ -233,11 +233,11 @@ function canUseLane(facility, session, requestedLaneID = 1) {
   );
   return Number.isSafeInteger(tribeID) && tribeID > 0 && policy.tribeIDs.includes(tribeID);
 }
-function getJobLanes(facility, session = null) {
+function getJobLanes(facility, session = null, options: { readOnly?: boolean } = {}) {
   const characterID = Number(session?.characterID || session?.charid) || 0;
   const enabledLaneCount = getFacilityLaneCount(facility);
   return visibleLaneIDs(facility).flatMap((currentLaneID) => {
-    const production = getProduction(facility, currentLaneID);
+    const production = getProduction(facility, currentLaneID, Date.now(), options);
     const enabled = currentLaneID <= enabledLaneCount;
     // A paid job that predates a profile reduction remains observable until
     // the worker settles it. Empty and stopped disabled lanes are not exposed
@@ -251,8 +251,8 @@ function getJobLanes(facility, session = null) {
       canUse: enabled && canUseLane(facility, session, currentLaneID),
       blueprint: blueprints.getSelectedBlueprint(facility, currentLaneID),
       items: {
-        inputs: totalByType(rows(facility, inputFlag(currentLaneID))) || {},
-        outputs: totalByType(rows(facility, outputFlag(currentLaneID))) || {},
+        inputs: totalByType(rows(facility, inputFlag(currentLaneID), options)) || {},
+        outputs: totalByType(rows(facility, outputFlag(currentLaneID), options)) || {},
       },
       production,
     }];
@@ -330,8 +330,8 @@ function getProductionRecipe(facility, production, requestedLaneID = 1) {
       production.runEndAtMs - production.runStartedAtMs !== recipe.run_time * 1000) return null;
   return recipe;
 }
-function rows(facility, flag) {
-  return itemStore.listContainerItems(facility.ownerID, facility.itemID, flag)
+function rows(facility, flag, options: { readOnly?: boolean } = {}) {
+  return itemStore.listContainerItems(facility.ownerID, facility.itemID, flag, options)
     .sort((left, right) => left.itemID - right.itemID);
 }
 function totalByType(items) {

@@ -1505,7 +1505,7 @@ class CharService extends BaseService {
             const characterLabel = (characterRecord && characterRecord.characterName) ||
                 existingSession.characterName ||
                 `Character ${charId}`;
-            if (config.loginTakeoverEnabled === true) {
+            if (config.loginTakeoverEnabled === true && readKeywordArg(kwargs, ["allowLoginTakeover"]) !== false) {
                 retailTakeover = true;
                 log.info(`[CharService] Login takeover for ${characterLabel}(${charId}); evicting prior session user=${existingSession.userName || "unknown"} client=${existingSession.clientID || 0}`);
                 const evict = this._evictPriorSession || evictPriorSession;

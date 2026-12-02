@@ -1740,7 +1740,6 @@ function getAllItems() {
     return cloneValue(readItems());
 }
 function listOwnedItems(ownerId, options = {}) {
-    ensureMigrated();
     const numericOwnerId = toNumber(ownerId, 0);
     const locationID = options.locationID === undefined || options.locationID === null
         ? null
@@ -1754,7 +1753,7 @@ function listOwnedItems(ownerId, options = {}) {
     const typeID = options.typeID === undefined || options.typeID === null
         ? null
         : toNumber(options.typeID, 0);
-    return (ensureItemIndexes().byOwner.get(numericOwnerId) || [])
+    return (ensureItemIndexes({ readOnly: options.readOnly === true }).byOwner.get(numericOwnerId) || [])
         .filter((entry) => entry &&
         (locationID === null || entry.locationID === locationID) &&
         (flagID === null || entry.flagID === flagID) &&
@@ -1796,12 +1795,12 @@ function findShipItemById(shipId, options = {}) {
     const entry = ensureItemIndexes(options).byID.get(numericShipId) || null;
     return entry && entry.categoryID === SHIP_CATEGORY_ID ? cloneValue(entry) : null;
 }
-function findItemById(itemId) {
+function findItemById(itemId, options = {}) {
     const numericItemId = toNumber(itemId, 0);
     if (numericItemId <= 0) {
         return null;
     }
-    const entry = ensureItemIndexes().byID.get(numericItemId) || null;
+    const entry = ensureItemIndexes(options).byID.get(numericItemId) || null;
     return entry ? cloneValue(entry) : null;
 }
 function findCharacterShipByType(charId, typeId, stationId = null) {

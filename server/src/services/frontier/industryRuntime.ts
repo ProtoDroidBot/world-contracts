@@ -878,7 +878,7 @@ function loadBlueprint(session, facilityID, blueprintID, options: Record<string,
   return result.success ? { success: true as const, data: blueprint } : result;
 }
 module.exports = {
-  INDUSTRY_INPUT_FLAG, INDUSTRY_OUTPUT_FLAG, MAX_INDUSTRY_JOB_LANES,
+  INDUSTRY_INPUT_FLAG, INDUSTRY_OUTPUT_FLAG, MAX_INDUSTRY_JOB_LANES, MAX_INTERACTION_DISTANCE,
   industryInputFlagForLane, industryOutputFlagForLane, industryEscrowFlag,
   industryEscrowLaneForFlag, canReadFacility, getItemSolarSystemID,
   getFacilityItems, depositInputItems: depositInputItemsWithStorageState,

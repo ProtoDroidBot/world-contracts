@@ -182,7 +182,7 @@ define(["killRights", "pendingNpcBounties", "playerBounties"], {
 define(["mail"], {
     tier: TIERS.RUNTIME, domain: "service:mail", confidence: CONFIDENCE.SCANNER,
 });
-define(["mapTelemetry", "solarSystemInterferenceState"], {
+define(["mapTelemetry", "solarSystemInterferenceState", "assemblyMapTribeShares"], {
     tier: TIERS.RUNTIME, domain: "service:map", confidence: CONFIDENCE.SCANNER,
 });
 define(["marketEscrow", "marketRuntime"], {

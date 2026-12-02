@@ -41,6 +41,20 @@ function parseLaneID(requestedLaneID, maxLanes: number): number {
 function hasPendingJob(job): boolean {
   return Boolean(job && job.state !== STOPPED);
 }
+function jobStoreKey(prefix: string, facilityID: number, laneID = 1) {
+  // Lane 1 keeps its original key, including jobs persisted before extra lanes.
+  return prefix + "facility:" + facilityID + (laneID === 1 ? "" : ":lane:" + laneID);
+}
+function readJobRecord(repo, key: string) {
+  const result = repo.read(TABLE, "/" + key);
+  if (!result.success && result.errorMsg !== "ENTRY_NOT_FOUND") fail("CHEMISTRY_STORE_UNAVAILABLE");
+  return result.data ?? null;
+}
+function admits3767371Work(facilityTypeID: number, config = require("../../config")) {
+  return isRaspBerth3767371Profile(config) && (isLocalShipyardPolicyType(facilityTypeID)
+    ? config.frontierLocalShipyardEnabled === true
+    : config.frontier3767371RetailChemistryEnabled === true);
+}
 function clientJob(job) {
   const { extraLaneModuleID, optionalProduction, relocationDelayMs, chemistryHardpoint, overclockerWork,
     settlementTypes, ...visible } = job;
@@ -60,17 +74,10 @@ function createFacilityChemistryRuntime(options: Record<string, any>, target3767
   const now = options.now || Date.now;
   const quoteKey = randomBytes(32);
   const timers = new Map<string, ReturnType<typeof setTimeout>>();
-  // The original facility row stays authoritative for lane 1, including paid
-  // jobs saved before the server exposed additional lanes.
-  const jobKey = (facilityID: number, laneID = 1) =>
-    prefix + "facility:" + facilityID + (laneID === 1 ? "" : ":lane:" + laneID);
+  const jobKey = (facilityID: number, laneID = 1) => jobStoreKey(prefix, facilityID, laneID);
   if (options.initializeTable !== false && repo.ensureTable(TABLE)?.success === false) fail("CHEMISTRY_STORE_UNAVAILABLE");
 
-  function read(key: string) {
-    const result = repo.read(TABLE, "/" + key);
-    if (!result.success && result.errorMsg !== "ENTRY_NOT_FOUND") fail("CHEMISTRY_STORE_UNAVAILABLE");
-    return result.data ?? null;
-  }
+  const read = (key: string) => readJobRecord(repo, key);
   const write = (key, value) => repo.prepareAtomicRowWrite(TABLE, key, value);
   function checkCommit(result) {
     if (!result?.success) {
@@ -195,12 +202,7 @@ function createFacilityChemistryRuntime(options: Record<string, any>, target3767
     const suiAssemblyHostID = assemblyHostID &&
       require("./smartAssemblyFittingRuntime").smartAssemblyFittingUsesSui(assemblyHostID) ? assemblyHostID : null;
     function admitsNewWork() {
-      if (target3767371) {
-        const config = require("../../config");
-        return isRaspBerth3767371Profile(config) && (isLocalShipyardPolicyType(Number(access.facilityTypeID))
-          ? config.frontierLocalShipyardEnabled === true
-          : config.frontier3767371RetailChemistryEnabled === true);
-      }
+      if (target3767371) return admits3767371Work(Number(access.facilityTypeID));
       return !isLocalShipyardPolicyType(Number(access.facilityTypeID)) || localShipyardProductionEnabled();
     }
     function assertCanBeginWork() {
@@ -770,8 +772,63 @@ function getExecutingDigitalChemistryLanes(item, at: number, readOnly = false) {
   if (!Number.isSafeInteger(facilityID) || facilityID <= 0) return [];
   return configuredFacilityRuntime(Number(item.typeID), readOnly)?.getExecutingWorkLanes(facilityID, Number(item.categoryID) === 7, at, readOnly) ?? [];
 }
+// The web projection calls this after resolving an owned deployed facility from
+// the held session. It reads persisted jobs without starting timers or advancing
+// expired work, including paid lanes after admission or capacity is removed.
+function readDigitalChemistry3767371Facility(facility, characterID: number, online: boolean) {
+  const catalog = chemistry3767371Catalog;
+  const { itemID: facilityID, typeID } = facility;
+  const assignments = catalog.facilities[typeID];
+  if (!assignments) return null;
+
+  const admissionEnabled = admits3767371Work(typeID);
+  const { isPortableAssemblyType } = require("./deploymentRuntime");
+  const { configuredLaneCountForType } = require("./industryRuntime");
+  const { readSmartAssemblyChemistryLaneEffect } = require("./smartAssemblyFittingRuntime");
+  const baseCount = isPortableAssemblyType(typeID) ? 1 : configuredLaneCountForType(typeID);
+  const extraLane = baseCount < MAX_JOB_LANES && Boolean(
+    readSmartAssemblyChemistryLaneEffect(facility, { readOnly: true })?.moduleItemID,
+  );
+  const enabledCount = admissionEnabled ? baseCount + Number(extraLane) : 0;
+  const repo = require("../../gameStore").tableExists(TABLE) ? require("../../gameStore/tableRepository")
+    .createTableRepository("service:frontier-economy", { strict: true }) : null;
+  const states = { [RUNNING]: "RUNNING", [DISCONTINUING]: "DISCONTINUING",
+    [COMPLETING]: "AWAITING_COLLECTION", [STOPPED]: "SETTLED" };
+  const projectMaterials = (rows, side: "consumed" | "quantity") => Object.entries<any>(rows || {})
+    .flatMap(([index, row]) => Number.isSafeInteger(row?.type_id) && row.type_id > 0 &&
+      Number.isFinite(row[side]) && row[side] >= 0 ? [{ index: Number(index), typeID: String(row.type_id),
+        quantity: row[side] }] : []);
+  const lanes = [];
+  const ownRecipeIDs = new Set<number>();
+  for (let id = 1; id <= MAX_JOB_LANES; id += 1) {
+    const saved = repo && readJobRecord(repo, jobStoreKey(`${RASP_BERTH_BUILD}:`, facilityID, id));
+    const own = saved?.character_id === characterID && saved?.facility_id === facilityID &&
+      Number.isSafeInteger(saved?.recipe_job_id) && Number.isSafeInteger(saved?.recipe_id) && states[saved?.state];
+    if (own) ownRecipeIDs.add(saved.recipe_id);
+    const enabled = id <= enabledCount;
+    const occupied = hasPendingJob(saved);
+    if (!enabled && !occupied && !own) continue;
+    lanes.push({ lane_id: id, enabled, occupied, can_use: online && enabled && (!occupied || Boolean(own)),
+      job: own ? { recipe_job_id: String(saved.recipe_job_id), recipe_id: String(saved.recipe_id),
+        state: states[saved.state], start_time: saved.start_time, end_time: saved.end_time,
+        completed_time: saved.completed_time ?? null, discontinued_time: saved.discontinued_time ?? null,
+        inputs: projectMaterials(saved.frozen_plan?.inputs, "consumed"),
+        outputs: projectMaterials(saved.frozen_plan?.outputs, "quantity"),
+      } : null });
+  }
+  if (!admissionEnabled && !lanes.length) return null;
+
+  const projectSlot = ({ index, typeID, quantity }) => ({ index, typeID: typeID == null ? null : String(typeID), quantity });
+  const recipes = catalog.recipes.filter(({ recipe_id }) =>
+    (admissionEnabled && Object.hasOwn(assignments, recipe_id)) || ownRecipeIDs.has(recipe_id),
+  ).map(recipe => ({ id: String(recipe.recipe_id), name: recipe.name, runTime: recipe.duration,
+    maxMultiplier: assignments[recipe.recipe_id] ?? null,
+    inputs: recipe.inputs.map(projectSlot), outputs: recipe.outputs.map(projectSlot),
+  }));
+  return { admissionEnabled, lanes, recipes };
+}
 module.exports = { createDigitalChemistry3712181Runtime, getDigitalChemistry3712181Runtime,
   createDigitalChemistry3767371Runtime, getDigitalChemistry3767371Runtime,
   getConfiguredDigitalChemistryRuntime, isDigitalChemistryFacilityType,
   getActiveDigitalChemistryJobForFacility, getActiveFittedChemistryWorkStart, getExecutingDigitalChemistryLanes,
-  hasPoweredOverclockedChemistryWork, listSmartAssemblyFittedChemistryStorage };
+  hasPoweredOverclockedChemistryWork, listSmartAssemblyFittedChemistryStorage, readDigitalChemistry3767371Facility };

@@ -5953,6 +5953,21 @@ function createEvejsWebGatewayRuntime({ serviceManager, characterCommandRuntime,
                         snapshot.entities = (Array.isArray(visible) ? visible : [])
                             .map((entity) => projectSpaceEntity(entity, egoItemID, mineableStateFor))
                             .filter((row) => row !== null);
+                        if (request?.includeIndustry === true && Array.isArray(visible)) {
+                            try {
+                                const { readIndustrySceneFacilities } = require("../../services/frontier/industryWebRead");
+                                const ids = readIndustrySceneFacilities(session, scene, visible);
+                                for (const row of snapshot.entities) {
+                                    if (ids.has(row.itemID)) {
+                                        row.industryFacility = true;
+                                        row.industryFacilityID = String(row.itemID);
+                                    }
+                                }
+                            }
+                            catch {
+                                // Unavailable Industry scope leaves the rest of the scene usable.
+                            }
+                        }
                         snapshot.ship = projectActiveShipStatus(egoEntity);
                         if (egoItemID > 0) {
                             snapshot.shipID = egoItemID;
@@ -5970,6 +5985,27 @@ function createEvejsWebGatewayRuntime({ serviceManager, characterCommandRuntime,
                 space: encodeJsonSafeCallValue(snapshot),
                 notifications: encodeJsonSafeCallValue(entry.notifications.splice(0)),
             };
+        },
+        getIndustryCapability() {
+            if (!dependencies.gameStore)
+                return null;
+            const { getIndustryWebCapability } = require("../../services/frontier/industryWebRead");
+            return getIndustryWebCapability();
+        },
+        readIndustry(request, facilityID) {
+            const { getIndustryWebCapability, readIndustryWeb } = require("../../services/frontier/industryWebRead");
+            const capability = getIndustryWebCapability();
+            if (!capability)
+                throw webCallError("CALL_SERVICE_UNAVAILABLE", "Industry reads are unavailable on this runtime.");
+            const bridgeSessionID = normalizeBridgeSessionID(request?.bridgeSessionID);
+            const userid = request?.session?.userid;
+            if (!Number.isSafeInteger(userid) || userid <= 0) {
+                throw webCallError("CALL_INVALID", "The Industry read requires the held session’s account ID.");
+            }
+            const entry = getBrowserSessionEntry(bridgeSessionID, userid);
+            entry.lastUsedAtMs = nowMs();
+            entry.session.lastActivity = Date.now();
+            return readIndustryWeb(entry.session, facilityID, capability.retailChemistry);
         },
         // R7 chat read. Re-syncs the held session's Local/Corp presence (join on
         // first read, move Local room after a dock/system-change — the browser

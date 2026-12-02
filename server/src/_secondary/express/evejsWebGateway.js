@@ -94,6 +94,9 @@ const CALL_ERROR_STATUS_CODES = Object.freeze({
     // round-trip the synchronous bridge cannot service is refused, not returned
     // as a broken object. 501 Not Implemented.
     CALL_DEFERRED_UNSUPPORTED: 501,
+    INDUSTRY_FACILITY_UNAVAILABLE: 404,
+    INDUSTRY_FACILITY_OUT_OF_RANGE: 409,
+    CHEMISTRY_STORE_UNAVAILABLE: 503,
 });
 const DEPENDENCY_NAMES = Object.freeze([
     "serviceManager",
@@ -871,6 +874,17 @@ function sendCallFailure(res, error) {
     }
     sendGatewayError(res, 502, "CALL_FAILED", "EveJS service call failed.");
 }
+function industryBuildIdentity(runtime, runtimeContext) {
+    const profile = runtimeContext?.clientBuildProfile;
+    const industry = getGatewayToken() && profile?.clientBuild === 3767371 && profile.id === "frontier-3767371" &&
+        typeof runtime.readIndustry === "function" && typeof runtime.getIndustryCapability === "function"
+        ? runtime.getIndustryCapability() : null;
+    return {
+        clientBuild: profile?.clientBuild ?? null,
+        clientBuildProfile: profile?.id ?? null,
+        capabilities: industry ? { industry } : {},
+    };
+}
 function mountEvejsWebGateway(app, runtimeContext = null) {
     function requireAuthorizedRuntime(handler) {
         return async (req, res) => {
@@ -898,6 +912,7 @@ function mountEvejsWebGateway(app, runtimeContext = null) {
             source: GATEWAY_SOURCE,
             apiVersion: GATEWAY_API_VERSION,
             ...runtime.getStatus(),
+            ...industryBuildIdentity(runtime, runtimeContext),
         });
     }));
     app.get(`${GATEWAY_PREFIX}/accounts`, requireAuthorizedRuntime((runtime, req, res) => {
@@ -1304,14 +1319,17 @@ function mountEvejsWebGateway(app, runtimeContext = null) {
         }
         const body = req.body || {};
         try {
+            const identity = industryBuildIdentity(runtime, runtimeContext);
             const outcome = runtime.readSpaceSnapshot({
                 session: body.session,
                 bridgeSessionID: body.bridgeSessionID,
+                includeIndustry: Boolean(identity.capabilities.industry),
             });
             res.status(200).json({
                 ok: true,
                 source: GATEWAY_SOURCE,
                 apiVersion: GATEWAY_API_VERSION,
+                ...identity,
                 space: outcome.space,
                 notifications: outcome.notifications,
             });
@@ -1320,6 +1338,35 @@ function mountEvejsWebGateway(app, runtimeContext = null) {
             sendCallFailure(res, error);
         }
     }));
+    for (const operation of ["discover", "detail"]) {
+        app.post(`${GATEWAY_PREFIX}/industry/${operation}`, requireAuthorizedRuntime((runtime, req, res) => {
+            try {
+                const identity = industryBuildIdentity(runtime, runtimeContext);
+                if (!identity.capabilities.industry) {
+                    sendGatewayError(res, 503, "CALL_SERVICE_UNAVAILABLE", "Industry reads are unavailable on this runtime.");
+                    return;
+                }
+                const body = req.body || {};
+                const facilityID = operation === "discover" ? null :
+                    typeof body.facilityID === "string" && /^[1-9]\d{0,15}$/.test(body.facilityID) ? readPositiveID(body.facilityID) : 0;
+                if (facilityID === 0 || (operation === "discover" && body.facilityID !== undefined)) {
+                    sendGatewayError(res, 400, "CALL_INVALID", "Industry detail requires a safe decimal facility ID.");
+                    return;
+                }
+                const outcome = runtime.readIndustry({ session: body.session, bridgeSessionID: body.bridgeSessionID }, facilityID);
+                res.status(200).json({
+                    ok: true,
+                    source: GATEWAY_SOURCE,
+                    apiVersion: GATEWAY_API_VERSION,
+                    ...identity,
+                    ...outcome,
+                });
+            }
+            catch (error) {
+                sendCallFailure(res, error);
+            }
+        }));
+    }
     // R7 Local + Corp chat. read returns the channel's current member roster +
     // recent backlog for the held session (chat delivery bypasses the notify
     // drain, so READ is a backlog poll — the browser polls this on a modest

@@ -203,12 +203,12 @@ export function readSmartAssemblyFittedHullBonus(assembly, state = readSmartAsse
   return Math.max(0, attributes[ATTRIBUTE_HULL_HP]);
 }
 
-export function readSmartAssemblyChemistryLaneEffect(assembly) {
+export function readSmartAssemblyChemistryLaneEffect(assembly, options: { readOnly?: boolean } = {}) {
   if (assembly?.typeID !== MINI_PRINTER_TYPE_ID || !assemblyLayout(assembly)) return null;
 
   const state = readSmartAssemblyFittingState(assembly);
   const fitted = state?.modules.find(module => module.typeID === EMERGENCY_PRINTER_TYPE_ID);
-  const child = fitted && inventory.findItemById(fitted.itemID);
+  const child = fitted && inventory.findItemById(fitted.itemID, options);
   const powered = fittedChildMatches(child, assembly, EMERGENCY_PRINTER_TYPE_ID) &&
     child.moduleState?.online === true && validateAuthoredSmartAssemblyLayout(state).length === 0;
   return { assemblyID: assembly.itemID, moduleItemID: powered ? child.itemID : null };
