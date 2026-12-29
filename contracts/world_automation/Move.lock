@@ -5,31 +5,31 @@
 version = 4
 
 [pinned.testnet.MoveStdlib]
-source = { git = "https://github.com/MystenLabs/sui.git", subdir = "crates/sui-framework/packages/move-stdlib", rev = "719fb2960ccfbf9f4d33041f8ea5146d30671696" }
+source = { git = "https://github.com/MystenLabs/sui.git", subdir = 'crates/sui-framework/packages/move-stdlib', rev = "2177079a531428cdd05fc726d1fe539ea82ca34c" }
 use_environment = "testnet"
 manifest_digest = "C4FE4C91DE74CBF223B2E380AE40F592177D21870DC2D7EB6227D2D694E05363"
 deps = {}
 
 [pinned.testnet.Sui]
-source = { git = "https://github.com/MystenLabs/sui.git", subdir = "crates/sui-framework/packages/sui-framework", rev = "719fb2960ccfbf9f4d33041f8ea5146d30671696" }
+source = { git = "https://github.com/MystenLabs/sui.git", subdir = 'crates/sui-framework/packages/sui-framework', rev = "2177079a531428cdd05fc726d1fe539ea82ca34c" }
 use_environment = "testnet"
 manifest_digest = "7AFB66695545775FBFBB2D3078ADFD084244D5002392E837FDE21D9EA1C6D01C"
 deps = { MoveStdlib = "MoveStdlib" }
 
-[pinned.testnet.world]
-source = { local = "../world" }
+[pinned.testnet.core]
+source = { local = '../core' }
 use_environment = "testnet"
 manifest_digest = "5745706258F61D6CE210904B3E6AE87A73CE9D31A6F93BE4718C442529332A87"
 deps = { std = "MoveStdlib", sui = "Sui" }
 
 [pinned.testnet.world_action_queue]
-source = { local = "../world_action_queue" }
+source = { local = '../world_action_queue' }
 use_environment = "testnet"
-manifest_digest = "E9574F71A43395992B500A1B8F01686D6B9EEA23A526CFB47C269A8372F3842B"
-deps = { std = "MoveStdlib", sui = "Sui", world = "world" }
+manifest_digest = "D59946E78C59818FEAB3920FB1CFE46E6601B41BBE737CC3E0BBE15760D89BCB"
+deps = { core = "core", std = "MoveStdlib", sui = "Sui" }
 
 [pinned.testnet.world_automation]
 source = { root = true }
 use_environment = "testnet"
-manifest_digest = "7AF06D12FEADD26744308FE3BB02EB317F9211B1EC6F6EAB7235A143DC26F406"
-deps = { std = "MoveStdlib", sui = "Sui", world = "world", world_action_queue = "world_action_queue" }
+manifest_digest = "E24E54420210A396DB00CA5E6F00B78C12BC5AEE2096A8564B2178DA484B8695"
+deps = { core = "core", std = "MoveStdlib", sui = "Sui", world_action_queue = "world_action_queue" }

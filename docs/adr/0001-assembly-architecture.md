@@ -11,7 +11,7 @@
 The Frontier world contracts need to support a complex game environment with structures that can be composed, extended, and modified by both the core game and third-party builders. The architecture must balance flexibility with security while preserving player privacy in a transparent blockchain environment.
 
 ## Motivations
-Some of the major motivations behind the design decisions are: 
+Some of the major motivations behind the design decisions are:
 
 ### 1. Composability
 Contracts should be structured as logical modules that promote code reusability without circular dependencies. This enables building complex game entities from simple, well-tested components.
@@ -46,10 +46,10 @@ The foundation consists of small, focused modules that implement low-level funct
 **Design Principle:** Each primitive is a Move module logically grouped by functionalities. Primitives expose composable functions and can be used without circular dependencies. The architecture emphasizes **composition over inheritance** a fundamental pattern in Move.
 
 **Example Assembly using Primitives:**
-- **Storage Unit** = `status` + `inventory` + `location` + `fuel` + `network_node`  
-- **Gate** = `status` + `location` + `fuel` + `network_node`  
-- **Manufacturing Unit** = `status` + `fuel` + `network_node`  
-- **Basic Assembly** =  `status`  
+- **Storage Unit** = `status` + `inventory` + `location` + `fuel` + `network_node`
+- **Gate** = `status` + `location` + `fuel` + `network_node`
+- **Manufacturing Unit** = `status` + `fuel` + `network_node`
+- **Basic Assembly** =  `status`
 
 **Access Control:** Primitives are currently restricted to Frontier-designed assemblies and not directly exposed to third-party builders.
 
@@ -68,15 +68,15 @@ Assemblies are the actual in-game structures (storage units, gates, manufacturin
 
 ### Layer 3: Player Extensions (Moddability)
 
-Players can extend an assembly's behavior by deploying custom smart contract packages that register with existing assemblies through a `typed authentication witness` pattern. This is a powerful combination of witness / type-based capability pattern in Move. 
+Players can extend an assembly's behavior by deploying custom smart contract packages that register with existing assemblies through a `typed authentication witness` pattern. This is a powerful combination of witness / type-based capability pattern in Move.
 
 **Authentication Mechanism:**
 The assembly maintains an allowlist of `TypeName` entries. A third-party extension package registers its own witness type by adding its `TypeName` to this list. Since only the defining module can create instances of its witness type, only that extension can call the assembly's authenticated entry points.
 
 **Flow:**
 - There is a module per assembly (ie storage_unit.move, gate.move, etc)
-- The module exposes functions to interact with the assembly. 
-- The owner of an assembly can dynamically register a type that is accepted as authentication to call the assembly's methods. 
+- The module exposes functions to interact with the assembly.
+- The owner of an assembly can dynamically register a type that is accepted as authentication to call the assembly's methods.
 
 **Example Flow:**
 ```move
@@ -97,9 +97,9 @@ module world::assembly {
 // Builder's custom extension package defines a witness type
 module builder::custom_extension {
     public struct Auth has drop {} // Witness type
-    
+
     // Only this module can create Auth
-    public entry fun swap_items(assembly: &mut world::assembly::Assembly) { 
+    public entry fun swap_items(assembly: &mut world::assembly::Assembly) {
         world::assembly::perform_op(assembly, Auth {})
     }
 }
@@ -140,35 +140,41 @@ To support game mechanics requiring information asymmetry while maintaining on-c
 ```text
 world-contracts/
 │
-├── contracts/
-│   ├── world/                      # Base primitives and game assemblies
-│   │   ├── sources/
-│   │   ├── tests/
-│   │   ├── Move.toml
-│   │   └── Move.lock
-│   ├── world_npc/                  # First-party NPC identity sidecar
-│   ├── world_assembly_access/      # First-party policy/custody sidecar
-│   ├── world_catapult/             # First-party one-way route sidecar
-│   ├── world_smart_industry/       # First-party Industry state sidecar
-│   ├── world_transponder/          # First-party private-code commitments
-│   └── extension_examples/         # Builder extension examples
-├── scripts/                        # Fresh deployment/configuration flows
-├── ts-scripts/                     # SDK and administrative clients
-├── deployments/                    # Environment-specific outputs
-└── docs/
-```
+├── world/
+│   ├── sources/
+│   │   ├── character/
+│   │   ├── assemblies/             # Game defined assemblies
+│   │   │   ├── gate.move
+│   │   │   └── storage_unit.move
+│   │   │   └── assembly.move
+│   │   └── primitives/             # Composable primitives
+│   │       ├── status.move
+│   │       ├── fuel.move
+│   │       ├── inventory.move
+│   │       ├── location.move
+│   │       └── network_node.move
+│   ├── tests/
+│   │   └── world_tests.move
+│   ├── Move.toml
+│   ├── Move.lock
+└── readme.md
 
-The base primitives and base assemblies remain one composable package. The five
-first-party sidecars are split packages so their call implementations can evolve
-without changing their initial type origins. This split is an operational
-deployment boundary, not a change to the three logical layers above. See
-[Package topology and deployment identity](package-topology.md).
+builder-package/                    # Custom extension packages by builders
+│
+├── sources/
+│   └── gate.move
+├── tests/
+│   └── gate_tests.move
+├── Move.toml
+├── Move.lock
+└── readme.md
+```
 
 ---
 
 ## Consequences
 
-### What becomes easier : 
+### What becomes easier :
 
 - With obfuscated on-chain locations, the previous workaround of using view functions to trigger gates and turrets is no longer necessary
 - Privacy-preserving location hashing protects sensitive spatial data
@@ -180,21 +186,17 @@ deployment boundary, not a change to the three logical layers above. See
 - Third-party developers need to understand type-based authorization to extend assemblies
 
 
-### Trade Offs : 
-- Using shared objects means a malicious actor could attempt to slow down operations by repeatedly accessing shared objects (transaction contention) 
+### Trade Offs :
+- Using shared objects means a malicious actor could attempt to slow down operations by repeatedly accessing shared objects (transaction contention)
 - Mitigation: This will be addressed when Sui's owned object optimizations become available for this use case, or through application-level rate limiting
 
 
 ## Alternatives Considered
 
-### Alternative 1: Separate packages for every architectural layer
-Implementing every primitive, base assembly, and extension layer as separate Move packages with deployed address dependencies.
+### Alternative 1: Separate packages per layer
+Implementing each layer as separate Move packages with deployed address dependencies.
 
-**Rejected:** Splitting every layer adds dependency and deployment complexity,
-requires package upgrades when addresses change, and complicates local
-development. The implemented design keeps primitives and base assemblies in
-`world`, while isolating a bounded set of first-party feature sidecars whose
-independent type origins and upgrade cadence justify that cost.
+**Rejected:** Adds deployment complexity, requires package upgrades when addresses change, and complicates local development.
 
 ### Alternative 2: Address-owned objects
 Using owned objects with explicit transfers between game and players.
@@ -204,7 +206,7 @@ Using owned objects with explicit transfers between game and players.
 ### Alternative 3: On-chain location oracle
 Exposing cleartext locations on-chain via oracle service for builder access and enables more use-cases.
 
-**Rejected:** Eliminates strategic gameplay requiring privacy (hidden bases, ambushes), increases storage costs, and creates oracle dependency. 
+**Rejected:** Eliminates strategic gameplay requiring privacy (hidden bases, ambushes), increases storage costs, and creates oracle dependency.
 
 ### Alternative 4: Capability objects for authorization
 Using transferable capability objects instead of type-based witness pattern.

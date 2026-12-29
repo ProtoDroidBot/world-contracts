@@ -1,15 +1,18 @@
-/// Permanent NPC profiles attached to ordinary Characters and PlayerProfiles.
+/// Permanent NPC profiles attached to v1 Entities with Identity components.
 /// The game server attests ship incarnations; death never deletes identity.
 module world_npc::npc;
 
-use std::string::{Self, String};
-use sui::{derived_object, dynamic_field, event};
-use world::{
-    access::AdminACL,
-    character::{Self, Character},
-    in_game_id,
+use character::identity;
+use core::{
+    admin_service::{Self, AdminACL},
+    component,
+    entity::{Self, Entity},
+    entity_key,
     object_registry::ObjectRegistry
 };
+use metadata::metadata;
+use std::string::{Self, String};
+use sui::{derived_object, dynamic_field, event};
 
 #[error(code = 0)]
 const EInvalidNpcId: vector<u8> = b"NPC character ID is outside the reserved interval";
@@ -17,9 +20,9 @@ const EInvalidNpcId: vector<u8> = b"NPC character ID is outside the reserved int
 const EInvalidFaction: vector<u8> =
     b"NPC faction string must be a lowercase ASCII slug of at most 96 bytes";
 #[error(code = 2)]
-const ERegistryMismatch: vector<u8> = b"Character was not derived in this registry";
+const ERegistryMismatch: vector<u8> = b"Entity was not derived in this registry";
 #[error(code = 3)]
-const EAlreadyRegistered: vector<u8> = b"Character already has an NPC profile";
+const EAlreadyRegistered: vector<u8> = b"Entity already has an NPC profile";
 #[error(code = 4)]
 const EFactionWalletMismatch: vector<u8> =
     b"Faction wallet or ACL differs from its permanent binding";
@@ -33,6 +36,12 @@ const EStaleRevision: vector<u8> = b"NPC revision changed; read and retry";
 const EStaleIncarnation: vector<u8> = b"NPC incarnation or death count cannot move backwards";
 #[error(code = 9)]
 const ERetired: vector<u8> = b"NPC profile is permanently retired";
+
+#[error(code = 10)]
+const EUnauthorizedAdmin: vector<u8> = b"Caller is not an authorized game administrator";
+
+/// Immutable link installed on a v1 character Entity. Only this package can create it.
+public struct NpcIdentity has store { profile_id: ID }
 
 const MIN_NPC_ID: u64 = 1_500_000_000;
 const MAX_NPC_ID: u64 = 1_599_999_999;
@@ -124,12 +133,12 @@ public fun faction_key(faction_id: u32, faction_string_id: String): String {
     key
 }
 
-/// Attach an existing localnet Character without replacing its PlayerProfile.
+/// Attach an existing localnet Entity without replacing its Identity.
 /// The first NPC in a faction fixes that faction's wallet and authorized ACL.
 public fun register_profile(
     registry: &mut ObjectRegistry,
     npc_registry: &mut NpcRegistry,
-    character: &mut Character,
+    character: &mut Entity,
     acl: &AdminACL,
     faction_id: u32,
     faction_string_id: String,
@@ -138,22 +147,22 @@ public fun register_profile(
     deaths: u64,
     ctx: &mut TxContext,
 ) {
-    acl.verify_sponsor(ctx);
+    assert!(acl.is_admin(ctx.sender()), EUnauthorizedAdmin);
     let character_id = character.id();
     let character_key = character.key();
-    let npc_id = in_game_id::item_id(&character_key);
+    let npc_id = entity_key::id(&character_key);
     assert!(npc_id >= MIN_NPC_ID && npc_id <= MAX_NPC_ID, EInvalidNpcId);
     assert!(
         character_id == object::id_from_address(derived_object::derive_address(
         object::id(registry), character_key,
-    )) && registry.object_exists(character_key),
+    )) && registry.exists(character_key),
         ERegistryMismatch,
     );
-    assert!(!character.is_npc_character(), EAlreadyRegistered);
+    assert!(!is_npc_character(character), EAlreadyRegistered);
     validate_lifecycle(incarnation, active_entity_id, deaths);
-    let tenant = character.tenant();
+    let tenant = character.key().tenant();
     let faction_key = faction_key(faction_id, faction_string_id);
-    let wallet_address = character.character_address();
+    let wallet_address = identity::owner(character);
     let admin_acl_id = object::id(acl);
     let binding_key = new_faction_key(tenant, faction_key);
     if (dynamic_field::exists(&npc_registry.id, binding_key)) {
@@ -174,7 +183,16 @@ public fun register_profile(
     };
     let uid = derived_object::claim(&mut npc_registry.id, new_profile_key(character_id));
     let profile_id = object::uid_to_inner(&uid);
-    character::link_npc_profile_sponsored(character, profile_id, acl, ctx);
+    let mut req = character.install(
+        npc_component_id(),
+        option::some(string::utf8(b"npc_identity")),
+        NpcIdentity { profile_id },
+        1,
+        internal::permit<NpcIdentity>(),
+        ctx,
+    );
+    admin_service::verify_admin(&mut req, acl, ctx);
+    character.complete_request(req);
     let profile = NpcProfile {
         id: uid,
         character_id,
@@ -206,7 +224,7 @@ public fun register_profile(
     transfer::share_object(profile);
 }
 
-/// Creates an ordinary Character and wallet-owned PlayerProfile, then marks it as NPC.
+/// Creates an ordinary Entity and wallet-owned Identity, then marks it as NPC.
 public fun create_npc_character(
     registry: &mut ObjectRegistry,
     npc_registry: &mut NpcRegistry,
@@ -222,17 +240,25 @@ public fun create_npc_character(
     active_entity_id: u64,
     deaths: u64,
     ctx: &mut TxContext,
-): Character {
-    let mut character = character::create_character(
-        registry,
-        acl,
-        game_character_id,
-        tenant,
-        tribe_id,
-        character_address,
+): Entity {
+    let (mut character, mut req) = entity::new(registry, game_character_id as u64, tenant);
+    admin_service::verify_admin(&mut req, acl, ctx);
+    character.complete_request(req);
+    let mut req = identity::install(&mut character, tribe_id, character_address, ctx);
+    admin_service::verify_admin(&mut req, acl, ctx);
+    character.complete_request(req);
+    let mut req = metadata::install(
+        &mut character,
         name,
+        string::utf8(b""),
+        string::utf8(b""),
         ctx,
     );
+    admin_service::verify_admin(&mut req, acl, ctx);
+    character.complete_request(req);
+    let mut req = character.mint_access(character_address, false, ctx);
+    admin_service::verify_admin(&mut req, acl, ctx);
+    character.complete_request(req);
     register_profile(
         registry,
         npc_registry,
@@ -321,7 +347,7 @@ public fun retire(
 }
 
 fun authorize(profile: &NpcProfile, acl: &AdminACL, expected_revision: u64, ctx: &TxContext) {
-    acl.verify_sponsor(ctx);
+    assert!(acl.is_admin(ctx.sender()), EUnauthorizedAdmin);
     assert!(profile.admin_acl_id == object::id(acl), EAdminAclMismatch);
     assert!(profile.revision == expected_revision, EStaleRevision);
 }
@@ -371,3 +397,26 @@ public fun active_entity_id(profile: &NpcProfile): u64 { profile.active_entity_i
 public fun deaths(profile: &NpcProfile): u64 { profile.deaths }
 
 public fun is_retired(profile: &NpcProfile): bool { profile.retired }
+
+/// Package-specific singleton slot for the NPC profile link.
+public fun npc_component_id(): u64 { component::id_from_name(b"npc_identity") }
+
+public fun is_npc_character(character: &Entity): bool {
+    character.has_component_with_type<NpcIdentity>(npc_component_id())
+}
+
+public fun npc_profile_id(character: &Entity): Option<ID> {
+    if (!is_npc_character(character)) return option::none();
+    let component = character.component_ref(npc_component_id(), internal::permit<NpcIdentity>());
+    option::some(component.inner().profile_id)
+}
+
+/// Prevent a replaced Identity component from gaining authority over the durable NPC binding.
+public fun assert_character_binding(profile: &NpcProfile, character: &Entity) {
+    assert!(
+        profile.character_id == character.id() && profile.tenant == character.key().tenant(),
+        ERegistryMismatch,
+    );
+    assert!(profile.wallet_address == identity::owner(character), EFactionWalletMismatch);
+    assert!(npc_profile_id(character) == option::some(object::id(profile)), ERegistryMismatch);
+}

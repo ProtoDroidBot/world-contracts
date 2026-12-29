@@ -7,12 +7,11 @@
 /// Move stores the digest and bounded payload without interpreting its encoding.
 module world_action_queue::action_queue;
 
+use core::{access_cap::AccessCap, admin_service::AdminACL, entity::Entity};
 use std::hash;
 use sui::{clock::Clock, derived_object, event};
-use world::access::{Self, OwnerCap, ServerAddressRegistry};
+use world_action_queue::authorization;
 
-#[error(code = 0)]
-const ENotAssemblyOwner: vector<u8> = b"OwnerCap does not authorize this assembly action";
 #[error(code = 1)]
 const EActionIdInvalid: vector<u8> = b"Action ID must be exactly 16 bytes";
 #[error(code = 2)]
@@ -157,19 +156,20 @@ public fun queue_object_id(registry: &ActionQueueRegistry, assembly_id: ID): ID 
     )
 }
 
-public fun create_queue<T: key>(
+public fun create_queue(
     registry: &mut ActionQueueRegistry,
     assembly_id: ID,
-    owner_cap: &OwnerCap<T>,
+    entity: &Entity,
+    owner_cap: &AccessCap,
     ctx: &mut TxContext,
 ) {
-    assert!(access::is_authorized(owner_cap, assembly_id), ENotAssemblyOwner);
+    authorization::assert_owner(entity, owner_cap, assembly_id);
     create_queue_internal(registry, assembly_id, false, ctx);
 }
 
 public fun create_server_queue(
     registry: &mut ActionQueueRegistry,
-    server_registry: &ServerAddressRegistry,
+    server_registry: &AdminACL,
     assembly_id: ID,
     ctx: &mut TxContext,
 ) {
@@ -207,10 +207,11 @@ public fun action_object_id(queue: &AssemblyActionQueue, action_id: vector<u8>):
 }
 
 /// Queue an action authorized by the source assembly owner.
-public fun queue_action<T: key>(
+public fun queue_action(
     queue: &mut AssemblyActionQueue,
     target_assembly_id: ID,
-    source_owner_cap: &OwnerCap<T>,
+    entity: &Entity,
+    source_owner_cap: &AccessCap,
     action_id: vector<u8>,
     action_type: vector<u8>,
     payload: vector<u8>,
@@ -221,7 +222,7 @@ public fun queue_action<T: key>(
     clock: &Clock,
     ctx: &mut TxContext,
 ) {
-    assert!(access::is_authorized(source_owner_cap, queue.assembly_id), ENotAssemblyOwner);
+    authorization::assert_owner(entity, source_owner_cap, queue.assembly_id);
     create_action(
         queue,
         target_assembly_id,
@@ -241,7 +242,7 @@ public fun queue_action<T: key>(
 /// Queue a world-observed action from an authorized server address.
 public fun queue_server_action(
     queue: &mut AssemblyActionQueue,
-    server_registry: &ServerAddressRegistry,
+    server_registry: &AdminACL,
     target_assembly_id: ID,
     action_id: vector<u8>,
     action_type: vector<u8>,
@@ -253,10 +254,7 @@ public fun queue_server_action(
     clock: &Clock,
     ctx: &mut TxContext,
 ) {
-    assert!(
-        access::is_authorized_server_address(server_registry, ctx.sender()),
-        EServerUnauthorized,
-    );
+    assert!(server_registry.is_admin(ctx.sender()), EServerUnauthorized);
     create_action(
         queue,
         target_assembly_id,
@@ -350,20 +348,21 @@ fun create_action(
     });
 }
 
-public fun claim_action<T: key>(
+public fun claim_action(
     action: &mut Action,
-    target_owner_cap: &OwnerCap<T>,
+    entity: &Entity,
+    target_owner_cap: &AccessCap,
     claim_ttl_ms: u64,
     clock: &Clock,
     ctx: &TxContext,
 ) {
-    assert!(access::is_authorized(target_owner_cap, action.target_assembly_id), ENotAssemblyOwner);
+    authorization::assert_owner(entity, target_owner_cap, action.target_assembly_id);
     claim(action, claim_ttl_ms, clock, ctx.sender());
 }
 
 public fun claim_server_action(
     action: &mut Action,
-    server_registry: &ServerAddressRegistry,
+    server_registry: &AdminACL,
     claim_ttl_ms: u64,
     clock: &Clock,
     ctx: &TxContext,
@@ -399,19 +398,20 @@ fun claim(action: &mut Action, claim_ttl_ms: u64, clock: &Clock, actor: address)
     emit_transition(action, actor, at_ms);
 }
 
-public fun release_action<T: key>(
+public fun release_action(
     action: &mut Action,
-    target_owner_cap: &OwnerCap<T>,
+    entity: &Entity,
+    target_owner_cap: &AccessCap,
     clock: &Clock,
     ctx: &TxContext,
 ) {
-    assert!(access::is_authorized(target_owner_cap, action.target_assembly_id), ENotAssemblyOwner);
+    authorization::assert_owner(entity, target_owner_cap, action.target_assembly_id);
     release(action, clock, ctx.sender());
 }
 
 public fun release_server_action(
     action: &mut Action,
-    server_registry: &ServerAddressRegistry,
+    server_registry: &AdminACL,
     clock: &Clock,
     ctx: &TxContext,
 ) {
@@ -428,21 +428,22 @@ fun release(action: &mut Action, clock: &Clock, actor: address) {
     emit_transition(action, actor, clock.timestamp_ms());
 }
 
-public fun complete_action<T: key>(
+public fun complete_action(
     action: &mut Action,
-    target_owner_cap: &OwnerCap<T>,
+    entity: &Entity,
+    target_owner_cap: &AccessCap,
     succeeded: bool,
     outcome: vector<u8>,
     clock: &Clock,
     ctx: &TxContext,
 ) {
-    assert!(access::is_authorized(target_owner_cap, action.target_assembly_id), ENotAssemblyOwner);
+    authorization::assert_owner(entity, target_owner_cap, action.target_assembly_id);
     complete(action, succeeded, outcome, clock, ctx.sender());
 }
 
 public fun complete_server_action(
     action: &mut Action,
-    server_registry: &ServerAddressRegistry,
+    server_registry: &AdminACL,
     succeeded: bool,
     outcome: vector<u8>,
     clock: &Clock,
@@ -486,13 +487,14 @@ fun complete(
     emit_transition(action, actor, completed_at_ms);
 }
 
-public fun cancel_action<T: key>(
+public fun cancel_action(
     action: &mut Action,
-    source_owner_cap: &OwnerCap<T>,
+    entity: &Entity,
+    source_owner_cap: &AccessCap,
     clock: &Clock,
     ctx: &TxContext,
 ) {
-    assert!(access::is_authorized(source_owner_cap, action.source_assembly_id), ENotAssemblyOwner);
+    authorization::assert_owner(entity, source_owner_cap, action.source_assembly_id);
     let at_ms = clock.timestamp_ms();
     assert!(
         action.status == ACTION_QUEUED ||
@@ -506,11 +508,8 @@ public fun cancel_action<T: key>(
     emit_transition(action, ctx.sender(), at_ms);
 }
 
-fun assert_server(server_registry: &ServerAddressRegistry, ctx: &TxContext) {
-    assert!(
-        access::is_authorized_server_address(server_registry, ctx.sender()),
-        EServerUnauthorized,
-    );
+fun assert_server(server_registry: &AdminACL, ctx: &TxContext) {
+    assert!(server_registry.is_admin(ctx.sender()), EServerUnauthorized);
 }
 
 fun emit_transition(action: &Action, actor: address, at_ms: u64) {

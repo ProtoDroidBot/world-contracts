@@ -1,5 +1,8 @@
 # This submodule is also checked out on Windows and executed inside Linux.
 *.sh text eol=lf
+*.move text eol=lf
+*.ts text eol=lf
+biome.json text eol=lf
 Dockerfile* text eol=lf
 env.example text eol=lf
 env.*.example text eol=lf

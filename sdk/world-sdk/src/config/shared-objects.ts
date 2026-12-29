@@ -8,6 +8,16 @@ export const ADMIN_ACL = 'adminAcl'
 export const EVE_CURRENCY = 'eveCurrency'
 export const KILLMAIL_REGISTRY = 'killmailRegistry'
 export const VARIANT_REGISTRY = 'variantRegistry'
+export const NPC_REGISTRY = 'npcRegistry'
+export const SMART_INDUSTRY_REGISTRY = 'smartIndustryRegistry'
+export const CATAPULT_REGISTRY = 'catapultRegistry'
+export const TRANSPONDER_REGISTRY = 'transponderRegistry'
+export const ASSEMBLY_ACCESS_REGISTRY = 'assemblyAccessRegistry'
+export const ACTION_QUEUE_REGISTRY = 'actionQueueRegistry'
+export const AUTOMATION_REGISTRY = 'automationRegistry'
+export const LOGISTICS_REGISTRY = 'logisticsRegistry'
+export const INFRASTRUCTURE_ACTION_REGISTRY = 'infrastructureActionRegistry'
+export const INDUSTRY_ACTION_REGISTRY = 'industryActionRegistry'
 
 /** Validate that an unknown value is a complete `SharedObjectRef`. */
 export function parseSharedObjectRef(
@@ -48,4 +58,46 @@ export function killmailRegistry(config: WorldConfig): SharedObjectRef {
 
 export function variantRegistry(config: WorldConfig): SharedObjectRef {
   return requireSharedObject(config, VARIANT_REGISTRY)
+}
+
+export function npcRegistry(config: WorldConfig): SharedObjectRef {
+  return requireSharedObject(config, NPC_REGISTRY)
+}
+
+export function smartIndustryRegistry(config: WorldConfig): SharedObjectRef {
+  return requireSharedObject(config, SMART_INDUSTRY_REGISTRY)
+}
+
+export function catapultRegistry(config: WorldConfig): SharedObjectRef {
+  return requireSharedObject(config, CATAPULT_REGISTRY)
+}
+
+export function transponderRegistry(config: WorldConfig): SharedObjectRef {
+  return requireSharedObject(config, TRANSPONDER_REGISTRY)
+}
+
+export function assemblyAccessRegistry(config: WorldConfig): SharedObjectRef {
+  return requireSharedObject(config, ASSEMBLY_ACCESS_REGISTRY)
+}
+
+export function actionQueueRegistry(config: WorldConfig): SharedObjectRef {
+  return requireSharedObject(config, ACTION_QUEUE_REGISTRY)
+}
+
+export function automationRegistry(config: WorldConfig): SharedObjectRef {
+  return requireSharedObject(config, AUTOMATION_REGISTRY)
+}
+
+export function logisticsRegistry(config: WorldConfig): SharedObjectRef {
+  return requireSharedObject(config, LOGISTICS_REGISTRY)
+}
+
+export function infrastructureActionRegistry(
+  config: WorldConfig,
+): SharedObjectRef {
+  return requireSharedObject(config, INFRASTRUCTURE_ACTION_REGISTRY)
+}
+
+export function industryActionRegistry(config: WorldConfig): SharedObjectRef {
+  return requireSharedObject(config, INDUSTRY_ACTION_REGISTRY)
 }

@@ -1,15 +1,18 @@
 #[test_only]
 module world_transponder::transponder_tests;
 
+use character::identity;
+use core::{
+    admin_service::{Self, AdminACL},
+    entity::{Self, Entity},
+    object_registry::ObjectRegistry
+};
 use std::unit_test::assert_eq;
 use sui::{derived_object, test_scenario as ts};
-use world::{
-    access::AdminACL,
-    character::{Self, Character},
-    object_registry::ObjectRegistry,
-    test_helpers::{Self, admin, governor, tenant, user_a, user_b}
+use world_npc::{
+    npc::{Self, NpcProfile, NpcRegistry},
+    test_helpers::{Self, governor, admin, user_a, user_b, tenant}
 };
-use world_npc::npc::{Self, NpcProfile, NpcRegistry};
 use world_transponder::transponder::{Self, TransponderCommitment, TransponderRegistry};
 
 const HUMAN_A: u32 = 140_000_001;
@@ -35,7 +38,7 @@ fun create_character(scenario: &mut ts::Scenario, id: u32, tribe_id: u32, wallet
     ts::next_tx(scenario, admin());
     let mut registry = ts::take_shared<ObjectRegistry>(scenario);
     let acl = ts::take_shared<AdminACL>(scenario);
-    let character = character::create_character(
+    let character = test_helpers::create_character(
         &mut registry,
         &acl,
         id,
@@ -46,7 +49,7 @@ fun create_character(scenario: &mut ts::Scenario, id: u32, tribe_id: u32, wallet
         scenario.ctx(),
     );
     let character_id = character.id();
-    character.share_character(&acl, scenario.ctx());
+    entity::share(character);
     ts::return_shared(registry);
     ts::return_shared(acl);
     character_id
@@ -74,8 +77,8 @@ fun create_npc(scenario: &mut ts::Scenario): (ID, ID) {
         scenario.ctx(),
     );
     let character_id = character.id();
-    let profile_id = character.npc_profile_id().destroy_some();
-    character.share_character(&acl, scenario.ctx());
+    let profile_id = npc::npc_profile_id(&character).destroy_some();
+    entity::share(character);
     ts::return_shared(registry);
     ts::return_shared(npc_registry);
     ts::return_shared(acl);
@@ -86,7 +89,7 @@ fun author_tribe(scenario: &mut ts::Scenario, character_id: ID): ID {
     ts::next_tx(scenario, user_a());
     let mut registry = ts::take_shared<ObjectRegistry>(scenario);
     let mut transponder_registry = ts::take_shared<TransponderRegistry>(scenario);
-    let character = ts::take_shared_by_id<Character>(scenario, character_id);
+    let character = ts::take_shared_by_id<Entity>(scenario, character_id);
     let record_id = object::id_from_address(
         derived_object::derive_address(
             object::id(&transponder_registry),
@@ -134,7 +137,7 @@ fun tribe_authority_can_rotate_revoke_and_reactivate() {
     let character_id = create_character(&mut scenario, HUMAN_A, TRIBE, user_a());
     let record_id = author_tribe(&mut scenario, character_id);
     ts::next_tx(&mut scenario, user_a());
-    let character = ts::take_shared_by_id<Character>(&scenario, character_id);
+    let character = ts::take_shared_by_id<Entity>(&scenario, character_id);
     let mut record = ts::take_shared_by_id<TransponderCommitment>(&scenario, record_id);
     record.rotate_for_tribe(&character, 1, second(), scenario.ctx());
     assert_eq!(record.revision(), 2);
@@ -161,8 +164,8 @@ fun tribe_authority_can_be_transferred_only_to_a_member() {
     let second_character = create_character(&mut scenario, HUMAN_B, TRIBE, user_b());
     let record_id = author_tribe(&mut scenario, first_character);
     ts::next_tx(&mut scenario, user_a());
-    let current = ts::take_shared_by_id<Character>(&scenario, first_character);
-    let successor = ts::take_shared_by_id<Character>(&scenario, second_character);
+    let current = ts::take_shared_by_id<Entity>(&scenario, first_character);
+    let successor = ts::take_shared_by_id<Entity>(&scenario, second_character);
     let mut record = ts::take_shared_by_id<TransponderCommitment>(&scenario, record_id);
     record.transfer_tribe_authority(&current, &successor, 1, scenario.ctx());
     assert_eq!(record.authority(), user_b());
@@ -173,7 +176,7 @@ fun tribe_authority_can_be_transferred_only_to_a_member() {
     ts::return_shared(current);
     ts::return_shared(successor);
     ts::next_tx(&mut scenario, user_b());
-    let successor = ts::take_shared_by_id<Character>(&scenario, second_character);
+    let successor = ts::take_shared_by_id<Entity>(&scenario, second_character);
     let mut record = ts::take_shared_by_id<TransponderCommitment>(&scenario, record_id);
     record.rotate_for_tribe(&successor, 2, second(), scenario.ctx());
     assert_eq!(record.revision(), 3);
@@ -191,7 +194,7 @@ fun another_tribe_member_cannot_overwrite_the_authority() {
     let second_character = create_character(&mut scenario, HUMAN_B, TRIBE, user_b());
     let record_id = author_tribe(&mut scenario, first_character);
     ts::next_tx(&mut scenario, user_b());
-    let character = ts::take_shared_by_id<Character>(&scenario, second_character);
+    let character = ts::take_shared_by_id<Entity>(&scenario, second_character);
     let mut record = ts::take_shared_by_id<TransponderCommitment>(&scenario, record_id);
     record.rotate_for_tribe(&character, 1, second(), scenario.ctx());
     abort 0
@@ -206,8 +209,8 @@ fun tribe_authority_cannot_transfer_to_another_tribe() {
     let outsider = create_character(&mut scenario, HUMAN_B, TRIBE + 1, user_b());
     let record_id = author_tribe(&mut scenario, first_character);
     ts::next_tx(&mut scenario, user_a());
-    let current = ts::take_shared_by_id<Character>(&scenario, first_character);
-    let outsider = ts::take_shared_by_id<Character>(&scenario, outsider);
+    let current = ts::take_shared_by_id<Entity>(&scenario, first_character);
+    let outsider = ts::take_shared_by_id<Entity>(&scenario, outsider);
     let mut record = ts::take_shared_by_id<TransponderCommitment>(&scenario, record_id);
     record.transfer_tribe_authority(&current, &outsider, 1, scenario.ctx());
     abort 0
@@ -221,7 +224,7 @@ fun faction_wallet_authors_and_rotates_a_deterministic_record() {
     ts::next_tx(&mut scenario, user_a());
     let mut registry = ts::take_shared<ObjectRegistry>(&scenario);
     let mut transponder_registry = ts::take_shared<TransponderRegistry>(&scenario);
-    let character = ts::take_shared_by_id<Character>(&scenario, character_id);
+    let character = ts::take_shared_by_id<Entity>(&scenario, character_id);
     let profile = ts::take_shared_by_id<NpcProfile>(&scenario, profile_id);
     let record_id = object::id_from_address(
         derived_object::derive_address(
@@ -263,7 +266,7 @@ fun another_wallet_cannot_author_a_faction_record() {
     ts::next_tx(&mut scenario, user_b());
     let mut registry = ts::take_shared<ObjectRegistry>(&scenario);
     let mut transponder_registry = ts::take_shared<TransponderRegistry>(&scenario);
-    let character = ts::take_shared_by_id<Character>(&scenario, character_id);
+    let character = ts::take_shared_by_id<Entity>(&scenario, character_id);
     let profile = ts::take_shared_by_id<NpcProfile>(&scenario, profile_id);
     transponder::author_for_faction(
         &mut registry,
@@ -291,7 +294,7 @@ fun retired_npc_profile_cannot_author_a_faction_record() {
     ts::next_tx(&mut scenario, user_a());
     let mut registry = ts::take_shared<ObjectRegistry>(&scenario);
     let mut transponder_registry = ts::take_shared<TransponderRegistry>(&scenario);
-    let character = ts::take_shared_by_id<Character>(&scenario, character_id);
+    let character = ts::take_shared_by_id<Entity>(&scenario, character_id);
     let profile = ts::take_shared_by_id<NpcProfile>(&scenario, profile_id);
     transponder::author_for_faction(
         &mut registry,
@@ -313,7 +316,7 @@ fun rejects_non_32_byte_commitments() {
     ts::next_tx(&mut scenario, user_a());
     let mut registry = ts::take_shared<ObjectRegistry>(&scenario);
     let mut transponder_registry = ts::take_shared<TransponderRegistry>(&scenario);
-    let character = ts::take_shared_by_id<Character>(&scenario, character_id);
+    let character = ts::take_shared_by_id<Entity>(&scenario, character_id);
     transponder::author_for_tribe(
         &mut registry,
         &mut transponder_registry,
@@ -332,9 +335,42 @@ fun stale_rotation_cannot_replace_a_newer_commitment() {
     let character_id = create_character(&mut scenario, HUMAN_A, TRIBE, user_a());
     let record_id = author_tribe(&mut scenario, character_id);
     ts::next_tx(&mut scenario, user_a());
-    let character = ts::take_shared_by_id<Character>(&scenario, character_id);
+    let character = ts::take_shared_by_id<Entity>(&scenario, character_id);
     let mut record = ts::take_shared_by_id<TransponderCommitment>(&scenario, record_id);
     record.rotate_for_tribe(&character, 1, second(), scenario.ctx());
     record.rotate_for_tribe(&character, 1, first(), scenario.ctx());
+    abort 0
+}
+
+#[test]
+#[expected_failure(abort_code = npc::EFactionWalletMismatch)]
+fun replacing_identity_cannot_reassign_the_npc_faction_wallet() {
+    let mut scenario = ts::begin(governor());
+    setup(&mut scenario);
+    let (character_id, profile_id) = create_npc(&mut scenario);
+    ts::next_tx(&mut scenario, admin());
+    let mut character = ts::take_shared_by_id<Entity>(&scenario, character_id);
+    let acl = ts::take_shared<AdminACL>(&scenario);
+    let mut req = identity::uninstall(&mut character, scenario.ctx());
+    admin_service::verify_admin(&mut req, &acl, scenario.ctx());
+    character.complete_request(req);
+    let mut req = identity::install(&mut character, TRIBE, user_b(), scenario.ctx());
+    admin_service::verify_admin(&mut req, &acl, scenario.ctx());
+    character.complete_request(req);
+    ts::return_shared(character);
+    ts::return_shared(acl);
+    ts::next_tx(&mut scenario, user_b());
+    let mut registry = ts::take_shared<ObjectRegistry>(&scenario);
+    let mut transponder_registry = ts::take_shared<TransponderRegistry>(&scenario);
+    let character = ts::take_shared_by_id<Entity>(&scenario, character_id);
+    let profile = ts::take_shared_by_id<NpcProfile>(&scenario, profile_id);
+    transponder::author_for_faction(
+        &mut registry,
+        &mut transponder_registry,
+        &character,
+        &profile,
+        first(),
+        scenario.ctx(),
+    );
     abort 0
 }

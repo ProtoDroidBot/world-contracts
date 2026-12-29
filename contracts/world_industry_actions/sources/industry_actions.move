@@ -6,9 +6,9 @@
 /// then records a bounded outcome on the same Action object.
 module world_industry_actions::industry_actions;
 
+use core::{access_cap::AccessCap, entity::Entity};
 use std::hash;
 use sui::{bcs, clock::Clock, event};
-use world::access::OwnerCap;
 use world_action_queue::action_queue::{Self, AssemblyActionQueue};
 use world_smart_industry::smart_industry::{Self, SmartIndustry};
 
@@ -25,7 +25,8 @@ const EBlueprintInvalid: vector<u8> = b"Industry command blueprint is invalid";
 #[error(code = 5)]
 const EProductionStateInvalid: vector<u8> = b"Industry command is invalid for production state";
 #[error(code = 6)]
-const ETransferInvalid: vector<u8> = b"Industry transfer direction, side, type, or quantity is invalid";
+const ETransferInvalid: vector<u8> =
+    b"Industry transfer direction, side, type, or quantity is invalid";
 #[error(code = 7)]
 const ETargetInvalid: vector<u8> = b"Industry command target assembly is invalid";
 
@@ -222,11 +223,12 @@ public fun transfer_command(
 
 /// Validate the typed command against the latest Smart Industry mirror and
 /// queue it through the facility owner's source authorization.
-public fun queue_command<T: key>(
+public fun queue_command(
     action_queue_root: &mut AssemblyActionQueue,
     industry_action_registry: &IndustryActionRegistry,
     industry: &SmartIndustry,
-    facility_owner_cap: &OwnerCap<T>,
+    entity: &Entity,
+    facility_owner_cap: &AccessCap,
     action_id: vector<u8>,
     command: IndustryCommand,
     priority: u64,
@@ -241,16 +243,14 @@ public fun queue_command<T: key>(
     let kind = command.kind;
     let expected_revision = command.expected_revision;
     let lane_id = command.lane_id;
-    assert!(
-        action_queue::queue_assembly_id(action_queue_root) == facility_id,
-        EFacilityMismatch,
-    );
+    assert!(action_queue::queue_assembly_id(action_queue_root) == facility_id, EFacilityMismatch);
     let payload = bcs::to_bytes(&command);
     let payload_commitment = hash::sha2_256(copy payload);
     let action_object_id = action_queue::action_object_id(action_queue_root, copy action_id);
-    action_queue::queue_action<T>(
+    action_queue::queue_action(
         action_queue_root,
         target_assembly_id,
+        entity,
         facility_owner_cap,
         copy action_id,
         action_type_for_kind(kind),
@@ -281,10 +281,7 @@ public fun validate_against_industry(command: &IndustryCommand, industry: &Smart
     let production = smart_industry::production(industry);
     let state = smart_industry::production_state(&production);
     if (command.kind == KIND_START) {
-        assert!(
-            state == PRODUCTION_IDLE || state == PRODUCTION_STOPPED,
-            EProductionStateInvalid,
-        );
+        assert!(state == PRODUCTION_IDLE || state == PRODUCTION_STOPPED, EProductionStateInvalid);
         assert!(
             command.blueprint_id == smart_industry::blueprint_id(smart_industry::snapshot(industry)),
             EBlueprintInvalid,
@@ -295,10 +292,7 @@ public fun validate_against_industry(command: &IndustryCommand, industry: &Smart
             EProductionStateInvalid,
         );
     } else if (command.kind == KIND_SELECT_BLUEPRINT) {
-        assert!(
-            state == PRODUCTION_IDLE || state == PRODUCTION_STOPPED,
-            EProductionStateInvalid,
-        );
+        assert!(state == PRODUCTION_IDLE || state == PRODUCTION_STOPPED, EProductionStateInvalid);
     } else if (command.kind == KIND_EMPTY || command.kind == KIND_TRANSFER) {
         assert!(state != PRODUCTION_RUNNING, EProductionStateInvalid);
     } else {
@@ -323,7 +317,10 @@ fun validate_shape(command: &IndustryCommand) {
             ETransferInvalid,
         );
     } else if (command.kind == KIND_DISCONTINUE) {
-        assert!(command.target_assembly_id == command.facility_id && command.lane_id > 0, ETargetInvalid);
+        assert!(
+            command.target_assembly_id == command.facility_id && command.lane_id > 0,
+            ETargetInvalid,
+        );
         assert!(empty_non_transfer_fields(command), ETransferInvalid);
     } else if (command.kind == KIND_SELECT_BLUEPRINT) {
         assert!(
@@ -338,7 +335,10 @@ fun validate_shape(command: &IndustryCommand) {
             ETransferInvalid,
         );
     } else if (command.kind == KIND_EMPTY) {
-        assert!(command.target_assembly_id != command.facility_id && command.lane_id > 0, ETargetInvalid);
+        assert!(
+            command.target_assembly_id != command.facility_id && command.lane_id > 0,
+            ETargetInvalid,
+        );
         assert!(
             command.blueprint_id == 0 && command.blueprint_hash.is_empty() &&
                 command.requested_runs == 0 && command.direction == DIRECTION_WITHDRAW &&
@@ -346,7 +346,10 @@ fun validate_shape(command: &IndustryCommand) {
             ETransferInvalid,
         );
     } else {
-        assert!(command.target_assembly_id != command.facility_id && command.lane_id > 0, ETargetInvalid);
+        assert!(
+            command.target_assembly_id != command.facility_id && command.lane_id > 0,
+            ETargetInvalid,
+        );
         assert!(
             command.blueprint_id == 0 && command.blueprint_hash.is_empty() &&
                 command.requested_runs == 0 &&

@@ -1,16 +1,20 @@
 #[test_only]
 module world_npc::npc_tests;
 
+use character::identity;
+use core::{
+    access_cap::AccessCap,
+    admin_service::{Self, AdminACL},
+    entity::{Self, Entity},
+    object_registry::{Self, ObjectRegistry}
+};
+use metadata::metadata;
 use std::unit_test::assert_eq;
 use sui::{derived_object, test_scenario as ts};
-use world::{
-    access::{Self, AdminACL},
-    character::{Self, Character, PlayerProfile},
-    object_registry::{Self, ObjectRegistry},
-    test_helpers::{Self, governor, admin, user_a, user_b, tenant},
-    world::GovernorCap
+use world_npc::{
+    npc::{Self, NpcProfile, NpcRegistry},
+    test_helpers::{Self, governor, admin, user_a, user_b, tenant}
 };
-use world_npc::npc::{Self, NpcProfile, NpcRegistry};
 
 const NPC_ID: u32 = 1_500_000_000;
 const SHIP_A: u64 = 980_000_000_001;
@@ -43,8 +47,8 @@ fun create(scenario: &mut ts::Scenario, npc_id: u32, wallet: address): (ID, ID) 
         scenario.ctx(),
     );
     let character_id = character.id();
-    let profile_id = character.npc_profile_id().destroy_some();
-    character.share_character(&acl, scenario.ctx());
+    let profile_id = npc::npc_profile_id(&character).destroy_some();
+    entity::share(character);
     ts::return_shared(registry);
     ts::return_shared(npc_registry);
     ts::return_shared(acl);
@@ -80,14 +84,14 @@ fun creates_compatible_character_and_deterministic_profile() {
     setup(&mut scenario);
     let (character_id, profile_id) = create(&mut scenario, NPC_ID, user_a());
     ts::next_tx(&mut scenario, user_a());
-    let character = ts::take_shared_by_id<Character>(&scenario, character_id);
+    let character = ts::take_shared_by_id<Entity>(&scenario, character_id);
     let profile = ts::take_shared_by_id<NpcProfile>(&scenario, profile_id);
     let registry = ts::take_shared<ObjectRegistry>(&scenario);
     let npc_registry = ts::take_shared<NpcRegistry>(&scenario);
     let acl = ts::take_shared<AdminACL>(&scenario);
-    let player_profile = ts::take_from_sender<PlayerProfile>(&scenario);
-    assert!(character.is_npc_character(), 0);
-    assert_eq!(character.npc_profile_id().destroy_some(), profile_id);
+    let player_profile = ts::take_from_sender<AccessCap>(&scenario);
+    assert!(npc::is_npc_character(&character), 0);
+    assert_eq!(npc::npc_profile_id(&character).destroy_some(), profile_id);
     assert_eq!(
         profile.id(),
         object::id_from_address(
@@ -119,13 +123,13 @@ fun creates_compatible_character_and_deterministic_profile() {
 }
 
 #[test]
-fun attaches_legacy_character_without_replacing_player_profile() {
+fun attaches_existing_entity_without_replacing_access_cap() {
     let mut scenario = ts::begin(governor());
     setup(&mut scenario);
     ts::next_tx(&mut scenario, admin());
     let mut registry = ts::take_shared<ObjectRegistry>(&scenario);
     let acl = ts::take_shared<AdminACL>(&scenario);
-    let character = character::create_character(
+    let character = test_helpers::create_character(
         &mut registry,
         &acl,
         NPC_ID,
@@ -136,19 +140,19 @@ fun attaches_legacy_character_without_replacing_player_profile() {
         scenario.ctx(),
     );
     let character_id = character.id();
-    assert!(!character.is_npc_character(), 0);
-    character.share_character(&acl, scenario.ctx());
+    assert!(!npc::is_npc_character(&character), 0);
+    entity::share(character);
     ts::return_shared(registry);
     ts::return_shared(acl);
     ts::next_tx(&mut scenario, user_a());
-    let player_profile = ts::take_from_sender<PlayerProfile>(&scenario);
-    let old_profile_id = character::player_profile_id(&player_profile);
+    let player_profile = ts::take_from_sender<AccessCap>(&scenario);
+    let old_profile_id = object::id(&player_profile);
     ts::return_to_sender(&scenario, player_profile);
     ts::next_tx(&mut scenario, admin());
     let mut registry = ts::take_shared<ObjectRegistry>(&scenario);
     let mut npc_registry = ts::take_shared<NpcRegistry>(&scenario);
     let acl = ts::take_shared<AdminACL>(&scenario);
-    let mut character = ts::take_shared_by_id<Character>(&scenario, character_id);
+    let mut character = ts::take_shared_by_id<Entity>(&scenario, character_id);
     npc::register_profile(
         &mut registry,
         &mut npc_registry,
@@ -167,8 +171,8 @@ fun attaches_legacy_character_without_replacing_player_profile() {
     ts::return_shared(npc_registry);
     ts::return_shared(acl);
     ts::next_tx(&mut scenario, user_a());
-    let player_profile = ts::take_from_sender<PlayerProfile>(&scenario);
-    assert_eq!(character::player_profile_id(&player_profile), old_profile_id);
+    let player_profile = ts::take_from_sender<AccessCap>(&scenario);
+    assert_eq!(object::id(&player_profile), old_profile_id);
     ts::return_to_sender(&scenario, player_profile);
     scenario.end();
 }
@@ -249,7 +253,7 @@ fun rejects_duplicate_profile_registration() {
     let mut registry = ts::take_shared<ObjectRegistry>(&scenario);
     let mut npc_registry = ts::take_shared<NpcRegistry>(&scenario);
     let acl = ts::take_shared<AdminACL>(&scenario);
-    let mut character = ts::take_shared_by_id<Character>(&scenario, id);
+    let mut character = ts::take_shared_by_id<Entity>(&scenario, id);
     npc::register_profile(
         &mut registry,
         &mut npc_registry,
@@ -281,7 +285,7 @@ fun rejects_a_character_from_another_registry() {
     let mut registry = ts::take_shared<ObjectRegistry>(&scenario);
     let mut npc_registry = ts::take_shared<NpcRegistry>(&scenario);
     let acl = ts::take_shared<AdminACL>(&scenario);
-    let mut character = ts::take_shared_by_id<Character>(&scenario, id);
+    let mut character = ts::take_shared_by_id<Entity>(&scenario, id);
     npc::register_profile(
         &mut registry,
         &mut npc_registry,
@@ -397,7 +401,7 @@ fun rejects_impossible_coalesced_deaths() {
 }
 
 #[test]
-#[expected_failure(abort_code = access::EUnauthorizedSponsor)]
+#[expected_failure(abort_code = admin_service::EUnauthorizedAdmin)]
 fun unauthorized_wallet_cannot_create_npc_character() {
     let mut scenario = ts::begin(governor());
     setup(&mut scenario);
@@ -427,14 +431,14 @@ fun unauthorized_wallet_cannot_create_npc_character() {
 }
 
 #[test]
-#[expected_failure(abort_code = access::EUnauthorizedSponsor)]
+#[expected_failure(abort_code = npc::EUnauthorizedAdmin)]
 fun unauthorized_wallet_cannot_register_legacy_character() {
     let mut scenario = ts::begin(governor());
     setup(&mut scenario);
     ts::next_tx(&mut scenario, admin());
     let mut registry = ts::take_shared<ObjectRegistry>(&scenario);
     let acl = ts::take_shared<AdminACL>(&scenario);
-    let character = character::create_character(
+    let character = test_helpers::create_character(
         &mut registry,
         &acl,
         NPC_ID,
@@ -445,14 +449,14 @@ fun unauthorized_wallet_cannot_register_legacy_character() {
         scenario.ctx(),
     );
     let character_id = character.id();
-    character.share_character(&acl, scenario.ctx());
+    entity::share(character);
     ts::return_shared(registry);
     ts::return_shared(acl);
     ts::next_tx(&mut scenario, @0xBAD);
     let mut registry = ts::take_shared<ObjectRegistry>(&scenario);
     let mut npc_registry = ts::take_shared<NpcRegistry>(&scenario);
     let acl = ts::take_shared<AdminACL>(&scenario);
-    let mut character = ts::take_shared_by_id<Character>(&scenario, character_id);
+    let mut character = ts::take_shared_by_id<Entity>(&scenario, character_id);
     npc::register_profile(
         &mut registry,
         &mut npc_registry,
@@ -473,7 +477,7 @@ fun unauthorized_wallet_cannot_register_legacy_character() {
 }
 
 #[test]
-#[expected_failure(abort_code = access::EUnauthorizedSponsor)]
+#[expected_failure(abort_code = npc::EUnauthorizedAdmin)]
 fun unauthorized_wallet_cannot_retire_profile() {
     let mut scenario = ts::begin(governor());
     setup(&mut scenario);
@@ -488,7 +492,7 @@ fun unauthorized_wallet_cannot_retire_profile() {
 }
 
 #[test]
-#[expected_failure(abort_code = access::EUnauthorizedSponsor)]
+#[expected_failure(abort_code = npc::EUnauthorizedAdmin)]
 fun unauthorized_wallet_cannot_sync_lifecycle() {
     let mut scenario = ts::begin(governor());
     setup(&mut scenario);
@@ -509,14 +513,11 @@ fun another_authorized_acl_cannot_sync_lifecycle() {
     setup(&mut scenario);
     let (_, id) = create(&mut scenario, NPC_ID, user_a());
     ts::next_tx(&mut scenario, governor());
-    access::init_for_testing(scenario.ctx());
+    admin_service::init_for_testing(scenario.ctx());
     ts::next_tx(&mut scenario, governor());
-    let mut acl = ts::take_shared<AdminACL>(&scenario);
-    let cap = ts::take_from_sender<GovernorCap>(&scenario);
-    access::add_sponsor_to_acl(&mut acl, &cap, governor());
+    let acl = ts::take_shared<AdminACL>(&scenario);
     let mut profile = ts::take_shared_by_id<NpcProfile>(&scenario, id);
     profile.sync_lifecycle(&acl, 1, 1, 0, 1, scenario.ctx());
-    ts::return_to_sender(&scenario, cap);
     ts::return_shared(profile);
     ts::return_shared(acl);
     scenario.end();
@@ -529,14 +530,14 @@ fun retirement_keeps_character_and_profile() {
     let (character_id, id) = create(&mut scenario, NPC_ID, user_a());
     ts::next_tx(&mut scenario, admin());
     let mut profile = ts::take_shared_by_id<NpcProfile>(&scenario, id);
-    let character = ts::take_shared_by_id<Character>(&scenario, character_id);
+    let character = ts::take_shared_by_id<Entity>(&scenario, character_id);
     let acl = ts::take_shared<AdminACL>(&scenario);
     profile.retire(&acl, 1, scenario.ctx());
     assert!(profile.is_retired(), 0);
     assert_eq!(profile.active_entity_id(), 0);
     assert_eq!(profile.deaths(), 0);
     assert_eq!(profile.revision(), 2);
-    assert_eq!(character.npc_profile_id().destroy_some(), id);
+    assert_eq!(npc::npc_profile_id(&character).destroy_some(), id);
     profile.retire(&acl, 2, scenario.ctx()); // Idempotent.
     assert_eq!(profile.revision(), 2);
     ts::return_shared(profile);
@@ -562,72 +563,60 @@ fun retirement_blocks_future_respawns() {
 }
 
 #[test]
-#[expected_failure(abort_code = character::ENpcCharacterPermanent)]
-fun npc_character_cannot_be_deleted() {
+#[expected_failure(abort_code = entity::EComponentsInstalled)]
+fun npc_entity_cannot_be_deleted_after_removing_standard_components() {
     let mut scenario = ts::begin(governor());
     setup(&mut scenario);
     let (id, _) = create(&mut scenario, NPC_ID, user_a());
     ts::next_tx(&mut scenario, admin());
-    let character = ts::take_shared_by_id<Character>(&scenario, id);
+    let mut character = ts::take_shared_by_id<Entity>(&scenario, id);
     let acl = ts::take_shared<AdminACL>(&scenario);
-    character.delete_character(&acl, scenario.ctx());
+    let mut req = identity::uninstall(&mut character, scenario.ctx());
+    admin_service::verify_admin(&mut req, &acl, scenario.ctx());
+    character.complete_request(req);
+    let mut req = metadata::uninstall(&mut character, scenario.ctx());
+    admin_service::verify_admin(&mut req, &acl, scenario.ctx());
+    character.complete_request(req);
+    let (mut req, ticket) = character.request_delete();
+    admin_service::verify_admin(&mut req, &acl, scenario.ctx());
+    character.delete(req, ticket);
     ts::return_shared(acl);
     scenario.end();
 }
 
 #[test]
-#[expected_failure(abort_code = character::ENpcCharacterPermanent)]
-fun npc_character_wallet_cannot_be_reassigned() {
+fun npc_profile_keeps_its_original_identity_binding() {
     let mut scenario = ts::begin(governor());
     setup(&mut scenario);
-    let (id, _) = create(&mut scenario, NPC_ID, user_a());
+    let (id, profile_id) = create(&mut scenario, NPC_ID, user_a());
     ts::next_tx(&mut scenario, admin());
-    let mut character = ts::take_shared_by_id<Character>(&scenario, id);
+    let mut character = ts::take_shared_by_id<Entity>(&scenario, id);
+    let profile = ts::take_shared_by_id<NpcProfile>(&scenario, profile_id);
     let acl = ts::take_shared<AdminACL>(&scenario);
-    character.update_address(&acl, user_b(), scenario.ctx());
+    let mut req = identity::uninstall(&mut character, scenario.ctx());
+    admin_service::verify_admin(&mut req, &acl, scenario.ctx());
+    character.complete_request(req);
+    let mut req = identity::install(&mut character, 101, user_b(), scenario.ctx());
+    admin_service::verify_admin(&mut req, &acl, scenario.ctx());
+    character.complete_request(req);
+    assert_eq!(profile.wallet_address(), user_a());
+    assert_eq!(profile.tenant(), tenant());
+    assert_eq!(profile.profile_faction_key(), b"500012-none".to_string());
+    assert_eq!(npc::npc_profile_id(&character), option::some(profile_id));
+    ts::return_shared(profile);
     ts::return_shared(character);
     ts::return_shared(acl);
     scenario.end();
 }
 
 #[test]
-#[expected_failure(abort_code = character::ENpcCharacterPermanent)]
-fun npc_character_tenant_cannot_be_reassigned() {
-    let mut scenario = ts::begin(governor());
-    setup(&mut scenario);
-    let (id, _) = create(&mut scenario, NPC_ID, user_a());
-    ts::next_tx(&mut scenario, admin());
-    let mut character = ts::take_shared_by_id<Character>(&scenario, id);
-    let acl = ts::take_shared<AdminACL>(&scenario);
-    character.update_tenant_id(&acl, b"OTHER".to_string(), scenario.ctx());
-    ts::return_shared(character);
-    ts::return_shared(acl);
-    scenario.end();
-}
-
-#[test]
-#[expected_failure(abort_code = character::ENpcCharacterPermanent)]
-fun npc_character_tribe_cannot_be_reassigned() {
-    let mut scenario = ts::begin(governor());
-    setup(&mut scenario);
-    let (id, _) = create(&mut scenario, NPC_ID, user_a());
-    ts::next_tx(&mut scenario, admin());
-    let mut character = ts::take_shared_by_id<Character>(&scenario, id);
-    let acl = ts::take_shared<AdminACL>(&scenario);
-    character.update_tribe(&acl, 101, scenario.ctx());
-    ts::return_shared(character);
-    ts::return_shared(acl);
-    scenario.end();
-}
-
-#[test]
-fun ordinary_human_character_operations_are_unchanged() {
+fun ordinary_human_entity_has_no_npc_component() {
     let mut scenario = ts::begin(governor());
     setup(&mut scenario);
     ts::next_tx(&mut scenario, admin());
     let mut registry = ts::take_shared<ObjectRegistry>(&scenario);
     let acl = ts::take_shared<AdminACL>(&scenario);
-    let mut character = character::create_character(
+    let character = test_helpers::create_character(
         &mut registry,
         &acl,
         140_000_001,
@@ -637,12 +626,9 @@ fun ordinary_human_character_operations_are_unchanged() {
         b"Human".to_string(),
         scenario.ctx(),
     );
-    assert!(!character.is_npc_character(), 0);
-    assert!(character.npc_profile_id().is_none(), 0);
-    character.update_address(&acl, user_b(), scenario.ctx());
-    character.update_tribe(&acl, 101, scenario.ctx());
-    character.update_tenant_id(&acl, b"OTHER".to_string(), scenario.ctx());
-    character.delete_character(&acl, scenario.ctx());
+    assert!(!npc::is_npc_character(&character), 0);
+    assert!(npc::npc_profile_id(&character).is_none(), 0);
+    entity::share(character);
     ts::return_shared(registry);
     ts::return_shared(acl);
     scenario.end();

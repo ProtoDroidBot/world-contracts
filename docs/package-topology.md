@@ -1,164 +1,41 @@
 # Package topology and deployment identity
 
-The deployed world is one base package plus ten first-party feature packages. Do not assume that a module name implies the base-world package address. Runtime callers use the feature's configured call-package ID, while object derivation and type checks use its stable type-origin ID.
+The base is upstream's modular v1 contracts, extended by eleven custom packages.
+All custom dependencies terminate at core Entities and upstream components;
+there is no `contracts/world` dependency. See [migration notes](upstream-v1-migration.md)
+for the changed ABI and deployment requirements.
 
-## Current package map
+| Custom package | Main module / purpose | Direct package dependencies |
+| --- | --- | --- |
+| world_spatial | location, rift: commitments and server disclosure | core |
+| world_action_queue | action_queue: durable action lifecycle | core |
+| world_npc | npc: permanent NPC profiles and faction binding | core, character, metadata |
+| world_smart_industry | smart_industry, facility: server-observed industry state | core, power |
+| world_catapult | catapult, transport: powered travel routes and paired gate links | core, character, power, world_spatial |
+| world_transponder | transponder: scoped commitments | core, character, world_npc |
+| world_assembly_access | assembly_access: delegation and inventory policies | core, character, inventory, power, variant, world_npc, world_action_queue |
+| world_industry_actions | industry_actions: validated industry commands | core, world_action_queue, world_smart_industry |
+| world_logistics_actions | logistics_actions: transfer settlement | core, world_action_queue |
+| world_infrastructure_actions | infrastructure_actions: typed infrastructure commands | core, world_action_queue |
+| world_automation | automation: durable workflows and retries | core, world_action_queue |
 
-| Package directory | Runtime module | Direct local dependencies | Manifest fields |
-| --- | --- | --- | --- |
-| `contracts/world` | Base world modules such as `character`, `assembly`, `gate`, and `storage_unit` | None | `worldPackageId`, `objectRegistryId`, `adminAclId` |
-| `contracts/world_npc` | `npc` | `world` | `packageId`, `typeOrigin`, `npcRegistryId` |
-| `contracts/world_assembly_access` | `assembly_access` | `world`, `world_npc` | `accessPackageId`, `accessTypeOrigin`, `accessRegistryId` |
-| `contracts/world_catapult` | `catapult` | `world` | `catapultPackageId`, `catapultTypeOrigin`, `catapultRegistryId` |
-| `contracts/world_smart_industry` | `smart_industry` | `world` | `industryPackageId`, `industryTypeOrigin`, `industryRegistryId` |
-| `contracts/world_transponder` | `transponder` | `world`, `world_npc` | `transponderPackageId`, `transponderTypeOrigin`, `transponderRegistryId` |
-| `contracts/world_action_queue` | `action_queue` | `world` | `actionPackageId`, `actionTypeOrigin`, `actionRegistryId` |
-| `contracts/world_industry_actions` | `industry_actions` | `world`, `world_action_queue`, `world_smart_industry` | `industryActionsPackageId`, `industryActionsTypeOrigin`, `industryActionsRegistryId` |
-| `contracts/world_logistics_actions` | `logistics_actions` | `world`, `world_action_queue` | `logisticsPackageId`, `logisticsTypeOrigin`, `logisticsRegistryId` |
-| `contracts/world_infrastructure_actions` | `infrastructure_actions` | `world`, `world_action_queue` | `infrastructurePackageId`, `infrastructureTypeOrigin`, `infrastructureRegistryId` |
-| `contracts/world_automation` | `automation` | `world`, `world_action_queue` | `automationPackageId`, `automationTypeOrigin`, `automationRegistryId` |
+The deployment script is the executable source of dependency order. Spatial
+components have no package-level shared registry. Other custom packages create
+registries at publish time, which are recorded in `world.json` and exposed by
+SDK shared-object helpers.
 
-The source address names (`world_npc`, `world_assembly_access`, and so on) are compile-time names. A submitted Move target has the form `<configured-call-package>::<module>::<function>`.
+## Identity across upgrades
 
-Each feature identity has three distinct parts:
+Each `packages.<package>` entry has `originalId`, `publishedAt`, `upgradeCap`, and
+`version`. Calls target `publishedAt`. Type checks and derived keys use the
+stable `originalId`; registry object IDs also remain stable across compatible
+upgrades. `sharedObjects` records the object ID, type, and initial shared version.
 
-- **Call package:** the latest compatible implementation used for Move calls. It changes after a package upgrade.
-- **Type origin:** the first package that introduced the feature's key/object types. It remains stable across upgrades so deterministic IDs and exact type checks do not change.
-- **Registry:** the shared feature registry created by the initial package. It remains stable across compatible upgrades.
+Never substitute the core package address for a feature address or derive a
+feature type using its latest upgraded package ID. The industry client and
+manifest tests exercise this distinction. Upgrades preserve entries for other
+packages and registries, while new publish output supplies newly created roots.
 
-The base-world package, Object Registry, and Admin ACL are separate invariants. Replacing those values is a new world, not a feature upgrade.
-
-## Fresh deployment
-
-`scripts/deploy-world.sh` publishes in dependency order:
-
-1. `world`;
-2. `world_npc`;
-3. `world_catapult`;
-4. `world_smart_industry`;
-5. `world_transponder`;
-6. `world_assembly_access`;
-7. `world_action_queue`;
-8. `world_industry_actions`;
-9. `world_logistics_actions`;
-10. `world_infrastructure_actions`;
-11. `world_automation`.
-
-It then writes `deployments/<network>/extracted-object-ids.json` and the combined public feature manifest. On a fresh deployment, every feature's call package and type origin are the same newly published feature-package ID.
-
-The feature packages reuse `contracts/world/Pub.<network>.toml` so their local `world` and `world_npc` dependencies resolve to the packages published earlier in the same deployment. This shared publication file is an input/output artifact, not an assertion that the feature modules live in the base package.
-
-`deploy-world.sh` begins with `pnpm clean` and removes deployment/publication outputs. It is a fresh-publish command. It is not an upgrade command and must not be used when the intent is to preserve an existing world identity.
-
-## Versioned world-feature manifest
-
-The authoritative public manifest is `deployments/<network>/world-features.v1.json`. New deployments use an explicit format and independent capability records, so an absent feature no longer invalidates unrelated deployed features:
-
-```json
-{
-  "format": "eve-frontier-world-features",
-  "schemaVersion": 1,
-  "chainId": "CHAIN_IDENTIFIER",
-  "world": {
-    "packageId": "0xORIGINAL_WORLD_PACKAGE",
-    "objectRegistryId": "0xORIGINAL_OBJECT_REGISTRY",
-    "adminAclId": "0xORIGINAL_ADMIN_ACL"
-  },
-  "capabilities": {
-    "npc": {
-      "status": "deployed",
-      "packageId": "0xLATEST_NPC_PACKAGE",
-      "typeOrigin": "0xFIRST_NPC_PACKAGE",
-      "registryId": "0xNPC_REGISTRY"
-    },
-    "assemblyAccess": {
-      "status": "deployed",
-      "packageId": "0xLATEST_ACCESS_PACKAGE",
-      "typeOrigin": "0xFIRST_ACCESS_PACKAGE",
-      "registryId": "0xACCESS_REGISTRY"
-    }
-  },
-  "factionConfig": {
-    "default": {
-      "id": "default",
-      "path": "factions/default.v1.json"
-    },
-    "factions": {
-      "500001-caldari": {
-        "path": "factions/500001-caldari.v1.json",
-        "fallback": "default"
-      }
-    }
-  }
-}
-```
-
-The complete capability vocabulary is `npc`, `assemblyAccess`, `catapult`, `smartIndustry`, `transponder`, `actionQueue`, `industryActions`, `logisticsActions`, `infrastructureActions`, and `automation`. A record with `status: "deployed"` must contain one complete canonical, nonzero package/origin/registry triple. An omitted record or `status: "unavailable"` disables only that capability. Package deployments remain global because all factions share the same Move code and registries.
-
-Faction policy is split into files rather than duplicating deployment metadata. `factions/default.v1.json` uses format `eve-frontier-faction-features`, policy schema 2, `configId: "default"`, and a capability allowlist. Every canonical `factionID-factionStringOnlyID` entry has its own `factions/<faction-key>.v1.json` and explicitly references fallback `default`. A faction file may omit `capabilities` to inherit the default or provide an array to replace the default allowlist. Policy schema 2 also records the faction transponder code, dynamic `npcProfiles` type-list selectors and type-ID overrides, expanded ally/enemy contacts, one combined `leadership` list, and a separate `commanders` list. Contacts are bound to canonical faction keys and the target's current code. Character lists accept NPC or player IDs but are empty in the shipped configuration so later authority assignment remains dynamic. The manifest and faction files are synchronized and validated together; traversal, aliases, reparse points, mismatched faction identities, stale contact codes, unknown capabilities, and references to undeployed capabilities are rejected. The explicit file/reference boundary is intended to map cleanly to later on-chain faction objects. A later on-chain migration must publish only the existing transponder commitment, never the plaintext code or salt.
-
-Faction policy also carries `startingRegion: { regionID, solarSystemIDs }`. The region ID takes precedence: future NPC respawn selection can choose a random known system in that region. The explicit system list is used only when the region cannot be resolved, including as an SDE home-system fallback. This is off-chain seed policy, not a Move contract or a replacement for persisted NPC location and migration state.
-
-In the complete EveJS workspace, a fresh deployment automatically uses the root `npc-factions.config.json` schema-2 unified source and creates the default plus one policy file for every configured faction before atomically publishing the root manifest. `WORLD_FACTION_FEATURES_SOURCE` can select another source shaped like `config/faction-features.example.json`; a standalone world-contracts checkout with neither source simply omits faction policy. Canonical keys are derived from the explicit numeric/string identity fields, never from display names or transponder signals.
-
-`npc-deployment.json` schemas 1, 2, and 3 remain accepted migration inputs. Synchronization converts them to `world-features.v1.json`, retains documented action-package fallbacks for older schemas, omits incomplete capability triples, and records those names under `migration.incompleteCapabilities`. A synchronized historical destination is archived as `npc-deployment.legacy.json`; new deployment tooling writes only the versioned filename.
-
-## Upgrade invariants and current limitation
-
-A supported feature upgrade must:
-
-1. use that feature's existing `UpgradeCap` and an allowed upgrade policy;
-2. compile against compatible base-world and, where applicable, NPC package APIs;
-3. preserve the feature type origin and registry;
-4. replace only the feature call-package ID in that capability record;
-5. retain the original base-world package, Object Registry, and Admin ACL;
-6. reconcile or quiesce pending signed transaction journals before switching the runtime fingerprint; and
-7. store the new publication evidence without deleting the original deployment evidence.
-
-`scripts/upgrade-feature.sh` and `ts-scripts/utils/update-feature-deployment.ts` implement these invariants for the supported upgrade features. `ts-scripts/utils/write-world-features.ts` is a fresh-deployment writer and deliberately sets every type origin to its newly published package. Do not use the fresh writer to author upgrade metadata. The historical `write-npc-deployment.ts` entry point remains as a compatibility wrapper.
-
-The feature packages also require a compatible base ABI. `world_npc` calls NPC bridge functions in `character`; access and transponder depend on `world_npc`; the other sidecars call base assembly/gate APIs. Package splitting isolates feature type origins, but does not make the features installable on an arbitrary older base package. Historical base-package bytecode remains callable after an upgrade, so new guard logic does not retroactively constrain old entry points.
-
-## Synchronization and verification boundary
-
-EveJS `FrontierWorld.ps1 sync` validates the base deployment, base publication metadata, live chain ID, combined manifest schema, canonical addresses, and base-world bindings. It copies only the public manifest fields beside the protected `world.private.json`.
-
-Current synchronization does not query each live feature package for its expected module and does not include the combined manifest or per-feature publish outputs in the private config's deployment hashes. Before activating an upgraded manifest, independently verify:
-
-- the call package exists and exposes the expected normalized module;
-- the registry exists as a shared object with the exact type-origin type;
-- the retained type origin and registry match the prior deployment;
-- the `UpgradeCap` owner and policy are the intended values; and
-- a feature-specific dry run or transaction simulation succeeds.
-
-These checks are deployment requirements even when address/schema validation passes.
-
-## Build and test commands
-
-Use the Sui CLI supplied by the efctl build environment so the CLI and pinned framework agree. The aggregate scripts use POSIX `find`/`xargs` and are intended for that Linux environment:
-
-```sh
-pnpm install
-pnpm build
-pnpm test
-pnpm test:world-features
-pnpm test:industry
-```
-
-Focused Move suites can be run independently:
-
-```sh
-sui move test --path contracts/world
-sui move test --path contracts/world_npc
-sui move test --path contracts/world_assembly_access
-sui move test --path contracts/world_catapult
-sui move test --path contracts/world_smart_industry
-sui move test --path contracts/world_transponder
-sui move test --path contracts/world_action_queue
-sui move test --path contracts/world_industry_actions
-sui move test --path contracts/world_logistics_actions
-sui move test --path contracts/world_infrastructure_actions
-sui move test --path contracts/world_automation
-```
-
-Tests and source must be committed and reviewed together with intentional `Move.lock` changes. Generated publication files and deployment JSON are environment-specific evidence; define their retention policy explicitly rather than relying on an uncommitted working tree.
+The v0 feature manifest and old deployment extraction files are superseded by
+this single upstream manifest. Old deployments cannot be made compatible by
+renaming their package IDs in configuration.

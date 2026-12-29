@@ -5,31 +5,73 @@
 version = 4
 
 [pinned.testnet.MoveStdlib]
-source = { git = "https://github.com/MystenLabs/sui.git", subdir = "crates/sui-framework/packages/move-stdlib", rev = "719fb2960ccfbf9f4d33041f8ea5146d30671696" }
+source = { git = "https://github.com/MystenLabs/sui.git", subdir = 'crates/sui-framework/packages/move-stdlib', rev = "2177079a531428cdd05fc726d1fe539ea82ca34c" }
 use_environment = "testnet"
 manifest_digest = "C4FE4C91DE74CBF223B2E380AE40F592177D21870DC2D7EB6227D2D694E05363"
 deps = {}
 
 [pinned.testnet.Sui]
-source = { git = "https://github.com/MystenLabs/sui.git", subdir = "crates/sui-framework/packages/sui-framework", rev = "719fb2960ccfbf9f4d33041f8ea5146d30671696" }
+source = { git = "https://github.com/MystenLabs/sui.git", subdir = 'crates/sui-framework/packages/sui-framework', rev = "2177079a531428cdd05fc726d1fe539ea82ca34c" }
 use_environment = "testnet"
 manifest_digest = "7AFB66695545775FBFBB2D3078ADFD084244D5002392E837FDE21D9EA1C6D01C"
 deps = { MoveStdlib = "MoveStdlib" }
 
-[pinned.testnet.world]
-source = { local = "../world" }
+[pinned.testnet.character]
+source = { local = '../character' }
+use_environment = "testnet"
+manifest_digest = "D59946E78C59818FEAB3920FB1CFE46E6601B41BBE737CC3E0BBE15760D89BCB"
+deps = { core = "core", std = "MoveStdlib", sui = "Sui" }
+
+[pinned.testnet.core]
+source = { local = '../core' }
 use_environment = "testnet"
 manifest_digest = "5745706258F61D6CE210904B3E6AE87A73CE9D31A6F93BE4718C442529332A87"
 deps = { std = "MoveStdlib", sui = "Sui" }
 
+[pinned.testnet.creation]
+source = { local = '../creation' }
+use_environment = "testnet"
+manifest_digest = "D59946E78C59818FEAB3920FB1CFE46E6601B41BBE737CC3E0BBE15760D89BCB"
+deps = { core = "core", std = "MoveStdlib", sui = "Sui" }
+
+[pinned.testnet.inventory]
+source = { local = '../inventory' }
+use_environment = "testnet"
+manifest_digest = "5AA6FA0A689CE6BD05669959F1A3F99EB8D22126B2094C8656A74DBA050BD7C9"
+deps = { core = "core", creation = "creation", power = "power", std = "MoveStdlib", sui = "Sui", variant = "variant" }
+
+[pinned.testnet.metadata]
+source = { local = '../metadata' }
+use_environment = "testnet"
+manifest_digest = "D59946E78C59818FEAB3920FB1CFE46E6601B41BBE737CC3E0BBE15760D89BCB"
+deps = { core = "core", std = "MoveStdlib", sui = "Sui" }
+
+[pinned.testnet.power]
+source = { local = '../power' }
+use_environment = "testnet"
+manifest_digest = "3891B93818F06BC40238AFD275C2A1E49D275B93C97618D6B52FE9354A557C83"
+deps = { core = "core", creation = "creation", std = "MoveStdlib", sui = "Sui", variant = "variant" }
+
+[pinned.testnet.variant]
+source = { local = '../variant' }
+use_environment = "testnet"
+manifest_digest = "D59946E78C59818FEAB3920FB1CFE46E6601B41BBE737CC3E0BBE15760D89BCB"
+deps = { core = "core", std = "MoveStdlib", sui = "Sui" }
+
+[pinned.testnet.world_action_queue]
+source = { local = '../world_action_queue' }
+use_environment = "testnet"
+manifest_digest = "D59946E78C59818FEAB3920FB1CFE46E6601B41BBE737CC3E0BBE15760D89BCB"
+deps = { core = "core", std = "MoveStdlib", sui = "Sui" }
+
 [pinned.testnet.world_assembly_access]
 source = { root = true }
 use_environment = "testnet"
-manifest_digest = "3C5AE6E61A7DA96B09816FDE465E56005E1B8F48A20A44B3A55772A97B56C58A"
-deps = { std = "MoveStdlib", sui = "Sui", world = "world", world_npc = "world_npc" }
+manifest_digest = "7F7C255E32EEC689CBDC298B231BFD35A590F71148CBDDB9DBE989553E1CC238"
+deps = { character = "character", core = "core", inventory = "inventory", power = "power", std = "MoveStdlib", sui = "Sui", variant = "variant", world_action_queue = "world_action_queue", world_npc = "world_npc" }
 
 [pinned.testnet.world_npc]
-source = { local = "../world_npc" }
+source = { local = '../world_npc' }
 use_environment = "testnet"
-manifest_digest = "E9574F71A43395992B500A1B8F01686D6B9EEA23A526CFB47C269A8372F3842B"
-deps = { std = "MoveStdlib", sui = "Sui", world = "world" }
+manifest_digest = "84E73322B8D9C9A2C4212C59E303D8FAC378D5364E340AAD0B73A76F9C52A22D"
+deps = { character = "character", core = "core", metadata = "metadata", std = "MoveStdlib", sui = "Sui" }

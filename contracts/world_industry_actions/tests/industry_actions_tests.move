@@ -1,27 +1,16 @@
 #[test_only]
 module world_industry_actions::industry_actions_tests;
 
+use core::{access_cap::AccessCap, admin_service::{Self, AdminACL}, entity::Entity};
 use std::unit_test::assert_eq;
 use sui::{clock, test_scenario as ts};
-use world::{
-    access::{AdminACL, OwnerCap},
-    assembly::{Self, Assembly},
-    character::{Self, Character},
-    network_node::{Self, NetworkNode},
-    object_registry::ObjectRegistry,
-    test_helpers::{Self, admin, governor, tenant, user_a},
-};
-use world_action_queue::action_queue::{
-    Self,
-    Action,
-    ActionQueueRegistry,
-    AssemblyActionQueue,
+use world_action_queue::{
+    action_queue::{Self, Action, ActionQueueRegistry, AssemblyActionQueue},
+    test_helpers::{Self, admin, governor, user_a}
 };
 use world_industry_actions::industry_actions::{Self, IndustryActionRegistry};
-use world_smart_industry::smart_industry::{Self, SmartIndustry, SmartIndustryRegistry};
+use world_smart_industry::{facility, smart_industry::{Self, SmartIndustry, SmartIndustryRegistry}};
 
-const LOCATION_HASH: vector<u8> =
-    x"7a8f3b2e9c4d1a6f5e8b2d9c3f7a1e5b7a8f3b2e9c4d1a6f5e8b2d9c3f7a1e5b";
 const BLUEPRINT_HASH: vector<u8> =
     x"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const ACTION_ID: vector<u8> = x"33333333333343338333333333333333";
@@ -31,54 +20,23 @@ fun setup(scenario: &mut ts::Scenario): ID {
     industry_actions::init_for_testing(scenario.ctx());
     smart_industry::init_for_testing(scenario.ctx());
     test_helpers::setup_world(scenario);
+    let assembly_id = test_helpers::create_entity(scenario, 1001);
     ts::next_tx(scenario, admin());
-    let mut object_registry = ts::take_shared<ObjectRegistry>(scenario);
-    let acl = ts::take_shared<AdminACL>(scenario);
-    let character = character::create_character(
-        &mut object_registry,
-        &acl,
-        2001,
-        tenant(),
-        100,
-        user_a(),
-        b"Industry owner".to_string(),
-        scenario.ctx(),
-    );
-    let mut node = network_node::anchor(
-        &mut object_registry,
-        &character,
-        &acl,
-        5000,
-        111000,
-        LOCATION_HASH,
-        1000,
-        3_600_000,
-        100,
-        scenario.ctx(),
-    );
-    let assembly = assembly::anchor(
-        &mut object_registry,
-        &mut node,
-        &character,
-        &acl,
-        1001,
-        8888,
-        LOCATION_HASH,
-        scenario.ctx(),
-    );
-    let assembly_id = object::id(&assembly);
-    assembly.share_assembly(&acl, scenario.ctx());
-    node.share_network_node(&acl, scenario.ctx());
-    character.share_character(&acl, scenario.ctx());
+    let mut assembly = ts::take_shared_by_id<Entity>(scenario, assembly_id);
+    let mut acl = ts::take_shared<AdminACL>(scenario);
+    admin_service::add_sponsors(&mut acl, vector[admin()], scenario.ctx());
+    let mut req = facility::install(&mut assembly, 8888, scenario.ctx());
+    admin_service::verify_admin(&mut req, &acl, scenario.ctx());
+    assembly.complete_request(req);
+    ts::return_shared(assembly);
     ts::return_shared(acl);
-    ts::return_shared(object_registry);
     assembly_id
 }
 
 fun create_industry(scenario: &mut ts::Scenario, assembly_id: ID): ID {
     ts::next_tx(scenario, admin());
     let mut registry = ts::take_shared<SmartIndustryRegistry>(scenario);
-    let assembly = ts::take_shared_by_id<Assembly>(scenario, assembly_id);
+    let assembly = ts::take_shared_by_id<Entity>(scenario, assembly_id);
     let acl = ts::take_shared<AdminACL>(scenario);
     let mut clock = clock::create_for_testing(scenario.ctx());
     clock.set_for_testing(100_000);
@@ -116,20 +74,17 @@ fun create_industry(scenario: &mut ts::Scenario, assembly_id: ID): ID {
 fun create_action_queue(scenario: &mut ts::Scenario, assembly_id: ID): ID {
     ts::next_tx(scenario, user_a());
     let mut registry = ts::take_shared<ActionQueueRegistry>(scenario);
-    let mut character = ts::take_shared<Character>(scenario);
-    let character_id = object::id(&character);
-    let (owner_cap, receipt) = character.borrow_owner_cap<Assembly>(
-        ts::most_recent_receiving_ticket<OwnerCap<Assembly>>(&character_id),
-        scenario.ctx(),
-    );
-    action_queue::create_queue<Assembly>(
+    let character = ts::take_shared_by_id<Entity>(scenario, assembly_id);
+    let owner_cap = ts::take_from_sender<AccessCap>(scenario);
+    action_queue::create_queue(
         &mut registry,
         assembly_id,
+        &character,
         &owner_cap,
         scenario.ctx(),
     );
     let queue_id = action_queue::queue_object_id(&registry, assembly_id);
-    character.return_owner_cap(owner_cap, receipt);
+    ts::return_to_sender(scenario, owner_cap);
     ts::return_shared(character);
     ts::return_shared(registry);
     queue_id
@@ -144,16 +99,12 @@ fun queues_typed_start_against_current_industry_revision() {
 
     ts::next_tx(&mut scenario, user_a());
     let mut clock = clock::create_for_testing(scenario.ctx());
-    clock.set_for_testing(100_000);
+    clock.set_for_testing(101_000);
     let mut action_queue_root = ts::take_shared_by_id<AssemblyActionQueue>(&scenario, queue_id);
     let industry_action_registry = ts::take_shared<IndustryActionRegistry>(&scenario);
     let industry = ts::take_shared_by_id<SmartIndustry>(&scenario, industry_id);
-    let mut character = ts::take_shared<Character>(&scenario);
-    let character_id = object::id(&character);
-    let (owner_cap, receipt) = character.borrow_owner_cap<Assembly>(
-        ts::most_recent_receiving_ticket<OwnerCap<Assembly>>(&character_id),
-        scenario.ctx(),
-    );
+    let character = ts::take_shared_by_id<Entity>(&scenario, assembly_id);
+    let owner_cap = ts::take_from_sender<AccessCap>(&scenario);
     let command = industry_actions::start_command(
         assembly_id,
         1,
@@ -162,10 +113,11 @@ fun queues_typed_start_against_current_industry_revision() {
         BLUEPRINT_HASH,
         5,
     );
-    industry_actions::queue_command<Assembly>(
+    industry_actions::queue_command(
         &mut action_queue_root,
         &industry_action_registry,
         &industry,
+        &character,
         &owner_cap,
         ACTION_ID,
         command,
@@ -176,7 +128,7 @@ fun queues_typed_start_against_current_industry_revision() {
         scenario.ctx(),
     );
     let queued_id = action_queue::action_object_id(&action_queue_root, ACTION_ID);
-    character.return_owner_cap(owner_cap, receipt);
+    ts::return_to_sender(&scenario, owner_cap);
     ts::return_shared(character);
     ts::return_shared(industry);
     ts::return_shared(industry_action_registry);

@@ -70,6 +70,17 @@ const SHARED_OBJECT_KEYS: Record<string, string> = {
   'admin_service::AdminACL': 'adminAcl',
   'registry::KillmailRegistry': 'killmailRegistry',
   'variant::VariantRegistry': 'variantRegistry',
+  'npc::NpcRegistry': 'npcRegistry',
+  'smart_industry::SmartIndustryRegistry': 'smartIndustryRegistry',
+  'catapult::CatapultRegistry': 'catapultRegistry',
+  'transponder::TransponderRegistry': 'transponderRegistry',
+  'assembly_access::AssemblyAccessRegistry': 'assemblyAccessRegistry',
+  'action_queue::ActionQueueRegistry': 'actionQueueRegistry',
+  'automation::AutomationRegistry': 'automationRegistry',
+  'logistics_actions::LogisticsRegistry': 'logisticsRegistry',
+  'infrastructure_actions::InfrastructureActionRegistry':
+    'infrastructureActionRegistry',
+  'industry_actions::IndustryActionRegistry': 'industryActionRegistry',
 }
 
 function isCreated(c: ObjectChange): c is CreatedChange {

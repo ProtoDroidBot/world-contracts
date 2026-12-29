@@ -1,12 +1,14 @@
 [package]
 name = "world_infrastructure_actions"
-edition = "2024.beta"
+edition = "2024"
 
 [dependencies]
-world = { local = "../world" }
+core = { local = "../core" }
 world_action_queue = { local = "../world_action_queue" }
 
 [environments]
-testnet_internal = "4c78adac"
-testnet_utopia = "4c78adac"
-testnet_stillness = "4c78adac"
+dev = "4c78adac"
+test = "4c78adac"
+uat = "4c78adac"
+ptu = "4c78adac"
+live = "4c78adac"

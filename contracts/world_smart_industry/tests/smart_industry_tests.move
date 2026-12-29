@@ -1,79 +1,41 @@
 #[test_only]
 module world_smart_industry::smart_industry_tests;
 
+use core::{
+    admin_service::{Self, AdminACL},
+    entity::{Self, Entity},
+    object_registry::ObjectRegistry,
+    test_helpers::{Self, admin}
+};
+use power::power_grid;
 use std::unit_test::assert_eq;
 use sui::{clock, derived_object, test_scenario as ts};
-use world::{
-    access::{Self, AdminACL, OwnerCap},
-    assembly::{Self, Assembly},
-    character::{Self, Character},
-    energy::EnergyConfig,
-    network_node::{Self, NetworkNode},
-    object_registry::ObjectRegistry,
-    test_helpers::{Self, governor, admin, user_a, tenant}
+use world_smart_industry::{
+    facility,
+    smart_industry::{Self, SmartIndustry, SmartIndustryRegistry, Snapshot}
 };
-use world_smart_industry::smart_industry::{Self, SmartIndustry, SmartIndustryRegistry, Snapshot};
 
-const LOCATION_HASH: vector<u8> =
-    x"7a8f3b2e9c4d1a6f5e8b2d9c3f7a1e5b7a8f3b2e9c4d1a6f5e8b2d9c3f7a1e5b";
 const CHAIN_TIME: u64 = 100_000;
 
-/// Build real generic assemblies so parent binding and ACL tests use the same
-/// paths as live facilities, including the pre-existing TenantItemId registry.
 fun setup(ts: &mut ts::Scenario): (ID, ID) {
     smart_industry::init_for_testing(ts.ctx());
-    test_helpers::setup_world(ts);
+    test_helpers::setup(ts);
     ts::next_tx(ts, admin());
     let mut registry = ts::take_shared<ObjectRegistry>(ts);
-    let acl = ts::take_shared<AdminACL>(ts);
-    let character = character::create_character(
-        &mut registry,
-        &acl,
-        2001,
-        tenant(),
-        100,
-        user_a(),
-        b"Industry owner".to_string(),
-        ts.ctx(),
-    );
-    let mut node = network_node::anchor(
-        &mut registry,
-        &character,
-        &acl,
-        5000,
-        111000,
-        LOCATION_HASH,
-        1000,
-        3600000,
-        100,
-        ts.ctx(),
-    );
-    let assembly = assembly::anchor(
-        &mut registry,
-        &mut node,
-        &character,
-        &acl,
-        1001,
-        8888,
-        LOCATION_HASH,
-        ts.ctx(),
-    );
-    let other = assembly::anchor(
-        &mut registry,
-        &mut node,
-        &character,
-        &acl,
-        1002,
-        8888,
-        LOCATION_HASH,
-        ts.ctx(),
-    );
+    let mut acl = ts::take_shared<AdminACL>(ts);
+    admin_service::add_sponsors(&mut acl, vector[admin()], ts.ctx());
+    let mut assembly = test_helpers::claim(&mut registry, &acl, 1001, ts.ctx());
+    let mut other = test_helpers::claim(&mut registry, &acl, 1002, ts.ctx());
+    let mut req = facility::install(&mut assembly, 8888, ts.ctx());
+    admin_service::verify_admin(&mut req, &acl, ts.ctx());
+    assembly.complete_request(req);
+    let mut req = facility::install(&mut other, 8888, ts.ctx());
+    admin_service::verify_admin(&mut req, &acl, ts.ctx());
+    other.complete_request(req);
     let assembly_id = object::id(&assembly);
     let other_id = object::id(&other);
-    assembly.share_assembly(&acl, ts.ctx());
-    other.share_assembly(&acl, ts.ctx());
-    node.share_network_node(&acl, ts.ctx());
-    character.share_character(&acl, ts.ctx());
+    entity::share(assembly);
+    entity::share(other);
     ts::return_shared(acl);
     ts::return_shared(registry);
     (assembly_id, other_id)
@@ -95,10 +57,11 @@ fun sample(quantity: u64): Snapshot {
 fun create_record(ts: &mut ts::Scenario, assembly_id: ID, sender: address, observed: u64): ID {
     ts::next_tx(ts, sender);
     let mut registry = ts::take_shared<SmartIndustryRegistry>(ts);
-    let assembly = ts::take_shared_by_id<Assembly>(ts, assembly_id);
+    let assembly = ts::take_shared_by_id<Entity>(ts, assembly_id);
     let acl = ts::take_shared<AdminACL>(ts);
     let mut clock = clock::create_for_testing(ts.ctx());
-    clock.set_for_testing(CHAIN_TIME);
+    let time = std::u64::max(CHAIN_TIME, clock.timestamp_ms());
+    clock.set_for_testing(time);
     let expected_id = object::id_from_address(
         derived_object::derive_address(
             object::id(&registry),
@@ -123,10 +86,11 @@ fun sync_record(
 ) {
     ts::next_tx(ts, sender);
     let mut industry = ts::take_shared_by_id<SmartIndustry>(ts, industry_id);
-    let assembly = ts::take_shared_by_id<Assembly>(ts, assembly_id);
+    let assembly = ts::take_shared_by_id<Entity>(ts, assembly_id);
     let acl = ts::take_shared<AdminACL>(ts);
     let mut clock = clock::create_for_testing(ts.ctx());
-    clock.set_for_testing(CHAIN_TIME);
+    let time = std::u64::max(CHAIN_TIME, clock.timestamp_ms());
+    clock.set_for_testing(time);
     smart_industry::sync(
         &mut industry,
         &assembly,
@@ -145,16 +109,16 @@ fun sync_record(
 
 #[test]
 fun creates_deterministic_sidecar_and_replaces_snapshot() {
-    let mut ts = ts::begin(governor());
+    let mut ts = ts::begin(admin());
     let (parent, _) = setup(&mut ts);
     let industry_id = create_record(&mut ts, parent, admin(), 90_000);
     ts::next_tx(&mut ts, admin());
     let industry = ts::take_shared_by_id<SmartIndustry>(&ts, industry_id);
     let registry = ts::take_shared<ObjectRegistry>(&ts);
-    assert!(registry.object_exists(test_helpers::in_game_id(1001)), 0);
+    assert!(registry.exists(core::entity_key::new(1001, test_helpers::tenant())), 0);
     assert_eq!(industry.id(), industry_id);
     assert_eq!(industry.assembly_id(), parent);
-    assert_eq!(industry.assembly_key(), test_helpers::in_game_id(1001));
+    assert_eq!(industry.assembly_key(), core::entity_key::new(1001, test_helpers::tenant()));
     assert_eq!(industry.type_id(), 8888);
     assert_eq!(industry.assembly_status(), 1);
     assert_eq!(industry.revision(), 1);
@@ -186,35 +150,18 @@ fun creates_deterministic_sidecar_and_replaces_snapshot() {
 
 #[test]
 fun status_is_derived_from_the_online_parent() {
-    let mut ts = ts::begin(governor());
-    // The latest receiving ticket belongs to the second assembly.
+    let mut ts = ts::begin(admin());
     let (_, parent) = setup(&mut ts);
-    test_helpers::configure_assembly_energy(&mut ts);
-    ts::next_tx(&mut ts, user_a());
-    let mut character = ts::take_shared<Character>(&ts);
-    let character_id = object::id(&character);
-    let mut node = ts::take_shared<NetworkNode>(&ts);
-    let mut assembly = ts::take_shared_by_id<Assembly>(&ts, parent);
-    let energy_config = ts::take_shared<EnergyConfig>(&ts);
+    ts::next_tx(&mut ts, admin());
+    let mut assembly = ts::take_shared_by_id<Entity>(&ts, parent);
+    let acl = ts::take_shared<AdminACL>(&ts);
     let clock = clock::create_for_testing(ts.ctx());
-    let (node_cap, node_receipt) = character.borrow_owner_cap<NetworkNode>(
-        ts::most_recent_receiving_ticket<OwnerCap<NetworkNode>>(&character_id),
-        ts.ctx(),
-    );
-    node.deposit_fuel_test(&node_cap, 1, 10, 10, &clock);
-    node.online(&node_cap, &clock);
-    character.return_owner_cap(node_cap, node_receipt);
-    let (assembly_cap, assembly_receipt) = character.borrow_owner_cap<Assembly>(
-        ts::most_recent_receiving_ticket<OwnerCap<Assembly>>(&character_id),
-        ts.ctx(),
-    );
-    assembly.online(&mut node, &energy_config, &assembly_cap);
-    character.return_owner_cap(assembly_cap, assembly_receipt);
+    let mut req = power_grid::install(&mut assembly, true, &clock, ts.ctx());
+    admin_service::verify_admin(&mut req, &acl, ts.ctx());
+    assembly.complete_request(req);
     clock.destroy_for_testing();
-    ts::return_shared(energy_config);
     ts::return_shared(assembly);
-    ts::return_shared(node);
-    ts::return_shared(character);
+    ts::return_shared(acl);
 
     let industry_id = create_record(&mut ts, parent, admin(), 90_000);
     ts::next_tx(&mut ts, admin());
@@ -238,25 +185,25 @@ fun accepts_empty_facility_and_future_skew_boundary() {
     );
     assert_eq!(smart_industry::blueprint_id(&empty), 0);
     assert!(smart_industry::inputs(&empty).is_empty(), 0);
-    let mut ts = ts::begin(governor());
+    let mut ts = ts::begin(admin());
     let (parent, _) = setup(&mut ts);
     create_record(&mut ts, parent, admin(), CHAIN_TIME + smart_industry::max_future_skew_ms());
     ts.end();
 }
 
 #[test]
-#[expected_failure(abort_code = access::EUnauthorizedSponsor)]
+#[expected_failure(abort_code = smart_industry::EUnauthorizedSponsor)]
 fun unauthorized_create_rejected() {
-    let mut ts = ts::begin(governor());
+    let mut ts = ts::begin(admin());
     let (parent, _) = setup(&mut ts);
     create_record(&mut ts, parent, @0xDEAD, 90_000);
     ts.end();
 }
 
 #[test]
-#[expected_failure(abort_code = access::EUnauthorizedSponsor)]
+#[expected_failure(abort_code = smart_industry::EUnauthorizedSponsor)]
 fun unauthorized_sync_rejected() {
-    let mut ts = ts::begin(governor());
+    let mut ts = ts::begin(admin());
     let (parent, _) = setup(&mut ts);
     let industry = create_record(&mut ts, parent, admin(), 90_000);
     sync_record(&mut ts, industry, parent, @0xDEAD, 1, 95_000);
@@ -266,7 +213,7 @@ fun unauthorized_sync_rejected() {
 #[test]
 #[expected_failure(abort_code = derived_object::EObjectAlreadyExists)]
 fun duplicate_creation_rejected() {
-    let mut ts = ts::begin(governor());
+    let mut ts = ts::begin(admin());
     let (parent, _) = setup(&mut ts);
     create_record(&mut ts, parent, admin(), 90_000);
     create_record(&mut ts, parent, admin(), 95_000);
@@ -276,7 +223,7 @@ fun duplicate_creation_rejected() {
 #[test]
 #[expected_failure(abort_code = smart_industry::EAssemblyMismatch)]
 fun another_parent_rejected() {
-    let mut ts = ts::begin(governor());
+    let mut ts = ts::begin(admin());
     let (parent, other) = setup(&mut ts);
     let industry = create_record(&mut ts, parent, admin(), 90_000);
     sync_record(&mut ts, industry, other, admin(), 1, 95_000);
@@ -286,7 +233,7 @@ fun another_parent_rejected() {
 #[test]
 #[expected_failure(abort_code = smart_industry::EStaleRevision)]
 fun stale_revision_rejected() {
-    let mut ts = ts::begin(governor());
+    let mut ts = ts::begin(admin());
     let (parent, _) = setup(&mut ts);
     let industry = create_record(&mut ts, parent, admin(), 90_000);
     sync_record(&mut ts, industry, parent, admin(), 0, 95_000);
@@ -296,7 +243,7 @@ fun stale_revision_rejected() {
 #[test]
 #[expected_failure(abort_code = smart_industry::EStaleObservation)]
 fun repeated_observation_rejected() {
-    let mut ts = ts::begin(governor());
+    let mut ts = ts::begin(admin());
     let (parent, _) = setup(&mut ts);
     let industry = create_record(&mut ts, parent, admin(), 90_000);
     sync_record(&mut ts, industry, parent, admin(), 1, 90_000);
@@ -306,7 +253,7 @@ fun repeated_observation_rejected() {
 #[test]
 #[expected_failure(abort_code = smart_industry::EStaleObservation)]
 fun older_observation_rejected() {
-    let mut ts = ts::begin(governor());
+    let mut ts = ts::begin(admin());
     let (parent, _) = setup(&mut ts);
     let industry = create_record(&mut ts, parent, admin(), 90_000);
     sync_record(&mut ts, industry, parent, admin(), 1, 89_999);
@@ -316,7 +263,7 @@ fun older_observation_rejected() {
 #[test]
 #[expected_failure(abort_code = smart_industry::EFutureObservation)]
 fun future_creation_rejected() {
-    let mut ts = ts::begin(governor());
+    let mut ts = ts::begin(admin());
     let (parent, _) = setup(&mut ts);
     create_record(&mut ts, parent, admin(), CHAIN_TIME + 30_001);
     ts.end();
@@ -325,10 +272,10 @@ fun future_creation_rejected() {
 #[test]
 #[expected_failure(abort_code = smart_industry::EFutureObservation)]
 fun future_sync_rejected() {
-    let mut ts = ts::begin(governor());
+    let mut ts = ts::begin(admin());
     let (parent, _) = setup(&mut ts);
     let industry = create_record(&mut ts, parent, admin(), 90_000);
-    sync_record(&mut ts, industry, parent, admin(), 1, CHAIN_TIME + 30_001);
+    sync_record(&mut ts, industry, parent, admin(), 1, CHAIN_TIME + 60_000);
     ts.end();
 }
 
@@ -451,7 +398,7 @@ fun missing_system_rejected() {
 
 #[test]
 fun production_upgrade_mirrors_paid_runs_and_stop_in_same_revision() {
-    let mut ts = ts::begin(governor());
+    let mut ts = ts::begin(admin());
     let (parent, _) = setup(&mut ts);
     let industry_id = create_record(&mut ts, parent, admin(), 90_000);
     ts::next_tx(&mut ts, admin());
@@ -459,10 +406,11 @@ fun production_upgrade_mirrors_paid_runs_and_stop_in_same_revision() {
     smart_industry::remove_production_for_testing(&mut industry);
     assert!(!industry.has_production(), 0);
     assert_eq!(smart_industry::production_state(&industry.production()), 0);
-    let assembly = ts::take_shared_by_id<Assembly>(&ts, parent);
+    let assembly = ts::take_shared_by_id<Entity>(&ts, parent);
     let acl = ts::take_shared<AdminACL>(&ts);
     let mut clock = clock::create_for_testing(ts.ctx());
-    clock.set_for_testing(CHAIN_TIME);
+    let time = std::u64::max(CHAIN_TIME, clock.timestamp_ms());
+    clock.set_for_testing(time);
     smart_industry::sync_with_production(
         &mut industry,
         &assembly,
@@ -527,15 +475,16 @@ fun production_accepts_continuous_and_completed_batches() {
 
 #[test]
 fun multiple_production_lanes_sync_in_one_revision_and_keep_lane_one_compatibility() {
-    let mut ts = ts::begin(governor());
+    let mut ts = ts::begin(admin());
     let (parent, _) = setup(&mut ts);
     let industry_id = create_record(&mut ts, parent, admin(), 90_000);
     ts::next_tx(&mut ts, admin());
     let mut industry = ts::take_shared_by_id<SmartIndustry>(&ts, industry_id);
-    let assembly = ts::take_shared_by_id<Assembly>(&ts, parent);
+    let assembly = ts::take_shared_by_id<Entity>(&ts, parent);
     let acl = ts::take_shared<AdminACL>(&ts);
     let mut clock = clock::create_for_testing(ts.ctx());
-    clock.set_for_testing(CHAIN_TIME);
+    let time = std::u64::max(CHAIN_TIME, clock.timestamp_ms());
+    clock.set_for_testing(time);
     smart_industry::sync_with_lanes(
         &mut industry,
         &assembly,
@@ -547,13 +496,25 @@ fun multiple_production_lanes_sync_in_one_revision_and_keep_lane_one_compatibili
             smart_industry::new_lane_production(
                 1,
                 smart_industry::new_production(
-                    8, 1, 3, 0, 91_000, 151_000, b"".to_string(),
+                    8,
+                    1,
+                    3,
+                    0,
+                    91_000,
+                    151_000,
+                    b"".to_string(),
                 ),
             ),
             smart_industry::new_lane_production(
                 2,
                 smart_industry::new_production(
-                    9, 1, 0, 4, 92_000, 152_000, b"".to_string(),
+                    9,
+                    1,
+                    0,
+                    4,
+                    92_000,
+                    152_000,
+                    b"".to_string(),
                 ),
             ),
         ],
@@ -579,15 +540,16 @@ fun multiple_production_lanes_sync_in_one_revision_and_keep_lane_one_compatibili
 
 #[test]
 fun complete_lane_states_keep_blueprints_and_escrow_independent() {
-    let mut ts = ts::begin(governor());
+    let mut ts = ts::begin(admin());
     let (parent, _) = setup(&mut ts);
     let industry_id = create_record(&mut ts, parent, admin(), 90_000);
     ts::next_tx(&mut ts, admin());
     let mut industry = ts::take_shared_by_id<SmartIndustry>(&ts, industry_id);
-    let assembly = ts::take_shared_by_id<Assembly>(&ts, parent);
+    let assembly = ts::take_shared_by_id<Entity>(&ts, parent);
     let acl = ts::take_shared<AdminACL>(&ts);
     let mut clock = clock::create_for_testing(ts.ctx());
-    clock.set_for_testing(CHAIN_TIME);
+    let time = std::u64::max(CHAIN_TIME, clock.timestamp_ms());
+    clock.set_for_testing(time);
     let empty_lane = smart_industry::new_snapshot(
         2001,
         30000142,
@@ -624,7 +586,13 @@ fun complete_lane_states_keep_blueprints_and_escrow_independent() {
                 2,
                 producing_lane,
                 smart_industry::new_production(
-                    9, 1, 0, 4, 92_000, 152_000, b"".to_string(),
+                    9,
+                    1,
+                    0,
+                    4,
+                    92_000,
+                    152_000,
+                    b"".to_string(),
                 ),
             ),
         ],
@@ -691,14 +659,14 @@ fun production_rejects_invalid_reason_token() {
 }
 
 #[test]
-#[expected_failure(abort_code = access::EUnauthorizedSponsor)]
+#[expected_failure(abort_code = smart_industry::EUnauthorizedSponsor)]
 fun production_sync_rejects_unauthorized_writer() {
-    let mut ts = ts::begin(governor());
+    let mut ts = ts::begin(admin());
     let (parent, _) = setup(&mut ts);
     let industry_id = create_record(&mut ts, parent, admin(), 90_000);
     ts::next_tx(&mut ts, @0xDEAD);
     let mut industry = ts::take_shared_by_id<SmartIndustry>(&ts, industry_id);
-    let assembly = ts::take_shared_by_id<Assembly>(&ts, parent);
+    let assembly = ts::take_shared_by_id<Entity>(&ts, parent);
     let acl = ts::take_shared<AdminACL>(&ts);
     let clock = clock::create_for_testing(ts.ctx());
     smart_industry::sync_with_production(
@@ -717,4 +685,50 @@ fun production_sync_rejects_unauthorized_writer() {
     ts::return_shared(assembly);
     ts::return_shared(industry);
     ts.end();
+}
+
+fun sync_with_participants(sender: address, payer: address) {
+    let mut scenario = ts::begin(admin());
+    let (parent_id, _) = setup(&mut scenario);
+    let industry_id = create_record(&mut scenario, parent_id, admin(), 90_000);
+    let builder = ts::ctx_builder_from_sender(sender)
+        .set_reference_gas_price(scenario.ctx().reference_gas_price())
+        .set_sponsor(payer);
+    ts::next_with_context(&mut scenario, builder);
+    let mut industry = ts::take_shared_by_id<SmartIndustry>(&scenario, industry_id);
+    let assembly = ts::take_shared_by_id<Entity>(&scenario, parent_id);
+    let acl = ts::take_shared<AdminACL>(&scenario);
+    let clock = clock::create_for_testing(scenario.ctx());
+    smart_industry::sync(
+        &mut industry,
+        &assembly,
+        &acl,
+        1,
+        91_000,
+        sample(25),
+        &clock,
+        scenario.ctx(),
+    );
+    assert_eq!(industry.revision(), 2);
+    ts::return_shared(industry);
+    ts::return_shared(assembly);
+    ts::return_shared(acl);
+    clock.destroy_for_testing();
+    scenario.end();
+}
+
+#[test]
+fun authorized_server_can_sync_with_an_unlisted_gas_payer() {
+    sync_with_participants(admin(), @0xDEAD);
+}
+
+#[test]
+fun authorized_sponsor_can_fund_a_player_sync() {
+    sync_with_participants(@0xB, admin());
+}
+
+#[test]
+#[expected_failure(abort_code = smart_industry::EUnauthorizedSponsor)]
+fun unlisted_sender_and_payer_cannot_sync() {
+    sync_with_participants(@0xB, @0xDEAD);
 }

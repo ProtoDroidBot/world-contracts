@@ -1,0 +1,3 @@
+# Portable validation tools and downloaded Move dependencies are not project sources.
+.codex-validation/
+**/build/

@@ -4,26 +4,34 @@
 /// Grants are independently derived beneath that policy from `(policy_id, 16-byte grant_id)`, which
 /// lets clients calculate and verify every object ID before accepting it.
 ///
-/// Owner grants require the exact OwnerCap recorded when the policy was made.
+/// Owner grants require the current AccessCap recorded when the policy was made.
 /// Delegation is attenuating: children cannot outlive their parent, acquire new
 /// capabilities, or retain the same delegation depth. Inventory capabilities
 /// are intentionally owner-issued only; this makes every custody transaction
 /// independently valid even after an ancestor grant is revoked.
 module world_assembly_access::assembly_access;
 
-use std::string::{Self, String};
-use sui::{clock::{Self, Clock}, derived_object, event};
-use world::{
-    access::{Self, OwnerCap, ServerAddressRegistry},
-    character::Character,
-    in_game_id,
+use character::identity;
+use core::{
+    access,
+    access_cap::AccessCap,
+    admin_service::AdminACL,
+    entity::Entity,
+    entity_key,
     object_registry::ObjectRegistry,
-    storage_unit::{Self, StorageUnit}
+    request::Request,
+    requirement::{Self, Requirement}
 };
-use world_npc::npc::NpcProfile;
+use inventory::{inventory::{Self, CargoIn, CargoOut}, item::Item};
+use power::grid_load;
+use std::{bcs, string::String};
+use sui::{clock::{Self, Clock}, derived_object, event};
+use variant::variant::VariantKey;
+use world_action_queue::authorization;
+use world_npc::npc::{Self, NpcProfile};
 
 #[error(code = 0)]
-const ENotAssemblyOwner: vector<u8> = b"OwnerCap does not authorize this assembly access policy";
+const ENotAssemblyOwner: vector<u8> = b"AccessCap does not authorize this assembly access policy";
 #[error(code = 1)]
 const EPolicyMismatch: vector<u8> = b"Access policy does not match this registry or assembly";
 #[error(code = 2)]
@@ -109,6 +117,8 @@ public struct AssemblyActionKey has copy, drop, store { action_id: vector<u8> }
 public struct AssemblyAccessPolicy has key {
     id: UID,
     registry_id: ID,
+    tenant: String,
+    generation: u64,
     assembly_id: ID,
     owner_cap_id: ID,
     revision: u64,
@@ -117,6 +127,8 @@ public struct AssemblyAccessPolicy has key {
 public struct AssemblyAccessGrant has key {
     id: UID,
     registry_id: ID,
+    tenant: String,
+    policy_generation: u64,
     policy_id: ID,
     assembly_id: ID,
     grant_id: vector<u8>,
@@ -163,10 +175,6 @@ public struct AssemblyAccessRegistry has key {
     id: UID,
 }
 
-/// Unforgeable witness used only by this module after validating the relevant
-/// policy and grant. Storage Units must opt into this exact extension type.
-public struct AssemblyAccessWitness has drop {}
-
 public struct AssemblyAccessPolicyCreated has copy, drop {
     policy_id: ID,
     registry_id: ID,
@@ -208,7 +216,7 @@ public struct AssemblyCustodyTransferred has copy, drop {
     destination_assembly_id: ID,
     actor_character_id: ID,
     type_id: u64,
-    quantity: u32,
+    quantity: u64,
 }
 
 public struct AssemblyActionQueued has copy, drop {
@@ -249,20 +257,27 @@ public fun action_key(action_id: vector<u8>): AssemblyActionKey {
 }
 
 /// Establish the unique policy for any assembly type.
-public fun create_policy<T: key>(
+public fun create_policy(
     registry: &mut ObjectRegistry,
     access_registry: &mut AssemblyAccessRegistry,
     assembly_id: ID,
-    owner_cap: &OwnerCap<T>,
+    assembly: &Entity,
+    owner_cap: &AccessCap,
     _ctx: &mut TxContext,
 ) {
-    assert!(access::is_authorized(owner_cap, assembly_id), ENotAssemblyOwner);
+    authorization::assert_owner(assembly, owner_cap, assembly_id);
+    assert!(
+        registry.exists(assembly.key()) && registry.derive_id(assembly.key()) == assembly.id().to_address(),
+        EPolicyMismatch,
+    );
     let uid = derived_object::claim(&mut access_registry.id, policy_key(assembly_id));
     let policy_id = object::uid_to_inner(&uid);
     let owner_cap_id = object::id(owner_cap);
     let policy = AssemblyAccessPolicy {
         id: uid,
         registry_id: object::id(registry),
+        tenant: assembly.key().tenant(),
+        generation: 1,
         assembly_id,
         owner_cap_id,
         revision: 1,
@@ -275,6 +290,36 @@ public fun create_policy<T: key>(
         revision: 1,
     });
     transfer::share_object(policy);
+}
+
+public struct AssemblyAccessPolicyRebound has copy, drop {
+    policy_id: ID,
+    owner_cap_id: ID,
+    generation: u64,
+    revision: u64,
+}
+
+/// Recover the stable policy after core revoked/reissued the Entity cap.
+/// A new generation permanently invalidates every previously issued grant.
+public fun rebind_policy(
+    policy: &mut AssemblyAccessPolicy,
+    assembly: &Entity,
+    owner_cap: &AccessCap,
+    expected_revision: u64,
+) {
+    authorization::assert_owner(assembly, owner_cap, policy.assembly_id);
+    assert!(policy.revision == expected_revision, EStaleRevision);
+    let cap_id = object::id(owner_cap);
+    if (policy.owner_cap_id == cap_id) return;
+    policy.owner_cap_id = cap_id;
+    policy.generation = policy.generation + 1;
+    policy.revision = policy.revision + 1;
+    event::emit(AssemblyAccessPolicyRebound {
+        policy_id: object::id(policy),
+        owner_cap_id: cap_id,
+        generation: policy.generation,
+        revision: policy.revision,
+    });
 }
 
 fun init(ctx: &mut TxContext) {
@@ -292,11 +337,12 @@ public fun access_registry_id(registry: &AssemblyAccessRegistry): ID {
 
 /// Queue an owner-authored dApp action. The action is immediately shared so a
 /// server, another assembly owner, or an indexer can consume the same object.
-public fun queue_action<T: key>(
+public fun queue_action(
     access_registry: &mut AssemblyAccessRegistry,
     source_assembly_id: ID,
     target_assembly_id: ID,
-    source_owner_cap: &OwnerCap<T>,
+    source_assembly: &Entity,
+    source_owner_cap: &AccessCap,
     action_id: vector<u8>,
     action_type: vector<u8>,
     payload: vector<u8>,
@@ -307,7 +353,7 @@ public fun queue_action<T: key>(
     clock: &Clock,
     ctx: &mut TxContext,
 ) {
-    assert!(access::is_authorized(source_owner_cap, source_assembly_id), ENotAssemblyOwner);
+    authorization::assert_owner(source_assembly, source_owner_cap, source_assembly_id);
     create_action(
         access_registry,
         source_assembly_id,
@@ -329,7 +375,7 @@ public fun queue_action<T: key>(
 /// Only an address registered by the deployed world may use this path.
 public fun queue_server_action(
     access_registry: &mut AssemblyAccessRegistry,
-    server_registry: &ServerAddressRegistry,
+    server_registry: &AdminACL,
     source_assembly_id: ID,
     target_assembly_id: ID,
     action_id: vector<u8>,
@@ -342,10 +388,7 @@ public fun queue_server_action(
     clock: &Clock,
     ctx: &mut TxContext,
 ) {
-    assert!(
-        access::is_authorized_server_address(server_registry, ctx.sender()),
-        EServerUnauthorized,
-    );
+    assert!(server_registry.is_admin(ctx.sender()), EServerUnauthorized);
     create_action(
         access_registry,
         source_assembly_id,
@@ -376,7 +419,7 @@ fun create_action(
     expires_at_ms: u64,
     server_action: bool,
     clock: &Clock,
-    ctx: &mut TxContext,
+    ctx: &TxContext,
 ) {
     assert!(action_id.length() == ACTION_ID_LENGTH, EActionIdInvalid);
     assert!(
@@ -432,28 +475,26 @@ fun create_action(
     });
 }
 
-public fun claim_action<T: key>(
+public fun claim_action(
     action: &mut AssemblyAction,
-    target_owner_cap: &OwnerCap<T>,
+    target_assembly: &Entity,
+    target_owner_cap: &AccessCap,
     claim_ttl_ms: u64,
     clock: &Clock,
     ctx: &TxContext,
 ) {
-    assert!(access::is_authorized(target_owner_cap, action.target_assembly_id), ENotAssemblyOwner);
+    authorization::assert_owner(target_assembly, target_owner_cap, action.target_assembly_id);
     claim(action, claim_ttl_ms, clock, ctx.sender());
 }
 
 public fun claim_server_action(
     action: &mut AssemblyAction,
-    server_registry: &ServerAddressRegistry,
+    server_registry: &AdminACL,
     claim_ttl_ms: u64,
     clock: &Clock,
     ctx: &TxContext,
 ) {
-    assert!(
-        access::is_authorized_server_address(server_registry, ctx.sender()),
-        EServerUnauthorized,
-    );
+    assert!(server_registry.is_admin(ctx.sender()), EServerUnauthorized);
     claim(action, claim_ttl_ms, clock, ctx.sender());
 }
 
@@ -482,14 +523,11 @@ fun claim(action: &mut AssemblyAction, claim_ttl_ms: u64, clock: &Clock, actor: 
 
 public fun release_server_action(
     action: &mut AssemblyAction,
-    server_registry: &ServerAddressRegistry,
+    server_registry: &AdminACL,
     clock: &Clock,
     ctx: &TxContext,
 ) {
-    assert!(
-        access::is_authorized_server_address(server_registry, ctx.sender()),
-        EServerUnauthorized,
-    );
+    assert!(server_registry.is_admin(ctx.sender()), EServerUnauthorized);
     assert!(
         action.status == ACTION_CLAIMED && action.claimed_by == ctx.sender(),
         EActionClaimInvalid,
@@ -503,16 +541,13 @@ public fun release_server_action(
 
 public fun complete_server_action(
     action: &mut AssemblyAction,
-    server_registry: &ServerAddressRegistry,
+    server_registry: &AdminACL,
     succeeded: bool,
     outcome: vector<u8>,
     clock: &Clock,
     ctx: &TxContext,
 ) {
-    assert!(
-        access::is_authorized_server_address(server_registry, ctx.sender()),
-        EServerUnauthorized,
-    );
+    assert!(server_registry.is_admin(ctx.sender()), EServerUnauthorized);
     assert!(
         action.status == ACTION_CLAIMED && action.claimed_by == ctx.sender(),
         EActionClaimInvalid,
@@ -526,13 +561,14 @@ public fun complete_server_action(
     emit_action_transition(action, ctx.sender(), clock.timestamp_ms());
 }
 
-public fun cancel_action<T: key>(
+public fun cancel_action(
     action: &mut AssemblyAction,
-    source_owner_cap: &OwnerCap<T>,
+    source_assembly: &Entity,
+    source_owner_cap: &AccessCap,
     clock: &Clock,
     ctx: &TxContext,
 ) {
-    assert!(access::is_authorized(source_owner_cap, action.source_assembly_id), ENotAssemblyOwner);
+    authorization::assert_owner(source_assembly, source_owner_cap, action.source_assembly_id);
     let at_ms = clock.timestamp_ms();
     assert!(
         action.status == ACTION_QUEUED ||
@@ -595,23 +631,103 @@ public fun action_failed_status(): u8 { ACTION_FAILED }
 
 public fun action_cancelled_status(): u8 { ACTION_CANCELLED }
 
-/// Configure a Storage Unit to accept access-checked open-inventory moves.
+/// Configure v1 CargoIn/CargoOut permissions to require a direct access grant.
+/// Inventory actions retain their own quantity, power, docking, and tenant checks.
 public fun bind_storage_unit(
     policy: &AssemblyAccessPolicy,
-    storage_unit: &mut StorageUnit,
-    owner_cap: &OwnerCap<StorageUnit>,
+    storage_unit: &mut Entity,
+    owner_cap: &AccessCap,
+    ctx: &mut TxContext,
 ) {
-    assert_owner(policy, owner_cap);
     assert!(storage_unit.id() == policy.assembly_id, EStorageBindingMismatch);
-    storage_unit::authorize_extension<AssemblyAccessWitness>(storage_unit, owner_cap);
+    assert_owner(policy, storage_unit, owner_cap);
+    let mut req = access::set_rule<CargoIn>(
+        storage_unit,
+        option::none(),
+        vector[grant_requirement(policy, CAP_INVENTORY_DEPOSIT)],
+        ctx,
+    );
+    storage_unit.verify_owner(&mut req, owner_cap);
+    storage_unit.complete_request(req);
+    let mut req = access::set_rule<CargoOut>(
+        storage_unit,
+        option::none(),
+        vector[grant_requirement(policy, CAP_INVENTORY_WITHDRAW)],
+        ctx,
+    );
+    storage_unit.verify_owner(&mut req, owner_cap);
+    storage_unit.complete_request(req);
+}
+
+public struct GrantRequirement has drop { policy_id: ID, capability: u64 }
+
+/// A rule that the Entity owner can attach to a named permission or action.
+public fun grant_requirement(policy: &AssemblyAccessPolicy, capability: u64): Requirement {
+    validate_capabilities(capability);
+    requirement::from_config(
+        option::none(),
+        GrantRequirement { policy_id: object::id(policy), capability },
+    )
+}
+
+public fun authorize_character(
+    req: &mut Request,
+    entity: &Entity,
+    policy: &AssemblyAccessPolicy,
+    grant: &AssemblyAccessGrant,
+    character: &Entity,
+    capability: u64,
+    clock: &Clock,
+    ctx: &TxContext,
+) {
+    assert_character_capability(policy, grant, character, capability, clock, ctx);
+    assert!(entity.key().tenant() == character.key().tenant(), ESubjectUnauthorized);
+    finish_grant(req, entity, policy, capability);
+}
+
+public fun authorize_npc(
+    req: &mut Request,
+    entity: &Entity,
+    policy: &AssemblyAccessPolicy,
+    grant: &AssemblyAccessGrant,
+    character: &Entity,
+    profile: &NpcProfile,
+    capability: u64,
+    clock: &Clock,
+    ctx: &TxContext,
+) {
+    assert_npc_character_capability(policy, grant, character, profile, capability, clock, ctx);
+    assert!(entity.key().tenant() == profile.tenant(), ESubjectUnauthorized);
+    finish_grant(req, entity, policy, capability);
+}
+
+fun finish_grant(
+    req: &mut Request,
+    entity: &Entity,
+    policy: &AssemblyAccessPolicy,
+    capability: u64,
+) {
+    assert!(
+        req.entity_id() == option::some(entity.id()) && entity.id() == policy.assembly_id,
+        EPolicyMismatch,
+    );
+    // Reissuing or revoking the entity's cap invalidates the former owner's grants.
+    assert!(entity.access_cap_id() == option::some(policy.owner_cap_id), ENotAssemblyOwner);
+    let (requirement, frame) = req.take_next(internal::permit<GrantRequirement>());
+    assert!(
+        requirement.data() == bcs::to_bytes(&GrantRequirement { policy_id: object::id(policy), capability }),
+        EPolicyMismatch,
+    );
+    frame.destroy_empty_frame();
 }
 
 /// Direct owner issuance. This is the only path that may issue deposit or
 /// withdraw capabilities.
-public fun grant_by_owner<T: key>(
+public fun grant_by_owner(
     registry: &mut ObjectRegistry,
     policy: &mut AssemblyAccessPolicy,
-    owner_cap: &OwnerCap<T>,
+    assembly: &Entity,
+    owner_cap: &AccessCap,
     grant_id: vector<u8>,
     recipient_kind: u8,
     recipient_id: String,
@@ -624,7 +740,7 @@ public fun grant_by_owner<T: key>(
     clock: &Clock,
     ctx: &mut TxContext,
 ) {
-    assert_owner(policy, owner_cap);
+    assert_owner(policy, assembly, owner_cap);
     create_grant(
         registry,
         policy,
@@ -643,13 +759,13 @@ public fun grant_by_owner<T: key>(
     );
 }
 
-/// Attenuated delegation by a player Character. Custody rights cannot be
+/// Attenuated delegation by a player Entity. Custody rights cannot be
 /// delegated, because a revoked ancestor must not leave a usable asset grant.
 public fun delegate_by_character(
     registry: &mut ObjectRegistry,
     policy: &mut AssemblyAccessPolicy,
     parent: &AssemblyAccessGrant,
-    character: &Character,
+    character: &Entity,
     grant_id: vector<u8>,
     recipient_kind: u8,
     recipient_id: String,
@@ -663,7 +779,7 @@ public fun delegate_by_character(
     assert_character_subject(parent, character, clock, ctx);
     assert_delegation(policy, parent, capabilities, expires_at_ms, delegation_depth);
     assert!(capabilities & CAP_CUSTODY == 0, ECustodyDelegationForbidden);
-    let grantor_id = in_game_id::item_id(&character.key()).to_string();
+    let grantor_id = entity_key::id(&character.key()).to_string();
     create_grant(
         registry,
         policy,
@@ -719,31 +835,33 @@ public fun delegate_by_npc(
     );
 }
 
-public fun revoke_by_owner<T: key>(
+public fun revoke_by_owner(
     policy: &mut AssemblyAccessPolicy,
     grant: &mut AssemblyAccessGrant,
-    owner_cap: &OwnerCap<T>,
+    assembly: &Entity,
+    owner_cap: &AccessCap,
     expected_policy_revision: u64,
     expected_grant_revision: u64,
 ) {
-    assert_owner(policy, owner_cap);
+    assert_owner(policy, assembly, owner_cap);
     assert_revisions(policy, grant, expected_policy_revision, expected_grant_revision);
     revoke(policy, grant);
 }
 
 /// A player may revoke grants they personally issued, or relinquish a grant
-/// addressed directly to their Character. Tribe grants remain group-scoped.
+/// addressed directly to their Entity. Tribe grants remain group-scoped.
 public fun revoke_by_character(
     policy: &mut AssemblyAccessPolicy,
     grant: &mut AssemblyAccessGrant,
-    character: &Character,
+    character: &Entity,
     expected_policy_revision: u64,
     expected_grant_revision: u64,
     ctx: &TxContext,
 ) {
     assert_revisions(policy, grant, expected_policy_revision, expected_grant_revision);
-    assert!(character.character_address() == ctx.sender(), ESubjectUnauthorized);
-    let identifier = in_game_id::item_id(&character.key()).to_string();
+    assert_character_world(grant, character);
+    assert!(identity::owner(character) == ctx.sender(), ESubjectUnauthorized);
+    let identifier = entity_key::id(&character.key()).to_string();
     let issued = grant.grantor_kind == PRINCIPAL_PLAYER && grant.grantor_id == identifier;
     let direct_recipient =
         grant.recipient_kind == PRINCIPAL_PLAYER && grant.recipient_id == identifier;
@@ -761,7 +879,7 @@ public fun revoke_by_npc(
 ) {
     assert_revisions(policy, grant, expected_policy_revision, expected_grant_revision);
     assert!(
-        !profile.is_retired() && profile.wallet_address() == ctx.sender(),
+        !profile.is_retired() && profile.wallet_address() == ctx.sender() && profile.registry_id() == grant.registry_id && profile.tenant() == grant.tenant,
         ESubjectUnauthorized,
     );
     let identifier = profile.npc_id().to_string();
@@ -772,124 +890,209 @@ public fun revoke_by_npc(
     revoke(policy, grant);
 }
 
-/// Move items from a Character's owned partition into shared/open custody.
-public fun move_owned_to_open<T: key>(
+/// v1 custody uses inventory components on Entities. Call `entity::interact`
+/// before these handlers and complete every returned Request in the same PTB.
+/// A withdrawn Item has no drop/store ability: it must be deposited atomically.
+public fun move_owned_to_open(
     policy: &AssemblyAccessPolicy,
     grant: &AssemblyAccessGrant,
-    storage_unit: &mut StorageUnit,
-    character: &Character,
-    owner_cap: &OwnerCap<T>,
+    storage_unit: &mut Entity,
+    req: &mut Request,
+    character: &Entity,
+    item: Item,
     operation_id: vector<u8>,
-    type_id: u64,
-    quantity: u32,
     clock: &Clock,
     ctx: &mut TxContext,
 ) {
     assert!(operation_id.length() == GRANT_ID_LENGTH, EGrantIdInvalid);
-    assert!(storage_unit.id() == policy.assembly_id, EStorageBindingMismatch);
-    assert_character_capability(policy, grant, character, CAP_INVENTORY_DEPOSIT, clock, ctx);
-    let item = storage_unit.withdraw_by_owner(character, owner_cap, type_id, quantity, ctx);
-    storage_unit.deposit_to_open_inventory(character, item, AssemblyAccessWitness {}, ctx);
-    emit_custody(
-        operation_id,
-        CUSTODY_OWNED_TO_OPEN,
-        storage_unit.id(),
-        storage_unit.id(),
-        character.id(),
-        type_id,
-        quantity,
-    );
-}
-
-/// NPC equivalent of `move_owned_to_open`. The active NpcProfile binds the
-/// wallet, durable NPC ID/faction, and compatible Character used by inventory.
-public fun move_owned_to_open_by_npc<T: key>(
-    policy: &AssemblyAccessPolicy,
-    grant: &AssemblyAccessGrant,
-    storage_unit: &mut StorageUnit,
-    character: &Character,
-    profile: &NpcProfile,
-    owner_cap: &OwnerCap<T>,
-    operation_id: vector<u8>,
-    type_id: u64,
-    quantity: u32,
-    clock: &Clock,
-    ctx: &mut TxContext,
-) {
-    assert!(operation_id.length() == GRANT_ID_LENGTH, EGrantIdInvalid);
-    assert!(storage_unit.id() == policy.assembly_id, EStorageBindingMismatch);
-    assert_npc_character_capability(
+    assert!(item.source() == character.id(), EStorageBindingMismatch);
+    let source = item.source();
+    let key = item.key();
+    let quantity = item.quantity();
+    inventory::deposit(storage_unit, req, item);
+    grid_load::assert_online(storage_unit, req, clock);
+    access::resolve(storage_unit, req);
+    authorize_character(
+        req,
+        storage_unit,
         policy,
         grant,
         character,
-        profile,
         CAP_INVENTORY_DEPOSIT,
         clock,
         ctx,
     );
-    let item = storage_unit.withdraw_by_owner(character, owner_cap, type_id, quantity, ctx);
-    storage_unit.deposit_to_open_inventory(character, item, AssemblyAccessWitness {}, ctx);
     emit_custody(
         operation_id,
         CUSTODY_OWNED_TO_OPEN,
-        storage_unit.id(),
+        source,
         storage_unit.id(),
         character.id(),
-        type_id,
+        key.type_id(),
         quantity,
     );
 }
 
-/// Move shared/open custody into a Character's owned partition.
 public fun move_open_to_owned(
     policy: &AssemblyAccessPolicy,
     grant: &AssemblyAccessGrant,
-    storage_unit: &mut StorageUnit,
-    character: &Character,
+    storage_unit: &mut Entity,
+    req: &mut Request,
+    character: &mut Entity,
+    character_req: &mut Request,
+    character_cap: &AccessCap,
     operation_id: vector<u8>,
-    type_id: u64,
-    quantity: u32,
+    key: VariantKey,
+    quantity: u64,
     clock: &Clock,
     ctx: &mut TxContext,
 ) {
     assert!(operation_id.length() == GRANT_ID_LENGTH, EGrantIdInvalid);
-    assert!(storage_unit.id() == policy.assembly_id, EStorageBindingMismatch);
-    assert_character_capability(policy, grant, character, CAP_INVENTORY_WITHDRAW, clock, ctx);
-    let item = storage_unit.withdraw_from_open_inventory(
+    let item = inventory::withdraw(storage_unit, req, key, quantity, ctx);
+    grid_load::assert_online(storage_unit, req, clock);
+    access::resolve(storage_unit, req);
+    authorize_character(
+        req,
+        storage_unit,
+        policy,
+        grant,
         character,
-        AssemblyAccessWitness {},
-        type_id,
-        quantity,
+        CAP_INVENTORY_WITHDRAW,
+        clock,
         ctx,
     );
-    storage_unit.deposit_to_owned(character, item, AssemblyAccessWitness {}, ctx);
+    inventory::deposit(character, character_req, item);
+    grid_load::assert_online(character, character_req, clock);
+    access::verify_owner(character, character_req, character_cap);
     emit_custody(
         operation_id,
         CUSTODY_OPEN_TO_OWNED,
         storage_unit.id(),
-        storage_unit.id(),
         character.id(),
-        type_id,
+        character.id(),
+        key.type_id(),
         quantity,
     );
 }
 
-/// NPC equivalent of `move_open_to_owned`.
-public fun move_open_to_owned_by_npc(
-    policy: &AssemblyAccessPolicy,
-    grant: &AssemblyAccessGrant,
-    storage_unit: &mut StorageUnit,
-    character: &Character,
-    profile: &NpcProfile,
+public fun move_open_between_storage_units(
+    source_policy: &AssemblyAccessPolicy,
+    source_grant: &AssemblyAccessGrant,
+    source: &mut Entity,
+    source_req: &mut Request,
+    destination_policy: &AssemblyAccessPolicy,
+    destination_grant: &AssemblyAccessGrant,
+    destination: &mut Entity,
+    destination_req: &mut Request,
+    character: &Entity,
     operation_id: vector<u8>,
-    type_id: u64,
-    quantity: u32,
+    key: VariantKey,
+    quantity: u64,
     clock: &Clock,
     ctx: &mut TxContext,
 ) {
     assert!(operation_id.length() == GRANT_ID_LENGTH, EGrantIdInvalid);
-    assert!(storage_unit.id() == policy.assembly_id, EStorageBindingMismatch);
-    assert_npc_character_capability(
+    let item = inventory::withdraw(source, source_req, key, quantity, ctx);
+    grid_load::assert_online(source, source_req, clock);
+    access::resolve(source, source_req);
+    authorize_character(
+        source_req,
+        source,
+        source_policy,
+        source_grant,
+        character,
+        CAP_INVENTORY_WITHDRAW,
+        clock,
+        ctx,
+    );
+    inventory::deposit(destination, destination_req, item);
+    grid_load::assert_online(destination, destination_req, clock);
+    access::resolve(destination, destination_req);
+    authorize_character(
+        destination_req,
+        destination,
+        destination_policy,
+        destination_grant,
+        character,
+        CAP_INVENTORY_DEPOSIT,
+        clock,
+        ctx,
+    );
+    emit_custody(
+        operation_id,
+        CUSTODY_OPEN_TO_OPEN,
+        source.id(),
+        destination.id(),
+        character.id(),
+        key.type_id(),
+        quantity,
+    );
+}
+
+public fun move_owned_to_open_by_npc(
+    policy: &AssemblyAccessPolicy,
+    grant: &AssemblyAccessGrant,
+    storage_unit: &mut Entity,
+    req: &mut Request,
+    character: &Entity,
+    profile: &NpcProfile,
+    item: Item,
+    operation_id: vector<u8>,
+    clock: &Clock,
+    ctx: &mut TxContext,
+) {
+    assert!(operation_id.length() == GRANT_ID_LENGTH, EGrantIdInvalid);
+    assert!(item.source() == character.id(), EStorageBindingMismatch);
+    let source = item.source();
+    let key = item.key();
+    let quantity = item.quantity();
+    inventory::deposit(storage_unit, req, item);
+    grid_load::assert_online(storage_unit, req, clock);
+    access::resolve(storage_unit, req);
+    authorize_npc(
+        req,
+        storage_unit,
+        policy,
+        grant,
+        character,
+        profile,
+        CAP_INVENTORY_DEPOSIT,
+        clock,
+        ctx,
+    );
+    emit_custody(
+        operation_id,
+        CUSTODY_OWNED_TO_OPEN,
+        source,
+        storage_unit.id(),
+        character.id(),
+        key.type_id(),
+        quantity,
+    );
+}
+
+public fun move_open_to_owned_by_npc(
+    policy: &AssemblyAccessPolicy,
+    grant: &AssemblyAccessGrant,
+    storage_unit: &mut Entity,
+    req: &mut Request,
+    character: &mut Entity,
+    character_req: &mut Request,
+    character_cap: &AccessCap,
+    profile: &NpcProfile,
+    operation_id: vector<u8>,
+    key: VariantKey,
+    quantity: u64,
+    clock: &Clock,
+    ctx: &mut TxContext,
+) {
+    assert!(operation_id.length() == GRANT_ID_LENGTH, EGrantIdInvalid);
+    let item = inventory::withdraw(storage_unit, req, key, quantity, ctx);
+    grid_load::assert_online(storage_unit, req, clock);
+    access::resolve(storage_unit, req);
+    authorize_npc(
+        req,
+        storage_unit,
         policy,
         grant,
         character,
@@ -898,105 +1101,44 @@ public fun move_open_to_owned_by_npc(
         clock,
         ctx,
     );
-    let item = storage_unit.withdraw_from_open_inventory(
-        character,
-        AssemblyAccessWitness {},
-        type_id,
-        quantity,
-        ctx,
-    );
-    storage_unit.deposit_to_owned(character, item, AssemblyAccessWitness {}, ctx);
+    inventory::deposit(character, character_req, item);
+    grid_load::assert_online(character, character_req, clock);
+    access::verify_owner(character, character_req, character_cap);
     emit_custody(
         operation_id,
         CUSTODY_OPEN_TO_OWNED,
         storage_unit.id(),
-        storage_unit.id(),
         character.id(),
-        type_id,
+        character.id(),
+        key.type_id(),
         quantity,
     );
 }
 
-/// Atomic cross-assembly custody transfer. Both source-withdraw and
-/// destination-deposit grants are checked against the same Character and Clock.
-public fun move_open_between_storage_units(
-    source_policy: &AssemblyAccessPolicy,
-    source_grant: &AssemblyAccessGrant,
-    source: &mut StorageUnit,
-    destination_policy: &AssemblyAccessPolicy,
-    destination_grant: &AssemblyAccessGrant,
-    destination: &mut StorageUnit,
-    character: &Character,
-    operation_id: vector<u8>,
-    type_id: u64,
-    quantity: u32,
-    clock: &Clock,
-    ctx: &mut TxContext,
-) {
-    assert!(operation_id.length() == GRANT_ID_LENGTH, EGrantIdInvalid);
-    assert!(source.id() == source_policy.assembly_id, EStorageBindingMismatch);
-    assert!(destination.id() == destination_policy.assembly_id, EStorageBindingMismatch);
-    assert_character_capability(
-        source_policy,
-        source_grant,
-        character,
-        CAP_INVENTORY_WITHDRAW,
-        clock,
-        ctx,
-    );
-    assert_character_capability(
-        destination_policy,
-        destination_grant,
-        character,
-        CAP_INVENTORY_DEPOSIT,
-        clock,
-        ctx,
-    );
-    let item = source.withdraw_from_open_inventory(
-        character,
-        AssemblyAccessWitness {},
-        type_id,
-        quantity,
-        ctx,
-    );
-    destination.deposit_external_to_open_inventory(
-        source,
-        character,
-        item,
-        AssemblyAccessWitness {},
-        ctx,
-    );
-    emit_custody(
-        operation_id,
-        CUSTODY_OPEN_TO_OPEN,
-        source.id(),
-        destination.id(),
-        character.id(),
-        type_id,
-        quantity,
-    );
-}
-
-/// Atomic NPC/faction-scoped cross-assembly custody transfer.
 public fun move_open_between_storage_units_by_npc(
     source_policy: &AssemblyAccessPolicy,
     source_grant: &AssemblyAccessGrant,
-    source: &mut StorageUnit,
+    source: &mut Entity,
+    source_req: &mut Request,
     destination_policy: &AssemblyAccessPolicy,
     destination_grant: &AssemblyAccessGrant,
-    destination: &mut StorageUnit,
-    character: &Character,
+    destination: &mut Entity,
+    destination_req: &mut Request,
+    character: &Entity,
     profile: &NpcProfile,
     operation_id: vector<u8>,
-    type_id: u64,
-    quantity: u32,
+    key: VariantKey,
+    quantity: u64,
     clock: &Clock,
     ctx: &mut TxContext,
 ) {
     assert!(operation_id.length() == GRANT_ID_LENGTH, EGrantIdInvalid);
-    assert!(source.id() == source_policy.assembly_id, EStorageBindingMismatch);
-    assert!(destination.id() == destination_policy.assembly_id, EStorageBindingMismatch);
-    assert_npc_character_capability(
+    let item = inventory::withdraw(source, source_req, key, quantity, ctx);
+    grid_load::assert_online(source, source_req, clock);
+    access::resolve(source, source_req);
+    authorize_npc(
+        source_req,
+        source,
         source_policy,
         source_grant,
         character,
@@ -1005,7 +1147,12 @@ public fun move_open_between_storage_units_by_npc(
         clock,
         ctx,
     );
-    assert_npc_character_capability(
+    inventory::deposit(destination, destination_req, item);
+    grid_load::assert_online(destination, destination_req, clock);
+    access::resolve(destination, destination_req);
+    authorize_npc(
+        destination_req,
+        destination,
         destination_policy,
         destination_grant,
         character,
@@ -1014,33 +1161,19 @@ public fun move_open_between_storage_units_by_npc(
         clock,
         ctx,
     );
-    let item = source.withdraw_from_open_inventory(
-        character,
-        AssemblyAccessWitness {},
-        type_id,
-        quantity,
-        ctx,
-    );
-    destination.deposit_external_to_open_inventory(
-        source,
-        character,
-        item,
-        AssemblyAccessWitness {},
-        ctx,
-    );
     emit_custody(
         operation_id,
         CUSTODY_OPEN_TO_OPEN,
         source.id(),
         destination.id(),
         character.id(),
-        type_id,
+        key.type_id(),
         quantity,
     );
 }
 
 fun create_grant(
-    registry: &mut ObjectRegistry,
+    registry: &ObjectRegistry,
     policy: &mut AssemblyAccessPolicy,
     grant_id: vector<u8>,
     recipient_kind: u8,
@@ -1074,6 +1207,8 @@ fun create_grant(
     policy.revision = policy.revision + 1;
     let grant = AssemblyAccessGrant {
         id: uid,
+        tenant: policy.tenant,
+        policy_generation: policy.generation,
         registry_id: policy.registry_id,
         policy_id,
         assembly_id: policy.assembly_id,
@@ -1110,12 +1245,9 @@ fun create_grant(
     transfer::share_object(grant);
 }
 
-fun assert_owner<T: key>(policy: &AssemblyAccessPolicy, owner_cap: &OwnerCap<T>) {
-    assert!(
-        object::id(owner_cap) == policy.owner_cap_id &&
-            access::is_authorized(owner_cap, policy.assembly_id),
-        ENotAssemblyOwner,
-    );
+fun assert_owner(policy: &AssemblyAccessPolicy, assembly: &Entity, owner_cap: &AccessCap) {
+    authorization::assert_owner(assembly, owner_cap, policy.assembly_id);
+    assert!(object::id(owner_cap) == policy.owner_cap_id, ENotAssemblyOwner);
 }
 
 fun assert_delegation(
@@ -1171,7 +1303,7 @@ fun revoke(policy: &mut AssemblyAccessPolicy, grant: &mut AssemblyAccessGrant) {
 fun assert_character_capability(
     policy: &AssemblyAccessPolicy,
     grant: &AssemblyAccessGrant,
-    character: &Character,
+    character: &Entity,
     capability: u64,
     clock: &Clock,
     ctx: &TxContext,
@@ -1184,14 +1316,19 @@ fun assert_character_capability(
 
 fun assert_character_subject(
     grant: &AssemblyAccessGrant,
-    character: &Character,
+    character: &Entity,
     clock: &Clock,
     ctx: &TxContext,
 ) {
     assert_active(grant, clock);
-    assert!(character.character_address() == ctx.sender(), ESubjectUnauthorized);
-    let direct = in_game_id::item_id(&character.key()).to_string();
-    let tribe = character.tribe().to_string();
+    assert!(
+        object::id_from_address(derived_object::derive_address(grant.registry_id, character.key())) == character.id(),
+        ESubjectUnauthorized,
+    );
+    assert_character_world(grant, character);
+    assert!(identity::owner(character) == ctx.sender(), ESubjectUnauthorized);
+    let direct = entity_key::id(&character.key()).to_string();
+    let tribe = identity::tribe_id(character).to_string();
     assert!(
         (grant.recipient_kind == PRINCIPAL_PLAYER && grant.recipient_id == direct) ||
             (grant.recipient_kind == PRINCIPAL_TRIBE && grant.recipient_id == tribe),
@@ -1202,14 +1339,14 @@ fun assert_character_subject(
 fun assert_npc_character_capability(
     policy: &AssemblyAccessPolicy,
     grant: &AssemblyAccessGrant,
-    character: &Character,
+    character: &Entity,
     profile: &NpcProfile,
     capability: u64,
     clock: &Clock,
     ctx: &TxContext,
 ) {
     assert!(option::is_none(&grant.parent_grant_id), ECustodyDelegationForbidden);
-    assert!(profile.character_id() == character.id(), ESubjectUnauthorized);
+    npc::assert_character_binding(profile, character);
     assert_npc_subject(grant, profile, clock, ctx);
     assert_grant_policy(policy, grant);
     assert!(grant.capabilities & capability == capability, ECapabilitiesInvalid);
@@ -1223,13 +1360,21 @@ fun assert_npc_subject(
 ) {
     assert_active(grant, clock);
     assert!(
-        !profile.is_retired() && profile.wallet_address() == ctx.sender(),
+        !profile.is_retired() && profile.wallet_address() == ctx.sender() && profile.registry_id() == grant.registry_id && profile.tenant() == grant.tenant,
         ESubjectUnauthorized,
     );
     assert!(
         (grant.recipient_kind == PRINCIPAL_NPC && grant.recipient_id == profile.npc_id().to_string()) ||
             (grant.recipient_kind == PRINCIPAL_FACTION &&
                 grant.recipient_id == profile.profile_faction_key()),
+        ESubjectUnauthorized,
+    );
+}
+
+fun assert_character_world(grant: &AssemblyAccessGrant, character: &Entity) {
+    assert!(
+        character.key().tenant() == grant.tenant &&
+        object::id_from_address(derived_object::derive_address(grant.registry_id, character.key())) == character.id(),
         ESubjectUnauthorized,
     );
 }
@@ -1241,6 +1386,7 @@ fun assert_active(grant: &AssemblyAccessGrant, clock: &Clock) {
 fun assert_grant_policy(policy: &AssemblyAccessPolicy, grant: &AssemblyAccessGrant) {
     assert!(
         grant.registry_id == policy.registry_id &&
+            grant.tenant == policy.tenant && grant.policy_generation == policy.generation &&
             grant.policy_id == object::id(policy) &&
             grant.assembly_id == policy.assembly_id,
         EPolicyMismatch,
@@ -1270,7 +1416,7 @@ fun emit_custody(
     destination_assembly_id: ID,
     actor_character_id: ID,
     type_id: u64,
-    quantity: u32,
+    quantity: u64,
 ) {
     event::emit(AssemblyCustodyTransferred {
         operation_id,
@@ -1344,3 +1490,9 @@ public fun inventory_withdraw_capability(): u64 { CAP_INVENTORY_WITHDRAW }
 public fun configure_capability(): u64 { CAP_CONFIGURE }
 
 public fun manage_access_capability(): u64 { CAP_MANAGE_ACCESS }
+
+public fun policy_generation(policy: &AssemblyAccessPolicy): u64 { policy.generation }
+
+public fun policy_tenant(policy: &AssemblyAccessPolicy): String { policy.tenant }
+
+public fun grant_generation(grant: &AssemblyAccessGrant): u64 { grant.policy_generation }

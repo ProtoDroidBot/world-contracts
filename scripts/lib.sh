@@ -8,11 +8,9 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 
 setup() {
     cd "$REPO_ROOT"
-    if [ -f .env ]; then
-        # Windows-edited files may be mounted read-only. Normalize the input
-        # stream, preserving the original file and its credentials.
+    if [ -z "${WORLD_IGNORE_DOTENV:-}" ] && [ -f .env ]; then
         set -a
-        source <(sed 's/\r$//' .env)
+        source .env
         set +a
     fi
 }
@@ -143,16 +141,17 @@ start_logging() {
     exec 1> >(tee -a "$LOG") 2>&1
 }
 
-# Run `sui <cmd> --json` from contracts/$pkg, capture output, fail on non-JSON.
+# Run `sui <cmd> --json` from contracts/$pkg. Both the command and transaction
+# effects must succeed before replacing a deployment record.
 # Args: pkg env action out_file cmd...
 _run_pkg_cmd() {
     local pkg=$1 env=$2 action=$3 out_file=$4
     shift 4
-    local tmp tmp_err
+    local tmp tmp_err command_status=0
     tmp=$(mktemp)
     tmp_err=$(mktemp)
 
-    (cd "contracts/$pkg" && "$@" --json) > "$tmp" 2> "$tmp_err" || true
+    (cd "contracts/$pkg" && "$@" --json) > "$tmp" 2> "$tmp_err" || command_status=$?
 
     {
         echo ""
@@ -164,12 +163,19 @@ _run_pkg_cmd() {
         fi
     } >> "${LOG:-deployments/$env/deploy.log}"
 
-    # On dependency/build errors sui prints a plain message to stdout, not JSON.
-    if [[ "$(head -c1 "$tmp")" != "{" ]]; then
+    # A failed transaction can still be valid JSON and exit successfully.
+    # Read stdin so this also works when Node is a portable Windows executable.
+    if (( command_status != 0 )) || ! node -e '
+        try {
+            const result = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
+            if (result.effects?.status?.status !== "success") process.exit(1);
+        } catch { process.exit(1); }
+    ' < "$tmp"; then
         echo "ERROR: $action '$pkg' failed:" >&2
         cat "$tmp" "$tmp_err" >&2
         rm -f -- "$tmp" "$tmp_err"
-        exit 1
+        if (( command_status == 0 )); then command_status=1; fi
+        exit "$command_status"
     fi
 
     cp "$tmp" "$out_file"

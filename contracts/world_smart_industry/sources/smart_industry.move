@@ -8,9 +8,11 @@
 /// its timestamps do not imply that the parent still exists or is still online.
 module world_smart_industry::smart_industry;
 
+use core::{admin_service::{Self, AdminACL}, entity::Entity, entity_key::EntityKey};
+use power::power_grid::{Self, PowerGrid};
 use std::string::{Self, String};
 use sui::{clock::{Self, Clock}, derived_object, dynamic_field, event};
-use world::{access::AdminACL, assembly::Assembly, in_game_id::TenantItemId, status};
+use world_smart_industry::facility;
 
 #[error(code = 0)]
 const EAssemblyMismatch: vector<u8> = b"Industry record belongs to another assembly";
@@ -77,7 +79,7 @@ public struct Snapshot has copy, drop, store {
 public struct SmartIndustry has key {
     id: UID,
     assembly_id: ID,
-    assembly_key: TenantItemId,
+    assembly_key: EntityKey,
     type_id: u64,
     /// Parent status at synchronization: 1 offline, 2 online.
     assembly_status: u8,
@@ -138,7 +140,7 @@ public struct LaneStateRecord has copy, drop, store {
 public struct SmartIndustryCreatedEvent has copy, drop {
     industry_id: ID,
     assembly_id: ID,
-    assembly_key: TenantItemId,
+    assembly_key: EntityKey,
     type_id: u64,
     revision: u64,
     observed_at_ms: u64,
@@ -221,11 +223,7 @@ public fun new_lane_production(lane_id: u64, production: Production): LaneProduc
     LaneProduction { lane_id, production }
 }
 
-public fun new_lane_state(
-    lane_id: u64,
-    snapshot: Snapshot,
-    production: Production,
-): LaneState {
+public fun new_lane_state(lane_id: u64, snapshot: Snapshot, production: Production): LaneState {
     assert!(lane_id > 0 && lane_id <= MAX_LANES, EInvalidLane);
     validate_production_snapshot(&production, &snapshot);
     LaneState { lane_id, snapshot, production }
@@ -282,7 +280,7 @@ public fun new_snapshot(
 /// A duplicate creation aborts during deterministic claiming; read the record and sync.
 public fun create(
     registry: &mut SmartIndustryRegistry,
-    assembly: &Assembly,
+    assembly: &Entity,
     acl: &AdminACL,
     observed_at_ms: u64,
     snapshot: Snapshot,
@@ -303,7 +301,7 @@ public fun create(
 
 public fun create_with_production(
     registry: &mut SmartIndustryRegistry,
-    assembly: &Assembly,
+    assembly: &Entity,
     acl: &AdminACL,
     observed_at_ms: u64,
     snapshot: Snapshot,
@@ -325,7 +323,7 @@ public fun create_with_production(
 
 public fun create_with_lanes(
     registry: &mut SmartIndustryRegistry,
-    assembly: &Assembly,
+    assembly: &Entity,
     acl: &AdminACL,
     observed_at_ms: u64,
     snapshot: Snapshot,
@@ -333,13 +331,13 @@ public fun create_with_lanes(
     clock: &Clock,
     ctx: &mut TxContext,
 ) {
-    acl.verify_sponsor(ctx);
+    assert_sponsor(acl, ctx);
     validate_lane_productions(&lanes, &snapshot);
     let synced_at_ms = clock::timestamp_ms(clock);
     validate_observation(observed_at_ms, synced_at_ms);
     let assembly_id = object::id(assembly);
     let assembly_key = assembly.key();
-    let type_id = assembly.type_id();
+    let type_id = facility::type_id(assembly);
     let id = derived_object::claim(&mut registry.id, new_industry_key(assembly_id));
     let industry_id = object::uid_to_inner(&id);
     let mut industry = SmartIndustry {
@@ -347,7 +345,7 @@ public fun create_with_lanes(
         assembly_id,
         assembly_key,
         type_id,
-        assembly_status: parent_status(assembly),
+        assembly_status: parent_status(assembly, clock),
         revision: 1,
         observed_at_ms,
         synced_at_ms,
@@ -381,14 +379,14 @@ public fun create_with_lanes(
 /// remain lane-one projections for compatibility readers.
 public fun create_with_lane_states(
     registry: &mut SmartIndustryRegistry,
-    assembly: &Assembly,
+    assembly: &Entity,
     acl: &AdminACL,
     observed_at_ms: u64,
     lanes: vector<LaneState>,
     clock: &Clock,
     ctx: &mut TxContext,
 ) {
-    acl.verify_sponsor(ctx);
+    assert_sponsor(acl, ctx);
     validate_lane_states(&lanes);
     let snapshot = lanes[0].snapshot;
     let productions = lane_productions_from_states(&lanes);
@@ -396,7 +394,7 @@ public fun create_with_lane_states(
     validate_observation(observed_at_ms, synced_at_ms);
     let assembly_id = object::id(assembly);
     let assembly_key = assembly.key();
-    let type_id = assembly.type_id();
+    let type_id = facility::type_id(assembly);
     let id = derived_object::claim(&mut registry.id, new_industry_key(assembly_id));
     let industry_id = object::uid_to_inner(&id);
     let mut industry = SmartIndustry {
@@ -404,7 +402,7 @@ public fun create_with_lane_states(
         assembly_id,
         assembly_key,
         type_id,
-        assembly_status: parent_status(assembly),
+        assembly_status: parent_status(assembly, clock),
         revision: 1,
         observed_at_ms,
         synced_at_ms,
@@ -454,7 +452,7 @@ public fun registry_id(registry: &SmartIndustryRegistry): ID {
 /// workers from silently overwriting each other; source time rejects stale reads.
 public fun sync(
     industry: &mut SmartIndustry,
-    assembly: &Assembly,
+    assembly: &Entity,
     acl: &AdminACL,
     expected_revision: u64,
     observed_at_ms: u64,
@@ -477,7 +475,7 @@ public fun sync(
 
 public fun sync_with_production(
     industry: &mut SmartIndustry,
-    assembly: &Assembly,
+    assembly: &Entity,
     acl: &AdminACL,
     expected_revision: u64,
     observed_at_ms: u64,
@@ -501,7 +499,7 @@ public fun sync_with_production(
 
 public fun sync_with_lanes(
     industry: &mut SmartIndustry,
-    assembly: &Assembly,
+    assembly: &Entity,
     acl: &AdminACL,
     expected_revision: u64,
     observed_at_ms: u64,
@@ -510,19 +508,19 @@ public fun sync_with_lanes(
     clock: &Clock,
     ctx: &TxContext,
 ) {
-    acl.verify_sponsor(ctx);
+    assert_sponsor(acl, ctx);
     validate_lane_productions(&lanes, &snapshot);
     assert!(
         industry.assembly_id == object::id(assembly)
             && industry.assembly_key == assembly.key()
-            && industry.type_id == assembly.type_id(),
+            && industry.type_id == facility::type_id(assembly),
         EAssemblyMismatch,
     );
     assert!(industry.revision == expected_revision, EStaleRevision);
     assert!(observed_at_ms > industry.observed_at_ms, EStaleObservation);
     let synced_at_ms = clock::timestamp_ms(clock);
     validate_observation(observed_at_ms, synced_at_ms);
-    industry.assembly_status = parent_status(assembly);
+    industry.assembly_status = parent_status(assembly, clock);
     industry.revision = industry.revision + 1;
     industry.observed_at_ms = observed_at_ms;
     industry.synced_at_ms = synced_at_ms;
@@ -564,7 +562,7 @@ public fun sync_with_lanes(
 /// Atomically replaces every lane and all compatibility projections.
 public fun sync_with_lane_states(
     industry: &mut SmartIndustry,
-    assembly: &Assembly,
+    assembly: &Entity,
     acl: &AdminACL,
     expected_revision: u64,
     observed_at_ms: u64,
@@ -572,12 +570,12 @@ public fun sync_with_lane_states(
     clock: &Clock,
     ctx: &TxContext,
 ) {
-    acl.verify_sponsor(ctx);
+    assert_sponsor(acl, ctx);
     validate_lane_states(&lanes);
     assert!(
         industry.assembly_id == object::id(assembly)
             && industry.assembly_key == assembly.key()
-            && industry.type_id == assembly.type_id(),
+            && industry.type_id == facility::type_id(assembly),
         EAssemblyMismatch,
     );
     assert!(industry.revision == expected_revision, EStaleRevision);
@@ -586,7 +584,7 @@ public fun sync_with_lane_states(
     validate_observation(observed_at_ms, synced_at_ms);
     let snapshot = lanes[0].snapshot;
     let productions = lane_productions_from_states(&lanes);
-    industry.assembly_status = parent_status(assembly);
+    industry.assembly_status = parent_status(assembly, clock);
     industry.revision = industry.revision + 1;
     industry.observed_at_ms = observed_at_ms;
     industry.synced_at_ms = synced_at_ms;
@@ -636,7 +634,7 @@ public fun id(industry: &SmartIndustry): ID { object::id(industry) }
 
 public fun assembly_id(industry: &SmartIndustry): ID { industry.assembly_id }
 
-public fun assembly_key(industry: &SmartIndustry): TenantItemId { industry.assembly_key }
+public fun assembly_key(industry: &SmartIndustry): EntityKey { industry.assembly_key }
 
 public fun type_id(industry: &SmartIndustry): u64 { industry.type_id }
 
@@ -726,9 +724,7 @@ public fun lane_production_value(value: &LaneProduction): Production { value.pro
 
 public fun lane_production_record_revision(value: &LaneProductionRecord): u64 { value.revision }
 
-public fun lane_production_record_lanes(
-    value: &LaneProductionRecord,
-): &vector<LaneProduction> {
+public fun lane_production_record_lanes(value: &LaneProductionRecord): &vector<LaneProduction> {
     &value.lanes
 }
 
@@ -818,9 +814,22 @@ fun lane_productions_from_states(lanes: &vector<LaneState>): vector<LaneProducti
     productions
 }
 
-fun parent_status(assembly: &Assembly): u8 {
-    // An Assembly exists only while anchored; unanchor consumes the object.
-    if (status::is_online(assembly.status())) 2 else 1
+fun parent_status(assembly: &Entity, clock: &Clock): u8 {
+    if (
+        assembly.has_component_with_type<PowerGrid>(power_grid::component_id())
+        && power_grid::projected_on(assembly, clock)
+    ) 2 else 1
+}
+
+#[error(code = 12)]
+const EUnauthorizedSponsor: vector<u8> = b"Signer is not an authorized sponsor";
+
+fun assert_sponsor(acl: &AdminACL, ctx: &TxContext) {
+    assert!(
+        admin_service::is_sponsor(acl, ctx.sender()) ||
+            admin_service::is_sponsor(acl, ctx.sponsor().destroy_or!(ctx.sender())),
+        EUnauthorizedSponsor,
+    );
 }
 
 fun validate_observation(observed_at_ms: u64, synced_at_ms: u64) {

@@ -5,15 +5,16 @@
 /// state, then completes the common Action with its durable receipt.
 module world_infrastructure_actions::infrastructure_actions;
 
+use core::{access_cap::AccessCap, admin_service::AdminACL, entity::Entity};
 use std::hash;
 use sui::{bcs, clock::Clock, event};
-use world::access::{OwnerCap, ServerAddressRegistry};
 use world_action_queue::action_queue::{Self, AssemblyActionQueue};
 
 #[error(code = 0)]
 const ECommandInvalid: vector<u8> = b"Infrastructure command shape is invalid";
 #[error(code = 1)]
-const ESourceMismatch: vector<u8> = b"Infrastructure command source does not match its action queue";
+const ESourceMismatch: vector<u8> =
+    b"Infrastructure command source does not match its action queue";
 
 const COMMAND_VERSION: u8 = 1;
 const KIND_ASSEMBLY_STATE: u8 = 0;
@@ -192,10 +193,11 @@ fun build(
     command
 }
 
-public fun queue_command<T: key>(
+public fun queue_command(
     queue: &mut AssemblyActionQueue,
     registry: &InfrastructureActionRegistry,
-    owner_cap: &OwnerCap<T>,
+    entity: &Entity,
+    owner_cap: &AccessCap,
     action_id: vector<u8>,
     command: InfrastructureCommand,
     priority: u64,
@@ -214,9 +216,10 @@ public fun queue_command<T: key>(
     let payload = bcs::to_bytes(&command);
     let commitment = hash::sha2_256(copy payload);
     let action_object_id = action_queue::action_object_id(queue, copy action_id);
-    action_queue::queue_action<T>(
+    action_queue::queue_action(
         queue,
         target_id,
+        entity,
         owner_cap,
         copy action_id,
         action_type(kind),
@@ -246,7 +249,7 @@ public fun queue_command<T: key>(
 public fun queue_server_command(
     queue: &mut AssemblyActionQueue,
     registry: &InfrastructureActionRegistry,
-    server_registry: &ServerAddressRegistry,
+    server_registry: &AdminACL,
     action_id: vector<u8>,
     command: InfrastructureCommand,
     priority: u64,
@@ -324,10 +327,8 @@ fun validate(command: &InfrastructureCommand) {
                 empty_resources(command),
             ECommandInvalid,
         );
-    } else if (
-        command.kind == KIND_ENERGY_CONNECT || command.kind == KIND_ENERGY_DISCONNECT ||
-            command.kind == KIND_GATE_LINK || command.kind == KIND_GATE_UNLINK
-    ) {
+    } else if (command.kind == KIND_ENERGY_CONNECT || command.kind == KIND_ENERGY_DISCONNECT ||
+            command.kind == KIND_GATE_LINK || command.kind == KIND_GATE_UNLINK) {
         assert!(
             command.target_id != command.source_assembly_id && command.desired_state == 0 &&
                 empty_resources(command),
@@ -367,20 +368,39 @@ fun action_type(kind: u8): vector<u8> {
 }
 
 public fun kind(command: &InfrastructureCommand): u8 { command.kind }
+
 public fun source_assembly_id(command: &InfrastructureCommand): ID { command.source_assembly_id }
+
 public fun target_id(command: &InfrastructureCommand): ID { command.target_id }
-public fun expected_source_revision(command: &InfrastructureCommand): u64 { command.expected_source_revision }
-public fun expected_target_revision(command: &InfrastructureCommand): u64 { command.expected_target_revision }
+
+public fun expected_source_revision(command: &InfrastructureCommand): u64 {
+    command.expected_source_revision
+}
+
+public fun expected_target_revision(command: &InfrastructureCommand): u64 {
+    command.expected_target_revision
+}
+
 public fun desired_state(command: &InfrastructureCommand): u8 { command.desired_state }
+
 public fun resource_type_id(command: &InfrastructureCommand): u64 { command.resource_type_id }
+
 public fun resource_quantity(command: &InfrastructureCommand): u64 { command.resource_quantity }
+
 public fun requirements_commitment(command: &InfrastructureCommand): &vector<u8> {
     &command.requirements_commitment
 }
+
 public fun assembly_state_kind(): u8 { KIND_ASSEMBLY_STATE }
+
 public fun energy_connect_kind(): u8 { KIND_ENERGY_CONNECT }
+
 public fun energy_disconnect_kind(): u8 { KIND_ENERGY_DISCONNECT }
+
 public fun gate_link_kind(): u8 { KIND_GATE_LINK }
+
 public fun gate_unlink_kind(): u8 { KIND_GATE_UNLINK }
+
 public fun refuel_kind(): u8 { KIND_REFUEL }
+
 public fun reactivate_kind(): u8 { KIND_REACTIVATE }

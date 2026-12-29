@@ -1,18 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-cd /app
-
-# ── Load .env ────────────────────────────────────────────────────────────────
-if [ -f .env ]; then
-    # Compose mounts this file read-only; strip CRLF while reading it.
-    set -a
-    source <(sed 's/\r$//' .env)
-    set +a
-else
-    echo "Error: .env file not found. Mount it to /app/.env"
-    exit 1
-fi
+# lib.sh lives at /app/scripts/lib.sh (full repo COPY'd to /app). It runs
+# `cd $REPO_ROOT` via setup(), so we don't cd here.
+source /app/scripts/lib.sh
+setup   # cd /app + load .env if present
 
 ENV="${SUI_NETWORK:-localnet}"
 

@@ -1,0 +1,13 @@
+[package]
+name = "world_spatial"
+edition = "2024"
+
+[dependencies]
+core = { local = "../core" }
+
+[environments]
+dev = "4c78adac"
+test = "4c78adac"
+uat = "4c78adac"
+ptu = "4c78adac"
+live = "4c78adac"

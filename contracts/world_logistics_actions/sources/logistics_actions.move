@@ -7,19 +7,19 @@
 /// Storage Units, and Network Node fuel bays on one protocol.
 module world_logistics_actions::logistics_actions;
 
+use core::{access_cap::AccessCap, admin_service::AdminACL, entity::Entity};
 use std::hash;
 use sui::{bcs, clock::Clock, derived_object, event};
-use world::access::{Self, OwnerCap, ServerAddressRegistry};
-use world_action_queue::action_queue::{Self, Action, AssemblyActionQueue};
+use world_action_queue::{action_queue::{Self, Action, AssemblyActionQueue}, authorization};
 
-#[error(code = 0)]
-const ENotAssemblyOwner: vector<u8> = b"OwnerCap does not authorize this logistics root";
 #[error(code = 1)]
-const ERootMismatch: vector<u8> = b"Logistics and action roots do not describe the same source assembly";
+const ERootMismatch: vector<u8> =
+    b"Logistics and action roots do not describe the same source assembly";
 #[error(code = 2)]
 const ETransferInvalid: vector<u8> = b"Transfer endpoint, item type, quantity, or ID is invalid";
 #[error(code = 3)]
-const ETransferStateInvalid: vector<u8> = b"Transfer intent is not in the required settlement state";
+const ETransferStateInvalid: vector<u8> =
+    b"Transfer intent is not in the required settlement state";
 #[error(code = 4)]
 const EActionMismatch: vector<u8> = b"Transfer intent does not match the linked action";
 #[error(code = 5)]
@@ -147,26 +147,31 @@ public fun intent_key(transfer_id: vector<u8>): TransferIntentKey {
 public fun registry_id(registry: &LogisticsRegistry): ID { object::id(registry) }
 
 public fun root_object_id(registry: &LogisticsRegistry, assembly_id: ID): ID {
-    object::id_from_address(derived_object::derive_address(object::id(registry), root_key(assembly_id)))
+    object::id_from_address(
+        derived_object::derive_address(object::id(registry), root_key(assembly_id)),
+    )
 }
 
 public fun intent_object_id(root: &AssemblyTransferRoot, transfer_id: vector<u8>): ID {
-    object::id_from_address(derived_object::derive_address(object::id(root), intent_key(transfer_id)))
+    object::id_from_address(
+        derived_object::derive_address(object::id(root), intent_key(transfer_id)),
+    )
 }
 
-public fun create_root<T: key>(
+public fun create_root(
     registry: &mut LogisticsRegistry,
     assembly_id: ID,
-    owner_cap: &OwnerCap<T>,
+    entity: &Entity,
+    owner_cap: &AccessCap,
     ctx: &mut TxContext,
 ) {
-    assert!(access::is_authorized(owner_cap, assembly_id), ENotAssemblyOwner);
+    authorization::assert_owner(entity, owner_cap, assembly_id);
     create_root_internal(registry, assembly_id, false, ctx);
 }
 
 public fun create_server_root(
     registry: &mut LogisticsRegistry,
-    server_registry: &ServerAddressRegistry,
+    server_registry: &AdminACL,
     assembly_id: ID,
     ctx: &mut TxContext,
 ) {
@@ -222,10 +227,11 @@ public fun new_transfer(
 
 /// Phase one: authenticate and publish an immutable transfer description while
 /// queueing its executable Action below the same source assembly.
-public fun prepare_transfer<T: key>(
+public fun prepare_transfer(
     root: &mut AssemblyTransferRoot,
     action_queue_root: &mut AssemblyActionQueue,
-    source_owner_cap: &OwnerCap<T>,
+    entity: &Entity,
+    source_owner_cap: &AccessCap,
     command: TransferCommand,
     priority: u64,
     priority_flags: u64,
@@ -239,13 +245,14 @@ public fun prepare_transfer<T: key>(
             action_queue::queue_assembly_id(action_queue_root) == command.source_id,
         ERootMismatch,
     );
-    assert!(access::is_authorized(source_owner_cap, command.source_id), ENotAssemblyOwner);
+    authorization::assert_owner(entity, source_owner_cap, command.source_id);
     let payload = bcs::to_bytes(&command);
     let payload_commitment = hash::sha2_256(copy payload);
     let action_id = action_queue::action_object_id(action_queue_root, copy command.transfer_id);
-    action_queue::queue_action<T>(
+    action_queue::queue_action(
         action_queue_root,
         command.destination_id,
+        entity,
         source_owner_cap,
         copy command.transfer_id,
         b"logistics.transfer",
@@ -296,7 +303,7 @@ public fun prepare_transfer<T: key>(
 public fun begin_settlement(
     intent: &mut TransferIntent,
     action: &mut Action,
-    server_registry: &ServerAddressRegistry,
+    server_registry: &AdminACL,
     claim_ttl_ms: u64,
     clock: &Clock,
     ctx: &TxContext,
@@ -319,12 +326,15 @@ public fun begin_settlement(
 public fun release_settlement(
     intent: &mut TransferIntent,
     action: &mut Action,
-    server_registry: &ServerAddressRegistry,
+    server_registry: &AdminACL,
     clock: &Clock,
     ctx: &TxContext,
 ) {
     assert_server(server_registry, ctx);
-    assert!(intent.state == STATE_SETTLING && intent.claimed_by == ctx.sender(), ETransferStateInvalid);
+    assert!(
+        intent.state == STATE_SETTLING && intent.claimed_by == ctx.sender(),
+        ETransferStateInvalid,
+    );
     assert_link(intent, action);
     action_queue::release_server_action(action, server_registry, clock, ctx);
     intent.state = STATE_PREPARED;
@@ -336,7 +346,7 @@ public fun release_settlement(
 public fun settle_transfer(
     intent: &mut TransferIntent,
     action: &mut Action,
-    server_registry: &ServerAddressRegistry,
+    server_registry: &AdminACL,
     settled_quantity: u64,
     source_revision: u64,
     destination_revision: u64,
@@ -345,7 +355,10 @@ public fun settle_transfer(
     ctx: &TxContext,
 ) {
     assert_server(server_registry, ctx);
-    assert!(intent.state == STATE_SETTLING && intent.claimed_by == ctx.sender(), ETransferStateInvalid);
+    assert!(
+        intent.state == STATE_SETTLING && intent.claimed_by == ctx.sender(),
+        ETransferStateInvalid,
+    );
     assert_link(intent, action);
     assert!(
         settled_quantity == intent.command.quantity &&
@@ -382,7 +395,7 @@ public fun settle_transfer(
 public fun fail_transfer(
     intent: &mut TransferIntent,
     action: &mut Action,
-    server_registry: &ServerAddressRegistry,
+    server_registry: &AdminACL,
     failure_code: u64,
     clock: &Clock,
     ctx: &TxContext,
@@ -408,16 +421,17 @@ public fun fail_transfer(
     transition(intent, clock.timestamp_ms(), ctx.sender());
 }
 
-public fun cancel_transfer<T: key>(
+public fun cancel_transfer(
     intent: &mut TransferIntent,
     action: &mut Action,
-    source_owner_cap: &OwnerCap<T>,
+    entity: &Entity,
+    source_owner_cap: &AccessCap,
     clock: &Clock,
     ctx: &TxContext,
 ) {
     assert!(intent.state == STATE_PREPARED, ETransferStateInvalid);
     assert_link(intent, action);
-    action_queue::cancel_action<T>(action, source_owner_cap, clock, ctx);
+    action_queue::cancel_action(action, entity, source_owner_cap, clock, ctx);
     intent.state = STATE_CANCELLED;
     transition(intent, clock.timestamp_ms(), ctx.sender());
 }
@@ -442,8 +456,8 @@ fun assert_link(intent: &TransferIntent, action: &Action) {
     );
 }
 
-fun assert_server(server_registry: &ServerAddressRegistry, ctx: &TxContext) {
-    assert!(access::is_authorized_server_address(server_registry, ctx.sender()), EServerUnauthorized);
+fun assert_server(server_registry: &AdminACL, ctx: &TxContext) {
+    assert!(server_registry.is_admin(ctx.sender()), EServerUnauthorized);
 }
 
 fun transition(intent: &mut TransferIntent, at_ms: u64, actor: address) {
@@ -460,34 +474,67 @@ fun transition(intent: &mut TransferIntent, at_ms: u64, actor: address) {
 }
 
 public fun root_assembly_id(root: &AssemblyTransferRoot): ID { root.assembly_id }
+
 public fun id(intent: &TransferIntent): ID { object::id(intent) }
+
 public fun action_id(intent: &TransferIntent): ID { intent.action_id }
+
 public fun command(intent: &TransferIntent): &TransferCommand { &intent.command }
+
 public fun state(intent: &TransferIntent): u8 { intent.state }
+
 public fun revision(intent: &TransferIntent): u64 { intent.revision }
+
 public fun claimed_by(intent: &TransferIntent): address { intent.claimed_by }
+
 public fun settled_quantity(intent: &TransferIntent): u64 { intent.settled_quantity }
+
 public fun failure_code(intent: &TransferIntent): u64 { intent.failure_code }
+
 public fun transfer_id(command: &TransferCommand): vector<u8> { command.transfer_id }
+
 public fun source_id(command: &TransferCommand): ID { command.source_id }
+
 public fun destination_id(command: &TransferCommand): ID { command.destination_id }
+
 public fun source_kind(command: &TransferCommand): u8 { command.source_kind }
+
 public fun destination_kind(command: &TransferCommand): u8 { command.destination_kind }
+
 public fun type_id(command: &TransferCommand): u64 { command.type_id }
+
 public fun quantity(command: &TransferCommand): u64 { command.quantity }
-public fun expected_source_revision(command: &TransferCommand): u64 { command.expected_source_revision }
-public fun expected_destination_revision(command: &TransferCommand): u64 { command.expected_destination_revision }
+
+public fun expected_source_revision(command: &TransferCommand): u64 {
+    command.expected_source_revision
+}
+
+public fun expected_destination_revision(command: &TransferCommand): u64 {
+    command.expected_destination_revision
+}
 
 public fun storage_endpoint(): u8 { ENDPOINT_STORAGE }
+
 public fun industry_input_endpoint(): u8 { ENDPOINT_INDUSTRY_INPUT }
+
 public fun industry_output_endpoint(): u8 { ENDPOINT_INDUSTRY_OUTPUT }
+
 public fun turret_endpoint(): u8 { ENDPOINT_TURRET }
+
 public fun network_node_fuel_endpoint(): u8 { ENDPOINT_NETWORK_NODE_FUEL }
+
 public fun ship_endpoint(): u8 { ENDPOINT_SHIP }
+
 public fun field_storage_endpoint(): u8 { ENDPOINT_FIELD_STORAGE }
+
 public fun assembly_endpoint(): u8 { ENDPOINT_ASSEMBLY }
+
 public fun prepared_state(): u8 { STATE_PREPARED }
+
 public fun settling_state(): u8 { STATE_SETTLING }
+
 public fun settled_state(): u8 { STATE_SETTLED }
+
 public fun failed_state(): u8 { STATE_FAILED }
+
 public fun cancelled_state(): u8 { STATE_CANCELLED }

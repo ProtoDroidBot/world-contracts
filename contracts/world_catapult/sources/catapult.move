@@ -6,13 +6,10 @@
 /// source Gate to be offline; jumps require it to be online.
 module world_catapult::catapult;
 
+use character::identity;
+use core::{admin_service::{Self, AdminACL}, entity::Entity, entity_key::EntityKey};
 use sui::{clock::{Self, Clock}, derived_object, event};
-use world::{
-    access::AdminACL,
-    character::{Self, Character},
-    gate::{Self, Gate, GateConfig},
-    in_game_id::TenantItemId
-};
+use world_catapult::transport;
 
 #[error(code = 0)]
 const ENotCatapultType: vector<u8> = b"Gate type is not a Smart Catapult";
@@ -46,7 +43,7 @@ public struct CatapultKey has copy, drop, store {
 public struct Catapult has key {
     id: UID,
     gate_id: ID,
-    gate_key: TenantItemId,
+    gate_key: EntityKey,
     type_id: u64,
     source_solar_system_id: u64,
     destination_solar_system_id: Option<u64>,
@@ -63,7 +60,7 @@ public struct CatapultRegistry has key {
 public struct CatapultCreatedEvent has copy, drop {
     catapult_id: ID,
     gate_id: ID,
-    gate_key: TenantItemId,
+    gate_key: EntityKey,
     type_id: u64,
     source_solar_system_id: u64,
     destination_solar_system_id: Option<u64>,
@@ -83,11 +80,11 @@ public struct CatapultDestinationChangedEvent has copy, drop {
 public struct CatapultJumpEvent has copy, drop {
     catapult_id: ID,
     gate_id: ID,
-    gate_key: TenantItemId,
+    gate_key: EntityKey,
     source_solar_system_id: u64,
     destination_solar_system_id: u64,
     character_id: ID,
-    character_key: TenantItemId,
+    character_key: EntityKey,
     revision: u64,
 }
 
@@ -99,8 +96,7 @@ public fun new_catapult_key(gate_id: ID): CatapultKey {
 /// record and requires a zero distance.
 public fun create(
     registry: &mut CatapultRegistry,
-    gate: &Gate,
-    gate_config: &GateConfig,
+    gate: &Entity,
     admin_acl: &AdminACL,
     source_solar_system_id: u64,
     destination_solar_system_id: u64,
@@ -108,18 +104,17 @@ public fun create(
     clock: &Clock,
     ctx: &mut TxContext,
 ) {
-    admin_acl.verify_sponsor(ctx);
-    validate_gate(gate);
+    assert_sponsor(admin_acl, ctx);
+    validate_gate(gate, clock);
     validate_route(
         gate,
-        gate_config,
         source_solar_system_id,
         destination_solar_system_id,
         distance,
     );
-    let gate_id = gate::id(gate);
-    let gate_key = gate::key(gate);
-    let type_id = gate::type_id(gate);
+    let gate_id = object::id(gate);
+    let gate_key = gate.key();
+    let type_id = transport::type_id(gate);
     let id = derived_object::claim(&mut registry.id, new_catapult_key(gate_id));
     let catapult_id = object::uid_to_inner(&id);
     let destination = destination_option(destination_solar_system_id);
@@ -163,8 +158,7 @@ public fun registry_id(registry: &CatapultRegistry): ID {
 /// Replaces or clears the route. `destination_solar_system_id == 0` clears it.
 public fun sync_destination(
     catapult: &mut Catapult,
-    gate: &Gate,
-    gate_config: &GateConfig,
+    gate: &Entity,
     admin_acl: &AdminACL,
     expected_revision: u64,
     source_solar_system_id: u64,
@@ -173,18 +167,17 @@ public fun sync_destination(
     clock: &Clock,
     ctx: &mut TxContext,
 ) {
-    admin_acl.verify_sponsor(ctx);
+    assert_sponsor(admin_acl, ctx);
     assert!(catapult.revision == expected_revision, EStaleRevision);
     assert!(
-        catapult.gate_id == gate::id(gate) && catapult.gate_key == gate::key(gate)
-        && catapult.type_id == gate::type_id(gate),
+        catapult.gate_id == object::id(gate) && catapult.gate_key == gate.key()
+        && catapult.type_id == transport::type_id(gate),
         ECatapultMismatch,
     );
     assert!(catapult.source_solar_system_id == source_solar_system_id, ECatapultMismatch);
-    validate_gate(gate);
+    validate_gate(gate, clock);
     validate_route(
         gate,
-        gate_config,
         source_solar_system_id,
         destination_solar_system_id,
         distance,
@@ -207,22 +200,24 @@ public fun sync_destination(
 /// actual session transfer after validating the same route.
 public fun jump(
     catapult: &Catapult,
-    gate: &Gate,
-    gate_config: &GateConfig,
-    character: &Character,
+    gate: &Entity,
+    character: &Entity,
     admin_acl: &AdminACL,
+    clock: &Clock,
     ctx: &TxContext,
 ) {
-    admin_acl.verify_sponsor(ctx);
+    assert_sponsor(admin_acl, ctx);
     assert!(
-        catapult.gate_id == gate::id(gate) && catapult.gate_key == gate::key(gate)
-        && catapult.type_id == gate::type_id(gate),
+        catapult.gate_id == object::id(gate) && catapult.gate_key == gate.key()
+        && catapult.type_id == transport::type_id(gate),
         ECatapultMismatch,
     );
-    assert!(gate::is_online(gate), EGateOffline);
-    assert!(option::is_none(&gate::linked_gate_id(gate)), EGateLinked);
+    assert!(transport::is_online(gate, clock), EGateOffline);
+    assert!(character.key().tenant() == gate.key().tenant(), ECharacterTenantMismatch);
+    assert!(option::is_none(&transport::linked_gate_id(gate)), EGateLinked);
     assert!(option::is_some(&catapult.destination_solar_system_id), ENoDestination);
-    assert!(catapult.distance <= gate::max_distance(gate_config, catapult.type_id), EOutOfRange);
+    assert!(catapult.distance <= transport::max_distance(gate), EOutOfRange);
+    let _owner = identity::owner(character);
     event::emit(CatapultJumpEvent {
         catapult_id: object::id(catapult),
         gate_id: catapult.gate_id,
@@ -230,7 +225,7 @@ public fun jump(
         source_solar_system_id: catapult.source_solar_system_id,
         destination_solar_system_id: *option::borrow(&catapult.destination_solar_system_id),
         character_id: object::id(character),
-        character_key: character::key(character),
+        character_key: character.key(),
         revision: catapult.revision,
     });
 }
@@ -255,15 +250,14 @@ public fun revision(catapult: &Catapult): u64 { catapult.revision }
 
 public fun updated_at_ms(catapult: &Catapult): u64 { catapult.updated_at_ms }
 
-fun validate_gate(gate: &Gate) {
-    assert!(is_catapult_type(gate::type_id(gate)), ENotCatapultType);
-    assert!(option::is_none(&gate::linked_gate_id(gate)), EGateLinked);
-    assert!(!gate::is_online(gate), EGateOnline);
+fun validate_gate(gate: &Entity, clock: &Clock) {
+    assert!(is_catapult_type(transport::type_id(gate)), ENotCatapultType);
+    assert!(option::is_none(&transport::linked_gate_id(gate)), EGateLinked);
+    assert!(!transport::is_online(gate, clock), EGateOnline);
 }
 
 fun validate_route(
-    gate: &Gate,
-    gate_config: &GateConfig,
+    gate: &Entity,
     source_solar_system_id: u64,
     destination_solar_system_id: u64,
     distance: u64,
@@ -273,11 +267,25 @@ fun validate_route(
         assert!(distance == 0, EInvalidSolarSystem);
     } else {
         assert!(source_solar_system_id != destination_solar_system_id, EInvalidSolarSystem);
-        assert!(distance <= gate::max_distance(gate_config, gate::type_id(gate)), EOutOfRange);
+        assert!(distance <= transport::max_distance(gate), EOutOfRange);
     }
 }
 
 fun destination_option(destination_solar_system_id: u64): Option<u64> {
     if (destination_solar_system_id == 0) option::none()
     else option::some(destination_solar_system_id)
+}
+
+#[error(code = 9)]
+const EUnauthorizedSponsor: vector<u8> = b"Signer is not an authorized sponsor";
+
+#[error(code = 10)]
+const ECharacterTenantMismatch: vector<u8> = b"Character and catapult belong to different tenants";
+
+fun assert_sponsor(acl: &AdminACL, ctx: &TxContext) {
+    assert!(
+        admin_service::is_sponsor(acl, ctx.sender()) ||
+            admin_service::is_sponsor(acl, ctx.sponsor().destroy_or!(ctx.sender())),
+        EUnauthorizedSponsor,
+    );
 }

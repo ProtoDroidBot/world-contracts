@@ -14,12 +14,20 @@ if (!file || !env) {
 }
 if (!existsSync(file)) process.exit(0)
 
-const toml = parseToml(readFileSync(file, 'utf8')) as {
-  published?: Record<string, unknown>
+const toml = parseToml(readFileSync(file, 'utf8'))
+const published = toml.published
+if (published === undefined) process.exit(0)
+if (
+  typeof published !== 'object' ||
+  published === null ||
+  Array.isArray(published) ||
+  published instanceof Date
+) {
+  throw new Error(`${file}: published must be a TOML table`)
 }
-if (!toml.published?.[env]) process.exit(0)
+if (!(env in published)) process.exit(0)
 
-delete toml.published[env]
-if (Object.keys(toml.published).length === 0) delete toml.published
+delete published[env]
+if (Object.keys(published).length === 0) delete toml.published
 writeFileSync(file, stringifyToml(toml))
 console.log(`Cleared [published.${env}] from ${file}`)

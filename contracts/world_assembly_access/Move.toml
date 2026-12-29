@@ -1,12 +1,20 @@
 [package]
 name = "world_assembly_access"
-edition = "2024.beta"
+edition = "2024"
 
 [dependencies]
-world = { local = "../world" }
+core = { local = "../core" }
+character = { local = "../character" }
+inventory = { local = "../inventory" }
 world_npc = { local = "../world_npc" }
+world_action_queue = { local = "../world_action_queue" }
+
+power = { local = "../power" }
+variant = { local = "../variant" }
 
 [environments]
-testnet_internal = "4c78adac"
-testnet_utopia = "4c78adac"
-testnet_stillness = "4c78adac"
+dev = "4c78adac"
+test = "4c78adac"
+uat = "4c78adac"
+ptu = "4c78adac"
+live = "4c78adac"

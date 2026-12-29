@@ -234,39 +234,17 @@ for alias in "${!ADDR[@]}"; do
       sent=1
       break
     fi
-    sui keytool import "$pk" ed25519 --alias "$alias" \
-      || { echo "[ci] ERROR: failed to import $alias" >&2; exit 1; }
-  done < <(jq -r '.accounts | keys[]' "$ACCOUNTS_JSON")
-  touch "$INIT_MARKER"
-  echo "[ci] Keys imported."
-fi
-
-# ---------- start local node ----------
-echo "[ci] Creating data directory..."
-mkdir -p /data/sui-localnet
-
-echo "[ci] Running sui genesis..."
-sui genesis --working-dir /data/sui-localnet --with-faucet
-
-# Genesis writes fullnode.yaml; overwriting it breaks faucet tx execution on Sui 1.75.
-
-echo "[ci] Starting local Sui node..."
-sui start --network.config /data/sui-localnet --with-faucet &
-NODE_PID=$!
-trap 'kill "$NODE_PID" 2>/dev/null || true' EXIT
-
-echo "[ci] Waiting for Sui on port 9000..."
-for i in $(seq 1 30); do
-  timeout 5 sui client --client.config "$CLIENT_YAML" --client.env localnet \
-    chain-identifier --format hex > /dev/null 2>&1 && break
-  if [ "$i" -eq 30 ]; then
-    echo "[ci] ERROR: Sui did not become ready" >&2
-    kill "$NODE_PID" 2>/dev/null || true
+    log "WARN: send-funds failed for $alias (attempt $attempt/3); retrying in 3s..."
+    ensure_node_up
+    sleep 3
+  done
+  if [ "$sent" -ne 1 ]; then
+    log "ERROR: send-funds failed for $alias after 3 attempts"
+    tail -n 100 "$NODE_LOG" || true
     exit 1
   fi
 done
-sleep 2
-echo "[ci] Sui ready."
+sui client switch --address "${ADDR[ADMIN]}" >/dev/null
 
 # ── 4. Install deps, deploy world, seed ──────────────────────────────────────
 cd /app
@@ -307,95 +285,24 @@ fund_exchange_eve() {
     pnpm --filter @evefrontier/world-sdk transfer:eve
 }
 
-GOVERNOR_ADDRESS=$(get_address GOVERNOR)
-ADMIN_ADDRESS=$(get_address ADMIN)
-SPONSOR_ADDRESS=$(get_address SPONSOR)
-PLAYER_ADDRESS=$(get_address PLAYER)
-PLAYER_B_ADDRESS=$(get_address PLAYER_B)
-GOVERNOR_PRIVATE_KEY=$(get_key GOVERNOR)
-ADMIN_PRIVATE_KEY=$(get_key ADMIN)
-SPONSOR_PRIVATE_KEY=$(get_key SPONSOR)
-PLAYER_PRIVATE_KEY=$(get_key PLAYER)
-PLAYER_B_PRIVATE_KEY=$(get_key PLAYER_B)
-
-for var in GOVERNOR_ADDRESS ADMIN_ADDRESS SPONSOR_ADDRESS PLAYER_ADDRESS PLAYER_B_ADDRESS \
-           GOVERNOR_PRIVATE_KEY ADMIN_PRIVATE_KEY SPONSOR_PRIVATE_KEY PLAYER_PRIVATE_KEY PLAYER_B_PRIVATE_KEY; do
-  require_val "$var" "${!var}"
-done
-
-if [ -f "$APP_ENV_EXAMPLE" ]; then
-  echo "[ci] Generating .env from env.example..."
-  sed -e 's/\r$//' "$APP_ENV_EXAMPLE" | \
-  sed -e "s|^SUI_NETWORK=.*|SUI_NETWORK=localnet|" \
-      -e "s|^ADMIN_ADDRESS=.*|ADMIN_ADDRESS=$ADMIN_ADDRESS|" \
-      -e "s|^SPONSOR_ADDRESSES=.*|SPONSOR_ADDRESSES=$ADMIN_ADDRESS,$SPONSOR_ADDRESS|" \
-      -e "s|^GOVERNOR_PRIVATE_KEY=.*|GOVERNOR_PRIVATE_KEY=$GOVERNOR_PRIVATE_KEY|" \
-      -e "s|^ADMIN_PRIVATE_KEY=.*|ADMIN_PRIVATE_KEY=$ADMIN_PRIVATE_KEY|" \
-      -e "s|^PLAYER_A_PRIVATE_KEY=.*|PLAYER_A_PRIVATE_KEY=$PLAYER_PRIVATE_KEY|" \
-      -e "s|^PLAYER_B_PRIVATE_KEY=.*|PLAYER_B_PRIVATE_KEY=$PLAYER_B_PRIVATE_KEY|" \
-  > "$APP_ENV"
-  echo "[ci] .env written."
-else
-  echo "[ci] WARN: env.example not found, skipping .env generation" >&2
-fi
-
-if [ $# -eq 1 ]; then
-  echo "[ci] Localnet ready. Deploying and configuring world..."
-
-  cd /app
-  export CI="${CI:-true}"
-
-  echo "[ci] Switching to GOVERNOR for deployment..."
-  sui client switch --address GOVERNOR >/dev/null
-
-  pnpm install --frozen-lockfile
-  pnpm deploy-world localnet
-  pnpm run configure-world localnet
-
-  echo "[ci] Switching to ADMIN for builder deployment..."
-  sui client switch --address ADMIN >/dev/null
-  pnpm deploy-builder-ext localnet
-
-  if [ "$1" = "test" ]; then
-    echo "[ci] Running integration tests..."
-
-    chmod +x ./scripts/run-integration-test.sh
-    DELAY_SECONDS="${DELAY_SECONDS:-3}" ./scripts/run-integration-test.sh
-  elif [ "$1" = "snapshot" ]; then
-    echo "[ci] Building snapshot image..."
-
-    # create-character reads PLAYER_A/PLAYER_B from .env and seeds both characters.
-    echo "[ci] Seeding characters for PLAYER and PLAYER_B..."
-    DELAY_SECONDS="${DELAY_SECONDS:-3}" pnpm create-character \
-      || { echo "[ci] ERROR: failed to seed player character" >&2; exit 1; }
-
-    echo "[ci] Shutting down node..."
-    if kill -0 "$NODE_PID" 2>/dev/null; then
-      # Try graceful shutdown first (SIGTERM), with a bounded wait.
-      echo "[ci] Node process signaled for shutdown..."
-      kill "$NODE_PID" 2>/dev/null || true
-
-      SHUTDOWN_TIMEOUT="${SHUTDOWN_TIMEOUT:-60}"
-      while kill -0 "$NODE_PID" 2>/dev/null && [ "$SHUTDOWN_TIMEOUT" -gt 0 ]; do
-        echo "[ci] Waiting for node to shutdown... $SHUTDOWN_TIMEOUT seconds remaining"
-
-        sleep 1
-        SHUTDOWN_TIMEOUT=$((SHUTDOWN_TIMEOUT - 1))
-      done
-
-      if kill -0 "$NODE_PID" 2>/dev/null; then
-        echo "[ci] Node did not exit gracefully, forcing termination..."
-        kill -9 "$NODE_PID" 2>/dev/null || true
-      fi
-
-      # Ensure the process is fully reaped before proceeding.
-      echo "[ci] Making sure the node process is fully reaped..."
-      wait "$NODE_PID" 2>/dev/null || true
-    else
-      echo "[ci] Node process not running; skipping shutdown wait."
-    fi
-
-    echo "[ci] Replacing entrypoint with snapshot image entrypoint..."
+# ── 5. Mode dispatch ─────────────────────────────────────────────────────────
+case "$MODE" in
+  test)
+    log "Running integration tests..."
+    ./scripts/run-integration-test.sh
+    log "Integration tests passed."
+    ;;
+  snapshot)
+    fund_exchange_eve
+    wait_for_epoch 1
+    log "Baking snapshot: stopping node cleanly..."
+    stop_node final
+    log "Staging world.json + accounts.json + test-resources.json for runtime host seeding..."
+    mkdir -p "$STAGE_DIR"
+    cp deployments/localnet/world.json "$STAGE_DIR/world.json"
+    cp "$ACCOUNTS_JSON" "$STAGE_DIR/accounts.json"
+    cp test-resources.json "$STAGE_DIR/test-resources.json"
+    log "Swapping in the snapshot-image entrypoint..."
     mv /entrypoint-snapshot-image.sh /entrypoint.sh
     chmod +x /entrypoint.sh
     log "Snapshot baked. The container is now ready to be committed."

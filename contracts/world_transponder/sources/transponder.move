@@ -7,10 +7,11 @@
 /// either secret to the chain.
 module world_transponder::transponder;
 
+use character::identity;
+use core::{entity::Entity, object_registry::ObjectRegistry};
 use std::string::String;
 use sui::{derived_object, event};
-use world::{character::Character, object_registry::ObjectRegistry};
-use world_npc::npc::NpcProfile;
+use world_npc::npc::{Self, NpcProfile};
 
 #[error(code = 0)]
 const EInvalidCommitment: vector<u8> = b"Transponder commitment must be exactly 32 bytes";
@@ -19,8 +20,7 @@ const ERegistryMismatch: vector<u8> = b"Transponder scope does not belong to thi
 #[error(code = 2)]
 const EUnauthorized: vector<u8> = b"Sender is not authorized to author this transponder commitment";
 #[error(code = 3)]
-const EScopeMismatch: vector<u8> =
-    b"Character or NPC profile does not belong to the commitment scope";
+const EScopeMismatch: vector<u8> = b"Entity or NPC profile does not belong to the commitment scope";
 #[error(code = 4)]
 const EStaleRevision: vector<u8> = b"Transponder revision changed; read and retry";
 #[error(code = 5)]
@@ -102,15 +102,15 @@ public fun faction_scope_key(tenant: String, faction_key: String): TransponderSc
 public fun author_for_tribe(
     registry: &mut ObjectRegistry,
     transponder_registry: &mut TransponderRegistry,
-    character: &Character,
+    character: &Entity,
     commitment: vector<u8>,
     ctx: &mut TxContext,
 ) {
     validate_commitment(&commitment);
     assert_character_registry(registry, character);
-    assert!(character.character_address() == ctx.sender(), EUnauthorized);
-    let tenant = character.tenant();
-    let scope_id = character.tribe().to_string();
+    assert!(identity::owner(character) == ctx.sender(), EUnauthorized);
+    let tenant = character.key().tenant();
+    let scope_id = identity::tribe_id(character).to_string();
     create(
         registry,
         transponder_registry,
@@ -127,7 +127,7 @@ public fun author_for_tribe(
 public fun author_for_faction(
     registry: &mut ObjectRegistry,
     transponder_registry: &mut TransponderRegistry,
-    character: &Character,
+    character: &Entity,
     profile: &NpcProfile,
     commitment: vector<u8>,
     ctx: &mut TxContext,
@@ -135,12 +135,12 @@ public fun author_for_faction(
     validate_commitment(&commitment);
     assert_character_registry(registry, character);
     assert_faction_registry(registry, profile);
-    assert!(profile.character_id() == character.id(), EScopeMismatch);
-    assert!(profile.tenant() == character.tenant(), EScopeMismatch);
+    npc::assert_character_binding(profile, character);
+    assert!(profile.tenant() == character.key().tenant(), EScopeMismatch);
     assert!(!profile.is_retired(), ERetiredNpc);
     assert!(
         profile.wallet_address() == ctx.sender() &&
-            character.character_address() == ctx.sender(),
+            identity::owner(character) == ctx.sender(),
         EUnauthorized,
     );
     let tenant = profile.tenant();
@@ -172,7 +172,7 @@ public fun transponder_registry_id(registry: &TransponderRegistry): ID {
 /// Rotate a tribe commitment. The digest must be computed for `expected_revision + 1`.
 public fun rotate_for_tribe(
     record: &mut TransponderCommitment,
-    character: &Character,
+    character: &Entity,
     expected_revision: u64,
     commitment: vector<u8>,
     ctx: &TxContext,
@@ -197,7 +197,7 @@ public fun rotate_for_faction(
 /// revision history cannot be claimed again.
 public fun revoke_for_tribe(
     record: &mut TransponderCommitment,
-    character: &Character,
+    character: &Entity,
     expected_revision: u64,
     ctx: &TxContext,
 ) {
@@ -220,15 +220,15 @@ public fun revoke_for_faction(
 /// successor must rotate a fresh commitment for the next revision.
 public fun transfer_tribe_authority(
     record: &mut TransponderCommitment,
-    current_character: &Character,
-    new_authority_character: &Character,
+    current_character: &Entity,
+    new_authority_character: &Entity,
     expected_revision: u64,
     ctx: &TxContext,
 ) {
     authorize_tribe(record, current_character, expected_revision, ctx);
     assert_character_scope(record, new_authority_character);
     let previous_authority = record.authority;
-    let new_authority = new_authority_character.character_address();
+    let new_authority = identity::owner(new_authority_character);
     assert!(new_authority != @0x0, EUnauthorized);
     record.authority = new_authority;
     record.commitment = vector[];
@@ -243,7 +243,7 @@ public fun transfer_tribe_authority(
 }
 
 fun create(
-    registry: &mut ObjectRegistry,
+    registry: &ObjectRegistry,
     transponder_registry: &mut TransponderRegistry,
     tenant: String,
     scope_kind: u8,
@@ -307,13 +307,13 @@ fun revoke(record: &mut TransponderCommitment) {
 
 fun authorize_tribe(
     record: &TransponderCommitment,
-    character: &Character,
+    character: &Entity,
     expected_revision: u64,
     ctx: &TxContext,
 ) {
     assert!(record.revision == expected_revision, EStaleRevision);
     assert!(
-        record.authority == ctx.sender() && character.character_address() == ctx.sender(),
+        record.authority == ctx.sender() && identity::owner(character) == ctx.sender(),
         EUnauthorized,
     );
     assert_character_scope(record, character);
@@ -340,7 +340,7 @@ fun authorize_faction(
     );
 }
 
-fun assert_character_scope(record: &TransponderCommitment, character: &Character) {
+fun assert_character_scope(record: &TransponderCommitment, character: &Entity) {
     let character_id = object::id(character);
     let expected = object::id_from_address(
         derived_object::derive_address(
@@ -351,16 +351,16 @@ fun assert_character_scope(record: &TransponderCommitment, character: &Character
     assert!(
         character_id == expected &&
         record.scope_kind == SCOPE_TRIBE &&
-        record.tenant == character.tenant() &&
-        record.scope_id == character.tribe().to_string(),
+        record.tenant == character.key().tenant() &&
+        record.scope_id == identity::tribe_id(character).to_string(),
         EScopeMismatch,
     );
 }
 
-fun assert_character_registry(registry: &ObjectRegistry, character: &Character) {
+fun assert_character_registry(registry: &ObjectRegistry, character: &Entity) {
     let key = character.key();
     assert!(
-        registry.object_exists(key) && object::id(character) == object::id_from_address(
+        registry.exists(key) && object::id(character) == object::id_from_address(
         derived_object::derive_address(object::id(registry), key),
     ),
         ERegistryMismatch,

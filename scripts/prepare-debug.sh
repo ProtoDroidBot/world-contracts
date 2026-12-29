@@ -1,20 +1,28 @@
 #!/bin/bash
 
 # Prepare debug environment for on-chain transaction debugging
-# Usage: ./scripts/prepare-debug.sh <TRANSACTION_DIGEST>
+# Usage: ./scripts/prepare-debug.sh <TRANSACTION_DIGEST> [PACKAGE_NAME=core]
 
 set -e
 
 if [ $# -eq 0 ]; then
     echo "Error: Transaction digest is required"
-    echo "Usage: $0 <TRANSACTION_DIGEST>"
+    echo "Usage: $0 <TRANSACTION_DIGEST> [PACKAGE_NAME=core]"
     exit 1
 fi
 
 TRANSACTION_DIGEST=$1
-PACKAGE_DIR="contracts/world"
+PACKAGE_NAME="${2:-core}"
+if [[ ! "$TRANSACTION_DIGEST" =~ ^[1-9A-HJ-NP-Za-km-z]+$ || ! "$PACKAGE_NAME" =~ ^[a-z_]+$ ]]; then
+    echo "Error: Invalid transaction digest or package name" >&2
+    exit 1
+fi
+PACKAGE_DIR="contracts/$PACKAGE_NAME"
+if [ ! -f "$PACKAGE_DIR/Move.toml" ]; then
+    echo "Error: Unknown Move package: $PACKAGE_NAME" >&2
+    exit 1
+fi
 REPLAY_DIR=".replay/$TRANSACTION_DIGEST"
-PACKAGE_NAME="World"
 
 # Step 1: Generate execution traces
 echo "Generating execution traces..."
@@ -30,7 +38,7 @@ fi
 # Step 2: Build Move package
 echo "Building Move package..."
 cd "$PACKAGE_DIR"
-sui move build
+sui move build --build-env "${BUILD_ENV:-testnet}"
 
 BUILD_DIR="build/$PACKAGE_NAME"
 if [ ! -d "$BUILD_DIR" ]; then

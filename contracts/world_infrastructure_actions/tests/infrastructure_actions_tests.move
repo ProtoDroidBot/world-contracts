@@ -1,17 +1,14 @@
 #[test_only]
 module world_infrastructure_actions::infrastructure_actions_tests;
 
+use core::admin_service::AdminACL;
 use std::unit_test::assert_eq;
 use sui::{clock, test_scenario as ts};
-use world::{
-    access::{ServerAddressRegistry},
-    test_helpers::{Self, governor, server_admin},
+use world_action_queue::{
+    action_queue::{Self, Action, ActionQueueRegistry, AssemblyActionQueue},
+    test_helpers::{Self, governor, server_admin}
 };
-use world_action_queue::action_queue::{Self, Action, ActionQueueRegistry, AssemblyActionQueue};
-use world_infrastructure_actions::infrastructure_actions::{
-    Self,
-    InfrastructureActionRegistry,
-};
+use world_infrastructure_actions::infrastructure_actions::{Self, InfrastructureActionRegistry};
 
 const ACTION_ID: vector<u8> = x"55555555555545559555555555555555";
 const REQUIREMENTS: vector<u8> =
@@ -29,7 +26,7 @@ fun authorized_keeper_queues_reactivation_for_npc_infrastructure() {
 
     ts::next_tx(&mut scenario, server_admin());
     let mut action_registry = ts::take_shared<ActionQueueRegistry>(&scenario);
-    let server_registry = ts::take_shared<ServerAddressRegistry>(&scenario);
+    let server_registry = ts::take_shared<AdminACL>(&scenario);
     action_queue::create_server_queue(
         &mut action_registry,
         &server_registry,
@@ -44,7 +41,7 @@ fun authorized_keeper_queues_reactivation_for_npc_infrastructure() {
     let mut clock = clock::create_for_testing(scenario.ctx());
     clock.set_for_testing(10_000);
     let mut queue = ts::take_shared_by_id<AssemblyActionQueue>(&scenario, queue_id);
-    let server_registry = ts::take_shared<ServerAddressRegistry>(&scenario);
+    let server_registry = ts::take_shared<AdminACL>(&scenario);
     let infrastructure_registry = ts::take_shared<InfrastructureActionRegistry>(&scenario);
     let command = infrastructure_actions::reactivate_command(
         gate_id,

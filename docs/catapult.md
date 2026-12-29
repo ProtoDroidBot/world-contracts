@@ -1,25 +1,29 @@
-# Smart Catapult routes
+# Smart Catapult routes and paired gates
 
-The `world_catapult::catapult` module adds a deterministic one-way route sidecar to an existing Slingshot/Smart Catapult `gate::Gate`. It selects a destination solar system directly and does not require a second Gate at the destination.
+The `world_catapult` package extends current upstream `core::entity::Entity` objects. A `transport::Transport` component stores the transport type, maximum distance and optional linked entity. Its online state comes from the upstream PowerGrid. A deterministic `catapult::Catapult` sidecar adds a one-way destination for Slingshot and Heavy Slingshot types without requiring a gate at that destination.
 
-See [Package topology and deployment identity](package-topology.md) for the split-package address model and upgrade rules.
+## Catapult routes
 
-## Route state and authorization
+`CatapultKey { gate_id }` derives one shared route from the feature registry. It records the source entity, source and destination solar systems, distance, revision and update time. Install a PowerGrid and Transport component through admin-approved requests before creating a route.
 
-`CatapultKey { gate_id }` derives one shared `Catapult` object from the configured feature registry. The sidecar records the source Gate, source and destination solar systems, exact distance, revision, and update time.
+Creation and route changes require an authorized sponsor in the upstream AdminACL. The source transport must be offline, unpaired and a supported catapult type. The destination must differ from the source and remain within the installed transport's maximum distance. Updates use the expected revision; destination zero clears the route.
 
-Creation and route changes require an authorized sponsor through `AdminACL`. The source Gate must be offline, unpaired, and a configured catapult type. The destination must be distinct and within the type's `GateConfig` maximum distance. Route updates use an expected revision; a zero destination clears the route.
+Jump authorization requires the actual transport module to be online and the stored route to remain within range. The supplied character is an Entity with an Identity component. Successful use emits CatapultJumpEvent; the game server performs the session transfer.
 
-Jump authorization requires the source Gate online and its stored route current. A successful one-way use emits `CatapultJumpEvent`; the contract never creates or looks up a far-side Gate.
+## Paired gates
 
-## Deployment and testing
+Install `world_spatial::location::Location` on each gate with its 32-byte location commitment. Enable a Link action using `transport::link_requirement()` on each entity. A linking PTB:
 
-This module is published from `contracts/world_catapult` and depends on the base `world` package. Use the `catapult` capability package for calls, its type origin for derived keys/types, and its registry ID for the shared registry. A fresh split deployment writes the complete record to `world-features.v1.json`; an upgrade changes only the call package.
+1. Starts each gate's action with `Entity.interact`.
+2. Calls `transport::link_gates` with both entities and requests, the AdminACL, a server-signed proof, Clock and transaction context.
+3. Satisfies each appended Owner requirement with that entity's current AccessCap and completes both requests.
 
-Run its Move tests in the efctl Sui environment:
+The proof uses the upstream core::proof envelope: server, sender, DistanceBetween kind, deadline and payload, signed using the upstream personal-message convention. The payload is BCS(source ID, target ID, source location hash, target location hash, distance), also available from `transport::distance_payload`. The proof binds both object IDs and both installed location commitments. It expires at its deadline and is specific to the transaction sender. Both gates must be offline, unlinked, of the same type and tenant, and within both configured distance limits.
 
-```sh
-sui move test --path contracts/world_catapult
-```
+Unlink actions use `transport::unlink_requirement()` and `transport::unlink_gates`, followed by both current-owner verifications and request completions. Revoked or replaced capabilities fail. A linked Transport cannot be uninstalled until the pair is unlinked.
 
-Deployment verification must also confirm the live call package exposes `catapult` and that the shared registry's exact type is `<catapultTypeOrigin>::catapult::CatapultRegistry`.
+## Packages and tests
+
+The package depends on current core, character, power and world_spatial packages. It no longer depends on the removed world package. Existing v0 on-chain objects do not become v1 Entities through a package upgrade; deploy the v1 dependency graph and migrate the server's deployment IDs and PTBs.
+
+`sui move test --build-env testnet --path contracts/world_catapult` runs the catapult and paired-gate tests. Pair tests cover object/location binding, range, tenant/type, expired production envelopes, current-cap authorization and symmetric unlinking. Successful pair-state tests use a test-only payload entrypoint; production always calls core::proof signature verification.

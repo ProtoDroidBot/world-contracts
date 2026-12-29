@@ -9,10 +9,12 @@ import {
     deriveLaneStateFieldId,
     deriveProductionFieldId,
     objectId,
+    industryWorldFromConfig,
     readIndustry,
     type IndustryState,
 } from "../ts-scripts/industry/client";
 import { parseIndustrySnapshot, parseIndustryProduction, parseIndustryLaneStates, u64 } from "../ts-scripts/industry/snapshot";
+import type { WorldConfig } from "../sdk/world-sdk/src/config/types.js";
 
 const world = {
     packageId: "0x123",
@@ -21,6 +23,27 @@ const world = {
     industryRegistry: "0x654",
 };
 const assemblyId = objectId("0xabc");
+
+test("v1 manifest keeps original type identities while targeting upgraded packages", () => {
+    const config: WorldConfig = {
+        env: "local",
+        chainId: "12345678",
+        packageOverrides: { core: "0x102", world_smart_industry: "0x202" },
+        packageOriginalIds: { core: "0x101", world_smart_industry: "0x201" },
+        sharedObjects: {
+            objectRegistry: { id: "0x301", type: `${objectId("0x101")}::object_registry::ObjectRegistry` },
+            adminAcl: { id: "0x302", type: `${objectId("0x101")}::admin_service::AdminACL` },
+            smartIndustryRegistry: { id: "0x303", type: `${objectId("0x201")}::smart_industry::SmartIndustryRegistry` },
+        },
+    };
+    const resolved = industryWorldFromConfig(config);
+    assert.equal(resolved.packageId, objectId("0x102"));
+    assert.equal(resolved.industryPackageId, objectId("0x202"));
+    assert.equal(resolved.industryTypeOrigin, objectId("0x201"));
+    assert.equal(resolved.industryRegistry, objectId("0x303"));
+    assert.throws(() => industryWorldFromConfig({ ...config, packageOverrides: { world: "0x101" } }), /core and world_smart_industry/);
+    assert.throws(() => industryWorldFromConfig({ ...config, packageOriginalIds: { core: "0x999" } }), /type origins/);
+});
 const empty = {
     owner_id: "7",
     solar_system_id: "30000001",

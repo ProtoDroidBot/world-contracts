@@ -8,6 +8,8 @@ The action-contract layer separates portable intent and orchestration state from
 
 The package initializer creates one `ActionQueueRegistry`. Each assembly then receives a deterministic `AssemblyActionQueue` derived from `AssemblyQueueKey { assembly_id }`. Actions are derived below that queue root by their 16-byte action ID. The registry is therefore touched only when a queue root is first created; unrelated assemblies do not contend on a global shared object while submitting or processing actions. EveJS reconciliation initializes missing roots in batches through the authorized server path. Owners may also initialize their own root with `create_queue`.
 
+The v1 APIs accept the source or target `core::entity::Entity` immediately before its `core::access_cap::AccessCap`; the former generic `OwnerCap<T>` type argument is removed. Authorization checks the sidecar's recorded entity ID, then uses `Entity.verify_caller` to verify the current capability and reject revoked or replaced caps. Owner and server operations keep the same queue lifecycle. Server operations now accept `core::admin_service::AdminACL` and require the transaction sender to be an admin, matching the authority used for upstream server proofs. A gas sponsor alone does not authorize a server operation.
+
 Generic JSON actions store a caller-calculated SHA-256 commitment that clients and the server verify before interpreting the payload. Typed action packages calculate the same SHA-256 commitment inside Move over the exact BCS command bytes, preventing a caller from pairing a command with an unrelated digest while keeping one verification algorithm across the unified journal.
 
 ## Typed action groups
@@ -29,6 +31,6 @@ Signal predicates are bounded and deterministic (`none`, `exists`, byte equality
 
 ## Deployment
 
-Fresh deployment publishes in dependency order: common queue, Industry Actions, Logistics Actions, Infrastructure Actions, then Automation. Their call-package, stable type-origin, and registry IDs are recorded as independent capabilities in `deployments/<network>/world-features.v1.json`, synchronized into EveJS, and exposed to Smart Assembly Control. Historical flat schemas retain compatibility fallbacks during migration but do not select the dedicated group-3 through group-5 packages.
+Fresh deployment publishes the upstream packages and custom dependencies before the common queue, Industry Actions, Logistics Actions, Infrastructure Actions, and Automation. Their call packages, stable type origins, and shared registries are recorded in the upstream `deployments/<environment>/world.json` manifest. Client calls use `packages.<package>.publishedAt`; types and derived keys use `originalId`. The old `world-features.v1.json` manifest and generic v0 owner-cap calls are superseded.
 
-Package-local Move tests cover creation, typed validation, claims, settlement/receipts, and keeper progression. Run them with the Sui CLI in the efctl environment; see [Package topology and deployment identity](package-topology.md) for focused commands.
+Package-local Move tests cover creation, typed validation, claims, settlement/receipts, keeper progression, and rejection of revoked or mismatched capabilities. Run `sui move test --build-env testnet --path contracts/<package>` with the repository's pinned Sui CLI. See [Package topology and deployment identity](package-topology.md) for package dependencies and upgrade identity.

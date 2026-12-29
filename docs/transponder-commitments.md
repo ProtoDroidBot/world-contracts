@@ -25,13 +25,13 @@ There is deliberately no on-chain verification function. Supplying the code and 
 
 ## Identity and authorization
 
-Each record is derived under the ObjectRegistry with `TransponderScopeKey { tenant, scope_kind, scope_id }`. This produces at most one stable record per tenant and tribe/faction. Readers can calculate the ID before creation using the module's type-origin package.
+Each record is derived under the package-owned TransponderRegistry with `TransponderScopeKey { tenant, scope_kind, scope_id }`. This produces at most one stable record per tenant and tribe/faction. Readers can calculate the ID before creation using the module's type-origin package.
 
-- `author_for_tribe` requires a Character from the same registry and the transaction sender must equal its `character_address`.
-- `author_for_faction` requires a non-retired `NpcProfile` from the same registry and the sender must be its permanent faction wallet.
+- `author_for_tribe` requires a v1 Entity derived in the core ObjectRegistry; the sender must equal `character::identity::owner(entity)`.
+- `author_for_faction` requires a non-retired `NpcProfile` from the same core registry and an Entity matching its immutable NPC link, tenant, and wallet binding. The sender must be its permanent faction wallet. Reinstalling Identity with a different wallet does not transfer faction authority.
 - The creator becomes the record authority. Membership alone cannot overwrite it.
 - Rotations and revocations recheck the authority, current scope membership, and expected revision.
-- `transfer_tribe_authority` requires the current authority plus another Character in the same registry/tenant/tribe. Transfer revokes and clears the old commitment; the successor must rotate a fresh commitment.
+- `transfer_tribe_authority` requires the current authority plus another Entity with Identity in the same registry/tenant/tribe. Transfer revokes and clears the old commitment; the successor must rotate a fresh commitment.
 - NPC faction authority does not transfer through this module because the NPC registry already permanently binds the faction to one wallet.
 
 The record emits authored, rotated, revoked, and authority-transferred events. Events contain commitments and public metadata only.
@@ -46,12 +46,12 @@ No reveal or location-publication behavior is part of this module.
 
 ## Deployment
 
-A fresh deployment publishes the module from `contracts/world_transponder`, creates a shared `TransponderRegistry`, and records the feature package as both call target and type origin in the `transponder` capability of `world-features.v1.json`. It depends on the base world and `world_npc`; it is not part of the base-world package.
+A fresh deployment publishes the module from `contracts/world_transponder`, creates a shared `TransponderRegistry`, and records the feature package as both call target and type origin in the `transponder` capability of `world-features.v1.json`. It depends on v1 `core`, `character`, and `world_npc`; it is a separate extension package.
 
-In an upgrade, calls target the latest compatible transponder package while `TransponderScopeKey` derivation and `TransponderCommitment` type checks retain the first package that introduced the module. Preserve the existing registry. Changing the base-world or NPC dependency may require a compatible feature upgrade; the repository does not yet provide an automated per-feature upgrade command.
+In an upgrade, calls target the latest compatible transponder package while `TransponderScopeKey` derivation and `TransponderCommitment` type checks retain the first package that introduced the module. Preserve the existing registry. The v0-to-v1 migration changes Character arguments to Entity and replaces the registry key type with EntityKey. It requires a fresh v1 deployment and updated client transaction builders; it is not a compatible in-place upgrade of old v0 objects. A package-ID-only configuration change is insufficient.
 
 Run the focused tests with:
 
 ```sh
-sui move test --path contracts/world_transponder
+sui move test --build-env testnet --path contracts/world_transponder
 ```

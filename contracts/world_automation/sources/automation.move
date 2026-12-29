@@ -5,18 +5,16 @@
 /// server/keeper must evaluate a signal and explicitly advance the workflow.
 module world_automation::automation;
 
-use std::option::{Self, Option};
-use std::hash;
+use core::{access_cap::AccessCap, admin_service::AdminACL, entity::Entity};
+use std::{hash, option::{Self, Option}};
 use sui::{clock::Clock, derived_object, event};
-use world::access::{Self, OwnerCap, ServerAddressRegistry};
-use world_action_queue::action_queue::{Self, Action, AssemblyActionQueue};
+use world_action_queue::{action_queue::{Self, Action, AssemblyActionQueue}, authorization};
 
-#[error(code = 0)]
-const ENotAssemblyOwner: vector<u8> = b"OwnerCap does not authorize this automation root";
 #[error(code = 1)]
 const EAutomationInvalid: vector<u8> = b"Automation definition or identifier is invalid";
 #[error(code = 2)]
-const EStepInvalid: vector<u8> = b"Automation step, dependency, deadline, or retry policy is invalid";
+const EStepInvalid: vector<u8> =
+    b"Automation step, dependency, deadline, or retry policy is invalid";
 #[error(code = 3)]
 const EStateInvalid: vector<u8> = b"Automation or step is not in the required state";
 #[error(code = 4)]
@@ -24,7 +22,8 @@ const ESignalUnsatisfied: vector<u8> = b"Automation signal predicate is not sati
 #[error(code = 5)]
 const EActionMismatch: vector<u8> = b"Automation step does not match the supplied Action";
 #[error(code = 6)]
-const EServerUnauthorized: vector<u8> = b"Automation advancement requires an authorized world server";
+const EServerUnauthorized: vector<u8> =
+    b"Automation advancement requires an authorized world server";
 #[error(code = 7)]
 const ERootMismatch: vector<u8> = b"Automation and action roots do not describe the same assembly";
 
@@ -171,20 +170,25 @@ public fun automation_key(automation_id: vector<u8>): AutomationKey {
 }
 
 public fun root_object_id(registry: &AutomationRegistry, assembly_id: ID): ID {
-    object::id_from_address(derived_object::derive_address(object::id(registry), root_key(assembly_id)))
+    object::id_from_address(
+        derived_object::derive_address(object::id(registry), root_key(assembly_id)),
+    )
 }
 
 public fun automation_object_id(root: &AssemblyAutomationRoot, automation_id: vector<u8>): ID {
-    object::id_from_address(derived_object::derive_address(object::id(root), automation_key(automation_id)))
+    object::id_from_address(
+        derived_object::derive_address(object::id(root), automation_key(automation_id)),
+    )
 }
 
-public fun create_root<T: key>(
+public fun create_root(
     registry: &mut AutomationRegistry,
     assembly_id: ID,
-    owner_cap: &OwnerCap<T>,
+    entity: &Entity,
+    owner_cap: &AccessCap,
     ctx: &mut TxContext,
 ) {
-    assert!(access::is_authorized(owner_cap, assembly_id), ENotAssemblyOwner);
+    authorization::assert_owner(entity, owner_cap, assembly_id);
     let registry_id = object::id(registry);
     let uid = derived_object::claim(&mut registry.id, root_key(assembly_id));
     let root_id = object::uid_to_inner(&uid);
@@ -198,7 +202,12 @@ public fun create_root<T: key>(
 }
 
 public fun no_signal(): SignalPredicate {
-    SignalPredicate { kind: PREDICATE_NONE, signal_type: vector[], value_commitment: vector[], threshold: 0 }
+    SignalPredicate {
+        kind: PREDICATE_NONE,
+        signal_type: vector[],
+        value_commitment: vector[],
+        threshold: 0,
+    }
 }
 
 public fun signal_exists(signal_type: vector<u8>): SignalPredicate {
@@ -264,16 +273,17 @@ public fun new_step(
     }
 }
 
-public fun create_automation<T: key>(
+public fun create_automation(
     root: &mut AssemblyAutomationRoot,
-    owner_cap: &OwnerCap<T>,
+    entity: &Entity,
+    owner_cap: &AccessCap,
     automation_id: vector<u8>,
     duration_ms: u64,
     steps: vector<AutomationStep>,
     clock: &Clock,
     ctx: &mut TxContext,
 ) {
-    assert!(access::is_authorized(owner_cap, root.assembly_id), ENotAssemblyOwner);
+    authorization::assert_owner(entity, owner_cap, root.assembly_id);
     assert!(
         automation_id.length() == AUTOMATION_ID_LENGTH && duration_ms > 0 &&
             duration_ms <= MAX_DURATION_MS && !steps.is_empty() && steps.length() <= MAX_STEPS,
@@ -320,13 +330,14 @@ public fun create_automation<T: key>(
     });
 }
 
-public fun activate<T: key>(
+public fun activate(
     automation: &mut Automation,
-    owner_cap: &OwnerCap<T>,
+    entity: &Entity,
+    owner_cap: &AccessCap,
     clock: &Clock,
     ctx: &TxContext,
 ) {
-    assert_owner(automation, owner_cap);
+    assert_owner(automation, entity, owner_cap);
     assert!(automation.status == AUTOMATION_DRAFT, EStateInvalid);
     let now = clock.timestamp_ms();
     automation.started_at_ms = now;
@@ -335,23 +346,47 @@ public fun activate<T: key>(
     transition(automation, now, ctx.sender());
 }
 
-public fun pause<T: key>(automation: &mut Automation, owner_cap: &OwnerCap<T>, clock: &Clock, ctx: &TxContext) {
-    assert_owner(automation, owner_cap);
+public fun pause(
+    automation: &mut Automation,
+    entity: &Entity,
+    owner_cap: &AccessCap,
+    clock: &Clock,
+    ctx: &TxContext,
+) {
+    assert_owner(automation, entity, owner_cap);
     assert!(automation.status == AUTOMATION_ACTIVE, EStateInvalid);
     automation.status = AUTOMATION_PAUSED;
     transition(automation, clock.timestamp_ms(), ctx.sender());
 }
 
-public fun resume<T: key>(automation: &mut Automation, owner_cap: &OwnerCap<T>, clock: &Clock, ctx: &TxContext) {
-    assert_owner(automation, owner_cap);
-    assert!(automation.status == AUTOMATION_PAUSED && clock.timestamp_ms() <= automation.deadline_at_ms, EStateInvalid);
+public fun resume(
+    automation: &mut Automation,
+    entity: &Entity,
+    owner_cap: &AccessCap,
+    clock: &Clock,
+    ctx: &TxContext,
+) {
+    assert_owner(automation, entity, owner_cap);
+    assert!(
+        automation.status == AUTOMATION_PAUSED && clock.timestamp_ms() <= automation.deadline_at_ms,
+        EStateInvalid,
+    );
     automation.status = AUTOMATION_ACTIVE;
     transition(automation, clock.timestamp_ms(), ctx.sender());
 }
 
-public fun cancel<T: key>(automation: &mut Automation, owner_cap: &OwnerCap<T>, clock: &Clock, ctx: &TxContext) {
-    assert_owner(automation, owner_cap);
-    assert!(automation.status == AUTOMATION_DRAFT || automation.status == AUTOMATION_ACTIVE || automation.status == AUTOMATION_PAUSED, EStateInvalid);
+public fun cancel(
+    automation: &mut Automation,
+    entity: &Entity,
+    owner_cap: &AccessCap,
+    clock: &Clock,
+    ctx: &TxContext,
+) {
+    assert_owner(automation, entity, owner_cap);
+    assert!(
+        automation.status == AUTOMATION_DRAFT || automation.status == AUTOMATION_ACTIVE || automation.status == AUTOMATION_PAUSED,
+        EStateInvalid,
+    );
     automation.status = AUTOMATION_CANCELLED;
     transition(automation, clock.timestamp_ms(), ctx.sender());
 }
@@ -361,7 +396,7 @@ public fun cancel<T: key>(automation: &mut Automation, owner_cap: &OwnerCap<T>, 
 public fun advance(
     automation: &mut Automation,
     queue: &mut AssemblyActionQueue,
-    server_registry: &ServerAddressRegistry,
+    server_registry: &AdminACL,
     step_index: u64,
     action_id: vector<u8>,
     observed_signal_type: vector<u8>,
@@ -375,11 +410,17 @@ public fun advance(
     assert!(automation.status == AUTOMATION_ACTIVE, EStateInvalid);
     assert!(action_queue::queue_assembly_id(queue) == automation.assembly_id, ERootMismatch);
     let now = clock.timestamp_ms();
-    assert!(now <= automation.deadline_at_ms && step_index < automation.steps.length(), EStepInvalid);
+    assert!(
+        now <= automation.deadline_at_ms && step_index < automation.steps.length(),
+        EStepInvalid,
+    );
     let step = automation.steps.borrow(step_index);
     let runtime = automation.runtime.borrow(step_index);
     assert!(runtime.status == STEP_PENDING || runtime.status == STEP_RETRY_WAIT, EStateInvalid);
-    assert!(runtime.attempts < step.max_attempts && now >= runtime.next_eligible_at_ms, EStateInvalid);
+    assert!(
+        runtime.attempts < step.max_attempts && now >= runtime.next_eligible_at_ms,
+        EStateInvalid,
+    );
     assert!(
         now >= automation.started_at_ms + step.not_before_offset_ms &&
             now <= automation.started_at_ms + step.deadline_offset_ms &&
@@ -426,17 +467,23 @@ public fun record_step_result(
     automation: &mut Automation,
     step_index: u64,
     action: &Action,
-    server_registry: &ServerAddressRegistry,
+    server_registry: &AdminACL,
     clock: &Clock,
     ctx: &TxContext,
 ) {
     assert_server(server_registry, ctx);
-    assert!(automation.status == AUTOMATION_ACTIVE && step_index < automation.steps.length(), EStateInvalid);
+    assert!(
+        automation.status == AUTOMATION_ACTIVE && step_index < automation.steps.length(),
+        EStateInvalid,
+    );
     let now = clock.timestamp_ms();
     let automation_object_id = object::id(automation);
     let step = automation.steps.borrow(step_index);
     let runtime = automation.runtime.borrow_mut(step_index);
-    assert!(runtime.status == STEP_QUEUED && runtime.action_id.contains(&object::id(action)), EActionMismatch);
+    assert!(
+        runtime.status == STEP_QUEUED && runtime.action_id.contains(&object::id(action)),
+        EActionMismatch,
+    );
     let action_status = action_queue::status(action);
     assert!(
         action_status == action_queue::fulfilled_status() || action_status == action_queue::failed_status(),
@@ -444,11 +491,9 @@ public fun record_step_result(
     );
     if (action_status == action_queue::fulfilled_status()) {
         runtime.status = STEP_SUCCEEDED;
-    } else if (
-        runtime.attempts < step.max_attempts &&
+    } else if (runtime.attempts < step.max_attempts &&
             now + step.retry_delay_ms <= automation.started_at_ms + step.deadline_offset_ms &&
-            now + step.retry_delay_ms <= automation.deadline_at_ms
-    ) {
+            now + step.retry_delay_ms <= automation.deadline_at_ms) {
         runtime.status = STEP_RETRY_WAIT;
         runtime.next_eligible_at_ms = now + step.retry_delay_ms;
         runtime.action_id = option::none();
@@ -474,7 +519,7 @@ public fun record_step_result(
 
 public fun expire(
     automation: &mut Automation,
-    server_registry: &ServerAddressRegistry,
+    server_registry: &AdminACL,
     clock: &Clock,
     ctx: &TxContext,
 ) {
@@ -521,13 +566,25 @@ fun validate_steps(steps: &vector<AutomationStep>, duration_ms: u64) {
 fun validate_predicate(predicate: &SignalPredicate) {
     assert!(predicate.kind <= PREDICATE_GTE, EStepInvalid);
     if (predicate.kind == PREDICATE_NONE) {
-        assert!(predicate.signal_type.is_empty() && predicate.value_commitment.is_empty() && predicate.threshold == 0, EStepInvalid);
+        assert!(
+            predicate.signal_type.is_empty() && predicate.value_commitment.is_empty() && predicate.threshold == 0,
+            EStepInvalid,
+        );
     } else if (predicate.kind == PREDICATE_EXISTS) {
-        assert!(!predicate.signal_type.is_empty() && predicate.signal_type.length() <= MAX_SIGNAL_TYPE_LENGTH && predicate.value_commitment.is_empty() && predicate.threshold == 0, EStepInvalid);
+        assert!(
+            !predicate.signal_type.is_empty() && predicate.signal_type.length() <= MAX_SIGNAL_TYPE_LENGTH && predicate.value_commitment.is_empty() && predicate.threshold == 0,
+            EStepInvalid,
+        );
     } else if (predicate.kind == PREDICATE_EQUALS) {
-        assert!(!predicate.signal_type.is_empty() && predicate.signal_type.length() <= MAX_SIGNAL_TYPE_LENGTH && predicate.value_commitment.length() == COMMITMENT_LENGTH && predicate.threshold == 0, EStepInvalid);
+        assert!(
+            !predicate.signal_type.is_empty() && predicate.signal_type.length() <= MAX_SIGNAL_TYPE_LENGTH && predicate.value_commitment.length() == COMMITMENT_LENGTH && predicate.threshold == 0,
+            EStepInvalid,
+        );
     } else {
-        assert!(!predicate.signal_type.is_empty() && predicate.signal_type.length() <= MAX_SIGNAL_TYPE_LENGTH && predicate.value_commitment.is_empty(), EStepInvalid);
+        assert!(
+            !predicate.signal_type.is_empty() && predicate.signal_type.length() <= MAX_SIGNAL_TYPE_LENGTH && predicate.value_commitment.is_empty(),
+            EStepInvalid,
+        );
     };
 }
 
@@ -569,12 +626,12 @@ fun all_succeeded(runtime: &vector<StepRuntime>): bool {
     true
 }
 
-fun assert_owner<T: key>(automation: &Automation, owner_cap: &OwnerCap<T>) {
-    assert!(access::is_authorized(owner_cap, automation.assembly_id), ENotAssemblyOwner);
+fun assert_owner(automation: &Automation, entity: &Entity, owner_cap: &AccessCap) {
+    authorization::assert_owner(entity, owner_cap, automation.assembly_id);
 }
 
-fun assert_server(server_registry: &ServerAddressRegistry, ctx: &TxContext) {
-    assert!(access::is_authorized_server_address(server_registry, ctx.sender()), EServerUnauthorized);
+fun assert_server(server_registry: &AdminACL, ctx: &TxContext) {
+    assert!(server_registry.is_admin(ctx.sender()), EServerUnauthorized);
 }
 
 fun transition(automation: &mut Automation, at_ms: u64, actor: address) {
@@ -589,20 +646,41 @@ fun transition(automation: &mut Automation, at_ms: u64, actor: address) {
 }
 
 public fun id(automation: &Automation): ID { object::id(automation) }
+
 public fun assembly_id(automation: &Automation): ID { automation.assembly_id }
+
 public fun status(automation: &Automation): u8 { automation.status }
+
 public fun revision(automation: &Automation): u64 { automation.revision }
+
 public fun step_count(automation: &Automation): u64 { automation.steps.length() }
-public fun step_status(automation: &Automation, index: u64): u8 { automation.runtime.borrow(index).status }
-public fun step_attempts(automation: &Automation, index: u64): u8 { automation.runtime.borrow(index).attempts }
+
+public fun step_status(automation: &Automation, index: u64): u8 {
+    automation.runtime.borrow(index).status
+}
+
+public fun step_attempts(automation: &Automation, index: u64): u8 {
+    automation.runtime.borrow(index).attempts
+}
+
 public fun draft_status(): u8 { AUTOMATION_DRAFT }
+
 public fun active_status(): u8 { AUTOMATION_ACTIVE }
+
 public fun paused_status(): u8 { AUTOMATION_PAUSED }
+
 public fun succeeded_status(): u8 { AUTOMATION_SUCCEEDED }
+
 public fun failed_status(): u8 { AUTOMATION_FAILED }
+
 public fun cancelled_status(): u8 { AUTOMATION_CANCELLED }
+
 public fun step_pending_status(): u8 { STEP_PENDING }
+
 public fun step_queued_status(): u8 { STEP_QUEUED }
+
 public fun step_retry_wait_status(): u8 { STEP_RETRY_WAIT }
+
 public fun step_succeeded_status(): u8 { STEP_SUCCEEDED }
+
 public fun step_failed_status(): u8 { STEP_FAILED }
